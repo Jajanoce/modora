@@ -60,6 +60,12 @@ The blue **Launch overlay** button (monitor icon, top right) switches to the ove
 
 Both windows share your data: memories, relationship state, reminders, settings, and animations. The chat history on screen belongs to each window.
 
+## Quitting
+
+- **Main window:** use the power button at the end of the controls menu (top right), or close the window. On Linux, closing the main window quits the app.
+- **Overlay:** use the power button on the control rail (click twice to confirm). On Linux, if your window manager closes the overlay, you go back to the main window instead of quitting.
+- Quitting closes both windows and their processes. Pending character state is saved first.
+
 ## Overlay controls
 
 Move the pointer over the overlay to show its controls. They also appear when you tab to them with the keyboard.
@@ -74,6 +80,7 @@ Move the pointer over the overlay to show its controls. They also appear when yo
 | Companion stats | Bottom (her name) | Her mood and stats. **Character settings** opens Settings > Character in the main window. |
 | Quick voice input | Bottom (microphone) | Click to record, click again to send. |
 | Open chat | Bottom (chat icon) | Expands a chat input. It collapses when you send. |
+| Quit | Power button on the control rail | Ends Utsuwa completely, including both windows. Click twice within three seconds to confirm. |
 
 Her replies appear in a bubble docked above the bottom controls, since a bubble that followed her head would move with the window. `Esc` closes the camera panel or the chat input.
 

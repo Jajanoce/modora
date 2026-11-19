@@ -1,5 +1,8 @@
 use tauri::Manager;
 
+mod window_policy;
+use window_policy::{close_action, CloseAction, WindowEventKind};
+
 #[tauri::command]
 fn show_overlay(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("overlay") {
@@ -26,6 +29,28 @@ fn toggle_overlay(app: tauri::AppHandle) -> Result<bool, String> {
     }
 }
 
+/// Ends the application from the UI (main window button or overlay rail). Runs Tauri's normal
+/// exit sequence, which closes every window and their WebKit processes.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+/// Floating avatar closed by the window manager: return to the main window instead of leaving
+/// the app without visible windows. If the main window is gone there is nothing to return to.
+fn dismiss_overlay(app: &tauri::AppHandle) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
+    match app.get_webview_window("main") {
+        Some(main) => {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+        None => app.exit(0),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -49,9 +74,27 @@ pub fn run() {
     });
 
     builder
+        .on_window_event(|window, event| {
+            let kind = match event {
+                tauri::WindowEvent::CloseRequested { .. } => WindowEventKind::CloseRequested,
+                tauri::WindowEvent::Destroyed => WindowEventKind::Destroyed,
+                _ => WindowEventKind::Other,
+            };
+            match close_action(window.label(), kind) {
+                CloseAction::ExitApp => window.app_handle().exit(0),
+                CloseAction::DismissOverlay => {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                    }
+                    dismiss_overlay(window.app_handle());
+                }
+                CloseAction::Ignore => {}
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             show_overlay,
-            toggle_overlay
+            toggle_overlay,
+            quit_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

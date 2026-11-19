@@ -123,6 +123,11 @@
 			console.error('Failed to launch overlay:', e);
 		}
 	}
+
+	async function handleQuit() {
+		const { quitAppFromUi } = await import('$lib/services/platform/quit-app-ui');
+		await quitAppFromUi();
+	}
 </script>
 
 <div class="top-right-buttons" bind:this={rootEl}>
@@ -249,6 +254,17 @@
 			>
 				<Icon name="cube" size={16} />
 			</button>
+			{#if isTauri()}
+				<button
+					class="btn btn-secondary btn-icon cluster-item"
+					style="--i: 4"
+					onclick={handleQuit}
+					aria-label="Quit Utsuwa"
+					title="Quit Utsuwa"
+				>
+					<Icon name="power" size={16} />
+				</button>
+			{/if}
 		</div>
 
 		{#if showCamera}

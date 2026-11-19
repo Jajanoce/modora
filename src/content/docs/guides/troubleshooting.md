@@ -275,7 +275,7 @@ The desktop app calls local servers from its native core, with no browser origin
 
 `Ctrl+Shift+U` shows or hides the overlay. Press it to bring the overlay back, then use **Back to app** (top right of the overlay) to return to the main window.
 
-If the overlay shows "The main window is unavailable. Your companion is still here.", the main window was closed. Quit and reopen the app.
+If the overlay shows "The main window is unavailable. Your companion is still here.", the main window was closed. Quit with the power button on the overlay control rail (click twice to confirm) and reopen the app.
 
 ### Updates not installing
 

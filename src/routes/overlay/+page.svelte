@@ -25,6 +25,7 @@
 	import { personaStore } from '$lib/stores/persona.svelte';
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { isTauri, startDragging } from '$lib/services/platform';
+	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
 	import { sendCompanionMessage, type SendCompanionMessageOptions } from '$lib/services/chat/companion-chat';
 	import { type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import { type PreparedImage } from '$lib/services/storage/keepsakes';
@@ -150,6 +151,17 @@
 		}
 	}
 
+	// Quit the whole app from the floating avatar: two clicks so a stray click on this small
+	// window cannot end the app (INC-EXIT-001)
+	let quitArmed = $state(false);
+	const quitConfirm = createTwoStepConfirm(
+		async () => {
+			const { quitAppFromUi } = await import('$lib/services/platform/quit-app-ui');
+			if (!(await quitAppFromUi())) windowError = 'Could not quit the app. Try again.';
+		},
+		(armed) => (quitArmed = armed)
+	);
+
 	// Exit overlay and return to main window
 	async function exitToMain(openSettings = false) {
 		windowError = '';
@@ -259,6 +271,18 @@
 		>
 			<Icon name={positionLocked ? 'lock' : 'lock-open'} size={15} />
 		</button>
+		{#if isTauri()}
+			<button
+				class="rail-btn"
+				class:rail-btn-danger={quitArmed}
+				onclick={() => quitConfirm.request()}
+				onblur={() => quitConfirm.cancel()}
+				aria-label={quitArmed ? 'Click again to quit Utsuwa' : 'Quit Utsuwa'}
+				title={quitArmed ? 'Click again to quit' : 'Quit Utsuwa'}
+			>
+				<Icon name="power" size={15} />
+			</button>
+		{/if}
 	</div>
 
 	{#if showCamera}
@@ -432,6 +456,15 @@
 		background: color-mix(in srgb, var(--bg-tertiary), var(--text-primary) 8%);
 		box-shadow: var(--shadow-md);
 		transform: none;
+	}
+
+	/* Armed quit confirmation stays visible until it expires or is confirmed */
+	.rail-btn-danger,
+	.overlay-container:hover .rail-btn-danger {
+		opacity: 1;
+		pointer-events: auto;
+		color: var(--danger, #e5484d);
+		border-color: currentColor;
 	}
 
 	/* Active states (camera panel open, position locked) stay visible */

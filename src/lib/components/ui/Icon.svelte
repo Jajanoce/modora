@@ -14,6 +14,7 @@
 	import CheckIcon from '@lucide/svelte/icons/check';
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
 	import ChevronLeftIcon from '@lucide/svelte/icons/chevron-left';
+	import PowerIcon from '@lucide/svelte/icons/power';
 	import ChevronRightIcon from '@lucide/svelte/icons/chevron-right';
 	import ChevronUpIcon from '@lucide/svelte/icons/chevron-up';
 	import CircleIcon from '@lucide/svelte/icons/circle';
@@ -96,6 +97,7 @@
 		'chevron-down': ChevronDownIcon,
 		'chevron-up': ChevronUpIcon,
 		'chevron-left': ChevronLeftIcon,
+		'power': PowerIcon,
 		'chevron-right': ChevronRightIcon,
 		'user': UserIcon,
 		'circle-user': CircleUserIcon,
