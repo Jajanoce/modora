@@ -9,6 +9,29 @@
  */
 
 #include <gst/gst.h>
+#include <stdlib.h>
+#include <string.h>
+
+static gboolean
+factory_uses_plugin (GstElementFactory * factory, const gchar * expected)
+{
+  GstPlugin *plugin = gst_plugin_feature_get_plugin (GST_PLUGIN_FEATURE (factory));
+  const gchar *filename = plugin != NULL ? gst_plugin_get_filename (plugin) : NULL;
+  gchar *actual_path = filename != NULL ? realpath (filename, NULL) : NULL;
+  gchar *expected_path = realpath (expected, NULL);
+  gboolean matches = actual_path != NULL && expected_path != NULL &&
+      strcmp (actual_path, expected_path) == 0;
+
+  if (!matches)
+    g_printerr ("expected factory plugin %s, loaded %s\n", expected,
+        filename != NULL ? filename : "(no plugin file)");
+
+  free (actual_path);
+  free (expected_path);
+  if (plugin != NULL)
+    gst_object_unref (plugin);
+  return matches;
+}
 
 int
 main (int argc, char **argv)
@@ -35,6 +58,11 @@ main (int argc, char **argv)
   factory = gst_element_get_factory (element);
   if (factory == NULL) {
     g_printerr ("factory=%s has no GstElementFactory\n", factory_name);
+    gst_object_unref (element);
+    return 2;
+  }
+
+  if (argc > 2 && !factory_uses_plugin (factory, argv[2])) {
     gst_object_unref (element);
     return 2;
   }

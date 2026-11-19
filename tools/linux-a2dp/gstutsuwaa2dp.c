@@ -64,7 +64,7 @@ opt_in_is_enabled (void)
 }
 
 static gboolean
-pulse_sink_is_bluez_a2dp (const gchar * pulse_sink)
+pulse_sink_matches_bluez_name (const gchar * pulse_sink)
 {
   gchar *normalized;
   gboolean matches;
@@ -75,9 +75,9 @@ pulse_sink_is_bluez_a2dp (const gchar * pulse_sink)
   normalized = g_ascii_strdown (pulse_sink, -1);
   g_strstrip (normalized);
 
-  /* PipeWire exposes bluez_output.<device>.<profile>; PulseAudio exposes
-   * bluez_sink.<device>.a2dp_sink. Other bluez profiles (for example
-   * headset-head-unit) are deliberately not matched. */
+  /* PipeWire's bluez_output.* prefix does not identify the active profile.
+   * The explicit opt-in must be used only after confirming A2DP. For
+   * PulseAudio's bluez_sink.* names, require the .a2dp_sink suffix. */
   matches = g_str_has_prefix (normalized, "bluez_output.") ||
       (g_str_has_prefix (normalized, "bluez_sink.") &&
       g_str_has_suffix (normalized, ".a2dp_sink"));
@@ -131,7 +131,7 @@ gst_utsuwa_a2dp_compat_element_new (GstTracer * tracer, GstClockTime ts,
 
   gst_util_set_object_arg (G_OBJECT (element), UTSUWA_A2DP_TARGET_PROPERTY,
       "none");
-  GST_INFO_OBJECT (self, "set %s %s: %d -> %d for bluez A2DP output",
+  GST_INFO_OBJECT (self, "set %s %s: %d -> %d for the opted-in Bluetooth output",
       GST_ELEMENT_NAME (element), UTSUWA_A2DP_TARGET_PROPERTY, slave_method,
       GST_AUDIO_BASE_SINK_SLAVE_NONE);
 }
@@ -150,19 +150,23 @@ static void
 gst_utsuwa_a2dp_compat_init (GstUtsuwaA2dpCompat * self)
 {
   const gchar *pulse_sink = g_getenv ("PULSE_SINK");
+  gboolean enabled = opt_in_is_enabled ();
 
-  self->active = opt_in_is_enabled () && pulse_sink_is_bluez_a2dp (pulse_sink);
+  self->active = enabled && pulse_sink_matches_bluez_name (pulse_sink);
 
   if (!self->active) {
-    GST_INFO_OBJECT (self, "inactive (opt-in=%s, PULSE_SINK=%s)",
-        opt_in_is_enabled () ? "1" : "unset/other",
-        pulse_sink != NULL ? pulse_sink : "(unset)");
+    const gchar *opt_in_status = enabled ? "enabled" :
+        (g_getenv (UTSUWA_A2DP_OPT_IN_ENV) == NULL ? "unset" : "rejected");
+    const gchar *sink_status = pulse_sink == NULL ? "unset" :
+        (enabled ? "not matched" : "not checked");
+
+    GST_INFO_OBJECT (self, "inactive (opt-in=%s, sink=%s)",
+        opt_in_status, sink_status);
     return;
   }
 
   GST_INFO_OBJECT (self,
-      "active for PULSE_SINK=%s; pulsesink elements will use slave-method=none",
-      pulse_sink);
+      "active for a matching Bluetooth sink name; pulsesink elements will use slave-method=none");
   gst_tracing_register_hook (GST_TRACER (self), "element-new",
       G_CALLBACK (gst_utsuwa_a2dp_compat_element_new));
 }

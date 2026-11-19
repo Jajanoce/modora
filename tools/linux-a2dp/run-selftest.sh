@@ -46,11 +46,15 @@ printf 'build: property probe -> %s\n' "$SCRATCH/pulsesink-getter"
   "$SCRIPT_DIR/pulsesink-getter.c" "${GST_CFLAGS[@]}" "${GST_LIBS[@]}"
 
 PLUGIN_PATH="$SCRATCH/tracer"
+PROBE_ARGS=(pulsesink)
 if [[ -n "${PULSESINK_PLUGIN:-}" ]]; then
   [[ -f "$PULSESINK_PLUGIN" ]] ||
     fail "PULSESINK_PLUGIN is set but not a file: $PULSESINK_PLUGIN"
+  pulse_plugin=$(realpath -e -- "$PULSESINK_PLUGIN") ||
+    fail "cannot resolve PULSESINK_PLUGIN: $PULSESINK_PLUGIN"
   mkdir -p "$SCRATCH/pulse-plugin"
-  ln -s -- "$PULSESINK_PLUGIN" "$SCRATCH/pulse-plugin/libgstpulseaudio.so"
+  ln -s -- "$pulse_plugin" "$SCRATCH/pulse-plugin/libgstpulseaudio.so"
+  PROBE_ARGS+=("$pulse_plugin")
   PLUGIN_PATH="$PLUGIN_PATH:$SCRATCH/pulse-plugin"
 fi
 if [[ -n "${GST_PLUGIN_PATH:-}" ]]; then
@@ -60,13 +64,16 @@ fi
 export GST_PLUGIN_PATH="$PLUGIN_PATH"
 export GST_REGISTRY_1_0="$SCRATCH/registry.bin"
 
-# Preflight without tracer or opt-in. This also proves a pulsesink factory is
-# reachable before the behavioural cases run.
+# Preflight without tracer or opt-in. When a plugin was specified, the probe
+# also verifies that the factory came from that file, not a fallback.
 if ! env -u GST_TRACERS -u UTSUWA_GST_A2DP_COMPAT -u PULSE_SINK \
-    "$SCRATCH/pulsesink-getter" \
+    "$SCRATCH/pulsesink-getter" "${PROBE_ARGS[@]}" \
     >"$SCRATCH/preflight.out" 2>"$SCRATCH/preflight.err"; then
   cat "$SCRATCH/preflight.err" >&2
-  fail "pulsesink factory unavailable; set PULSESINK_PLUGIN=/path/to/libgstpulseaudio.so or install gst-plugins-good"
+  if [[ -n "${pulse_plugin:-}" ]]; then
+    fail "pulsesink preflight failed for PULSESINK_PLUGIN=$pulse_plugin"
+  fi
+  fail "pulsesink preflight failed; set PULSESINK_PLUGIN=/path/to/libgstpulseaudio.so or install gst-plugins-good"
 fi
 printf 'preflight: %s\n' "$(cat "$SCRATCH/preflight.out")"
 
@@ -86,6 +93,8 @@ probe_value () {
   local -a case_env=(
     "GST_PLUGIN_PATH=$PLUGIN_PATH"
     "GST_REGISTRY_1_0=$SCRATCH/registry.bin"
+    "GST_DEBUG=utsuwa-a2dp-compat:4"
+    "GST_DEBUG_NO_COLOR=1"
   )
   local out="$SCRATCH/$name.out"
   local err="$SCRATCH/$name.err"
@@ -94,11 +103,26 @@ probe_value () {
   [[ "$opt_in" == "unset" ]] || case_env+=("UTSUWA_GST_A2DP_COMPAT=$opt_in")
   [[ "$pulse_sink" == "unset" ]] || case_env+=("PULSE_SINK=$pulse_sink")
 
-  if ! env -u GST_TRACERS -u UTSUWA_GST_A2DP_COMPAT -u PULSE_SINK \
-      "${case_env[@]}" "$SCRATCH/pulsesink-getter" >"$out" 2>"$err"; then
+  if ! env -u GST_TRACERS -u UTSUWA_GST_A2DP_COMPAT -u PULSE_SINK -u GST_DEBUG_FILE \
+      "${case_env[@]}" "$SCRATCH/pulsesink-getter" "${PROBE_ARGS[@]}" >"$out" 2>"$err"; then
     printf 'FAIL: %s probe exited nonzero\n' "$name" >&2
     cat "$err" >&2
     return 1
+  fi
+
+  if [[ "$pulse_sink" != "unset" ]] && grep -Fq -- "$pulse_sink" "$err"; then
+    fail "$name logged the raw PULSE_SINK value"
+  fi
+
+  local diagnostic
+  case "$name" in
+    control_gate_off) diagnostic='inactive (opt-in=unset,' ;;
+    baseline_opt_in_not_exactly_1) diagnostic='inactive (opt-in=rejected,' ;;
+    target_opt_in_bt) diagnostic='active for a matching Bluetooth sink name;' ;;
+    *) diagnostic='' ;;
+  esac
+  if [[ -n "$diagnostic" ]] && ! grep -Fq -- "$diagnostic" "$err"; then
+    fail "$name did not log the expected tracer diagnostic: $diagnostic"
   fi
 
   parse_value "$out" || {
@@ -111,7 +135,9 @@ probe_value () {
 assert_case () {
   local name=$1
   local expected=$2
-  local actual=$3
+  local actual
+  shift 2
+  actual=$(probe_value "$name" "$@") || return 1
 
   if [[ "$actual" != "$expected" ]]; then
     printf 'FAIL: %-32s expected %s, got %s\n' "$name" "$expected" "$actual" >&2
@@ -132,19 +158,12 @@ BASELINE=$(probe_value control_no_tracer 1 "$BT" off)
   fail "stock pulsesink already reports none(2); the target assertion would be vacuous"
 printf 'INFO: stock pulsesink baseline (no tracer, opt-in BT env): %s\n' "$BASELINE"
 
-assert_case control_gate_off \
-  "$BASELINE" "$(probe_value control_gate_off unset "$BT" on)"
-assert_case target_opt_in_bt \
-  "none(2)" "$(probe_value target_opt_in_bt 1 "$BT" on)"
-assert_case baseline_opt_in_usb \
-  "$BASELINE" "$(probe_value baseline_opt_in_usb 1 "$USB" on)"
-assert_case baseline_opt_in_no_pulse_sink \
-  "$BASELINE" "$(probe_value baseline_opt_in_no_pulse_sink 1 unset on)"
-assert_case target_opt_in_pulse_naming \
-  "none(2)" "$(probe_value target_opt_in_pulse_naming 1 "$BT_PULSE" on)"
-assert_case baseline_hfp_not_matched \
-  "$BASELINE" "$(probe_value baseline_hfp_not_matched 1 "$BT_HFP" on)"
-assert_case baseline_opt_in_not_exactly_1 \
-  "$BASELINE" "$(probe_value baseline_opt_in_not_exactly_1 0 "$BT" on)"
+assert_case control_gate_off "$BASELINE" unset "$BT" on
+assert_case target_opt_in_bt "none(2)" 1 "$BT" on
+assert_case baseline_opt_in_usb "$BASELINE" 1 "$USB" on
+assert_case baseline_opt_in_no_pulse_sink "$BASELINE" 1 unset on
+assert_case target_opt_in_pulse_naming "none(2)" 1 "$BT_PULSE" on
+assert_case baseline_hfp_not_matched "$BASELINE" 1 "$BT_HFP" on
+assert_case baseline_opt_in_not_exactly_1 "$BASELINE" 0 "$BT" on
 
 printf 'RESULT: PASS (7 gating cases; no playback, no state change)\n'

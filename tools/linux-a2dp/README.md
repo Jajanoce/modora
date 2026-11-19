@@ -10,8 +10,8 @@ anything and does not perform playback.
 
 - L4/L5 reproduced the Bluetooth-only dropout outside Core with a GStreamer
   `clocksync` + `pulsesink` pipeline.
-- L6 showed that removing `clocksync`, changing the rate or changing the block
-  size did not isolate the failure cleanly.
+- L6 narrowed the failure to the interaction with `clocksync`; the rate and
+  block-size changes were inconclusive.
 - L7 changed only the Pulse sink to `slave-method=none` and restored both BT
   monitor captures to 16 tone-positive windows; native `pipewiresink` also
   worked, while disabling the Pulse clock provider alone did not.
@@ -28,8 +28,8 @@ The tracer is inert unless **all** of these are true before the process starts:
 1. `GST_TRACERS=utsuwaa2dp` explicitly enables this tracer.
 2. `UTSUWA_GST_A2DP_COMPAT=1` explicitly opts in. Any other value (including
    `0`, `true`, or unset) leaves the stock behavior.
-3. `PULSE_SINK` names a bluez A2DP output, matched case-insensitively after
-   trimming:
+3. `PULSE_SINK` matches one of these Bluetooth sink name patterns,
+   case-insensitively after trimming:
    - `bluez_output.*` — PipeWire's bluez output naming, e.g.
      `bluez_output.00_11_22_33_44_55.1`
    - `bluez_sink.*.a2dp_sink` — PulseAudio's A2DP sink naming, e.g.
@@ -56,7 +56,8 @@ an override of an application's explicit choice.
 - `gstutsuwaa2dp.c` — the tracer plugin (`utsuwaa2dp` tracer in
   `libgstutsuwaa2dp.so`).
 - `pulsesink-getter.c` — static probe: creates a factory element in NULL state
-  and prints its `slave-method` enum.
+  and prints its `slave-method` enum. If an explicit plugin file is supplied,
+  it verifies that the factory came from that file.
 - `run-selftest.sh` — builds both in a fresh temp directory outside the
   worktree, runs the gating matrix and removes its temp directory.
 
@@ -71,9 +72,11 @@ and no audible test. On this host `pulsesink` lives in an extracted
 PULSESINK_PLUGIN=/path/to/libgstpulseaudio.so ./run-selftest.sh
 ```
 
-If `pulsesink` is installed in the normal GStreamer plugin path, the variable
-can be omitted. `./run-selftest.sh` builds into `mktemp -d` and cleans up after
-itself.
+`PULSESINK_PLUGIN` accepts absolute paths and paths relative to the calling
+shell's directory. When set, the test fails if a probe loads a different plugin.
+If `pulsesink` is installed in the normal GStreamer plugin path, omit the
+variable. The script builds into `mktemp -d`, checks the tracer diagnostics
+for raw sink-name leaks, and cleans up after itself.
 
 Observed on GStreamer 1.28.9 with the extracted
 `gst-plugins-good` 1.28.9 pulse plugin:
@@ -108,10 +111,17 @@ Then launch the target process with, for example:
 ```bash
 GST_PLUGIN_PATH=/path/to \
 GST_TRACERS=utsuwaa2dp \
+GST_DEBUG=utsuwa-a2dp-compat:4 \
 UTSUWA_GST_A2DP_COMPAT=1 \
 PULSE_SINK=bluez_output.00_11_22_33_44_55.1 \
   ./target
 ```
+
+`GST_DEBUG` is optional. Use the debug category `utsuwa-a2dp-compat`, not the
+tracer name `utsuwaa2dp`. Look for `active for a matching Bluetooth sink name`
+and, when the hook changes a property, `set … slave-method`. Inactive messages
+distinguish an unset opt-in from a rejected value; the tracer does not log the
+raw sink name or opt-in value.
 
 This is documentation of a process-local wrapper only. Integrating it into
 Core startup, packaging or defaults is outside this task and remains a
