@@ -9,6 +9,8 @@
 	import { arStore } from '$lib/stores/ar.svelte';
 	import { preGenerateThumbnails } from '$lib/utils/vrm-thumbnail';
 	import { isWebGLAvailable } from '$lib/utils/webgl';
+	import { browserReadyEnv, isLinuxDesktop, whenStableVisible } from '$lib/utils/overlay-ready';
+	import { presizeCanvas } from '$lib/utils/canvas-presize';
 
 	interface Props {
 		centered?: boolean;
@@ -31,6 +33,10 @@
 		canvas.addEventListener('webglcontextrestored', () => {
 			console.warn('WebGL context restored');
 		});
+
+		// Linux floating avatar: give the canvas its final size before the WebGL context exists so
+		// the first real setSize() does not reallocate the drawing buffer (NVIDIA EGL crash).
+		if (overlay && isLinuxDesktop()) presizeCanvas(canvas, window.devicePixelRatio);
 
 		// Chrome blocks new contexts after a loss involved page state; the
 		// pre-mount check above normally catches that, this is the last line
@@ -63,7 +69,18 @@
 			webglError = true;
 			return;
 		}
-		mounted = true;
+
+		// Linux floating avatar only: WebKitGTK + NVIDIA crashed (SIGFPE in libnvidia-eglcore)
+		// right after the hidden overlay became visible. Create the renderer once the window is
+		// visible and its size has been valid and stable for a few frames.
+		let cancelGate: (() => void) | undefined;
+		if (overlay && isLinuxDesktop()) {
+			cancelGate = whenStableVisible(browserReadyEnv(), () => {
+				mounted = true;
+			});
+		} else {
+			mounted = true;
+		}
 
 		// Pre-generate thumbnails for models without previews. Wait for storage
 		// init first, otherwise saved previews look missing and get regenerated.
@@ -75,6 +92,8 @@
 				});
 			}
 		});
+
+		return () => cancelGate?.();
 	});
 </script>
 
