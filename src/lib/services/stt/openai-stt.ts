@@ -1,5 +1,6 @@
 import { providerFetch } from '../platform/provider-fetch.ts';
 import type { SpeechRecognitionCallbacks } from './web-speech';
+import { pickRecorderMimeType } from './recorder-mime.ts';
 
 export interface OpenAiSttConfig {
 	// Base URL ending in /v1 (or a full custom URL). Trailing slashes are trimmed.
@@ -243,9 +244,8 @@ class OpenAiSttService {
 
 	private getSupportedMimeType(): string | undefined {
 		if (typeof MediaRecorder === 'undefined') return undefined;
-		// mp4/m4a first for Safari/WKWebView, then webm for Chromium
-		const types = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
-		return types.find((type) => MediaRecorder.isTypeSupported(type));
+		// Order depends on the platform (see recorder-mime.ts); Linux WebKitGTK must not pick mp4 first.
+		return pickRecorderMimeType((type) => MediaRecorder.isTypeSupported(type));
 	}
 
 	private startPcmCapture(source: MediaStreamAudioSourceNode) {
