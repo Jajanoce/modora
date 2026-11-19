@@ -1,6 +1,7 @@
 import { providerFetch } from '../platform/provider-fetch.ts';
 import type { SpeechRecognitionCallbacks } from './web-speech';
 import { pickRecorderMimeType } from './recorder-mime.ts';
+import { ensureAudioContextRunning } from './audio-context.ts';
 
 export interface OpenAiSttConfig {
 	// Base URL ending in /v1 (or a full custom URL). Trailing slashes are trimmed.
@@ -188,6 +189,8 @@ class OpenAiSttService {
 
 		// Set up audio analysis for real levels
 		this.audioContext = new AudioContext();
+		// WebKitGTK starts it suspended after the getUserMedia await: resume so the analyser gets data
+		void ensureAudioContextRunning(this.audioContext);
 		const source = this.audioContext.createMediaStreamSource(this.stream);
 		this.analyser = this.audioContext.createAnalyser();
 		this.analyser.fftSize = 256;
