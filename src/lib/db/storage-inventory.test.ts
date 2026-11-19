@@ -38,7 +38,7 @@ test('every inventory localStorage key uses the utsuwa- prefix or is colorMode',
 
 // A store that names its own storage bypasses the inventory, and Clear All Data
 // would miss it. Strings that merely look like keys (event names, ids) are listed.
-const NOT_STORAGE = new Set(['utsuwa-logo', 'utsuwa-open-character-settings']);
+const NOT_STORAGE = new Set(['utsuwa-logo', 'utsuwa-open-character-settings', 'utsuwa-open-settings']);
 
 test('no source file names a store or storage key outside the inventory', () => {
 	const offenders: string[] = [];

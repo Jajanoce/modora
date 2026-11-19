@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { OPEN_SETTINGS_EVENT, resolveSettingsTarget } from '$lib/services/platform/settings-nav';
 	import '@fontsource-variable/inter';
 	import '../app.css';
 	import { onMount } from 'svelte';
@@ -96,7 +97,9 @@
 		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
 			const current = getCurrentWindow();
 			if (current.label !== 'main') return;
-			const stop = await current.listen('utsuwa-open-character-settings', () => { void goto('/app/settings/persona?view=state'); });
+			const stopCharacter = await current.listen('utsuwa-open-character-settings', () => { void goto('/app/settings/persona?view=state'); });
+			const stopSettings = await current.listen<{ path?: string } | undefined>(OPEN_SETTINGS_EVENT, (event) => { void goto(resolveSettingsTarget(event.payload)); });
+			const stop = () => { stopCharacter(); stopSettings(); };
 			if (disposed) stop(); else unlisten = stop;
 		}).catch(error => console.error('Could not listen for overlay navigation', error));
 		return () => { disposed = true; unlisten?.(); window.removeEventListener('storage', onStorage); };

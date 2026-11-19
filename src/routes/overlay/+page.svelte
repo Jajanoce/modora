@@ -26,6 +26,7 @@
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
+	import { DEFAULT_SETTINGS_PATH, OPEN_SETTINGS_EVENT } from '$lib/services/platform/settings-nav';
 	import { sendCompanionMessage, type SendCompanionMessageOptions } from '$lib/services/chat/companion-chat';
 	import { type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import { type PreparedImage } from '$lib/services/storage/keepsakes';
@@ -162,6 +163,27 @@
 		(armed) => (quitArmed = armed)
 	);
 
+	// Open Settings in the main window while the floating avatar stays visible
+	// (INC-OVERLAY-SETTINGS-001). Unlike exitToMain this never hides the overlay.
+	async function openSettingsKeepOverlay(path: string = DEFAULT_SETTINGS_PATH) {
+		windowError = '';
+		if (!isTauri()) { await goto(path); return; }
+		try {
+			const { getAllWindows } = await import('@tauri-apps/api/window');
+			const mainWindow = (await getAllWindows()).find((w) => w.label === 'main');
+			if (!mainWindow) {
+				windowError = 'The main window is unavailable. Your companion is still here.';
+				return;
+			}
+			await mainWindow.show();
+			await mainWindow.setFocus();
+			await mainWindow.emitTo('main', OPEN_SETTINGS_EVENT, { path });
+		} catch (e) {
+			windowError = 'Could not open Settings. Try again.';
+			console.error('Failed to open Settings from the overlay:', e);
+		}
+	}
+
 	// Exit overlay and return to main window
 	async function exitToMain(openSettings = false) {
 		windowError = '';
@@ -254,6 +276,14 @@
 		</button>
 		<button
 			class="rail-btn"
+			onclick={() => openSettingsKeepOverlay()}
+			aria-label="Open Settings, keep avatar visible"
+			title="Settings (avatar stays)"
+		>
+			<Icon name="settings" size={15} />
+		</button>
+		<button
+			class="rail-btn"
 			class:rail-btn-active={showCamera}
 			onclick={() => (showCamera = !showCamera)}
 			aria-label="Camera settings" aria-expanded={showCamera}
@@ -306,7 +336,7 @@
 
 	<!-- Bottom controls (status + mic + chat icon) -->
 	<div class="chat-controls">
-		<CompanionStats onOpenSettings={() => exitToMain(true)} />
+		<CompanionStats onOpenSettings={() => openSettingsKeepOverlay('/app/settings/persona?view=state')} />
 		{#if !chatExpanded}
 			<FloatingMicButton onTranscript={handleSend} />
 		{/if}

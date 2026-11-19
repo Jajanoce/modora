@@ -80,8 +80,19 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => WindowEventKind::Destroyed,
                 _ => WindowEventKind::Other,
             };
-            match close_action(window.label(), kind) {
+            let overlay_visible = window
+                .app_handle()
+                .get_webview_window("overlay")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            match close_action(window.label(), kind, overlay_visible) {
                 CloseAction::ExitApp => window.app_handle().exit(0),
+                CloseAction::HideMain => {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                    }
+                    let _ = window.hide();
+                }
                 CloseAction::DismissOverlay => {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();

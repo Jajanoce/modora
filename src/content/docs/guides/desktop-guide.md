@@ -62,7 +62,7 @@ Both windows share your data: memories, relationship state, reminders, settings,
 
 ## Quitting
 
-- **Main window:** use the power button at the end of the controls menu (top right), or close the window. On Linux, closing the main window quits the app.
+- **Main window:** use the power button at the end of the controls menu (top right), or close the window. On Linux, closing the main window quits the app, unless the overlay is visible: then the main window is only hidden and your companion keeps running.
 - **Overlay:** use the power button on the control rail (click twice to confirm). On Linux, if your window manager closes the overlay, you go back to the main window instead of quitting.
 - Quitting closes both windows and their processes. Pending character state is saved first.
 
@@ -77,9 +77,10 @@ Move the pointer over the overlay to show its controls. They also appear when yo
 | Back to app | Top right (chevron) | Shows the main window and hides the overlay. |
 | Camera | Top right (video icon) | The overlay's own camera: Zoom, Height, Horizontal pan, and Field of view, plus **Movement intensity**. |
 | Lock position | Top right (lock icon) | Pins the window so dragging does not move it. Click again to unlock. |
-| Companion stats | Bottom (her name) | Her mood and stats. **Character settings** opens Settings > Character in the main window. |
+| Companion stats | Bottom (her name) | Her mood and stats. **Character settings** opens Settings > Character in the main window and the overlay stays visible. |
 | Quick voice input | Bottom (microphone) | Click to record, click again to send. |
 | Open chat | Bottom (chat icon) | Expands a chat input. It collapses when you send. |
+| Settings | Gear button on the control rail, next to **Back to app** | Opens Settings in the main window while the overlay stays visible. |
 | Quit | Power button on the control rail | Ends Utsuwa completely, including both windows. Click twice within three seconds to confirm. |
 
 Her replies appear in a bubble docked above the bottom controls, since a bubble that followed her head would move with the window. `Esc` closes the camera panel or the chat input.
