@@ -1,0 +1,1308 @@
+//! Thin authenticated Tauri adapter around the single-writer mod host.
+//!
+//! The adapter derives the caller from the actual `WebviewWindow` label and its
+//! local app origin before any candidate file is opened. Only the main window
+//! may administer; every trusted window may read the limited bubble projection.
+//! Mutations are serialized by the host mutex and committed revisions are
+//! published as revision-only invalidations.
+
+use super::{
+    host::{BubbleView, Host, Snapshot},
+    import::Candidate,
+    trust,
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{Emitter, Url};
+
+const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
+const STORAGE: &str = "E_STORAGE";
+
+/// Event published after every committed revision. The payload carries only the
+/// revision; snapshots are re-read through an authenticated command.
+pub(crate) const REVISION_EVENT: &str = "mod-host-revision";
+
+/// The real main webview plus the embedded app origins (and the configured dev
+/// server in debug builds). A request-supplied label never participates here.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OriginPolicy {
+    origins: Vec<Origin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Origin {
+    scheme: String,
+    host: String,
+    port: Option<u16>,
+}
+
+impl OriginPolicy {
+    pub(crate) fn from_config(config: &tauri::Config) -> Self {
+        let mut origins: Vec<Origin> = [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ]
+        .into_iter()
+        .filter_map(Origin::parse)
+        .collect();
+        if cfg!(debug_assertions) {
+            if let Some(dev_url) = config.build.dev_url.as_ref() {
+                origins.push(Origin::from_url(dev_url));
+            }
+        }
+        origins.dedup();
+        Self { origins }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(origins: &[&str]) -> Self {
+        Self {
+            origins: origins
+                .iter()
+                .map(|origin| Origin::parse(origin).expect("valid test origin"))
+                .collect(),
+        }
+    }
+
+    fn allows(&self, url: &Url) -> bool {
+        url.username().is_empty()
+            && url.password().is_none()
+            && self.origins.contains(&Origin::from_url(url))
+    }
+}
+
+impl Origin {
+    fn parse(value: &str) -> Option<Self> {
+        Url::parse(value).ok().map(|url| Self::from_url(&url))
+    }
+
+    fn from_url(url: &Url) -> Self {
+        Self {
+            scheme: url.scheme().to_owned(),
+            host: url.host_str().unwrap_or_default().to_ascii_lowercase(),
+            port: url.port(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    Main,
+    Overlay,
+    Other,
+}
+
+/// Authenticated caller for one command invocation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caller {
+    role: Role,
+}
+
+impl Caller {
+    pub(crate) fn authenticate(
+        window: &tauri::WebviewWindow,
+        policy: &OriginPolicy,
+    ) -> Result<Self, &'static str> {
+        let url = window.url().map_err(|_| UNAUTHORIZED)?;
+        Self::from_parts(window.label(), &url, policy)
+    }
+
+    pub(crate) fn from_parts(
+        label: &str,
+        url: &Url,
+        policy: &OriginPolicy,
+    ) -> Result<Self, &'static str> {
+        if !policy.allows(url) {
+            return Err(UNAUTHORIZED);
+        }
+        let role = match label {
+            "main" => Role::Main,
+            "overlay" => Role::Overlay,
+            _ => Role::Other,
+        };
+        Ok(Self { role })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn role(self) -> Role {
+        self.role
+    }
+
+    fn require_main(self) -> Result<(), &'static str> {
+        if self.role == Role::Main {
+            Ok(())
+        } else {
+            Err(UNAUTHORIZED)
+        }
+    }
+}
+
+/// Limited read available to overlay and other trusted app webviews.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BubbleProjection {
+    pub(crate) revision: u64,
+    pub(crate) bubble: BubbleView,
+}
+
+/// Preview of the exact bytes at an import path, before approval or update.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CandidateView {
+    pub(crate) id: String,
+    pub(crate) version: String,
+    pub(crate) digest: String,
+    pub(crate) capabilities: Vec<String>,
+    pub(crate) exclusive: bool,
+    pub(crate) requires_consent: bool,
+}
+
+/// Invalidation payload. It must never carry package, settings or provenance data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Invalidation {
+    pub(crate) revision: u64,
+}
+
+pub(crate) trait InvalidationSink: Send + Sync {
+    fn publish(&self, revision: u64);
+}
+
+pub(crate) struct AppEvents {
+    app: tauri::AppHandle,
+}
+
+impl AppEvents {
+    pub(crate) fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl InvalidationSink for AppEvents {
+    fn publish(&self, revision: u64) {
+        let _ = self.app.emit(REVISION_EVENT, Invalidation { revision });
+    }
+}
+
+struct Slot {
+    host: Option<Host>,
+    startup_error: Option<&'static str>,
+}
+
+/// Tauri-managed runtime state. A host that cannot open leaves Core usable and
+/// reports the startup error from every host command instead of failing setup.
+pub(crate) struct ModHostState {
+    inner: Mutex<Slot>,
+    policy: OriginPolicy,
+    sink: Arc<dyn InvalidationSink>,
+}
+
+impl ModHostState {
+    pub(crate) fn start(
+        directory: &Path,
+        safe_mode: bool,
+        policy: OriginPolicy,
+        sink: Arc<dyn InvalidationSink>,
+    ) -> Self {
+        let opened = if safe_mode {
+            Host::open_in_safe_mode(directory, Vec::new())
+        } else {
+            Host::open(directory, Vec::new())
+        };
+        let (host, startup_error) = match opened {
+            Ok(host) => (Some(host), None),
+            Err(error) => (None, Some(error)),
+        };
+        Self {
+            inner: Mutex::new(Slot {
+                host,
+                startup_error,
+            }),
+            policy,
+            sink,
+        }
+    }
+
+    pub(crate) fn unavailable(
+        error: &'static str,
+        policy: OriginPolicy,
+        sink: Arc<dyn InvalidationSink>,
+    ) -> Self {
+        Self {
+            inner: Mutex::new(Slot {
+                host: None,
+                startup_error: Some(error),
+            }),
+            policy,
+            sink,
+        }
+    }
+
+    pub(crate) fn policy(&self) -> &OriginPolicy {
+        &self.policy
+    }
+
+    fn read<R>(
+        &self,
+        operation: impl FnOnce(&Host) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
+        let guard = self.inner.lock().map_err(|_| STORAGE)?;
+        let startup_error = guard.startup_error.unwrap_or(STORAGE);
+        let host = guard.host.as_ref().ok_or(startup_error)?;
+        operation(host)
+    }
+
+    fn mutate<R>(
+        &self,
+        operation: impl FnOnce(&mut Host) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
+        let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
+        let startup_error = guard.startup_error.unwrap_or(STORAGE);
+        let host = guard.host.as_mut().ok_or(startup_error)?;
+        let before = host.get_snapshot().revision;
+        let result = operation(host);
+        // A failed post-rename durability sync still leaves the new revision
+        // visible, so it must be published even when the command reports an error.
+        let after = host.get_snapshot().revision;
+        if after > before {
+            self.sink.publish(after);
+        }
+        result
+    }
+
+    pub(crate) fn snapshot(&self, caller: &Caller) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.read(|host| Ok(host.get_snapshot()))
+    }
+
+    pub(crate) fn list(&self, caller: &Caller) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.read(|host| Ok(host.list()))
+    }
+
+    pub(crate) fn projection(&self, _caller: &Caller) -> Result<BubbleProjection, &'static str> {
+        self.read(|host| {
+            let snapshot = host.get_snapshot();
+            Ok(BubbleProjection {
+                revision: snapshot.revision,
+                bubble: snapshot.bubble,
+            })
+        })
+    }
+
+    pub(crate) fn inspect_import(
+        &self,
+        caller: &Caller,
+        path: &str,
+    ) -> Result<CandidateView, &'static str> {
+        caller.require_main()?;
+        self.read(|host| {
+            let candidate = Candidate::read(Path::new(path))?;
+            let requires_consent = host
+                .current_capabilities(&candidate.manifest.id)
+                .as_ref()
+                .is_some_and(|prior| {
+                    trust::capabilities_changed(prior, &candidate.manifest.capabilities)
+                });
+            Ok(CandidateView {
+                id: candidate.manifest.id.clone(),
+                version: candidate.manifest.version.to_string(),
+                digest: candidate.digest.clone(),
+                capabilities: candidate.manifest.capabilities.clone(),
+                exclusive: !candidate.manifest.exclusive.is_empty(),
+                requires_consent,
+            })
+        })
+    }
+
+    pub(crate) fn approve_import(
+        &self,
+        caller: &Caller,
+        path: &str,
+        expected_revision: u64,
+        expected_digest: &str,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| {
+            host.approve_import_checked(
+                Path::new(path),
+                now(),
+                expected_revision,
+                Some(expected_digest),
+            )
+        })
+    }
+
+    pub(crate) fn install(
+        &self,
+        caller: &Caller,
+        path: &str,
+        expected_revision: u64,
+        expected_digest: &str,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| {
+            host.install_checked(
+                Path::new(path),
+                now(),
+                expected_revision,
+                Some(expected_digest),
+            )
+        })
+    }
+
+    pub(crate) fn update(
+        &self,
+        caller: &Caller,
+        path: &str,
+        expected_revision: u64,
+        expected_digest: &str,
+        capability_consent: bool,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| {
+            host.update_checked(
+                Path::new(path),
+                now(),
+                expected_revision,
+                Some(expected_digest),
+                capability_consent,
+            )
+        })
+    }
+
+    pub(crate) fn activate(
+        &self,
+        caller: &Caller,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| host.activate(id, expected_revision))
+    }
+
+    pub(crate) fn deactivate(
+        &self,
+        caller: &Caller,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| host.deactivate(id, expected_revision))
+    }
+
+    pub(crate) fn rollback(
+        &self,
+        caller: &Caller,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| host.rollback(id, expected_revision))
+    }
+
+    pub(crate) fn uninstall(
+        &self,
+        caller: &Caller,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| host.uninstall(id, expected_revision))
+    }
+
+    pub(crate) fn set_settings(
+        &self,
+        caller: &Caller,
+        id: &str,
+        settings: BTreeMap<String, Value>,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| host.set_settings(id, settings, expected_revision))
+    }
+
+    pub(crate) fn purge(
+        &self,
+        caller: &Caller,
+        id: &str,
+        expected_revision: u64,
+        confirmed: bool,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| host.purge(id, expected_revision, confirmed))
+    }
+
+    pub(crate) fn revoke(
+        &self,
+        caller: &Caller,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        caller.require_main()?;
+        self.mutate(|host| host.revoke(id, expected_revision))
+    }
+
+    /// Clean-shutdown hook for the Tauri integration. Failure is nonfatal to Core.
+    pub(crate) fn shutdown(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(host) = guard.host.as_mut() {
+                let _ = host.mark_clean();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn leave_run_marker(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(host) = guard.host.as_mut() {
+                host.leave_run_marker();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn fail_next_commit_after_rename(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(host) = guard.host.as_mut() {
+                host.fail_after_rename();
+            }
+        }
+    }
+}
+
+/// Host storage root under the per-user app data directory.
+pub(crate) fn mods_dir(app_data: &Path) -> PathBuf {
+    app_data.join("mods").join("v1")
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+fn caller_for(window: &tauri::WebviewWindow, state: &ModHostState) -> Result<Caller, String> {
+    Caller::authenticate(window, state.policy()).map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_get_snapshot(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state.snapshot(&caller).map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_list(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state.list(&caller).map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_projection(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+) -> Result<BubbleProjection, String> {
+    let caller = caller_for(&window, &state)?;
+    state.projection(&caller).map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_inspect_import(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    path: String,
+) -> Result<CandidateView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .inspect_import(&caller, &path)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_approve_import(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    path: String,
+    expected_revision: u64,
+    expected_digest: String,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .approve_import(&caller, &path, expected_revision, &expected_digest)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_install(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    path: String,
+    expected_revision: u64,
+    expected_digest: String,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .install(&caller, &path, expected_revision, &expected_digest)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_update(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    path: String,
+    expected_revision: u64,
+    expected_digest: String,
+    capability_consent: bool,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .update(
+            &caller,
+            &path,
+            expected_revision,
+            &expected_digest,
+            capability_consent,
+        )
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_activate(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    expected_revision: u64,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .activate(&caller, &id, expected_revision)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_deactivate(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    expected_revision: u64,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .deactivate(&caller, &id, expected_revision)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_rollback(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    expected_revision: u64,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .rollback(&caller, &id, expected_revision)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_uninstall(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    expected_revision: u64,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .uninstall(&caller, &id, expected_revision)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_set_settings(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    settings: BTreeMap<String, Value>,
+    expected_revision: u64,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .set_settings(&caller, &id, settings, expected_revision)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_purge(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    expected_revision: u64,
+    confirmed: bool,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .purge(&caller, &id, expected_revision, confirmed)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_revoke(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    expected_revision: u64,
+) -> Result<Snapshot, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .revoke(&caller, &id, expected_revision)
+        .map_err(|error| error.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::host::LOCAL_SOURCE;
+    use super::super::import::sha256;
+    use super::*;
+    use serde_json::{json, Value};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{Arc, Barrier},
+    };
+    use tauri::Url;
+
+    fn policy() -> OriginPolicy {
+        OriginPolicy::for_tests(&["tauri://localhost"])
+    }
+
+    fn trusted_url() -> Url {
+        Url::parse("tauri://localhost/app").unwrap()
+    }
+
+    fn caller(label: &str) -> Caller {
+        Caller::from_parts(label, &trusted_url(), &policy()).unwrap()
+    }
+
+    fn main_caller() -> Caller {
+        caller("main")
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        revisions: std::sync::Mutex<Vec<u64>>,
+    }
+
+    impl RecordingSink {
+        fn revisions(&self) -> Vec<u64> {
+            self.revisions.lock().unwrap().clone()
+        }
+
+        fn clear(&self) {
+            self.revisions.lock().unwrap().clear();
+        }
+    }
+
+    impl InvalidationSink for RecordingSink {
+        fn publish(&self, revision: u64) {
+            self.revisions.lock().unwrap().push(revision);
+        }
+    }
+
+    fn start_at(root: &Path, safe_mode: bool) -> (Arc<ModHostState>, Arc<RecordingSink>) {
+        let sink = Arc::new(RecordingSink::default());
+        let state = Arc::new(ModHostState::start(root, safe_mode, policy(), sink.clone()));
+        (state, sink)
+    }
+
+    fn start(root: &Path) -> (Arc<ModHostState>, Arc<RecordingSink>) {
+        start_at(root, false)
+    }
+
+    fn data_manifest(id: &str, version: &str, capabilities: &[&str], settings: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": capabilities,
+            "exclusive": [],
+            "settings": settings,
+        }))
+        .unwrap()
+    }
+
+    fn bubble_manifest(id: &str, version: &str, default_mode: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["bubble.visibility"],
+            "exclusive": ["ui.bubble.visibility"],
+            "settings": {
+                "mode": {
+                    "type": "enum",
+                    "values": ["observe", "hide-when-present", "show-normal"],
+                    "default": default_mode
+                }
+            },
+            "contribution": {
+                "kind": "speech-bubble",
+                "windows": ["main", "overlay"],
+                "modeSetting": "mode"
+            }
+        }))
+        .unwrap()
+    }
+
+    fn input(directory: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = directory.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn path_string(path: &Path) -> &str {
+        path.to_str().unwrap()
+    }
+
+    fn install_fixture(
+        state: &ModHostState,
+        path: &Path,
+        bytes: &[u8],
+        expected_revision: u64,
+    ) -> u64 {
+        let digest = sha256(bytes);
+        let approved = state
+            .approve_import(
+                &main_caller(),
+                path_string(path),
+                expected_revision,
+                &digest,
+            )
+            .unwrap();
+        state
+            .install(
+                &main_caller(),
+                path_string(path),
+                approved.revision,
+                &digest,
+            )
+            .unwrap()
+            .revision
+    }
+
+    #[test]
+    fn caller_identity_comes_from_the_window_and_trusted_origin() {
+        assert_eq!(
+            Caller::from_parts("main", &trusted_url(), &policy())
+                .unwrap()
+                .role(),
+            Role::Main
+        );
+        assert_eq!(
+            Caller::from_parts("overlay", &trusted_url(), &policy())
+                .unwrap()
+                .role(),
+            Role::Overlay
+        );
+        assert_eq!(
+            Caller::from_parts("popup", &trusted_url(), &policy())
+                .unwrap()
+                .role(),
+            Role::Other
+        );
+
+        // A supplied label is not trusted when the real webview origin differs.
+        let external = Url::parse("https://example.com/app").unwrap();
+        assert_eq!(
+            Caller::from_parts("main", &external, &policy()).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        let local_dev = Url::parse("http://localhost:5173/app").unwrap();
+        assert_eq!(
+            Caller::from_parts("main", &local_dev, &policy()).err(),
+            Some("E_UNAUTHORIZED")
+        );
+
+        // The configured dev origin is trusted only through the app config.
+        let mut config = tauri::Config::default();
+        config.build.dev_url = Some(local_dev.clone());
+        let configured = OriginPolicy::from_config(&config);
+        assert_eq!(
+            Caller::from_parts("main", &local_dev, &configured)
+                .unwrap()
+                .role(),
+            Role::Main
+        );
+    }
+
+    #[test]
+    fn unauthorized_admin_is_rejected_before_candidate_io() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&directory.path().join("host"));
+        let invalid = input(directory.path(), "invalid.json", b"{not json");
+        let path = path_string(&invalid);
+
+        assert_eq!(
+            state
+                .approve_import(&caller("overlay"), path, 0, "00")
+                .err(),
+            Some("E_UNAUTHORIZED")
+        );
+        assert_eq!(
+            state.install(&caller("popup"), path, 0, "00").err(),
+            Some("E_UNAUTHORIZED")
+        );
+        assert_eq!(
+            state.snapshot(&caller("overlay")).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        assert_eq!(sink.revisions(), Vec::<u64>::new());
+        assert_eq!(state.projection(&main_caller()).unwrap().revision, 0);
+
+        // The same bytes reach candidate validation only after authorization.
+        assert_eq!(
+            state.install(&main_caller(), path, 0, "00").err(),
+            Some("E_SCHEMA")
+        );
+    }
+
+    #[test]
+    fn overlay_gets_only_the_limited_bubble_projection() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, _) = start(&directory.path().join("host"));
+        let bytes = bubble_manifest("fixture.bubble", "1.0.0", "observe");
+        let path = input(directory.path(), "bubble.json", &bytes);
+
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        let active = state
+            .activate(&main_caller(), "fixture.bubble", installed)
+            .unwrap();
+        let projection = state.projection(&caller("overlay")).unwrap();
+        assert_eq!(projection.revision, active.revision);
+        assert_eq!(projection.bubble.owner.as_deref(), Some("fixture.bubble"));
+        assert_eq!(projection.bubble.mode, "observe");
+
+        let document = serde_json::to_value(&projection).unwrap();
+        let keys: std::collections::BTreeSet<&str> = document
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["bubble", "revision"].into_iter().collect());
+        let text = serde_json::to_string(&projection).unwrap();
+        assert!(!text.contains("source"));
+        assert!(!text.contains("digest"));
+        assert!(!text.contains("provenance"));
+        assert!(!text.contains("settings"));
+
+        assert_eq!(
+            state.snapshot(&caller("overlay")).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        assert_eq!(
+            state.snapshot(&caller("popup")).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        assert_eq!(state.snapshot(&main_caller()).unwrap().mods.len(), 1);
+        assert_eq!(state.projection(&caller("popup")).unwrap(), projection);
+        // Main and overlay resolve the same global Bubble policy.
+        assert_eq!(state.projection(&main_caller()).unwrap(), projection);
+
+        let invalidation = serde_json::to_value(Invalidation { revision: 7 }).unwrap();
+        assert_eq!(invalidation, json!({"revision": 7}));
+    }
+
+    #[test]
+    fn exact_byte_approval_binds_the_preview_digest() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&directory.path().join("host"));
+        let bytes = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "mod.json", &bytes);
+        let path = path_string(&path).to_owned();
+        let digest = sha256(&bytes);
+
+        let preview = state.inspect_import(&main_caller(), &path).unwrap();
+        assert_eq!(preview.id, "fixture.data");
+        assert_eq!(preview.version, "1.0.0");
+        assert_eq!(preview.digest, digest);
+        assert!(!preview.requires_consent);
+
+        assert_eq!(
+            state
+                .approve_import(&main_caller(), &path, 0, "wrong")
+                .err(),
+            Some("E_DIGEST")
+        );
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, 0);
+        assert_eq!(
+            state.install(&main_caller(), &path, 0, &digest).err(),
+            Some("E_TRUST")
+        );
+        assert!(sink.revisions().is_empty());
+
+        let approved = state
+            .approve_import(&main_caller(), &path, 0, &digest)
+            .unwrap();
+        fs::write(&path, [bytes.as_slice(), b"\n"].concat()).unwrap();
+        assert_eq!(
+            state
+                .install(&main_caller(), &path, approved.revision, &digest)
+                .err(),
+            Some("E_DIGEST")
+        );
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, 1);
+        assert!(!directory.path().join("host/packages/fixture.data").exists());
+
+        fs::write(&path, &bytes).unwrap();
+        let installed = state
+            .install(&main_caller(), &path, approved.revision, &digest)
+            .unwrap();
+        assert_eq!(installed.revision, 2);
+        assert!(!installed.mods[0].active);
+        assert_eq!(installed.mods[0].provenance.source, LOCAL_SOURCE);
+    }
+
+    #[test]
+    fn capability_consent_is_bound_to_the_previewed_candidate() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&directory.path().join("host"));
+        let first = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let installed = install_fixture(&state, &first_path, &first, 0);
+        let active = state
+            .activate(&main_caller(), "fixture.data", installed)
+            .unwrap();
+        sink.clear();
+
+        let second = bubble_manifest("fixture.data", "1.1.0", "observe");
+        let second_path = input(directory.path(), "second.json", &second);
+        let preview = state
+            .inspect_import(&main_caller(), path_string(&second_path))
+            .unwrap();
+        assert!(preview.requires_consent);
+        let digest = preview.digest.clone();
+        let approved = state
+            .approve_import(
+                &main_caller(),
+                path_string(&second_path),
+                active.revision,
+                &digest,
+            )
+            .unwrap();
+        sink.clear();
+
+        // The exact bytes are approved; the widened capability still needs consent.
+        assert_eq!(
+            state
+                .update(
+                    &main_caller(),
+                    path_string(&second_path),
+                    approved.revision,
+                    &digest,
+                    false,
+                )
+                .err(),
+            Some("E_CAPABILITY")
+        );
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), approved);
+        assert!(sink.revisions().is_empty());
+
+        // Consent is for the previewed bytes, not for a later file at the path.
+        let changed = bubble_manifest("fixture.data", "1.1.0", "show-normal");
+        fs::write(&second_path, &changed).unwrap();
+        assert_eq!(
+            state
+                .update(
+                    &main_caller(),
+                    path_string(&second_path),
+                    approved.revision,
+                    &digest,
+                    true,
+                )
+                .err(),
+            Some("E_DIGEST")
+        );
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), approved);
+
+        let preview = state
+            .inspect_import(&main_caller(), path_string(&second_path))
+            .unwrap();
+        let reapproved = state
+            .approve_import(
+                &main_caller(),
+                path_string(&second_path),
+                approved.revision,
+                &preview.digest,
+            )
+            .unwrap();
+        let updated = state
+            .update(
+                &main_caller(),
+                path_string(&second_path),
+                reapproved.revision,
+                &preview.digest,
+                true,
+            )
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(updated.mods[0].active);
+        assert_eq!(updated.bubble.owner.as_deref(), Some("fixture.data"));
+        assert_eq!(updated.bubble.mode, "show-normal");
+    }
+
+    #[test]
+    fn stale_revisions_are_fenced_and_events_publish_committed_revisions() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&directory.path().join("host"));
+        let bytes = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "mod.json", &bytes);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        assert_eq!(installed, 2);
+        sink.clear();
+
+        assert_eq!(
+            state
+                .activate(&main_caller(), "fixture.data", installed - 1)
+                .err(),
+            Some("E_CONFLICT")
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, installed);
+
+        let active = state
+            .activate(&main_caller(), "fixture.data", installed)
+            .unwrap();
+        assert_eq!(active.revision, installed + 1);
+        assert_eq!(sink.revisions(), vec![active.revision]);
+        assert_eq!(
+            state.projection(&main_caller()).unwrap().revision,
+            active.revision
+        );
+
+        assert_eq!(
+            state
+                .activate(&main_caller(), "fixture.data", installed)
+                .err(),
+            Some("E_CONFLICT")
+        );
+        assert_eq!(sink.revisions(), vec![active.revision]);
+
+        let inactive = state
+            .deactivate(&main_caller(), "fixture.data", active.revision)
+            .unwrap();
+        assert_eq!(inactive.revision, active.revision + 1);
+        assert_eq!(sink.revisions(), vec![active.revision, inactive.revision]);
+    }
+
+    #[test]
+    fn post_rename_visible_commit_publishes_the_adopted_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&directory.path().join("host"));
+        let first = data_manifest("fixture.first", "1.0.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let installed = install_fixture(&state, &first_path, &first, 0);
+        sink.clear();
+
+        let second = data_manifest("fixture.second", "1.0.0", &[], json!({}));
+        let second_path = input(directory.path(), "second.json", &second);
+        let digest = sha256(&second);
+        state.fail_next_commit_after_rename();
+        assert_eq!(
+            state
+                .approve_import(
+                    &main_caller(),
+                    path_string(&second_path),
+                    installed,
+                    &digest,
+                )
+                .err(),
+            Some("E_SAFE_MODE")
+        );
+        let visible = state.snapshot(&main_caller()).unwrap();
+        assert_eq!(visible.revision, installed + 1);
+        assert_eq!(sink.revisions(), vec![visible.revision]);
+
+        let installed_second = state
+            .install(
+                &main_caller(),
+                path_string(&second_path),
+                visible.revision,
+                &digest,
+            )
+            .unwrap();
+        assert_eq!(installed_second.revision, visible.revision + 1);
+        assert_eq!(installed_second.mods.len(), 2);
+        assert_eq!(
+            sink.revisions(),
+            vec![visible.revision, installed_second.revision]
+        );
+    }
+
+    #[test]
+    fn concurrent_mutations_serialize_and_keep_revisions_monotonic() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&directory.path().join("host"));
+        let bytes = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "mod.json", &bytes);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        sink.clear();
+
+        let rounds = [(installed, true), (installed + 1, false)];
+        for (expected, activate) in rounds {
+            let barrier = Arc::new(Barrier::new(9));
+            let mut handles = Vec::new();
+            for _ in 0..8 {
+                let state = state.clone();
+                let barrier = barrier.clone();
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    let caller = caller("main");
+                    if activate {
+                        state.activate(&caller, "fixture.data", expected)
+                    } else {
+                        state.deactivate(&caller, "fixture.data", expected)
+                    }
+                }));
+            }
+            barrier.wait();
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+            assert_eq!(
+                results
+                    .iter()
+                    .filter(|result| result.as_ref().err() == Some(&"E_CONFLICT"))
+                    .count(),
+                7
+            );
+        }
+
+        let revisions = sink.revisions();
+        assert_eq!(revisions, vec![installed + 1, installed + 2]);
+        let snapshot = state.snapshot(&main_caller()).unwrap();
+        assert_eq!(snapshot.revision, installed + 2);
+        assert!(!snapshot.mods[0].active);
+    }
+
+    #[test]
+    fn startup_layout_and_host_failure_leave_the_state_constructible() {
+        assert_eq!(
+            mods_dir(Path::new("/data/app")),
+            PathBuf::from("/data/app/mods/v1")
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let not_a_directory = directory.path().join("file");
+        fs::write(&not_a_directory, b"x").unwrap();
+        let (failed, _) = start(&not_a_directory);
+        assert_eq!(failed.snapshot(&main_caller()).err(), Some("E_STORAGE"));
+
+        let root = directory.path().join("mods/v1");
+        let (state, _) = start(&root);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, 0);
+        let (busy, _) = start(&root);
+        assert_eq!(busy.snapshot(&main_caller()).err(), Some("E_BUSY"));
+        drop(state);
+        let (reopened, _) = start(&root);
+        assert_eq!(reopened.snapshot(&main_caller()).unwrap().revision, 0);
+
+        // A marker failure must leave Core able to start with a degraded host.
+        let marker_root = directory.path().join("marker/v1");
+        let (state, _) = start(&marker_root);
+        state.leave_run_marker();
+        drop(state);
+        fs::remove_file(marker_root.join("run.marker")).unwrap();
+        fs::create_dir(marker_root.join("run.marker")).unwrap();
+        let (failed, _) = start(&marker_root);
+        assert_eq!(failed.snapshot(&main_caller()).err(), Some("E_STORAGE"));
+    }
+
+    #[test]
+    fn repeated_unclean_starts_enable_safe_mode_and_shutdown_clears_the_marker() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = bubble_manifest("fixture.bubble", "1.0.0", "observe");
+        let path = input(directory.path(), "bubble.json", &bytes);
+        let (state, _) = start(&root);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        state
+            .activate(&main_caller(), "fixture.bubble", installed)
+            .unwrap();
+        state.leave_run_marker();
+        drop(state);
+
+        let (state, _) = start(&root);
+        assert!(state.snapshot(&main_caller()).unwrap().mods[0].active);
+        state.leave_run_marker();
+        drop(state);
+
+        let (state, _) = start(&root);
+        let safe = state.snapshot(&main_caller()).unwrap();
+        assert!(!safe.mods[0].active);
+        assert_eq!(safe.bubble.owner, None);
+        assert_eq!(
+            state
+                .activate(&main_caller(), "fixture.bubble", safe.revision)
+                .err(),
+            Some("E_SAFE_MODE")
+        );
+
+        // Only the integration shutdown path records a clean run.
+        state.shutdown();
+        state.shutdown();
+        drop(state);
+
+        let (state, _) = start(&root);
+        let restored = state.snapshot(&main_caller()).unwrap();
+        assert!(restored.mods[0].active);
+        assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
+    }
+
+    #[test]
+    fn safe_mode_starts_inactive_and_restores_the_requested_activation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = bubble_manifest("fixture.bubble", "1.0.0", "observe");
+        let path = input(directory.path(), "bubble.json", &bytes);
+        let (state, _) = start(&root);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        state
+            .activate(&main_caller(), "fixture.bubble", installed)
+            .unwrap();
+        drop(state);
+
+        let (safe, _) = start_at(&root, true);
+        let snapshot = safe.snapshot(&main_caller()).unwrap();
+        assert!(!snapshot.mods[0].active);
+        assert_eq!(snapshot.bubble.owner, None);
+        assert_eq!(
+            safe.activate(&main_caller(), "fixture.bubble", snapshot.revision)
+                .err(),
+            Some("E_SAFE_MODE")
+        );
+        drop(safe);
+
+        let (normal, _) = start(&root);
+        let restored = normal.snapshot(&main_caller()).unwrap();
+        assert!(restored.mods[0].active);
+        assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
+    }
+}

@@ -1,7 +1,17 @@
+use std::sync::Arc;
 use tauri::Manager;
 
+mod mod_host;
 mod window_policy;
+use mod_host::runtime::{mods_dir, AppEvents, ModHostState, OriginPolicy};
 use window_policy::{close_action, CloseAction, WindowEventKind};
+
+/// Explicit safe-mode flag, independent of the host's unclean-start detection.
+fn mod_safe_mode_requested(arguments: impl IntoIterator<Item = String>) -> bool {
+    arguments
+        .into_iter()
+        .any(|argument| argument == "--mod-safe-mode")
+}
 
 #[tauri::command]
 fn show_overlay(app: tauri::AppHandle) -> Result<(), String> {
@@ -73,7 +83,23 @@ pub fn run() {
         _ => tauri::webview::PermissionResponse::Default,
     });
 
-    builder
+    let app = builder
+        .setup(|app| {
+            let policy = OriginPolicy::from_config(app.config());
+            let events = Arc::new(AppEvents::new(app.handle().clone()));
+            let state = match app.path().app_data_dir() {
+                Ok(directory) => ModHostState::start(
+                    &mods_dir(&directory),
+                    mod_safe_mode_requested(std::env::args()),
+                    policy,
+                    events,
+                ),
+                // A missing app-data directory must not prevent Core from starting.
+                Err(_) => ModHostState::unavailable("E_STORAGE", policy, events),
+            };
+            app.manage(state);
+            Ok(())
+        })
         .on_window_event(|window, event| {
             let kind = match event {
                 tauri::WindowEvent::CloseRequested { .. } => WindowEventKind::CloseRequested,
@@ -105,11 +131,49 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             show_overlay,
             toggle_overlay,
-            quit_app
+            quit_app,
+            mod_host::runtime::mod_host_get_snapshot,
+            mod_host::runtime::mod_host_list,
+            mod_host::runtime::mod_host_projection,
+            mod_host::runtime::mod_host_inspect_import,
+            mod_host::runtime::mod_host_approve_import,
+            mod_host::runtime::mod_host_install,
+            mod_host::runtime::mod_host_update,
+            mod_host::runtime::mod_host_activate,
+            mod_host::runtime::mod_host_deactivate,
+            mod_host::runtime::mod_host_rollback,
+            mod_host::runtime::mod_host_uninstall,
+            mod_host::runtime::mod_host_set_settings,
+            mod_host::runtime::mod_host_purge,
+            mod_host::runtime::mod_host_revoke
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    // Clear the host's run marker only on the actual integration shutdown, so
+    // killed or crashed runs remain detectable and can trigger automatic safe mode.
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(state) = app_handle.try_state::<ModHostState>() {
+                state.shutdown();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
-mod mod_host;
+mod tests {
+    use super::mod_safe_mode_requested;
+
+    #[test]
+    fn safe_mode_requires_the_explicit_launch_flag() {
+        assert!(!mod_safe_mode_requested(["utsuwa".to_owned()]));
+        assert!(mod_safe_mode_requested([
+            "utsuwa".to_owned(),
+            "--mod-safe-mode".to_owned()
+        ]));
+        assert!(!mod_safe_mode_requested([
+            "--mod-safe-mode=false".to_owned()
+        ]));
+    }
+}
