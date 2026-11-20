@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::import;
+
 const STORAGE: &str = "E_STORAGE";
 
 pub(super) struct Store {
@@ -77,12 +79,13 @@ impl Store {
             .create_new(true)
             .open(&pending)
             .map_err(|_| STORAGE)?;
+        let _staging = Staging(&pending);
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
             .map_err(|_| STORAGE)?;
         drop(file);
         sync_dir(&self.root).map_err(|_| STORAGE)?;
-        fs::rename(pending, self.root.join("registry.json")).map_err(|_| STORAGE)?;
+        fs::rename(&pending, self.root.join("registry.json")).map_err(|_| STORAGE)?;
         #[cfg(test)]
         if self
             .fail_after_rename
@@ -252,7 +255,9 @@ impl Store {
         }
         let staging = self.root.join("staging");
         ensure_dir(&staging)?;
-        let stem = format!("orphan-{transaction}-{id}-{version}");
+        // Ids may be 255 bytes, so the name derives from a bounded digest instead.
+        let digest = import::sha256(format!("{transaction}/{id}/{version}").as_bytes());
+        let stem = format!("orphan-{}", &digest[..32]);
         let mut suffix = 0u32;
         let mut target = staging.join(&stem);
         while fs::symlink_metadata(&target).is_ok() {
@@ -285,7 +290,11 @@ impl Store {
         ensure_dir(&staging)?;
         let target = staging.join(format!("uninstall-{transaction}-{id}"));
         fs::rename(&source, &target).map_err(|_| STORAGE)?;
-        sync_dir(&self.root.join("packages")).map_err(|_| STORAGE)?;
+        if sync_dir(&self.root.join("packages")).is_err() {
+            // Keep the committed package reachable instead of stranded in staging.
+            let _ = fs::rename(&target, &source);
+            return Err(STORAGE);
+        }
         Ok(Some(target))
     }
 
@@ -385,6 +394,15 @@ fn ensure_dir(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Removes this call's own staging file on drop; a renamed file no longer exists.
+struct Staging<'a>(&'a Path);
+
+impl Drop for Staging<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0);
+    }
+}
+
 fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
     let pending = directory.join(format!("{name}.pending"));
     // Uncommitted staging from an interrupted write is quarantined, never reused.
@@ -395,12 +413,13 @@ fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'stat
         .create_new(true)
         .open(&pending)
         .map_err(|_| STORAGE)?;
+    let _staging = Staging(&pending);
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| STORAGE)?;
     drop(file);
     sync_dir(directory).map_err(|_| STORAGE)?;
-    fs::rename(pending, directory.join(name)).map_err(|_| STORAGE)?;
+    fs::rename(&pending, directory.join(name)).map_err(|_| STORAGE)?;
     sync_dir(directory).map_err(|_| STORAGE)
 }
 
@@ -486,6 +505,54 @@ mod tests {
         store.mark_clean().unwrap();
         assert_eq!(store.unclean_starts().unwrap(), 0);
         assert!(!root.join("run.marker").exists());
+    }
+
+    #[test]
+    fn quarantine_names_stay_bounded_and_never_overwrite_a_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        // A legitimate id may use the whole 255-byte length the schema allows.
+        let id = format!("fixture.{}", "a".repeat(247));
+        let source = root.join("packages").join(&id).join("1.0.0");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("mod.json"), b"{}").unwrap();
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let occupied = staging.join(format!(
+            "orphan-{}",
+            &crate::mod_host::import::sha256(format!("0/{id}/1.0.0").as_bytes())[..32]
+        ));
+        fs::write(&occupied, b"occupied").unwrap();
+
+        store.quarantine_packages(&id, "1.0.0", "0").unwrap();
+
+        assert!(!source.exists());
+        assert_eq!(fs::read(&occupied).unwrap(), b"occupied");
+        let names = read_dir_names(&staging).unwrap();
+        assert_eq!(names.len(), 1);
+        let quarantined = staging.join(&names[0]).join("mod.json");
+        assert_eq!(fs::read(quarantined).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn pre_rename_staging_failure_removes_its_own_file_so_a_retry_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        // A directory in place of the target blocks only the rename, after the
+        // staging file was written and synced.
+        let registry = root.join("registry.json");
+        fs::create_dir(&registry).unwrap();
+        assert_eq!(store.commit(&json!({"revision":1})), Err("E_STORAGE"));
+        assert!(!root.join("registry.pending").exists());
+        fs::remove_dir(&registry).unwrap();
+        store.commit(&json!({"revision":1})).unwrap();
+        assert_eq!(store.load::<Value>().unwrap(), Some(json!({"revision":1})));
+
+        fs::create_dir(root.join("run.marker")).unwrap();
+        assert_eq!(store.begin_run(0), Err("E_STORAGE"));
+        assert!(!root.join("run.marker.pending").exists());
     }
 
     #[cfg(unix)]

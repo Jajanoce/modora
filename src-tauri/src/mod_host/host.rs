@@ -393,34 +393,27 @@ impl Host {
         Ok(self.snapshot())
     }
 
-    /// Writes the settings mirror for a committed transition. A failed commit
-    /// restores the mirror from whichever state was actually committed.
+    /// The registry commit is authoritative and comes first, so a failed commit
+    /// can never replace preserved data; the mirror then follows it.
     fn commit_with_settings(
         &mut self,
         next: State,
         id: &str,
         settings: &BTreeMap<String, Value>,
     ) -> Result<Snapshot, &'static str> {
+        let snapshot = self.commit(next)?;
         self.store.write_settings(id, settings)?;
-        match self.commit(next) {
-            Ok(snapshot) => Ok(snapshot),
-            Err(error) => {
-                if let Some(record) = self.state.mods.get(id) {
-                    let _ = self.store.write_settings(id, &record.settings);
-                }
-                Err(error)
-            }
-        }
+        Ok(snapshot)
     }
 
     /// An explicit approval of these exact bytes, or an unrevoked curated pin,
     /// is required. Revocation is durable per exact-byte digest.
-    fn require_grant(&self, id: &str, installed: &Installed) -> Result<(), &'static str> {
+    fn check_grant(&self, id: &str, digest: &str, kind: ApprovalKind) -> Result<(), &'static str> {
         if self
             .state
             .approvals
             .get(id)
-            .is_some_and(|approval| approval.digest == installed.digest)
+            .is_some_and(|approval| approval.digest == digest)
         {
             return Ok(());
         }
@@ -428,8 +421,8 @@ impl Host {
             .state
             .revocations
             .get(id)
-            .is_some_and(|digests| digests.contains(&installed.digest));
-        if !revoked && installed.provenance.approval == ApprovalKind::CuratedPin {
+            .is_some_and(|digests| digests.contains(digest));
+        if !revoked && kind == ApprovalKind::CuratedPin {
             return Ok(());
         }
         Err(TRUST)
@@ -655,7 +648,7 @@ impl Host {
         if self.safe_mode {
             return Err(SAFE_MODE);
         }
-        self.require_grant(id, &installed)?;
+        self.check_grant(id, &installed.digest, installed.provenance.approval)?;
         if installed.active {
             return Ok(self.snapshot());
         }
@@ -713,7 +706,10 @@ impl Host {
         if prior.schema != installed.schema {
             return Err(ROLLBACK);
         }
-        let claimed_active = self.claimed_active(id, &installed);
+        let claimed_active = self.claimed_active(id, &installed)
+            && self
+                .check_grant(id, &prior.digest, prior.provenance.approval)
+                .is_ok();
         if claimed_active && prior.exclusive && self.conflicting_owner(id).is_some() {
             return Err(CONFLICT);
         }
@@ -2168,5 +2164,95 @@ mod tests {
         assert!(!view(&rolled, "fixture.a-owner").active);
         assert!(view(&rolled, "fixture.b-challenger").active);
         assert_eq!(rolled.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+    }
+
+    #[test]
+    fn failed_reinstall_commit_preserves_the_mirror_of_the_uninstalled_mod() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let data = root.join("data/fixture.data/settings.json");
+        let schema = json!({"note": {"type": "boolean", "default": true}});
+        let note = manifest("fixture.data", "1.0.0", &[], schema);
+        let narrow = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let note_path = input(directory.path(), "note.json", &note);
+        let narrow_path = input(directory.path(), "narrow.json", &narrow);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&note_path, 1, 0).unwrap();
+        let installed = host.install(&note_path, 2, 1).unwrap();
+        let removed = host.uninstall("fixture.data", installed.revision).unwrap();
+        let preserved = fs::read(&data).unwrap();
+        assert_eq!(preserved, br#"{"note":true}"#.to_vec());
+        let approved = host
+            .approve_import(&narrow_path, 3, removed.revision)
+            .unwrap();
+
+        // A pre-rename commit failure must not replace data the registry still owns.
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        let failed = host.install(&narrow_path, 4, approved.revision);
+        assert_eq!(failed, Err("E_STORAGE"));
+        assert_eq!(fs::read(&data).unwrap(), preserved);
+        drop(host);
+
+        // Only committed data is reconciled; nothing is committed for this id.
+        assert_eq!(fs::read(&data).unwrap(), preserved);
+        let reopened = Host::open(&root, Vec::new()).unwrap();
+        assert!(reopened.get_snapshot().mods.is_empty());
+    }
+
+    #[test]
+    fn rollback_carries_activation_only_when_the_restored_digest_is_granted() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.data", "1.1.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&first_path, 1, 0).unwrap();
+        let installed = host.install(&first_path, 2, 1).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        let approved = host
+            .approve_import(&second_path, 3, active.revision)
+            .unwrap();
+        let updated = host
+            .update(&second_path, 4, approved.revision, false)
+            .unwrap();
+        assert!(updated.mods[0].active);
+
+        // The update moved the grant to 1.1.0, so 1.0.0 cannot carry activation.
+        let rolled = host.rollback("fixture.data", updated.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(!rolled.mods[0].active);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_detach_durability_keeps_the_package_reachable_across_revisions() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.first", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.second", "1.0.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&first_path, 1, 0).unwrap();
+        host.approve_import(&second_path, 2, 1).unwrap();
+        let installed = host.install(&first_path, 3, 2).unwrap();
+        let both = host.install(&second_path, 4, installed.revision).unwrap();
+        let packages = root.join("packages");
+        // An unreadable package tree injects the detach durability failure.
+        fs::set_permissions(&packages, fs::Permissions::from_mode(0o300)).unwrap();
+        let failed = host.uninstall("fixture.first", both.revision);
+        assert_eq!(failed, Err("E_STORAGE"));
+        fs::set_permissions(&packages, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(root.join("packages/fixture.first/1.0.0/mod.json").is_file());
+
+        // An unrelated later revision must not strand the committed package.
+        host.activate("fixture.second", both.revision).unwrap();
+        drop(host);
+        let snapshot = Host::open(&root, Vec::new()).unwrap().get_snapshot();
+        assert_eq!(snapshot.mods.len(), 2);
+        assert_eq!(view(&snapshot, "fixture.first").disabled, None);
     }
 }
