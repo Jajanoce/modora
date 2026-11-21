@@ -194,7 +194,7 @@ impl Host {
         let store = Store::open(root)?;
         let state = store.load::<State>()?.unwrap_or_default();
         recover_packages(&store, &state)?;
-        reconcile_settings(&store, &state)?;
+        reconcile_settings(&store, &state);
         let unclean_starts = store.unclean_starts()?;
         let safe_mode = requested_safe_mode || unclean_starts >= SAFE_MODE_AFTER_UNCLEAN_STARTS;
         let mut host = Self {
@@ -394,7 +394,9 @@ impl Host {
     }
 
     /// The registry commit is authoritative and comes first, so a failed commit
-    /// can never replace preserved data; the mirror then follows it.
+    /// can never replace preserved data. The settings file is a derived mirror:
+    /// once the registry is committed, a mirror failure must not turn the
+    /// transition into an error. Startup repairs the mirror from the registry.
     fn commit_with_settings(
         &mut self,
         next: State,
@@ -402,7 +404,7 @@ impl Host {
         settings: &BTreeMap<String, Value>,
     ) -> Result<Snapshot, &'static str> {
         let snapshot = self.commit(next)?;
-        self.store.write_settings(id, settings)?;
+        let _ = self.store.write_settings(id, settings);
         Ok(snapshot)
     }
 
@@ -885,14 +887,15 @@ fn recover_packages(store: &Store, state: &State) -> Result<(), &'static str> {
 }
 
 /// The committed registry owns settings; the preserved mirror is repaired from
-/// it so an uncommitted or tampered data file can never win.
-fn reconcile_settings(store: &Store, state: &State) -> Result<(), &'static str> {
+/// it so an uncommitted or tampered data file can never win. Repair is
+/// best-effort because the mirror is derived: a storage fault must not fail the
+/// host open or hide committed mods.
+fn reconcile_settings(store: &Store, state: &State) {
     for (id, installed) in &state.mods {
         if manifest::valid_id(id) {
-            store.ensure_settings(id, &installed.settings)?;
+            let _ = store.ensure_settings(id, &installed.settings);
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2197,6 +2200,117 @@ mod tests {
         assert_eq!(fs::read(&data).unwrap(), preserved);
         let reopened = Host::open(&root, Vec::new()).unwrap();
         assert!(reopened.get_snapshot().mods.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn committed_registry_wins_when_the_settings_mirror_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let schema = json!({"note": {"type": "boolean", "default": true}});
+        let first = manifest("fixture.data", "1.0.0", &[], schema.clone());
+        let second = manifest("fixture.data", "1.1.0", &[], schema);
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let pins = vec![
+            pin("fixture.data", "1.0.0", &first),
+            pin("fixture.data", "1.1.0", &second),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let data = root.join("data");
+        fs::create_dir(&data).unwrap();
+        // A read-only data root makes every derived mirror write fail after the
+        // registry transition has already committed.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        assert_eq!(installed.revision, 1);
+        assert_eq!(installed.mods[0].settings["note"], json!(true));
+        let updated = host
+            .update(&second_path, 2, installed.revision, false)
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        let tuned = host
+            .set_settings(
+                "fixture.data",
+                settings(&[("note", json!(false))]),
+                updated.revision,
+            )
+            .unwrap();
+        assert_eq!(tuned.mods[0].settings["note"], json!(false));
+        let rolled = host.rollback("fixture.data", tuned.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert_eq!(rolled.mods[0].settings["note"], json!(true));
+        assert_eq!(rolled.revision, tuned.revision + 1);
+        assert!(!root.join("data/fixture.data/settings.json").exists());
+        drop(host);
+
+        // A persistent fault must not fail startup or hide committed state.
+        let host = Host::open(&root, pins.clone()).unwrap();
+        assert_eq!(host.get_snapshot(), rolled);
+        drop(host);
+
+        // Healing storage repairs the derived mirror from the registry.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        let host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), rolled);
+        assert_eq!(
+            fs::read_to_string(root.join("data/fixture.data/settings.json")).unwrap(),
+            r#"{"note":true}"#
+        );
+    }
+
+    #[test]
+    fn revoked_rollback_digest_stays_inactive_and_unprojected_across_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = bubble_manifest("fixture.bubble", "1.0.0", "observe");
+        let second = bubble_manifest("fixture.bubble", "1.1.0", "observe");
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let pins = vec![
+            pin("fixture.bubble", "1.0.0", &first),
+            pin("fixture.bubble", "1.1.0", &second),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate("fixture.bubble", installed.revision).unwrap();
+        let revoked = host.revoke("fixture.bubble", active.revision).unwrap();
+        assert!(!revoked.mods[0].active);
+        let updated = host
+            .update(&second_path, 2, revoked.revision, false)
+            .unwrap();
+        assert!(!updated.mods[0].active);
+        let reactivated = host.activate("fixture.bubble", updated.revision).unwrap();
+        assert!(reactivated.mods[0].active);
+        assert_eq!(reactivated.bubble.owner.as_deref(), Some("fixture.bubble"));
+        drop(host);
+
+        // The revoked 1.0.0 digest is durable, so its rollback must not carry
+        // activation or the exclusive projection after a restart.
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        assert_eq!(host.get_snapshot(), reactivated);
+        let rolled = host
+            .rollback("fixture.bubble", reactivated.revision)
+            .unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(!rolled.mods[0].active);
+        assert_eq!(rolled.bubble.owner, None);
+        assert_eq!(rolled.bubble.mode, "observe");
+        assert_eq!(
+            host.activate("fixture.bubble", rolled.revision),
+            Err("E_TRUST")
+        );
+        drop(host);
+
+        let mut host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), rolled);
+        assert_eq!(host.get_snapshot().bubble.owner, None);
+        assert_eq!(
+            host.activate("fixture.bubble", rolled.revision),
+            Err("E_TRUST")
+        );
     }
 
     #[test]
