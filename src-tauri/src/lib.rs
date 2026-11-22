@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ffi::OsString, sync::Arc};
 use tauri::Manager;
 
 mod mod_host;
@@ -6,11 +6,13 @@ mod window_policy;
 use mod_host::runtime::{mods_dir, AppEvents, ModHostState, OriginPolicy};
 use window_policy::{close_action, CloseAction, WindowEventKind};
 
+const TAURI_STARTUP_ERROR: &str = "error while running tauri application";
+
 /// Explicit safe-mode flag, independent of the host's unclean-start detection.
-fn mod_safe_mode_requested(arguments: impl IntoIterator<Item = String>) -> bool {
+fn mod_safe_mode_requested(arguments: impl IntoIterator<Item = OsString>) -> bool {
     arguments
         .into_iter()
-        .any(|argument| argument == "--mod-safe-mode")
+        .any(|argument| argument.as_os_str() == "--mod-safe-mode")
 }
 
 #[tauri::command]
@@ -90,7 +92,7 @@ pub fn run() {
             let state = match app.path().app_data_dir() {
                 Ok(directory) => ModHostState::start(
                     &mods_dir(&directory),
-                    mod_safe_mode_requested(std::env::args()),
+                    mod_safe_mode_requested(std::env::args_os()),
                     policy,
                     events,
                 ),
@@ -148,7 +150,7 @@ pub fn run() {
             mod_host::runtime::mod_host_revoke
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application");
+        .expect(TAURI_STARTUP_ERROR);
 
     // Clear the host's run marker only on the actual integration shutdown, so
     // killed or crashed runs remain detectable and can trigger automatic safe mode.
@@ -163,17 +165,33 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::mod_safe_mode_requested;
+    use super::{mod_safe_mode_requested, TAURI_STARTUP_ERROR};
 
     #[test]
     fn safe_mode_requires_the_explicit_launch_flag() {
-        assert!(!mod_safe_mode_requested(["utsuwa".to_owned()]));
+        assert!(!mod_safe_mode_requested(["utsuwa".into()]));
         assert!(mod_safe_mode_requested([
-            "utsuwa".to_owned(),
-            "--mod-safe-mode".to_owned()
+            "utsuwa".into(),
+            "--mod-safe-mode".into()
         ]));
-        assert!(!mod_safe_mode_requested([
-            "--mod-safe-mode=false".to_owned()
+        assert!(!mod_safe_mode_requested(["--mod-safe-mode=false".into()]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_mode_accepts_non_unicode_launch_arguments() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        let executable = OsString::from_vec(vec![0xff]);
+        assert!(mod_safe_mode_requested([
+            executable.clone(),
+            "--mod-safe-mode".into()
         ]));
+        assert!(!mod_safe_mode_requested([executable]));
+    }
+
+    #[test]
+    fn tauri_startup_keeps_the_original_fatal_prefix() {
+        assert_eq!(TAURI_STARTUP_ERROR, "error while running tauri application");
     }
 }
