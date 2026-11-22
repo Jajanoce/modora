@@ -658,6 +658,13 @@ impl Host {
             return Err(CONFLICT);
         }
         let mut next = self.state.clone();
+        if installed.exclusive {
+            // No usable owner conflicts. Release disabled owners in the same
+            // commit so repairing their packages cannot revive their claims.
+            for record in next.mods.values_mut().filter(|record| record.exclusive) {
+                record.active = false;
+            }
+        }
         if let Some(record) = next.mods.get_mut(id) {
             record.active = true;
         }
@@ -2004,24 +2011,13 @@ mod tests {
         );
         drop(host);
 
-        // Startup settles the two persisted claims on the usable owner and
-        // never leaves a second requested activation behind for a later repair.
-        let host = Host::open(&root, pins.clone()).unwrap();
-        let settled = host.get_snapshot();
-        assert_eq!(settled.revision, challenged.revision + 1);
-        assert!(!view(&settled, "fixture.a-owner").active);
-        assert!(view(&settled, "fixture.b-challenger").active);
-        assert_eq!(
-            settled.bubble.owner.as_deref(),
-            Some("fixture.b-challenger")
-        );
-        drop(host);
-
-        // Repairing the old package cannot silently reactivate it over the owner.
+        // Repair the earlier-sorting package before any startup reconciliation.
         fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
         let host = Host::open(&root, pins).unwrap();
         let repaired = host.get_snapshot();
-        assert_eq!(repaired.revision, settled.revision);
+        assert_eq!(repaired.bubble.owner, challenged.bubble.owner);
+        assert_eq!(repaired.bubble.mode, challenged.bubble.mode);
+        assert_eq!(repaired.revision, challenged.revision);
         assert_eq!(view(&repaired, "fixture.a-owner").disabled, None);
         assert!(!view(&repaired, "fixture.a-owner").active);
         assert_eq!(

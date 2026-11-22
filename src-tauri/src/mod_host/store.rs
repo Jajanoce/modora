@@ -120,19 +120,31 @@ impl Store {
         version: &str,
         bytes: &[u8],
     ) -> Result<(), &'static str> {
-        let directory = self.root.join("packages").join(id).join(version);
+        let packages = self.root.join("packages");
+        let package = packages.join(id);
+        let directory = package.join(version);
         ensure_dir(&directory)?;
         let path = directory.join("mod.json");
         match fs::symlink_metadata(&path) {
             Ok(metadata) if !metadata.is_file() => return Err(STORAGE),
-            Ok(_) => match fs::read(&path).map_err(|_| STORAGE)? {
-                existing if existing == bytes => return Ok(()),
-                _ => return Err("E_DIGEST"),
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                if fs::read(&path).map_err(|_| STORAGE)? != bytes {
+                    return Err("E_DIGEST");
+                }
+                // An identical retry may follow an interrupted placement.
+                sync_dir(&directory).map_err(|_| STORAGE)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                write_atomic(&directory, "mod.json", bytes)?;
+            }
             Err(_) => return Err(STORAGE),
         }
-        write_atomic(&directory, "mod.json", bytes)
+        // The version directory is synced above; persist its entry and each
+        // ancestor entry inside the store before the registry can reference it.
+        for parent in [&package, &packages, &self.root] {
+            sync_dir(parent).map_err(|_| STORAGE)?;
+        }
+        Ok(())
     }
 
     /// Replaces the preserved settings mirror atomically. The committed
@@ -436,11 +448,22 @@ fn private_write() -> OpenOptions {
     options
 }
 
+#[cfg(test)]
+thread_local! {
+    static DIR_SYNCS: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
     #[cfg(not(unix))]
     let _ = path;
+    #[cfg(test)]
+    DIR_SYNCS.with_borrow_mut(|log| {
+        if let Some(log) = log {
+            log.push(path.to_owned());
+        }
+    });
     Ok(())
 }
 
@@ -448,6 +471,32 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn package_directory_chain_is_synced_before_registry_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let package = root.join("packages/fixture.data/1.0.0");
+
+        DIR_SYNCS.with_borrow_mut(|log| *log = Some(Vec::new()));
+        store.place_package("fixture.data", "1.0.0", b"{}").unwrap();
+        let before_commit = DIR_SYNCS.with_borrow(|log| log.as_ref().unwrap().len());
+        store.commit(&json!({"revision":1})).unwrap();
+        let syncs = DIR_SYNCS.with_borrow_mut(|log| log.take().unwrap());
+
+        assert_eq!(
+            &syncs[..before_commit],
+            &[
+                package.clone(),
+                package,
+                root.join("packages/fixture.data"),
+                root.join("packages"),
+                root.clone(),
+            ]
+        );
+        assert_eq!(&syncs[before_commit..], &[root.clone(), root]);
+    }
 
     #[test]
     fn restart_recovers_last_committed_revision_not_interrupted_stage() {
