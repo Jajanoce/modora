@@ -1466,6 +1466,57 @@ mod tests {
     }
 
     #[test]
+    fn uninstall_preserves_committed_settings_when_the_mirror_write_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.data";
+        let bytes = manifest(
+            id,
+            "1.0.0",
+            &[],
+            json!({"note": {"type": "boolean", "default": false}}),
+        );
+        let path = input(directory.path(), "input.json", &bytes);
+        let pins = vec![pin(id, "1.0.0", &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let mirror = root.join("data/fixture.data/settings.json");
+        let stale = mirror.with_extension("stale");
+        fs::rename(&mirror, &stale).unwrap();
+        // A file cannot replace a directory, even as a privileged user.
+        fs::create_dir(&mirror).unwrap();
+
+        let committed = host
+            .set_settings(id, settings(&[("note", json!(true))]), installed.revision)
+            .unwrap();
+        assert_eq!(committed.revision, installed.revision + 1);
+        assert_eq!(view(&committed, id).settings["note"], json!(true));
+        assert!(mirror.is_dir());
+        assert_eq!(fs::read(&stale).unwrap(), br#"{"note":false}"#);
+        let registry = root.join("registry.json");
+        let committed_registry = fs::read(&registry).unwrap();
+        let package = root.join("packages/fixture.data/1.0.0/mod.json");
+
+        assert_eq!(host.uninstall(id, committed.revision), Err("E_STORAGE"));
+        assert_eq!(host.get_snapshot(), committed);
+        assert_eq!(fs::read(&registry).unwrap(), committed_registry);
+        assert_eq!(fs::read(&package).unwrap(), bytes);
+
+        fs::remove_dir(&mirror).unwrap();
+        fs::rename(stale, &mirror).unwrap();
+        let removed = host.uninstall(id, committed.revision).unwrap();
+        assert_eq!(removed.revision, committed.revision + 1);
+        assert!(removed.mods.is_empty());
+        assert!(!package.exists());
+        assert_eq!(fs::read(&mirror).unwrap(), br#"{"note":true}"#);
+        drop(host);
+
+        let restarted = Host::open(&root, pins).unwrap();
+        assert_eq!(restarted.get_snapshot(), removed);
+        assert_eq!(fs::read(mirror).unwrap(), br#"{"note":true}"#);
+    }
+
+    #[test]
     fn revoke_stops_an_active_mod_and_requires_a_fresh_approval() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("host");

@@ -6,6 +6,7 @@ mod window_policy;
 use mod_host::runtime::{mods_dir, AppEvents, ModHostState, OriginPolicy};
 use window_policy::{close_action, CloseAction, WindowEventKind};
 
+// Preserve the Core startup prefix from 6b3f184, restored by 6574ceb.
 const TAURI_STARTUP_ERROR: &str = "error while running tauri application";
 
 /// Explicit safe-mode flag, independent of the host's unclean-start detection.
