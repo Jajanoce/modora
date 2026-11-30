@@ -2027,6 +2027,56 @@ mod tests {
     }
 
     #[test]
+    fn legacy_exclusive_claims_keep_the_usable_owner_and_commit_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let earlier = "fixture.a-owner";
+        let usable = "fixture.z-owner";
+        let earlier_bytes = bubble_manifest(earlier, "1.0.0", "observe");
+        let usable_bytes = bubble_manifest(usable, "1.0.0", "hide-when-present");
+        let earlier_path = input(directory.path(), "earlier.json", &earlier_bytes);
+        let usable_path = input(directory.path(), "usable.json", &usable_bytes);
+        let pins = vec![
+            pin(earlier, "1.0.0", &earlier_bytes),
+            pin(usable, "1.0.0", &usable_bytes),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&earlier_path, 1, 0).unwrap();
+        let installed = host.install(&usable_path, 2, installed.revision).unwrap();
+        let active = host.activate(usable, installed.revision).unwrap();
+        drop(host);
+
+        // Legacy state could persist both claims, even for the unusable mod.
+        let registry = root.join("registry.json");
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+        legacy["mods"][earlier]["active"] = json!(true);
+        fs::write(&registry, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let earlier_package = root.join("packages/fixture.a-owner/1.0.0/mod.json");
+        fs::write(&earlier_package, b"{}").unwrap();
+
+        let host = Host::open(&root, pins.clone()).unwrap();
+        let settled = host.get_snapshot();
+        assert_eq!(settled.revision, active.revision + 1);
+        assert_eq!(settled.bubble, active.bubble);
+        assert!(view(&settled, usable).active);
+        assert!(!view(&settled, earlier).active);
+        assert_eq!(
+            view(&settled, earlier).disabled.as_deref(),
+            Some("E_DIGEST")
+        );
+        drop(host);
+
+        // Even after repair, the earlier ID cannot displace the durable owner.
+        fs::write(earlier_package, earlier_bytes).unwrap();
+        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        assert_eq!(restarted.revision, settled.revision);
+        assert_eq!(restarted.bubble, settled.bubble);
+        assert!(view(&restarted, usable).active);
+        assert!(!view(&restarted, earlier).active);
+        assert_eq!(view(&restarted, earlier).disabled, None);
+    }
+
+    #[test]
     fn updating_a_disabled_exclusive_mod_does_not_reactivate_it() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("host");
@@ -2427,7 +2477,10 @@ mod tests {
         assert_eq!(repaired.bubble, handed.bubble);
         assert_eq!(view(&repaired, "fixture.a-owner").disabled, None);
         assert!(!view(&repaired, "fixture.a-owner").active);
-        assert_eq!(repaired.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+        assert_eq!(
+            repaired.bubble.owner.as_deref(),
+            Some("fixture.b-challenger")
+        );
     }
 
     /// R4-003 x e18f893: rollback reprieves a disabled exclusive mod, so the
