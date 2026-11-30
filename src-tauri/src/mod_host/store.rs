@@ -625,4 +625,39 @@ mod tests {
             0o600
         );
     }
+
+    /// R4-004 retry path: an identical placement must still sync the version
+    /// directory before the registry can reference it, and different bytes must
+    /// fail closed without syncing anything.
+    #[test]
+    fn identical_placement_resyncs_the_version_directory_before_the_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let version = root.join("packages/fixture.data/1.0.0");
+        store.place_package("fixture.data", "1.0.0", b"{}").unwrap();
+
+        DIR_SYNCS.with_borrow_mut(|log| *log = Some(Vec::new()));
+        store.place_package("fixture.data", "1.0.0", b"{}").unwrap();
+        let retried = DIR_SYNCS.with_borrow_mut(|log| log.take().unwrap());
+        assert_eq!(
+            &retried[..],
+            &[
+                version,
+                root.join("packages/fixture.data"),
+                root.join("packages"),
+                root.clone(),
+            ]
+        );
+
+        DIR_SYNCS.with_borrow_mut(|log| *log = Some(Vec::new()));
+        assert_eq!(
+            store.place_package("fixture.data", "1.0.0", b"{\"a\":1}"),
+            Err("E_DIGEST")
+        );
+        assert_eq!(
+            DIR_SYNCS.with_borrow_mut(|log| log.take().unwrap()).len(),
+            0
+        );
+    }
 }

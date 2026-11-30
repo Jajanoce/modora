@@ -2365,4 +2365,123 @@ mod tests {
         assert_eq!(snapshot.mods.len(), 2);
         assert_eq!(view(&snapshot, "fixture.first").disabled, None);
     }
+
+    /// R4-003 x b315161: the handoff must also release the claim when the
+    /// derived settings mirror is unwritable, and the release must survive a
+    /// repair plus restart without a settle commit.
+    #[cfg(unix)]
+    #[test]
+    fn handoff_releases_a_disabled_claim_while_the_settings_mirror_is_unwritable() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let owner = bubble_manifest("fixture.a-owner", "1.0.0", "observe");
+        let challenger = bubble_manifest("fixture.b-challenger", "1.0.0", "show-normal");
+        let owner_path = input(directory.path(), "owner.json", &owner);
+        let challenger_path = input(directory.path(), "challenger.json", &challenger);
+        let pins = vec![
+            pin("fixture.a-owner", "1.0.0", &owner),
+            pin("fixture.b-challenger", "1.0.0", &challenger),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed_owner = host.install(&owner_path, 1, 0).unwrap();
+        let installed_challenger = host
+            .install(&challenger_path, 2, installed_owner.revision)
+            .unwrap();
+        host.activate("fixture.a-owner", installed_challenger.revision)
+            .unwrap();
+        drop(host);
+
+        // Different committed bytes disable only the owner on the next open.
+        fs::write(
+            root.join("packages/fixture.a-owner/1.0.0/mod.json"),
+            bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
+        )
+        .unwrap();
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        // From here every derived mirror write fails; the registry stays sound.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let disabled = host.get_snapshot();
+        assert_eq!(
+            view(&disabled, "fixture.a-owner").disabled.as_deref(),
+            Some("E_DIGEST")
+        );
+        assert_eq!(disabled.bubble.owner, None);
+
+        let handed = host
+            .activate("fixture.b-challenger", disabled.revision)
+            .unwrap();
+        assert_eq!(handed.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+        assert_eq!(handed.bubble.mode, "show-normal");
+        assert!(!view(&handed, "fixture.a-owner").active);
+        drop(host);
+
+        // Healing the mirror and repairing the old package revives neither.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
+        let repaired = Host::open(&root, pins).unwrap().get_snapshot();
+        // Only the disabled flag changes: the release needs no settle commit.
+        assert_eq!(repaired.revision, handed.revision);
+        assert_eq!(repaired.bubble, handed.bubble);
+        assert_eq!(view(&repaired, "fixture.a-owner").disabled, None);
+        assert!(!view(&repaired, "fixture.a-owner").active);
+        assert_eq!(repaired.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+    }
+
+    /// R4-003 x e18f893: rollback reprieves a disabled exclusive mod, so the
+    /// already-released claim must not come back as a stale conflict or owner.
+    #[test]
+    fn rollback_after_a_handoff_never_reinstates_the_released_claim() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let owner = bubble_manifest("fixture.a-owner", "1.0.0", "observe");
+        let owner_next = bubble_manifest("fixture.a-owner", "1.1.0", "observe");
+        let challenger = bubble_manifest("fixture.b-challenger", "1.0.0", "hide-when-present");
+        let owner_path = input(directory.path(), "owner.json", &owner);
+        let owner_next_path = input(directory.path(), "owner-next.json", &owner_next);
+        let challenger_path = input(directory.path(), "challenger.json", &challenger);
+        let pins = vec![
+            pin("fixture.a-owner", "1.0.0", &owner),
+            pin("fixture.a-owner", "1.1.0", &owner_next),
+            pin("fixture.b-challenger", "1.0.0", &challenger),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed_owner = host.install(&owner_path, 1, 0).unwrap();
+        let installed_challenger = host
+            .install(&challenger_path, 2, installed_owner.revision)
+            .unwrap();
+        let active_owner = host
+            .activate("fixture.a-owner", installed_challenger.revision)
+            .unwrap();
+        let updated = host
+            .update(&owner_next_path, 3, active_owner.revision, false)
+            .unwrap();
+        assert!(view(&updated, "fixture.a-owner").active);
+        drop(host);
+
+        fs::write(
+            root.join("packages/fixture.a-owner/1.1.0/mod.json"),
+            bubble_manifest("fixture.a-owner", "1.1.0", "show-normal"),
+        )
+        .unwrap();
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let disabled = host.get_snapshot();
+        let handed = host
+            .activate("fixture.b-challenger", disabled.revision)
+            .unwrap();
+        assert_eq!(handed.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+
+        // The repaired-by-rollback owner must not carry the claim it lost.
+        let rolled = host.rollback("fixture.a-owner", handed.revision).unwrap();
+        assert_eq!(view(&rolled, "fixture.a-owner").version, "1.0.0");
+        assert_eq!(view(&rolled, "fixture.a-owner").disabled, None);
+        assert!(!view(&rolled, "fixture.a-owner").active);
+        assert_eq!(rolled.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+        drop(host);
+
+        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        assert_eq!(restarted, rolled);
+    }
 }
