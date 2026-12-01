@@ -1,0 +1,2591 @@
+use super::{
+    import::{self, Candidate},
+    manifest::{self, Manifest, Setting},
+    store::Store,
+    trust::{self, Approval, ApprovalKind, Pin, Provenance},
+};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+const CONFLICT: &str = "E_CONFLICT";
+const NOT_FOUND: &str = "E_NOT_FOUND";
+const SCHEMA: &str = "E_SCHEMA";
+const STORAGE: &str = "E_STORAGE";
+const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
+const SAFE_MODE: &str = "E_SAFE_MODE";
+const TRUST: &str = "E_TRUST";
+const ROLLBACK: &str = "E_ROLLBACK_UNAVAILABLE";
+const DEFAULT_MODE: &str = "observe";
+/// Host-owned provenance label for an explicit local import. Command payloads
+/// never supply or influence it.
+pub(super) const LOCAL_SOURCE: &str = "local-import";
+const CURATED_SOURCE: &str = "curated";
+const SAFE_MODE_AFTER_UNCLEAN_STARTS: u32 = 2;
+
+/// Read-only host projection. `revision` moves only on committed transitions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Snapshot {
+    pub(crate) revision: u64,
+    pub(crate) mods: Vec<ModView>,
+    pub(crate) bubble: BubbleView,
+}
+
+/// Resolved global Bubble policy: at most one active owner and its global mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BubbleView {
+    pub(crate) owner: Option<String>,
+    pub(crate) mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModView {
+    pub(crate) id: String,
+    pub(crate) version: String,
+    pub(crate) active: bool,
+    pub(crate) capabilities: Vec<String>,
+    pub(crate) settings: BTreeMap<String, Value>,
+    pub(crate) disabled: Option<String>,
+    pub(crate) provenance: Provenance,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct State {
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    mods: BTreeMap<String, Installed>,
+    #[serde(default)]
+    approvals: BTreeMap<String, Approval>,
+    /// Revoked exact-byte digests per mod; revoking again must never forget one.
+    #[serde(default)]
+    revocations: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Installed {
+    version: String,
+    digest: String,
+    active: bool,
+    provenance: Provenance,
+    capabilities: Vec<String>,
+    exclusive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bubble: Option<Bubble>,
+    schema: BTreeMap<String, Setting>,
+    settings: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous: Option<Prior>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Prior {
+    version: String,
+    digest: String,
+    provenance: Provenance,
+    capabilities: Vec<String>,
+    exclusive: bool,
+    bubble: Option<Bubble>,
+    schema: BTreeMap<String, Setting>,
+    settings: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Bubble {
+    mode_setting: String,
+}
+
+impl Prior {
+    fn capture(installed: &Installed) -> Self {
+        Self {
+            version: installed.version.clone(),
+            digest: installed.digest.clone(),
+            provenance: installed.provenance.clone(),
+            capabilities: installed.capabilities.clone(),
+            exclusive: installed.exclusive,
+            bubble: installed.bubble.clone(),
+            schema: installed.schema.clone(),
+            settings: installed.settings.clone(),
+        }
+    }
+}
+
+fn provenance(candidate: &Candidate, grant: ApprovalKind, imported_at: u64) -> Provenance {
+    Provenance {
+        source: match grant {
+            ApprovalKind::CuratedPin => CURATED_SOURCE,
+            ApprovalKind::LocalApproval => LOCAL_SOURCE,
+        }
+        .to_owned(),
+        digest: candidate.digest.clone(),
+        imported_at,
+        approval: grant,
+    }
+}
+
+fn exclusive(manifest: &Manifest) -> bool {
+    !manifest.exclusive.is_empty()
+}
+
+fn bubble(manifest: &Manifest) -> Option<Bubble> {
+    manifest.contribution.as_ref().map(|contribution| Bubble {
+        mode_setting: contribution.mode_setting.clone(),
+    })
+}
+
+/// Keeps only schema-declared fields, accepting typed values and defaulting the
+/// rest. No coercion and no undeclared key ever reaches the projection.
+fn sanitize(
+    schema: &BTreeMap<String, Setting>,
+    values: &BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    schema
+        .iter()
+        .map(|(key, field)| {
+            let value = values
+                .get(key)
+                .filter(|value| field.accepts(value))
+                .cloned()
+                .unwrap_or_else(|| field.default_value());
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// Single-writer lifecycle owner over committed host storage.
+pub(super) struct Host {
+    store: Store,
+    state: State,
+    pins: Vec<Pin>,
+    safe_mode: bool,
+    writable: bool,
+    disabled: BTreeMap<String, &'static str>,
+    #[cfg(test)]
+    clean_on_drop: bool,
+}
+
+impl Host {
+    /// Curated pins are supplied by compiled host initialization, never by an
+    /// admin command or by a package.
+    pub(super) fn open(root: &Path, pins: Vec<Pin>) -> Result<Self, &'static str> {
+        Self::open_with(root, pins, false)
+    }
+
+    pub(super) fn open_in_safe_mode(root: &Path, pins: Vec<Pin>) -> Result<Self, &'static str> {
+        Self::open_with(root, pins, true)
+    }
+
+    fn open_with(
+        root: &Path,
+        pins: Vec<Pin>,
+        requested_safe_mode: bool,
+    ) -> Result<Self, &'static str> {
+        let store = Store::open(root)?;
+        let state = store.load::<State>()?.unwrap_or_default();
+        recover_packages(&store, &state)?;
+        reconcile_settings(&store, &state);
+        let unclean_starts = store.unclean_starts()?;
+        let safe_mode = requested_safe_mode || unclean_starts >= SAFE_MODE_AFTER_UNCLEAN_STARTS;
+        let mut host = Self {
+            store,
+            state,
+            pins,
+            safe_mode,
+            writable: true,
+            disabled: BTreeMap::new(),
+            #[cfg(test)]
+            clean_on_drop: true,
+        };
+        host.disabled = host.verify_installed();
+        host.reconcile_exclusive_claims()?;
+        // Only a fully opened host records a run in progress. Open failures stay
+        // nonfatal to Core and do not manufacture an unclean-start count.
+        host.store.begin_run(unclean_starts)?;
+        Ok(host)
+    }
+
+    /// A persisted activation on an unusable mod is not an effective claim, but
+    /// a later repair must not resurrect it over the mod that took the key. Keep
+    /// exactly one requested exclusive owner, preferring a currently usable one,
+    /// and commit the settled state so a restart cannot switch owners again.
+    fn reconcile_exclusive_claims(&mut self) -> Result<(), &'static str> {
+        let claims: Vec<String> = self
+            .state
+            .mods
+            .iter()
+            .filter(|(_, installed)| installed.active && installed.exclusive)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if claims.len() <= 1 {
+            return Ok(());
+        }
+        let keep = claims
+            .iter()
+            .find(|id| !self.disabled.contains_key(*id))
+            .cloned()
+            .unwrap_or_else(|| claims[0].clone());
+        let mut next = self.state.clone();
+        for id in &claims {
+            if *id != keep {
+                if let Some(record) = next.mods.get_mut(id) {
+                    record.active = false;
+                }
+            }
+        }
+        self.commit(next)?;
+        Ok(())
+    }
+
+    /// Rebuilds the projection from committed storage. Only the offending mod is
+    /// disabled; the committed revision and every other mod are left untouched.
+    fn verify_installed(&self) -> BTreeMap<String, &'static str> {
+        let mut disabled = BTreeMap::new();
+        for (id, installed) in &self.state.mods {
+            let reason = if !manifest::valid_id(id) || !valid_version(&installed.version) {
+                Some(STORAGE)
+            } else {
+                match self.store.package_bytes(id, &installed.version) {
+                    Ok(bytes) if import::sha256(&bytes) != installed.digest => Some("E_DIGEST"),
+                    Ok(bytes) => manifest::validate(&bytes).err(),
+                    Err(_) => Some(STORAGE),
+                }
+            };
+            if let Some(reason) = reason {
+                disabled.insert(id.clone(), reason);
+            }
+        }
+        disabled
+    }
+
+    pub(super) fn get_snapshot(&self) -> Snapshot {
+        self.snapshot()
+    }
+
+    pub(super) fn list(&self) -> Snapshot {
+        self.snapshot()
+    }
+
+    /// Current committed capabilities for re-consent comparison before an update.
+    pub(super) fn current_capabilities(&self, id: &str) -> Option<Vec<String>> {
+        self.state
+            .mods
+            .get(id)
+            .map(|installed| installed.capabilities.clone())
+    }
+
+    /// Records the integration's clean shutdown. Callers ignore errors.
+    pub(super) fn mark_clean(&self) -> Result<(), &'static str> {
+        self.store.mark_clean()
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_after_rename(&self) {
+        self.store.fail_after_rename();
+    }
+
+    #[cfg(test)]
+    pub(super) fn leave_run_marker(&mut self) {
+        self.clean_on_drop = false;
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mods = self
+            .state
+            .mods
+            .iter()
+            .map(|(id, installed)| ModView {
+                id: id.clone(),
+                version: installed.version.clone(),
+                active: self.effective_active(id, installed),
+                capabilities: installed.capabilities.clone(),
+                settings: sanitize(&installed.schema, &installed.settings),
+                disabled: self.disabled.get(id).map(|reason| (*reason).to_owned()),
+                provenance: installed.provenance.clone(),
+            })
+            .collect();
+        Snapshot {
+            revision: self.state.revision,
+            mods,
+            bubble: self.bubble_view(),
+        }
+    }
+
+    fn effective_active(&self, id: &str, installed: &Installed) -> bool {
+        self.claimed_active(id, installed) && !self.safe_mode
+    }
+
+    /// An activation that still holds a claim: requested and not disabled. Safe
+    /// mode only suspends the effect, so it must not consume the requested state.
+    fn claimed_active(&self, id: &str, installed: &Installed) -> bool {
+        installed.active && !self.disabled.contains_key(id)
+    }
+
+    /// Resolved global policy: the effective owner's mode setting, else observe.
+    fn bubble_view(&self) -> BubbleView {
+        let owner =
+            self.state.mods.iter().find(|(id, installed)| {
+                installed.exclusive && self.effective_active(id, installed)
+            });
+        match owner {
+            Some((id, installed)) => {
+                // Resolve from sanitized settings, never from raw registry values.
+                let settings = sanitize(&installed.schema, &installed.settings);
+                BubbleView {
+                    owner: Some(id.clone()),
+                    mode: installed
+                        .bubble
+                        .as_ref()
+                        .and_then(|bubble| settings.get(&bubble.mode_setting))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| DEFAULT_MODE.to_owned()),
+                }
+            }
+            None => BubbleView {
+                owner: None,
+                mode: DEFAULT_MODE.to_owned(),
+            },
+        }
+    }
+
+    /// Another usable committed active owner of the fixed exclusive key, if any.
+    fn conflicting_owner(&self, id: &str) -> Option<&str> {
+        self.state.mods.iter().find_map(|(other, installed)| {
+            (other != id && installed.exclusive && self.claimed_active(other, installed))
+                .then_some(other.as_str())
+        })
+    }
+
+    fn guard(&self, expected_revision: u64) -> Result<(), &'static str> {
+        if !self.writable {
+            return Err(STORAGE);
+        }
+        if expected_revision == self.state.revision {
+            Ok(())
+        } else {
+            Err(CONFLICT)
+        }
+    }
+
+    fn commit(&mut self, mut next: State) -> Result<Snapshot, &'static str> {
+        next.revision = self.state.revision + 1;
+        if let Err(error) = self.store.commit(&next) {
+            // A failed commit may still be visible after the rename. Adopt the
+            // committed state so a later write can never clobber it.
+            match self.store.load::<State>() {
+                Ok(state) => self.state = state.unwrap_or_default(),
+                Err(_) => self.writable = false,
+            }
+            return Err(error);
+        }
+        self.state = next;
+        Ok(self.snapshot())
+    }
+
+    /// The registry commit is authoritative and comes first, so a failed commit
+    /// can never replace preserved data. The settings file is a derived mirror:
+    /// once the registry is committed, a mirror failure must not turn the
+    /// transition into an error. Startup repairs the mirror from the registry.
+    fn commit_with_settings(
+        &mut self,
+        next: State,
+        id: &str,
+        settings: &BTreeMap<String, Value>,
+    ) -> Result<Snapshot, &'static str> {
+        let snapshot = self.commit(next)?;
+        let _ = self.store.write_settings(id, settings);
+        Ok(snapshot)
+    }
+
+    /// An explicit approval of these exact bytes, or an unrevoked curated pin,
+    /// is required. Revocation is durable per exact-byte digest.
+    fn check_grant(&self, id: &str, digest: &str, kind: ApprovalKind) -> Result<(), &'static str> {
+        if self
+            .state
+            .approvals
+            .get(id)
+            .is_some_and(|approval| approval.digest == digest)
+        {
+            return Ok(());
+        }
+        let revoked = self
+            .state
+            .revocations
+            .get(id)
+            .is_some_and(|digests| digests.contains(digest));
+        if !revoked && kind == ApprovalKind::CuratedPin {
+            return Ok(());
+        }
+        Err(TRUST)
+    }
+
+    fn place(&self, candidate: &Candidate) -> Result<(), &'static str> {
+        self.store.place_package(
+            &candidate.manifest.id,
+            &candidate.manifest.version.to_string(),
+            &candidate.bytes,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn approve_import(
+        &mut self,
+        input: &Path,
+        imported_at: u64,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.approve_import_checked(input, imported_at, expected_revision, None)
+    }
+
+    /// Approval can be bound to a previewed digest, so bytes that changed
+    /// between consent and commit are never approved.
+    pub(super) fn approve_import_checked(
+        &mut self,
+        input: &Path,
+        imported_at: u64,
+        expected_revision: u64,
+        expected_digest: Option<&str>,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let candidate = Candidate::read(input)?;
+        require_digest(&candidate, expected_digest)?;
+        let id = candidate.manifest.id.clone();
+        let mut next = self.state.clone();
+        next.approvals.insert(
+            id.clone(),
+            Approval {
+                digest: candidate.digest.clone(),
+                source: LOCAL_SOURCE.to_owned(),
+                imported_at,
+            },
+        );
+        if let Some(digests) = next.revocations.get_mut(&id) {
+            digests.remove(&candidate.digest);
+            if digests.is_empty() {
+                next.revocations.remove(&id);
+            }
+        }
+        self.commit(next)
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn install(
+        &mut self,
+        input: &Path,
+        imported_at: u64,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.install_checked(input, imported_at, expected_revision, None)
+    }
+
+    pub(super) fn install_checked(
+        &mut self,
+        input: &Path,
+        imported_at: u64,
+        expected_revision: u64,
+        expected_digest: Option<&str>,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let candidate = Candidate::read(input)?;
+        require_digest(&candidate, expected_digest)?;
+        let id = candidate.manifest.id.clone();
+        if self.state.mods.contains_key(&id) {
+            return Err(CONFLICT);
+        }
+        let grant = trust::check(
+            &candidate,
+            &self.pins,
+            self.state.approvals.get(&id),
+            None,
+            false,
+        )?;
+        let preserved = self.store.load_settings(&id)?.unwrap_or_default();
+        let settings = sanitize(&candidate.manifest.settings, &preserved);
+        self.place(&candidate)?;
+        let mut next = self.state.clone();
+        next.mods.insert(
+            id.clone(),
+            Installed {
+                version: candidate.manifest.version.to_string(),
+                digest: candidate.digest.clone(),
+                active: false,
+                provenance: provenance(&candidate, grant, imported_at),
+                capabilities: candidate.manifest.capabilities.clone(),
+                exclusive: exclusive(&candidate.manifest),
+                bubble: bubble(&candidate.manifest),
+                schema: candidate.manifest.settings.clone(),
+                settings: settings.clone(),
+                previous: None,
+            },
+        );
+        self.commit_with_settings(next, &id, &settings)?;
+        self.disabled.remove(&id);
+        Ok(self.snapshot())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)]
+    pub(super) fn update(
+        &mut self,
+        input: &Path,
+        imported_at: u64,
+        expected_revision: u64,
+        capability_consent: bool,
+    ) -> Result<Snapshot, &'static str> {
+        self.update_checked(
+            input,
+            imported_at,
+            expected_revision,
+            None,
+            capability_consent,
+        )
+    }
+
+    /// The caller may bind the update to the previewed digest so capability
+    /// consent cannot authorize different bytes at commit time.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_checked(
+        &mut self,
+        input: &Path,
+        imported_at: u64,
+        expected_revision: u64,
+        expected_digest: Option<&str>,
+        capability_consent: bool,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let candidate = Candidate::read(input)?;
+        require_digest(&candidate, expected_digest)?;
+        let id = candidate.manifest.id.clone();
+        let installed = self.state.mods.get(&id).ok_or(NOT_FOUND)?.clone();
+        let current = Version::parse(&installed.version).map_err(|_| STORAGE)?;
+        if !candidate.manifest.version.cmp_precedence(&current).is_gt() {
+            return Err(CONFLICT);
+        }
+        let claimed_active = self.claimed_active(&id, &installed);
+        if claimed_active && exclusive(&candidate.manifest) {
+            if self.conflicting_owner(&id).is_some() {
+                return Err(CONFLICT);
+            }
+        }
+        let grant = trust::check(
+            &candidate,
+            &self.pins,
+            self.state.approvals.get(&id),
+            Some(&installed.capabilities),
+            capability_consent,
+        )?;
+        let settings = sanitize(&candidate.manifest.settings, &installed.settings);
+        self.place(&candidate)?;
+        let previous = Prior::capture(&installed);
+        let mut next = self.state.clone();
+        next.mods.insert(
+            id.clone(),
+            Installed {
+                version: candidate.manifest.version.to_string(),
+                digest: candidate.digest.clone(),
+                active: claimed_active,
+                provenance: provenance(&candidate, grant, imported_at),
+                capabilities: candidate.manifest.capabilities.clone(),
+                exclusive: exclusive(&candidate.manifest),
+                bubble: bubble(&candidate.manifest),
+                schema: candidate.manifest.settings.clone(),
+                settings: settings.clone(),
+                previous: Some(previous),
+            },
+        );
+        self.commit_with_settings(next, &id, &settings)?;
+        self.disabled.remove(&id);
+        Ok(self.snapshot())
+    }
+
+    pub(super) fn set_settings(
+        &mut self,
+        id: &str,
+        updates: BTreeMap<String, Value>,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        if updates.is_empty() {
+            return Ok(self.snapshot());
+        }
+        if updates.iter().any(|(key, value)| {
+            !installed
+                .schema
+                .get(key)
+                .is_some_and(|field| field.accepts(value))
+        }) {
+            return Err(SCHEMA);
+        }
+        let mut settings = sanitize(&installed.schema, &installed.settings);
+        settings.extend(updates);
+        let mut next = self.state.clone();
+        if let Some(record) = next.mods.get_mut(id) {
+            record.settings = settings.clone();
+        }
+        self.commit_with_settings(next, id, &settings)
+    }
+
+    pub(super) fn activate(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
+        if let Some(reason) = self.disabled.get(id).copied() {
+            return Err(reason);
+        }
+        if self.safe_mode {
+            return Err(SAFE_MODE);
+        }
+        self.check_grant(id, &installed.digest, installed.provenance.approval)?;
+        if installed.active {
+            return Ok(self.snapshot());
+        }
+        if installed.exclusive && self.conflicting_owner(id).is_some() {
+            return Err(CONFLICT);
+        }
+        let mut next = self.state.clone();
+        if installed.exclusive {
+            // No usable owner conflicts. Release disabled owners in the same
+            // commit so repairing their packages cannot revive their claims.
+            for record in next.mods.values_mut().filter(|record| record.exclusive) {
+                record.active = false;
+            }
+        }
+        if let Some(record) = next.mods.get_mut(id) {
+            record.active = true;
+        }
+        self.commit(next)
+    }
+
+    pub(super) fn deactivate(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        if !installed.active {
+            return Ok(self.snapshot());
+        }
+        let mut next = self.state.clone();
+        if let Some(record) = next.mods.get_mut(id) {
+            record.active = false;
+        }
+        self.commit(next)
+    }
+
+    /// Restores the retained prior version only when its settings schema matches
+    /// the current one; otherwise it fails closed without touching the data.
+    pub(super) fn rollback(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
+        let prior = installed.previous.clone().ok_or(ROLLBACK)?;
+        if !manifest::valid_id(id) || !valid_version(&prior.version) {
+            return Err(STORAGE);
+        }
+        let bytes = self.store.package_bytes(id, &prior.version)?;
+        if import::sha256(&bytes) != prior.digest {
+            return Err("E_DIGEST");
+        }
+        let manifest = manifest::validate(&bytes).map_err(|_| ROLLBACK)?;
+        if manifest.settings != prior.schema
+            || exclusive(&manifest) != prior.exclusive
+            || bubble(&manifest) != prior.bubble
+        {
+            return Err(STORAGE);
+        }
+        if prior.schema != installed.schema {
+            return Err(ROLLBACK);
+        }
+        let claimed_active = self.claimed_active(id, &installed)
+            && self
+                .check_grant(id, &prior.digest, prior.provenance.approval)
+                .is_ok();
+        if claimed_active && prior.exclusive && self.conflicting_owner(id).is_some() {
+            return Err(CONFLICT);
+        }
+        let settings = sanitize(&prior.schema, &prior.settings);
+        let replaced = Prior::capture(&installed);
+        let mut next = self.state.clone();
+        next.mods.insert(
+            id.to_owned(),
+            Installed {
+                version: prior.version,
+                digest: prior.digest,
+                active: claimed_active,
+                provenance: prior.provenance,
+                capabilities: prior.capabilities,
+                exclusive: prior.exclusive,
+                bubble: prior.bubble,
+                schema: prior.schema,
+                settings: settings.clone(),
+                previous: Some(replaced),
+            },
+        );
+        self.commit_with_settings(next, id, &settings)?;
+        self.disabled.remove(id);
+        Ok(self.snapshot())
+    }
+
+    /// Removes installed package files but retains per-mod data.
+    pub(super) fn uninstall(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
+        if !manifest::valid_id(id) {
+            return Err(STORAGE);
+        }
+        self.store.write_settings(id, &installed.settings)?;
+        let detached = self
+            .store
+            .detach_packages(id, &self.state.revision.to_string())?;
+        let mut next = self.state.clone();
+        next.mods.remove(id);
+        match self.commit(next) {
+            Ok(snapshot) => {
+                self.disabled.remove(id);
+                if let Some(path) = detached {
+                    let _ = self.store.discard(&path);
+                }
+                Ok(snapshot)
+            }
+            Err(error) => {
+                if let Some(path) = detached {
+                    let _ = self.store.reattach_packages(id, &path);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Deletes per-mod data only for an uninstalled mod and only when the caller
+    /// confirms explicitly.
+    pub(super) fn purge(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+        confirmed: bool,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        if !confirmed {
+            return Err(UNAUTHORIZED);
+        }
+        if self.state.mods.contains_key(id) {
+            return Err(CONFLICT);
+        }
+        if !manifest::valid_id(id) {
+            return Err(STORAGE);
+        }
+        self.store.remove_data(id)?;
+        Ok(self.snapshot())
+    }
+
+    /// Revokes the approval and the mod's effect durably. Every revoked digest is
+    /// retained; each exact-byte version needs its own fresh explicit approval.
+    pub(super) fn revoke(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.guard(expected_revision)?;
+        let approval = self.state.approvals.get(id);
+        let installed = self.state.mods.get(id);
+        if approval.is_none() && installed.is_none() {
+            return Err(NOT_FOUND);
+        }
+        let digest = installed
+            .map(|record| record.digest.clone())
+            .or_else(|| approval.map(|approval| approval.digest.clone()))
+            .ok_or(NOT_FOUND)?;
+        let mut next = self.state.clone();
+        let mut changed = next.approvals.remove(id).is_some();
+        if let Some(record) = next.mods.get_mut(id) {
+            if record.active {
+                record.active = false;
+                changed = true;
+            }
+        }
+        let digests = next.revocations.entry(id.to_owned()).or_default();
+        if digests.insert(digest) {
+            changed = true;
+        }
+        if !changed {
+            return Ok(self.snapshot());
+        }
+        self.commit(next)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Host {
+    fn drop(&mut self) {
+        if self.clean_on_drop {
+            let _ = self.store.mark_clean();
+        }
+    }
+}
+
+fn valid_version(version: &str) -> bool {
+    Version::parse(version).is_ok()
+}
+
+fn require_digest(candidate: &Candidate, expected: Option<&str>) -> Result<(), &'static str> {
+    match expected {
+        Some(digest) if digest != candidate.digest => Err("E_DIGEST"),
+        _ => Ok(()),
+    }
+}
+
+/// Recovers package storage before the projection is rebuilt. A committed
+/// package detached by an interrupted uninstall is reattached; package versions
+/// that the committed registry no longer references are quarantined so an
+/// approved retry is never blocked by an orphan.
+fn recover_packages(store: &Store, state: &State) -> Result<(), &'static str> {
+    let transaction = state.revision.to_string();
+    for id in state.mods.keys() {
+        if !manifest::valid_id(id) {
+            continue;
+        }
+        if !store.package_dir_exists(id)? {
+            if let Some(detached) = store.detached_packages(id, &transaction)? {
+                store.reattach_packages(id, &detached)?;
+            }
+        }
+    }
+    for id in store.packages()? {
+        if !manifest::valid_id(&id) {
+            continue;
+        }
+        let mut referenced: Vec<&str> = Vec::new();
+        if let Some(installed) = state.mods.get(&id) {
+            referenced.push(installed.version.as_str());
+            if let Some(previous) = &installed.previous {
+                referenced.push(previous.version.as_str());
+            }
+        }
+        for version in store.package_versions(&id)? {
+            if !referenced.contains(&version.as_str()) {
+                store.quarantine_packages(&id, &version, &transaction)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The committed registry owns settings; the preserved mirror is repaired from
+/// it so an uncommitted or tampered data file can never win. Repair is
+/// best-effort because the mirror is derived: a storage fault must not fail the
+/// host open or hide committed mods.
+fn reconcile_settings(store: &Store, state: &State) {
+    for (id, installed) in &state.mods {
+        if manifest::valid_id(id) {
+            let _ = store.ensure_settings(id, &installed.settings);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mod_host::{
+        import,
+        trust::{ApprovalKind, Pin, Provenance},
+    };
+    use semver::Version;
+    use serde_json::{json, Value};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    fn manifest(id: &str, version: &str, capabilities: &[&str], settings: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": capabilities,
+            "exclusive": [],
+            "settings": settings,
+        }))
+        .unwrap()
+    }
+
+    fn bubble_manifest(id: &str, version: &str, default_mode: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["bubble.visibility"],
+            "exclusive": ["ui.bubble.visibility"],
+            "settings": {
+                "mode": {
+                    "type": "enum",
+                    "values": ["observe", "hide-when-present", "show-normal"],
+                    "default": default_mode
+                }
+            },
+            "contribution": {
+                "kind": "speech-bubble",
+                "windows": ["main", "overlay"],
+                "modeSetting": "mode"
+            }
+        }))
+        .unwrap()
+    }
+
+    fn input(directory: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = directory.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn pin(id: &str, version: &str, bytes: &[u8]) -> Pin {
+        Pin {
+            id: id.to_owned(),
+            version: Version::parse(version).unwrap(),
+            digest: import::sha256(bytes),
+        }
+    }
+
+    fn settings(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect()
+    }
+
+    fn view<'a>(snapshot: &'a Snapshot, id: &str) -> &'a ModView {
+        snapshot.mods.iter().find(|view| view.id == id).unwrap()
+    }
+
+    #[test]
+    fn approve_import_records_durable_host_owned_provenance() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        assert_eq!(host.get_snapshot().revision, 0);
+        assert_eq!(host.list(), host.get_snapshot());
+
+        let approved = host.approve_import(&path, 1_700_000_000, 0).unwrap();
+        assert_eq!(approved.revision, 1);
+        assert!(approved.mods.is_empty());
+
+        let installed = host.install(&path, 1_700_000_001, 1).unwrap();
+        assert_eq!(installed.revision, 2);
+        assert_eq!(installed.mods.len(), 1);
+        assert!(!installed.mods[0].active);
+        assert_eq!(
+            installed.mods[0].provenance,
+            Provenance {
+                source: LOCAL_SOURCE.into(),
+                digest: import::sha256(&bytes),
+                imported_at: 1_700_000_001,
+                approval: ApprovalKind::LocalApproval,
+            }
+        );
+        drop(host);
+
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        assert_eq!(host.get_snapshot(), installed);
+
+        // The durable approval still binds 1.0.0's digest after restart.
+        let next_version = manifest("fixture.data", "1.1.0", &[], json!({}));
+        let changed = input(directory.path(), "changed.json", &next_version);
+        assert_eq!(
+            host.update(&changed, 3, installed.revision, false,),
+            Err("E_DIGEST")
+        );
+        assert_eq!(host.get_snapshot(), installed);
+
+        let other = input(
+            directory.path(),
+            "other.json",
+            &manifest("fixture.other", "1.0.0", &[], json!({})),
+        );
+        assert_eq!(host.install(&other, 4, installed.revision), Err("E_TRUST"));
+        assert_eq!(host.get_snapshot(), installed);
+    }
+
+    #[test]
+    fn curated_pin_grants_exact_bytes_without_a_stored_approval() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        assert_eq!(host.install(&path, 1, 0), Err("E_TRUST"));
+        drop(host);
+
+        let tampered = pin("fixture.data", "1.0.0", b"different bytes");
+        let mut host = Host::open(&root, vec![tampered]).unwrap();
+        assert_eq!(host.install(&path, 1, 0), Err("E_DIGEST"));
+        assert!(host.get_snapshot().mods.is_empty());
+        drop(host);
+
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 7, 0).unwrap();
+        assert_eq!(
+            installed.mods[0].provenance.approval,
+            ApprovalKind::CuratedPin
+        );
+        assert_eq!(installed.mods[0].provenance.source, CURATED_SOURCE);
+        assert!(!installed.mods[0].active);
+        assert!(
+            host.activate("fixture.data", installed.revision)
+                .unwrap()
+                .mods[0]
+                .active
+        );
+    }
+
+    #[test]
+    fn curated_pin_revocation_requires_fresh_exact_byte_approval() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        assert!(active.mods[0].active);
+
+        let revoked = host.revoke("fixture.data", active.revision).unwrap();
+        assert!(!revoked.mods[0].active);
+        assert_eq!(
+            host.activate("fixture.data", revoked.revision),
+            Err("E_TRUST")
+        );
+        assert_eq!(host.get_snapshot(), revoked);
+        drop(host);
+
+        // Revoking curated trust is durable even when the pin is supplied again.
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        assert_eq!(
+            host.activate("fixture.data", revoked.revision),
+            Err("E_TRUST")
+        );
+        host.approve_import(&path, 2, revoked.revision).unwrap();
+        assert!(
+            host.activate("fixture.data", revoked.revision + 1)
+                .unwrap()
+                .mods[0]
+                .active
+        );
+        drop(host);
+
+        // A different curated version is not blocked by the old byte revocation.
+        let next = manifest("fixture.data", "1.1.0", &[], json!({}));
+        let next_path = input(directory.path(), "next.json", &next);
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.1.0", &next)]).unwrap();
+        let updated = host
+            .update(&next_path, 3, revoked.revision + 2, false)
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(updated.mods[0].active);
+    }
+
+    #[test]
+    fn changed_capabilities_require_consent_before_any_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.data", "1.1.0", &["bubble.visibility"], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&first_path, 1, 0).unwrap();
+        let installed = host.install(&first_path, 2, 1).unwrap();
+        host.approve_import(&second_path, 3, installed.revision)
+            .unwrap();
+        let before = host.get_snapshot();
+        assert_eq!(
+            host.update(&second_path, 4, before.revision, false),
+            Err("E_CAPABILITY")
+        );
+        assert_eq!(host.get_snapshot(), before);
+        assert!(!root.join("packages/fixture.data/1.1.0/mod.json").exists());
+
+        let updated = host.update(&second_path, 5, before.revision, true).unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert_eq!(updated.mods[0].capabilities, vec!["bubble.visibility"]);
+    }
+
+    #[test]
+    fn activation_is_explicit_and_stale_revisions_cannot_win() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        assert_eq!(installed.revision, 1);
+        assert!(!installed.mods[0].active);
+        assert_eq!(
+            host.rollback("fixture.data", installed.revision),
+            Err("E_ROLLBACK_UNAVAILABLE")
+        );
+
+        let active = host.activate("fixture.data", 1).unwrap();
+        assert_eq!(active.revision, 2);
+        assert!(active.mods[0].active);
+        assert_eq!(host.activate("fixture.data", 2).unwrap().revision, 2);
+
+        let inactive = host.deactivate("fixture.data", 2).unwrap();
+        assert_eq!(inactive.revision, 3);
+        assert!(!inactive.mods[0].active);
+        assert_eq!(host.deactivate("fixture.data", 3).unwrap().revision, 3);
+
+        assert_eq!(host.activate("fixture.data", 2), Err("E_CONFLICT"));
+        assert_eq!(host.get_snapshot(), inactive);
+        assert_eq!(host.activate("fixture.missing", 3), Err("E_NOT_FOUND"));
+        assert_eq!(host.get_snapshot().revision, 3);
+    }
+
+    #[test]
+    fn update_requires_a_higher_version_and_retains_active_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.data", "1.1.0", &[], json!({}));
+        let older = manifest("fixture.data", "0.9.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let older_path = input(directory.path(), "older.json", &older);
+        let mut host = Host::open(
+            &root,
+            vec![
+                pin("fixture.data", "1.0.0", &first),
+                pin("fixture.data", "1.1.0", &second),
+                pin("fixture.data", "0.9.0", &older),
+            ],
+        )
+        .unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        assert_eq!(
+            host.install(&second_path, 2, installed.revision),
+            Err("E_CONFLICT")
+        );
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        assert_eq!(
+            host.update(&older_path, 3, active.revision, false),
+            Err("E_CONFLICT")
+        );
+        assert_eq!(host.get_snapshot(), active);
+
+        let updated = host
+            .update(&second_path, 4, active.revision, false)
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(updated.mods[0].active);
+
+        let rolled = host.rollback("fixture.data", updated.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(rolled.mods[0].active);
+    }
+
+    #[test]
+    fn set_settings_is_typed_revision_fenced_and_durable() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest(
+            "fixture.data",
+            "1.0.0",
+            &[],
+            json!({
+                "enabled": {"type": "boolean", "default": true},
+                "limit": {"type": "integer", "min": 1, "max": 3, "default": 1},
+                "label": {"type": "string", "maxLength": 4, "default": "auto"},
+                "mode": {"type": "enum", "values": ["observe", "show-normal"], "default": "observe"}
+            }),
+        );
+        let path = input(directory.path(), "input.json", &bytes);
+        let pins = vec![pin("fixture.data", "1.0.0", &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        assert_eq!(
+            installed.mods[0].settings,
+            settings(&[
+                ("enabled", json!(true)),
+                ("limit", json!(1)),
+                ("label", json!("auto")),
+                ("mode", json!("observe")),
+            ])
+        );
+
+        let updated = host
+            .set_settings(
+                "fixture.data",
+                settings(&[("mode", json!("show-normal")), ("limit", json!(2))]),
+                installed.revision,
+            )
+            .unwrap();
+        assert_eq!(updated.revision, installed.revision + 1);
+        assert_eq!(updated.mods[0].settings["mode"], json!("show-normal"));
+        assert_eq!(updated.mods[0].settings["limit"], json!(2));
+
+        assert_eq!(
+            host.set_settings(
+                "fixture.data",
+                settings(&[("mode", json!("observe"))]),
+                installed.revision,
+            ),
+            Err("E_CONFLICT")
+        );
+        assert_eq!(
+            host.set_settings(
+                "fixture.data",
+                settings(&[("unknown", json!(true))]),
+                updated.revision,
+            ),
+            Err("E_SCHEMA")
+        );
+        assert_eq!(
+            host.set_settings(
+                "fixture.data",
+                settings(&[("limit", json!("2"))]),
+                updated.revision,
+            ),
+            Err("E_SCHEMA")
+        );
+        assert_eq!(
+            host.set_settings(
+                "fixture.data",
+                settings(&[("limit", json!(4))]),
+                updated.revision,
+            ),
+            Err("E_SCHEMA")
+        );
+        assert_eq!(host.get_snapshot(), updated);
+        assert_eq!(
+            fs::read_to_string(root.join("data/fixture.data/settings.json")).unwrap(),
+            r#"{"enabled":true,"label":"auto","limit":2,"mode":"show-normal"}"#
+        );
+        assert_eq!(
+            host.set_settings("fixture.missing", settings(&[]), updated.revision),
+            Err("E_NOT_FOUND")
+        );
+        drop(host);
+
+        let host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), updated);
+    }
+
+    #[test]
+    fn restart_restores_committed_settings_over_a_stale_data_mirror() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest(
+            "fixture.data",
+            "1.0.0",
+            &[],
+            json!({"mode": {"type": "enum", "values": ["observe", "show-normal"], "default": "observe"}}),
+        );
+        let path = input(directory.path(), "input.json", &bytes);
+        let pins = vec![pin("fixture.data", "1.0.0", &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let committed = host
+            .set_settings(
+                "fixture.data",
+                settings(&[("mode", json!("show-normal"))]),
+                installed.revision,
+            )
+            .unwrap();
+        let data = root.join("data/fixture.data/settings.json");
+        drop(host);
+
+        fs::write(&data, br#"{"mode":"observe"}"#).unwrap();
+        let host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), committed);
+        assert_eq!(
+            fs::read_to_string(&data).unwrap(),
+            r#"{"mode":"show-normal"}"#
+        );
+    }
+
+    #[test]
+    fn rollback_restores_the_persisted_settings_snapshot_when_the_schema_matches() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let schema = json!({"mode": {"type": "enum", "values": ["observe", "hide-when-present", "show-normal"], "default": "observe"}});
+        let first = manifest("fixture.data", "1.0.0", &[], schema.clone());
+        let second = manifest("fixture.data", "1.1.0", &[], schema);
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let pins = vec![
+            pin("fixture.data", "1.0.0", &first),
+            pin("fixture.data", "1.1.0", &second),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        let tuned = host
+            .set_settings(
+                "fixture.data",
+                settings(&[("mode", json!("hide-when-present"))]),
+                active.revision,
+            )
+            .unwrap();
+        let updated = host.update(&second_path, 2, tuned.revision, false).unwrap();
+        let changed = host
+            .set_settings(
+                "fixture.data",
+                settings(&[("mode", json!("show-normal"))]),
+                updated.revision,
+            )
+            .unwrap();
+        assert_eq!(changed.mods[0].settings["mode"], json!("show-normal"));
+        drop(host);
+
+        // The rollback snapshot is persisted with the registry.
+        let mut host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), changed);
+        let rolled = host.rollback("fixture.data", changed.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert_eq!(rolled.mods[0].settings["mode"], json!("hide-when-present"));
+        assert!(rolled.mods[0].active);
+    }
+
+    #[test]
+    fn rollback_fails_closed_and_keeps_current_settings_when_the_schema_changed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest(
+            "fixture.data",
+            "1.0.0",
+            &[],
+            json!({"mode": {"type": "enum", "values": ["observe", "hide-when-present"], "default": "observe"}}),
+        );
+        let second = manifest(
+            "fixture.data",
+            "1.1.0",
+            &[],
+            json!({"mode": {"type": "enum", "values": ["observe", "hide-when-present", "show-normal"], "default": "observe"}}),
+        );
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(
+            &root,
+            vec![
+                pin("fixture.data", "1.0.0", &first),
+                pin("fixture.data", "1.1.0", &second),
+            ],
+        )
+        .unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let updated = host
+            .update(&second_path, 2, installed.revision, false)
+            .unwrap();
+        let before = host
+            .set_settings(
+                "fixture.data",
+                settings(&[("mode", json!("show-normal"))]),
+                updated.revision,
+            )
+            .unwrap();
+
+        assert_eq!(
+            host.rollback("fixture.data", before.revision),
+            Err("E_ROLLBACK_UNAVAILABLE")
+        );
+        assert_eq!(host.get_snapshot(), before);
+        assert_eq!(
+            fs::read_to_string(root.join("data/fixture.data/settings.json")).unwrap(),
+            r#"{"mode":"show-normal"}"#
+        );
+    }
+
+    #[test]
+    fn uninstall_preserves_settings_data_and_purge_requires_confirmation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest(
+            "fixture.data",
+            "1.0.0",
+            &[],
+            json!({"mode": {"type": "enum", "values": ["observe", "show-normal"], "default": "observe"}}),
+        );
+        let path = input(directory.path(), "input.json", &bytes);
+        let data = root.join("data/fixture.data/settings.json");
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        assert_eq!(fs::read_to_string(&data).unwrap(), r#"{"mode":"observe"}"#);
+
+        let removed = host.uninstall("fixture.data", installed.revision).unwrap();
+        assert!(removed.mods.is_empty());
+        assert!(!root.join("packages/fixture.data").exists());
+        assert_eq!(fs::read_to_string(&data).unwrap(), r#"{"mode":"observe"}"#);
+
+        let revision = removed.revision;
+        assert_eq!(
+            host.purge("fixture.data", revision, false),
+            Err("E_UNAUTHORIZED")
+        );
+        assert_eq!(host.get_snapshot().revision, revision);
+        assert!(data.exists());
+
+        let reinstalled = host.install(&path, 2, revision).unwrap();
+        assert_eq!(
+            host.purge("fixture.data", reinstalled.revision, true),
+            Err("E_CONFLICT")
+        );
+        assert!(data.exists());
+
+        let removed = host
+            .uninstall("fixture.data", reinstalled.revision)
+            .unwrap();
+        let purged = host.purge("fixture.data", removed.revision, true).unwrap();
+        assert_eq!(purged.revision, removed.revision);
+        assert!(!root.join("data/fixture.data").exists());
+    }
+
+    #[test]
+    fn uninstall_preserves_committed_settings_when_the_mirror_write_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.data";
+        let bytes = manifest(
+            id,
+            "1.0.0",
+            &[],
+            json!({"note": {"type": "boolean", "default": false}}),
+        );
+        let path = input(directory.path(), "input.json", &bytes);
+        let pins = vec![pin(id, "1.0.0", &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let mirror = root.join("data/fixture.data/settings.json");
+        let stale = mirror.with_extension("stale");
+        fs::rename(&mirror, &stale).unwrap();
+        // A file cannot replace a directory, even as a privileged user.
+        fs::create_dir(&mirror).unwrap();
+
+        let committed = host
+            .set_settings(id, settings(&[("note", json!(true))]), installed.revision)
+            .unwrap();
+        assert_eq!(committed.revision, installed.revision + 1);
+        assert_eq!(view(&committed, id).settings["note"], json!(true));
+        assert!(mirror.is_dir());
+        assert_eq!(fs::read(&stale).unwrap(), br#"{"note":false}"#);
+        let registry = root.join("registry.json");
+        let committed_registry = fs::read(&registry).unwrap();
+        let package = root.join("packages/fixture.data/1.0.0/mod.json");
+
+        assert_eq!(host.uninstall(id, committed.revision), Err("E_STORAGE"));
+        assert_eq!(host.get_snapshot(), committed);
+        assert_eq!(fs::read(&registry).unwrap(), committed_registry);
+        assert_eq!(fs::read(&package).unwrap(), bytes);
+
+        fs::remove_dir(&mirror).unwrap();
+        fs::rename(stale, &mirror).unwrap();
+        let removed = host.uninstall(id, committed.revision).unwrap();
+        assert_eq!(removed.revision, committed.revision + 1);
+        assert!(removed.mods.is_empty());
+        assert!(!package.exists());
+        assert_eq!(fs::read(&mirror).unwrap(), br#"{"note":true}"#);
+        drop(host);
+
+        let restarted = Host::open(&root, pins).unwrap();
+        assert_eq!(restarted.get_snapshot(), removed);
+        assert_eq!(fs::read(mirror).unwrap(), br#"{"note":true}"#);
+    }
+
+    #[test]
+    fn revoke_stops_an_active_mod_and_requires_a_fresh_approval() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&path, 1, 0).unwrap();
+        let installed = host.install(&path, 2, 1).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+
+        let revoked = host.revoke("fixture.data", active.revision).unwrap();
+        assert!(!revoked.mods[0].active);
+        assert_eq!(revoked.revision, active.revision + 1);
+        assert_eq!(
+            host.activate("fixture.data", revoked.revision),
+            Err("E_TRUST")
+        );
+        assert_eq!(host.get_snapshot(), revoked);
+
+        host.approve_import(&path, 3, revoked.revision).unwrap();
+        assert!(
+            host.activate("fixture.data", revoked.revision + 1)
+                .unwrap()
+                .mods[0]
+                .active
+        );
+    }
+
+    #[test]
+    fn revocation_retains_every_revoked_digest_per_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.data", "1.1.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(
+            &root,
+            vec![
+                pin("fixture.data", "1.0.0", &first),
+                pin("fixture.data", "1.1.0", &second),
+            ],
+        )
+        .unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        let revoked_first = host.revoke("fixture.data", active.revision).unwrap();
+
+        let updated = host
+            .update(&second_path, 2, revoked_first.revision, false)
+            .unwrap();
+        let active_second = host.activate("fixture.data", updated.revision).unwrap();
+        let revoked_second = host.revoke("fixture.data", active_second.revision).unwrap();
+        assert_eq!(
+            host.activate("fixture.data", revoked_second.revision),
+            Err("E_TRUST")
+        );
+
+        // Both digests stay revoked: rolling back to the first version is blocked
+        // until that exact digest is explicitly re-approved.
+        let rolled = host
+            .rollback("fixture.data", revoked_second.revision)
+            .unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert_eq!(
+            host.activate("fixture.data", rolled.revision),
+            Err("E_TRUST")
+        );
+        host.approve_import(&first_path, 3, rolled.revision)
+            .unwrap();
+        assert!(
+            host.activate("fixture.data", rolled.revision + 1)
+                .unwrap()
+                .mods[0]
+                .active
+        );
+        assert_eq!(
+            host.activate("fixture.data", rolled.revision + 2),
+            Ok(host.get_snapshot())
+        );
+    }
+
+    #[test]
+    fn exclusive_bubble_owner_is_unique_including_observe_and_revoke() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = bubble_manifest("fixture.bubble-one", "1.0.0", "observe");
+        let second = bubble_manifest("fixture.bubble-two", "1.0.0", "hide-when-present");
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(
+            &root,
+            vec![
+                pin("fixture.bubble-one", "1.0.0", &first),
+                pin("fixture.bubble-two", "1.0.0", &second),
+            ],
+        )
+        .unwrap();
+        let first_installed = host.install(&first_path, 1, 0).unwrap();
+        let both = host
+            .install(&second_path, 2, first_installed.revision)
+            .unwrap();
+        assert_eq!(both.bubble.owner, None);
+        assert_eq!(both.bubble.mode, "observe");
+
+        // Observe still holds the exclusive claim.
+        let active = host.activate("fixture.bubble-one", both.revision).unwrap();
+        assert_eq!(active.bubble.owner.as_deref(), Some("fixture.bubble-one"));
+        assert_eq!(active.bubble.mode, "observe");
+        let before = active;
+        assert_eq!(
+            host.activate("fixture.bubble-two", before.revision),
+            Err("E_CONFLICT")
+        );
+        assert_eq!(host.get_snapshot(), before);
+
+        let changed = host
+            .set_settings(
+                "fixture.bubble-one",
+                settings(&[("mode", json!("hide-when-present"))]),
+                before.revision,
+            )
+            .unwrap();
+        assert_eq!(changed.bubble.owner.as_deref(), Some("fixture.bubble-one"));
+        assert_eq!(changed.bubble.mode, "hide-when-present");
+        let observed = host
+            .set_settings(
+                "fixture.bubble-one",
+                settings(&[("mode", json!("observe"))]),
+                changed.revision,
+            )
+            .unwrap();
+        assert_eq!(observed.bubble.owner.as_deref(), Some("fixture.bubble-one"));
+        assert_eq!(observed.bubble.mode, "observe");
+
+        // Revoke removes the effect and releases the exclusive claim.
+        let revoked = host
+            .revoke("fixture.bubble-one", observed.revision)
+            .unwrap();
+        assert_eq!(revoked.bubble.owner, None);
+        assert_eq!(revoked.bubble.mode, "observe");
+        let second_active = host
+            .activate("fixture.bubble-two", revoked.revision)
+            .unwrap();
+        assert_eq!(
+            second_active.bubble.owner.as_deref(),
+            Some("fixture.bubble-two")
+        );
+        assert_eq!(second_active.bubble.mode, "hide-when-present");
+    }
+
+    #[test]
+    fn exclusive_update_conflict_is_atomic() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let owner = bubble_manifest("fixture.owner", "1.0.0", "observe");
+        let other_first = manifest("fixture.other", "1.0.0", &[], json!({}));
+        let other_second = bubble_manifest("fixture.other", "1.1.0", "show-normal");
+        let owner_path = input(directory.path(), "owner.json", &owner);
+        let other_first_path = input(directory.path(), "other-first.json", &other_first);
+        let other_second_path = input(directory.path(), "other-second.json", &other_second);
+        let mut host = Host::open(
+            &root,
+            vec![
+                pin("fixture.owner", "1.0.0", &owner),
+                pin("fixture.other", "1.0.0", &other_first),
+                pin("fixture.other", "1.1.0", &other_second),
+            ],
+        )
+        .unwrap();
+        let installed_owner = host.install(&owner_path, 1, 0).unwrap();
+        let installed_other = host
+            .install(&other_first_path, 2, installed_owner.revision)
+            .unwrap();
+        let active_owner = host
+            .activate("fixture.owner", installed_other.revision)
+            .unwrap();
+        let both_active = host
+            .activate("fixture.other", active_owner.revision)
+            .unwrap();
+        assert_eq!(both_active.bubble.owner.as_deref(), Some("fixture.owner"));
+        let before = both_active;
+
+        // An active non-claiming package cannot be updated into a conflicting claim.
+        assert_eq!(
+            host.update(&other_second_path, 3, before.revision, true),
+            Err("E_CONFLICT")
+        );
+        assert_eq!(host.get_snapshot(), before);
+        assert_eq!(view(&host.get_snapshot(), "fixture.other").version, "1.0.0");
+
+        let released = host.deactivate("fixture.owner", before.revision).unwrap();
+        let updated = host
+            .update(&other_second_path, 4, released.revision, true)
+            .unwrap();
+        assert_eq!(view(&updated, "fixture.other").version, "1.1.0");
+        assert!(view(&updated, "fixture.other").active);
+        assert_eq!(updated.bubble.owner.as_deref(), Some("fixture.other"));
+        assert_eq!(updated.bubble.mode, "show-normal");
+    }
+
+    #[test]
+    fn interrupted_install_orphan_does_not_block_an_approved_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let corrected = manifest(
+            "fixture.data",
+            "1.0.0",
+            &[],
+            json!({"note": {"type": "boolean", "default": true}}),
+        );
+        let first_path = input(directory.path(), "first.json", &first);
+        let corrected_path = input(directory.path(), "corrected.json", &corrected);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let approved = host.approve_import(&first_path, 1, 0).unwrap();
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(
+            host.install(&first_path, 2, approved.revision),
+            Err("E_STORAGE")
+        );
+        assert_eq!(host.get_snapshot(), approved);
+        drop(host);
+
+        // Restart quarantines the unreferenced package before a fresh approval.
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let revision = host.get_snapshot().revision;
+        host.approve_import(&corrected_path, 3, revision).unwrap();
+        let installed = host.install(&corrected_path, 4, revision + 1).unwrap();
+        assert_eq!(
+            installed.mods[0].provenance.digest,
+            import::sha256(&corrected)
+        );
+        assert_eq!(
+            fs::read(root.join("packages/fixture.data/1.0.0/mod.json")).unwrap(),
+            corrected
+        );
+    }
+
+    #[test]
+    fn interrupted_update_orphan_does_not_block_an_approved_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let next = manifest("fixture.data", "1.1.0", &[], json!({}));
+        let corrected = manifest(
+            "fixture.data",
+            "1.1.0",
+            &[],
+            json!({"note": {"type": "boolean", "default": true}}),
+        );
+        let first_path = input(directory.path(), "first.json", &first);
+        let next_path = input(directory.path(), "next.json", &next);
+        let corrected_path = input(directory.path(), "corrected.json", &corrected);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&first_path, 1, 0).unwrap();
+        let installed = host.install(&first_path, 2, 1).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        assert!(active.mods[0].active);
+        host.approve_import(&next_path, 3, active.revision).unwrap();
+        let before = host.get_snapshot();
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(
+            host.update(&next_path, 4, before.revision, false),
+            Err("E_STORAGE")
+        );
+        assert_eq!(host.get_snapshot(), before);
+        drop(host);
+
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let revision = host.get_snapshot().revision;
+        assert_eq!(host.get_snapshot(), before);
+        host.approve_import(&corrected_path, 5, revision).unwrap();
+        let updated = host
+            .update(&corrected_path, 6, revision + 1, false)
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(updated.mods[0].active);
+        assert_eq!(
+            updated.mods[0].provenance.digest,
+            import::sha256(&corrected)
+        );
+    }
+
+    #[test]
+    fn interrupted_uninstall_recovers_the_committed_package_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        let transaction = host.get_snapshot().revision.to_string();
+        assert!(host
+            .store
+            .detach_packages("fixture.data", &transaction)
+            .unwrap()
+            .is_some());
+        assert!(!root.join("packages/fixture.data").exists());
+        drop(host);
+
+        let host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let snapshot = host.get_snapshot();
+        assert_eq!(snapshot.revision, active.revision);
+        assert_eq!(snapshot.mods.len(), 1);
+        assert!(snapshot.mods[0].active);
+        assert_eq!(snapshot.mods[0].disabled, None);
+        assert_eq!(
+            fs::read(root.join("packages/fixture.data/1.0.0/mod.json")).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn failed_commit_keeps_the_last_committed_revision_and_recovers_on_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.first", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.second", "1.0.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let pins = vec![
+            pin("fixture.first", "1.0.0", &first),
+            pin("fixture.second", "1.0.0", &second),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let committed = host.install(&first_path, 1, 0).unwrap();
+
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(
+            host.install(&second_path, 2, committed.revision),
+            Err("E_STORAGE")
+        );
+        assert_eq!(host.get_snapshot(), committed);
+        drop(host);
+
+        let mut host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), committed);
+        let recovered = host.install(&second_path, 3, committed.revision).unwrap();
+        assert_eq!(recovered.revision, committed.revision + 1);
+        assert_eq!(recovered.mods.len(), 2);
+    }
+
+    #[test]
+    fn post_rename_durability_failure_adopts_the_visible_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.first", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.second", "1.0.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let approved = host.approve_import(&first_path, 1, 0).unwrap();
+        host.store.fail_after_rename();
+        assert_eq!(
+            host.install(&first_path, 2, approved.revision),
+            Err("E_SAFE_MODE")
+        );
+        let visible = host.get_snapshot();
+        assert_eq!(visible.revision, approved.revision + 1);
+        assert_eq!(visible.mods.len(), 1);
+        assert_eq!(visible.mods[0].id, "fixture.first");
+
+        host.approve_import(&second_path, 3, visible.revision)
+            .unwrap();
+        host.install(&second_path, 4, visible.revision + 1).unwrap();
+        drop(host);
+
+        let host = Host::open(&root, Vec::new()).unwrap();
+        let snapshot = host.get_snapshot();
+        assert_eq!(snapshot.revision, visible.revision + 2);
+        assert_eq!(snapshot.mods.len(), 2);
+    }
+
+    #[test]
+    fn restart_rebuilds_the_projection_and_disables_only_the_corrupt_mod() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.first", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.second", "1.0.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let pins = vec![
+            pin("fixture.first", "1.0.0", &first),
+            pin("fixture.second", "1.0.0", &second),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let both = host.install(&second_path, 2, installed.revision).unwrap();
+        let active_first = host.activate("fixture.first", both.revision).unwrap();
+        let active = host
+            .activate("fixture.second", active_first.revision)
+            .unwrap();
+        drop(host);
+
+        fs::write(
+            root.join("packages/fixture.second/1.0.0/mod.json"),
+            manifest(
+                "fixture.second",
+                "1.0.0",
+                &[],
+                json!({"tampered": {"type": "boolean", "default": true}}),
+            ),
+        )
+        .unwrap();
+        let mut host = Host::open(&root, pins).unwrap();
+        let snapshot = host.get_snapshot();
+        assert_eq!(snapshot.revision, active.revision);
+        let first_view = view(&snapshot, "fixture.first");
+        assert!(first_view.active);
+        assert_eq!(first_view.disabled, None);
+        let second_view = view(&snapshot, "fixture.second");
+        assert!(!second_view.active);
+        assert_eq!(second_view.disabled.as_deref(), Some("E_DIGEST"));
+        assert_eq!(
+            host.activate("fixture.second", snapshot.revision),
+            Err("E_DIGEST")
+        );
+    }
+
+    #[test]
+    fn safe_mode_projects_everything_inactive_and_blocks_activation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let pins = vec![pin("fixture.data", "1.0.0", &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        assert!(active.mods[0].active);
+        drop(host);
+
+        let mut host = Host::open_in_safe_mode(&root, pins.clone()).unwrap();
+        let snapshot = host.get_snapshot();
+        assert_eq!(snapshot.revision, active.revision);
+        assert_eq!(snapshot.mods.len(), 1);
+        assert!(!snapshot.mods[0].active);
+        assert_eq!(snapshot.bubble.owner, None);
+        assert_eq!(
+            host.activate("fixture.data", snapshot.revision),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(host.get_snapshot(), snapshot);
+        drop(host);
+
+        let host = Host::open(&root, pins).unwrap();
+        assert!(host.get_snapshot().mods[0].active);
+    }
+
+    #[test]
+    fn repeated_unclean_starts_enter_automatic_safe_mode_until_a_clean_shutdown() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = bubble_manifest("fixture.bubble", "1.0.0", "observe");
+        let path = input(directory.path(), "bubble.json", &bytes);
+        let pins = vec![pin("fixture.bubble", "1.0.0", &bytes)];
+
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        host.activate("fixture.bubble", installed.revision).unwrap();
+        host.leave_run_marker();
+        drop(host);
+
+        // The first unclean recovery is still normal: the user may have killed
+        // the app once. The second consecutive one enters automatic safe mode.
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let first_recovery = host.get_snapshot();
+        assert!(first_recovery.mods[0].active);
+        assert_eq!(
+            first_recovery.bubble.owner.as_deref(),
+            Some("fixture.bubble")
+        );
+        host.leave_run_marker();
+        drop(host);
+
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let safe = host.get_snapshot();
+        assert!(!safe.mods[0].active);
+        assert_eq!(safe.bubble.owner, None);
+        assert_eq!(
+            host.activate("fixture.bubble", safe.revision),
+            Err("E_SAFE_MODE")
+        );
+
+        host.mark_clean().unwrap();
+        drop(host);
+
+        let host = Host::open(&root, pins).unwrap();
+        let restored = host.get_snapshot();
+        assert!(restored.mods[0].active);
+        assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
+    }
+
+    #[test]
+    fn disabled_exclusive_claim_releases_the_lock_without_auto_reactivation() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let owner = bubble_manifest("fixture.a-owner", "1.0.0", "observe");
+        let challenger = bubble_manifest("fixture.b-challenger", "1.0.0", "hide-when-present");
+        let owner_path = input(directory.path(), "owner.json", &owner);
+        let challenger_path = input(directory.path(), "challenger.json", &challenger);
+        let pins = vec![
+            pin("fixture.a-owner", "1.0.0", &owner),
+            pin("fixture.b-challenger", "1.0.0", &challenger),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed_owner = host.install(&owner_path, 1, 0).unwrap();
+        let installed_challenger = host
+            .install(&challenger_path, 2, installed_owner.revision)
+            .unwrap();
+        let active_owner = host
+            .activate("fixture.a-owner", installed_challenger.revision)
+            .unwrap();
+        assert_eq!(
+            active_owner.bubble.owner.as_deref(),
+            Some("fixture.a-owner")
+        );
+        drop(host);
+
+        // Corrupt the owner's committed bytes so the restart disables only it.
+        fs::write(
+            root.join("packages/fixture.a-owner/1.0.0/mod.json"),
+            bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
+        )
+        .unwrap();
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let disabled = host.get_snapshot();
+        assert_eq!(disabled.bubble.owner, None);
+        assert_eq!(
+            view(&disabled, "fixture.a-owner").disabled.as_deref(),
+            Some("E_DIGEST")
+        );
+
+        // The unreachable disabled claim must not keep the exclusive key locked.
+        let challenged = host
+            .activate("fixture.b-challenger", disabled.revision)
+            .unwrap();
+        assert_eq!(
+            challenged.bubble.owner.as_deref(),
+            Some("fixture.b-challenger")
+        );
+        drop(host);
+
+        // Repair the earlier-sorting package before any startup reconciliation.
+        fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
+        let host = Host::open(&root, pins).unwrap();
+        let repaired = host.get_snapshot();
+        assert_eq!(repaired.bubble.owner, challenged.bubble.owner);
+        assert_eq!(repaired.bubble.mode, challenged.bubble.mode);
+        assert_eq!(repaired.revision, challenged.revision);
+        assert_eq!(view(&repaired, "fixture.a-owner").disabled, None);
+        assert!(!view(&repaired, "fixture.a-owner").active);
+        assert_eq!(
+            repaired.bubble.owner.as_deref(),
+            Some("fixture.b-challenger")
+        );
+    }
+
+    #[test]
+    fn legacy_exclusive_claims_keep_the_usable_owner_and_commit_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let earlier = "fixture.a-owner";
+        let usable = "fixture.z-owner";
+        let earlier_bytes = bubble_manifest(earlier, "1.0.0", "observe");
+        let usable_bytes = bubble_manifest(usable, "1.0.0", "hide-when-present");
+        let earlier_path = input(directory.path(), "earlier.json", &earlier_bytes);
+        let usable_path = input(directory.path(), "usable.json", &usable_bytes);
+        let pins = vec![
+            pin(earlier, "1.0.0", &earlier_bytes),
+            pin(usable, "1.0.0", &usable_bytes),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&earlier_path, 1, 0).unwrap();
+        let installed = host.install(&usable_path, 2, installed.revision).unwrap();
+        let active = host.activate(usable, installed.revision).unwrap();
+        drop(host);
+
+        // Legacy state could persist both claims, even for the unusable mod.
+        let registry = root.join("registry.json");
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+        legacy["mods"][earlier]["active"] = json!(true);
+        fs::write(&registry, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let earlier_package = root.join("packages/fixture.a-owner/1.0.0/mod.json");
+        fs::write(&earlier_package, b"{}").unwrap();
+
+        let host = Host::open(&root, pins.clone()).unwrap();
+        let settled = host.get_snapshot();
+        assert_eq!(settled.revision, active.revision + 1);
+        assert_eq!(settled.bubble, active.bubble);
+        assert!(view(&settled, usable).active);
+        assert!(!view(&settled, earlier).active);
+        assert_eq!(
+            view(&settled, earlier).disabled.as_deref(),
+            Some("E_DIGEST")
+        );
+        drop(host);
+
+        // Even after repair, the earlier ID cannot displace the durable owner.
+        fs::write(earlier_package, earlier_bytes).unwrap();
+        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        assert_eq!(restarted.revision, settled.revision);
+        assert_eq!(restarted.bubble, settled.bubble);
+        assert!(view(&restarted, usable).active);
+        assert!(!view(&restarted, earlier).active);
+        assert_eq!(view(&restarted, earlier).disabled, None);
+    }
+
+    #[test]
+    fn updating_a_disabled_exclusive_mod_does_not_reactivate_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let owner = bubble_manifest("fixture.a-owner", "1.0.0", "observe");
+        let owner_next = bubble_manifest("fixture.a-owner", "1.1.0", "observe");
+        let challenger = bubble_manifest("fixture.b-challenger", "1.0.0", "hide-when-present");
+        let owner_path = input(directory.path(), "owner.json", &owner);
+        let owner_next_path = input(directory.path(), "owner-next.json", &owner_next);
+        let challenger_path = input(directory.path(), "challenger.json", &challenger);
+        let pins = vec![
+            pin("fixture.a-owner", "1.0.0", &owner),
+            pin("fixture.a-owner", "1.1.0", &owner_next),
+            pin("fixture.b-challenger", "1.0.0", &challenger),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed_owner = host.install(&owner_path, 1, 0).unwrap();
+        let installed_challenger = host
+            .install(&challenger_path, 2, installed_owner.revision)
+            .unwrap();
+        host.activate("fixture.a-owner", installed_challenger.revision)
+            .unwrap();
+        drop(host);
+
+        fs::write(
+            root.join("packages/fixture.a-owner/1.0.0/mod.json"),
+            bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
+        )
+        .unwrap();
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let disabled = host.get_snapshot();
+        let challenged = host
+            .activate("fixture.b-challenger", disabled.revision)
+            .unwrap();
+
+        // A repair update is allowed without a conflict and keeps the mod inactive.
+        let updated = host
+            .update(&owner_next_path, 3, challenged.revision, false)
+            .unwrap();
+        assert_eq!(view(&updated, "fixture.a-owner").version, "1.1.0");
+        assert_eq!(view(&updated, "fixture.a-owner").disabled, None);
+        assert!(!view(&updated, "fixture.a-owner").active);
+        assert!(view(&updated, "fixture.b-challenger").active);
+        assert_eq!(
+            updated.bubble.owner.as_deref(),
+            Some("fixture.b-challenger")
+        );
+        drop(host);
+
+        let host = Host::open(&root, pins).unwrap();
+        let restarted = host.get_snapshot();
+        assert_eq!(restarted.revision, updated.revision);
+        assert!(!view(&restarted, "fixture.a-owner").active);
+        assert_eq!(
+            restarted.bubble.owner.as_deref(),
+            Some("fixture.b-challenger")
+        );
+    }
+
+    #[test]
+    fn wrong_host_api_rejects_only_the_offending_package() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.first", "1.0.0", &[], json!({}));
+        let wrong = serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "id": "fixture.wrong-api",
+            "version": "1.0.0",
+            "hostApi": {"min": "2.0.0", "max": "2.0.0"},
+            "capabilities": [],
+            "exclusive": [],
+            "settings": {},
+        }))
+        .unwrap();
+        let first_path = input(directory.path(), "first.json", &first);
+        let wrong_path = input(directory.path(), "wrong.json", &wrong);
+        let mut host = Host::open(&root, vec![pin("fixture.first", "1.0.0", &first)]).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate("fixture.first", installed.revision).unwrap();
+
+        assert_eq!(
+            host.install(&wrong_path, 2, active.revision),
+            Err("E_UNSUPPORTED_API")
+        );
+        assert_eq!(host.get_snapshot(), active);
+        assert!(!root.join("packages/fixture.wrong-api").exists());
+    }
+
+    #[test]
+    fn rolling_back_a_disabled_exclusive_mod_repairs_it_without_reactivating_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = bubble_manifest("fixture.a-owner", "1.0.0", "observe");
+        let second = bubble_manifest("fixture.a-owner", "1.1.0", "observe");
+        let challenger = bubble_manifest("fixture.b-challenger", "1.0.0", "hide-when-present");
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let challenger_path = input(directory.path(), "challenger.json", &challenger);
+        let pins = vec![
+            pin("fixture.a-owner", "1.0.0", &first),
+            pin("fixture.a-owner", "1.1.0", &second),
+            pin("fixture.b-challenger", "1.0.0", &challenger),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host
+            .activate("fixture.a-owner", installed.revision)
+            .unwrap();
+        let updated = host
+            .update(&second_path, 2, active.revision, false)
+            .unwrap();
+        let installed_challenger = host.install(&challenger_path, 3, updated.revision).unwrap();
+        drop(host);
+
+        fs::write(
+            root.join("packages/fixture.a-owner/1.1.0/mod.json"),
+            bubble_manifest("fixture.a-owner", "1.1.0", "show-normal"),
+        )
+        .unwrap();
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let disabled = host.get_snapshot();
+        assert_eq!(
+            view(&disabled, "fixture.a-owner").disabled.as_deref(),
+            Some("E_DIGEST")
+        );
+        let challenged = host
+            .activate("fixture.b-challenger", installed_challenger.revision)
+            .unwrap();
+
+        let rolled = host
+            .rollback("fixture.a-owner", challenged.revision)
+            .unwrap();
+        assert_eq!(view(&rolled, "fixture.a-owner").version, "1.0.0");
+        assert_eq!(view(&rolled, "fixture.a-owner").disabled, None);
+        assert!(!view(&rolled, "fixture.a-owner").active);
+        assert!(view(&rolled, "fixture.b-challenger").active);
+        assert_eq!(rolled.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+    }
+
+    #[test]
+    fn failed_reinstall_commit_preserves_the_mirror_of_the_uninstalled_mod() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let data = root.join("data/fixture.data/settings.json");
+        let schema = json!({"note": {"type": "boolean", "default": true}});
+        let note = manifest("fixture.data", "1.0.0", &[], schema);
+        let narrow = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let note_path = input(directory.path(), "note.json", &note);
+        let narrow_path = input(directory.path(), "narrow.json", &narrow);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&note_path, 1, 0).unwrap();
+        let installed = host.install(&note_path, 2, 1).unwrap();
+        let removed = host.uninstall("fixture.data", installed.revision).unwrap();
+        let preserved = fs::read(&data).unwrap();
+        assert_eq!(preserved, br#"{"note":true}"#.to_vec());
+        let approved = host
+            .approve_import(&narrow_path, 3, removed.revision)
+            .unwrap();
+
+        // A pre-rename commit failure must not replace data the registry still owns.
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        let failed = host.install(&narrow_path, 4, approved.revision);
+        assert_eq!(failed, Err("E_STORAGE"));
+        assert_eq!(fs::read(&data).unwrap(), preserved);
+        drop(host);
+
+        // Only committed data is reconciled; nothing is committed for this id.
+        assert_eq!(fs::read(&data).unwrap(), preserved);
+        let reopened = Host::open(&root, Vec::new()).unwrap();
+        assert!(reopened.get_snapshot().mods.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn committed_registry_wins_when_the_settings_mirror_cannot_be_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let schema = json!({"note": {"type": "boolean", "default": true}});
+        let first = manifest("fixture.data", "1.0.0", &[], schema.clone());
+        let second = manifest("fixture.data", "1.1.0", &[], schema);
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let pins = vec![
+            pin("fixture.data", "1.0.0", &first),
+            pin("fixture.data", "1.1.0", &second),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let data = root.join("data");
+        fs::create_dir(&data).unwrap();
+        // A read-only data root makes every derived mirror write fail after the
+        // registry transition has already committed.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        assert_eq!(installed.revision, 1);
+        assert_eq!(installed.mods[0].settings["note"], json!(true));
+        let updated = host
+            .update(&second_path, 2, installed.revision, false)
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        let tuned = host
+            .set_settings(
+                "fixture.data",
+                settings(&[("note", json!(false))]),
+                updated.revision,
+            )
+            .unwrap();
+        assert_eq!(tuned.mods[0].settings["note"], json!(false));
+        let rolled = host.rollback("fixture.data", tuned.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert_eq!(rolled.mods[0].settings["note"], json!(true));
+        assert_eq!(rolled.revision, tuned.revision + 1);
+        assert!(!root.join("data/fixture.data/settings.json").exists());
+        drop(host);
+
+        // A persistent fault must not fail startup or hide committed state.
+        let host = Host::open(&root, pins.clone()).unwrap();
+        assert_eq!(host.get_snapshot(), rolled);
+        drop(host);
+
+        // Healing storage repairs the derived mirror from the registry.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        let host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), rolled);
+        assert_eq!(
+            fs::read_to_string(root.join("data/fixture.data/settings.json")).unwrap(),
+            r#"{"note":true}"#
+        );
+    }
+
+    #[test]
+    fn revoked_rollback_digest_stays_inactive_and_unprojected_across_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = bubble_manifest("fixture.bubble", "1.0.0", "observe");
+        let second = bubble_manifest("fixture.bubble", "1.1.0", "observe");
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let pins = vec![
+            pin("fixture.bubble", "1.0.0", &first),
+            pin("fixture.bubble", "1.1.0", &second),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate("fixture.bubble", installed.revision).unwrap();
+        let revoked = host.revoke("fixture.bubble", active.revision).unwrap();
+        assert!(!revoked.mods[0].active);
+        let updated = host
+            .update(&second_path, 2, revoked.revision, false)
+            .unwrap();
+        assert!(!updated.mods[0].active);
+        let reactivated = host.activate("fixture.bubble", updated.revision).unwrap();
+        assert!(reactivated.mods[0].active);
+        assert_eq!(reactivated.bubble.owner.as_deref(), Some("fixture.bubble"));
+        drop(host);
+
+        // The revoked 1.0.0 digest is durable, so its rollback must not carry
+        // activation or the exclusive projection after a restart.
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        assert_eq!(host.get_snapshot(), reactivated);
+        let rolled = host
+            .rollback("fixture.bubble", reactivated.revision)
+            .unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(!rolled.mods[0].active);
+        assert_eq!(rolled.bubble.owner, None);
+        assert_eq!(rolled.bubble.mode, "observe");
+        assert_eq!(
+            host.activate("fixture.bubble", rolled.revision),
+            Err("E_TRUST")
+        );
+        drop(host);
+
+        let mut host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.get_snapshot(), rolled);
+        assert_eq!(host.get_snapshot().bubble.owner, None);
+        assert_eq!(
+            host.activate("fixture.bubble", rolled.revision),
+            Err("E_TRUST")
+        );
+    }
+
+    #[test]
+    fn rollback_carries_activation_only_when_the_restored_digest_is_granted() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.data", "1.1.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&first_path, 1, 0).unwrap();
+        let installed = host.install(&first_path, 2, 1).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        let approved = host
+            .approve_import(&second_path, 3, active.revision)
+            .unwrap();
+        let updated = host
+            .update(&second_path, 4, approved.revision, false)
+            .unwrap();
+        assert!(updated.mods[0].active);
+
+        // The update moved the grant to 1.1.0, so 1.0.0 cannot carry activation.
+        let rolled = host.rollback("fixture.data", updated.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(!rolled.mods[0].active);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_detach_durability_keeps_the_package_reachable_across_revisions() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let first = manifest("fixture.first", "1.0.0", &[], json!({}));
+        let second = manifest("fixture.second", "1.0.0", &[], json!({}));
+        let first_path = input(directory.path(), "first.json", &first);
+        let second_path = input(directory.path(), "second.json", &second);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        host.approve_import(&first_path, 1, 0).unwrap();
+        host.approve_import(&second_path, 2, 1).unwrap();
+        let installed = host.install(&first_path, 3, 2).unwrap();
+        let both = host.install(&second_path, 4, installed.revision).unwrap();
+        let packages = root.join("packages");
+        // An unreadable package tree injects the detach durability failure.
+        fs::set_permissions(&packages, fs::Permissions::from_mode(0o300)).unwrap();
+        let failed = host.uninstall("fixture.first", both.revision);
+        assert_eq!(failed, Err("E_STORAGE"));
+        fs::set_permissions(&packages, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(root.join("packages/fixture.first/1.0.0/mod.json").is_file());
+
+        // An unrelated later revision must not strand the committed package.
+        host.activate("fixture.second", both.revision).unwrap();
+        drop(host);
+        let snapshot = Host::open(&root, Vec::new()).unwrap().get_snapshot();
+        assert_eq!(snapshot.mods.len(), 2);
+        assert_eq!(view(&snapshot, "fixture.first").disabled, None);
+    }
+
+    /// R4-003 x b315161: the handoff must also release the claim when the
+    /// derived settings mirror is unwritable, and the release must survive a
+    /// repair plus restart without a settle commit.
+    #[cfg(unix)]
+    #[test]
+    fn handoff_releases_a_disabled_claim_while_the_settings_mirror_is_unwritable() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let owner = bubble_manifest("fixture.a-owner", "1.0.0", "observe");
+        let challenger = bubble_manifest("fixture.b-challenger", "1.0.0", "show-normal");
+        let owner_path = input(directory.path(), "owner.json", &owner);
+        let challenger_path = input(directory.path(), "challenger.json", &challenger);
+        let pins = vec![
+            pin("fixture.a-owner", "1.0.0", &owner),
+            pin("fixture.b-challenger", "1.0.0", &challenger),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed_owner = host.install(&owner_path, 1, 0).unwrap();
+        let installed_challenger = host
+            .install(&challenger_path, 2, installed_owner.revision)
+            .unwrap();
+        host.activate("fixture.a-owner", installed_challenger.revision)
+            .unwrap();
+        drop(host);
+
+        // Different committed bytes disable only the owner on the next open.
+        fs::write(
+            root.join("packages/fixture.a-owner/1.0.0/mod.json"),
+            bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
+        )
+        .unwrap();
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        // From here every derived mirror write fails; the registry stays sound.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let disabled = host.get_snapshot();
+        assert_eq!(
+            view(&disabled, "fixture.a-owner").disabled.as_deref(),
+            Some("E_DIGEST")
+        );
+        assert_eq!(disabled.bubble.owner, None);
+
+        let handed = host
+            .activate("fixture.b-challenger", disabled.revision)
+            .unwrap();
+        assert_eq!(handed.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+        assert_eq!(handed.bubble.mode, "show-normal");
+        assert!(!view(&handed, "fixture.a-owner").active);
+        drop(host);
+
+        // Healing the mirror and repairing the old package revives neither.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
+        let repaired = Host::open(&root, pins).unwrap().get_snapshot();
+        // Only the disabled flag changes: the release needs no settle commit.
+        assert_eq!(repaired.revision, handed.revision);
+        assert_eq!(repaired.bubble, handed.bubble);
+        assert_eq!(view(&repaired, "fixture.a-owner").disabled, None);
+        assert!(!view(&repaired, "fixture.a-owner").active);
+        assert_eq!(
+            repaired.bubble.owner.as_deref(),
+            Some("fixture.b-challenger")
+        );
+    }
+
+    /// R4-003 x e18f893: rollback reprieves a disabled exclusive mod, so the
+    /// already-released claim must not come back as a stale conflict or owner.
+    #[test]
+    fn rollback_after_a_handoff_never_reinstates_the_released_claim() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let owner = bubble_manifest("fixture.a-owner", "1.0.0", "observe");
+        let owner_next = bubble_manifest("fixture.a-owner", "1.1.0", "observe");
+        let challenger = bubble_manifest("fixture.b-challenger", "1.0.0", "hide-when-present");
+        let owner_path = input(directory.path(), "owner.json", &owner);
+        let owner_next_path = input(directory.path(), "owner-next.json", &owner_next);
+        let challenger_path = input(directory.path(), "challenger.json", &challenger);
+        let pins = vec![
+            pin("fixture.a-owner", "1.0.0", &owner),
+            pin("fixture.a-owner", "1.1.0", &owner_next),
+            pin("fixture.b-challenger", "1.0.0", &challenger),
+        ];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed_owner = host.install(&owner_path, 1, 0).unwrap();
+        let installed_challenger = host
+            .install(&challenger_path, 2, installed_owner.revision)
+            .unwrap();
+        let active_owner = host
+            .activate("fixture.a-owner", installed_challenger.revision)
+            .unwrap();
+        let updated = host
+            .update(&owner_next_path, 3, active_owner.revision, false)
+            .unwrap();
+        assert!(view(&updated, "fixture.a-owner").active);
+        drop(host);
+
+        fs::write(
+            root.join("packages/fixture.a-owner/1.1.0/mod.json"),
+            bubble_manifest("fixture.a-owner", "1.1.0", "show-normal"),
+        )
+        .unwrap();
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let disabled = host.get_snapshot();
+        let handed = host
+            .activate("fixture.b-challenger", disabled.revision)
+            .unwrap();
+        assert_eq!(handed.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+
+        // The repaired-by-rollback owner must not carry the claim it lost.
+        let rolled = host.rollback("fixture.a-owner", handed.revision).unwrap();
+        assert_eq!(view(&rolled, "fixture.a-owner").version, "1.0.0");
+        assert_eq!(view(&rolled, "fixture.a-owner").disabled, None);
+        assert!(!view(&rolled, "fixture.a-owner").active);
+        assert_eq!(rolled.bubble.owner.as_deref(), Some("fixture.b-challenger"));
+        drop(host);
+
+        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        assert_eq!(restarted, rolled);
+    }
+}
