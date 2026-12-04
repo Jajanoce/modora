@@ -134,6 +134,7 @@ enum Phase {
         deadline: Instant,
     },
 }
+#[derive(Clone)]
 struct Lease {
     id: String,
     generation: u64,
@@ -155,6 +156,7 @@ pub(super) struct Broker<'a> {
     timeout: Duration,
     epoch: u64,
     owner: Option<Lease>,
+    paused_owners: BTreeMap<String, Lease>,
     suspended: Option<(Lease, RevokeReason)>,
     deferred_resume: bool,
     states: BTreeMap<String, AudioState>,
@@ -169,6 +171,7 @@ impl<'a> Broker<'a> {
             timeout,
             epoch: 0,
             owner: None,
+            paused_owners: BTreeMap::new(),
             suspended: None,
             deferred_resume: false,
             states: BTreeMap::new(),
@@ -213,6 +216,22 @@ impl<'a> Broker<'a> {
         }
         if self.state(Some(id)) == AudioState::Paused {
             return Err(Error::State);
+        }
+        if self
+            .paused_owners
+            .values()
+            .any(|lease| lease.phase == Phase::Resuming && lease.id != id)
+        {
+            return Err(Error::Busy);
+        }
+        if let Some(owner) = self.paused_owners.get(id) {
+            if !owner.matches(id, worker) || owner.phase != Phase::Resuming {
+                return Err(Error::State);
+            }
+            let (device, rate) = (owner.device.clone(), owner.rate);
+            let epoch = self.grant(id, worker, &device, rate, now)?;
+            self.paused_owners.remove(id);
+            return Ok(epoch);
         }
         self.grant(id, worker, device, rate, now)
     }
@@ -313,6 +332,19 @@ impl<'a> Broker<'a> {
     pub(super) fn resume(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
         if self.suspended.is_some() {
             return Err(Error::State);
+        }
+        if let Some(owner) = self.paused_owners.get_mut(id) {
+            if self.owner.is_some()
+                || !owner.matches(id, worker)
+                || !worker.available()
+                || owner.phase != Phase::Paused
+            {
+                return Err(Error::State);
+            }
+            worker.send(HostToMod::Resume {})?;
+            owner.phase = Phase::Resuming;
+            self.transition(id, AudioState::Idle);
+            return Ok(());
         }
         if self.owner.is_none()
             && self.state(Some(id)) == AudioState::Paused
@@ -446,6 +478,15 @@ impl<'a> Broker<'a> {
 
     fn release(&mut self, id: &str, reason: RevokeReason, reaped: bool) {
         let lease = self.owner.take().expect("only the owner can be released");
+        self.paused_owners.remove(id);
+        if !reaped
+            && matches!(reason, RevokeReason::Tts | RevokeReason::Stt)
+            && lease.paused_before_revoke
+        {
+            let mut paused = lease.clone();
+            paused.phase = Phase::Paused;
+            self.paused_owners.insert(id.into(), paused);
+        }
         if matches!(reason, RevokeReason::Tts | RevokeReason::Stt) {
             self.suspended = Some((lease, reason));
         }
@@ -470,6 +511,22 @@ impl<'a> Broker<'a> {
         worker: &mut impl Port,
         now: Instant,
     ) -> Result<(), Error> {
+        if self
+            .paused_owners
+            .get(id)
+            .is_some_and(|lease| worker.matches_id(id) && worker.reaped(lease.generation))
+        {
+            self.paused_owners.remove(id);
+            if self
+                .suspended
+                .as_ref()
+                .is_some_and(|(lease, _)| lease.id == id)
+            {
+                self.suspended = None;
+                self.deferred_resume = false;
+            }
+            self.transition(id, AudioState::Stopped);
+        }
         if self.deferred_resume {
             if let Some((lease, reason)) = &self.suspended {
                 if lease.id == id && worker.matches_id(id) {
@@ -805,6 +862,45 @@ mod tests {
         assert_eq!(observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at), Decision::Accept(released(1)));
         b.poll("a", &mut w, now + Duration::from_secs(2)).unwrap();
         assert_eq!((w.killed, b.state(None)), (0, AudioState::Paused));
+    }
+
+    #[test]
+    fn paused_owner_resumes_explicitly_and_reacquires_with_a_new_epoch() {
+        for reaped in [false, true] {
+            let (mut b, mut w) = (new(), Worker::ready());
+            let now = Instant::now();
+            b.acquire("a", &mut w, "chosen-device", 48_000, now)
+                .unwrap();
+            b.pause("a", &mut w).unwrap();
+            b.event("a", &mut w, status(Status::Paused), now);
+            b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
+            b.event("a", &mut w, released(1), now);
+            assert_eq!(
+                b.resume_after("a", &mut w, RevokeReason::Tts, now),
+                Err(Error::State)
+            );
+            assert_eq!(b.state(None), AudioState::Paused);
+            if reaped {
+                w.reaped = true;
+                b.poll("a", &mut w, now).unwrap();
+                assert_eq!(b.state(Some("a")), AudioState::Stopped);
+                assert_eq!(b.resume("a", &mut w), Err(Error::State));
+                continue;
+            }
+            b.resume("a", &mut w).unwrap();
+            assert_eq!(w.messages.last(), Some(&HostToMod::Resume {})); // No silent Idle shortcut.
+            assert_eq!(b.state(None), AudioState::Idle);
+            assert_eq!(b.resume("a", &mut w), Err(Error::State));
+            assert_eq!(acquire(&mut b, "a", &mut w), Ok(2));
+            assert_eq!(
+                w.messages.last(),
+                Some(&HostToMod::LeaseGranted {
+                    lease: 2,
+                    device: "chosen-device".into(),
+                    sample_rate: 48_000,
+                })
+            );
+        }
     }
 
     #[test]
