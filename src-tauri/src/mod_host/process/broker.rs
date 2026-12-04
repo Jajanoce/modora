@@ -12,6 +12,17 @@ pub(super) enum LeaseGate {
     None,
     Active(u64),
     Pending(u64),
+    Resuming(u64),
+    Acked(u64, Instant),
+}
+
+impl LeaseGate {
+    pub(super) fn ack_time(self, epoch: u64) -> Option<Instant> {
+        match self {
+            Self::Acked(lease, at) if lease == epoch => Some(at),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn filter_inbound(
@@ -30,6 +41,18 @@ pub(super) fn filter_inbound(
     // capabilities first and owns the single consecutive-discard counter.
     gate.set_current_lease(epoch);
     gate.receive(inbound)
+}
+
+// The reader advances this filter in wire order, even when delivery is backpressured.
+#[rustfmt::skip]
+pub(super) fn observe_inbound(gate: &mut Gate, filter: &mut LeaseGate, inbound: Decode<ModToHost>, now: Instant) -> Decision {
+    let decision = filter_inbound(gate, *filter, inbound);
+    match (&decision, *filter) {
+        (Decision::Accept(ModToHost::LeaseReleased { lease }), LeaseGate::Pending(_)) => *filter = LeaseGate::Acked(*lease, now),
+        (Decision::Accept(ModToHost::Status { state: Status::Listening | Status::Capturing }), LeaseGate::Resuming(epoch)) => *filter = LeaseGate::Active(epoch),
+        _ => {}
+    }
+    decision
 }
 
 fn intent_epoch(message: &ModToHost) -> Option<u64> {
@@ -93,6 +116,7 @@ pub(super) trait Port {
     fn send(&mut self, message: HostToMod) -> Result<(), LaunchError>;
     fn kill(&mut self, now: Instant) -> Result<(), LaunchError>;
     fn reaped(&self, generation: u64) -> bool;
+    fn observed_ack(&self, epoch: u64) -> Option<Instant>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,6 +138,7 @@ struct Lease {
     device: String,
     rate: u32,
     phase: Phase,
+    paused_before_revoke: bool,
 }
 impl Lease {
     fn matches(&self, id: &str, port: &impl Port) -> bool {
@@ -128,6 +153,7 @@ pub(super) struct Broker<'a> {
     epoch: u64,
     owner: Option<Lease>,
     suspended: Option<(Lease, RevokeReason)>,
+    deferred_resume: bool,
     states: BTreeMap<String, AudioState>,
     status: AudioState,
     observer: Option<Observer<'a>>,
@@ -141,6 +167,7 @@ impl<'a> Broker<'a> {
             epoch: 0,
             owner: None,
             suspended: None,
+            deferred_resume: false,
             states: BTreeMap::new(),
             status: AudioState::Idle,
             observer: None,
@@ -218,6 +245,7 @@ impl<'a> Broker<'a> {
             device: device.into(),
             rate,
             phase: Phase::Live,
+            paused_before_revoke: false,
         });
         self.transition(id, AudioState::Idle);
         worker.set_filter(LeaseGate::Active(epoch));
@@ -252,9 +280,9 @@ impl<'a> Broker<'a> {
         if matches!(lease.phase, Phase::Releasing { .. }) {
             return Err(Error::Busy);
         }
+        lease.paused_before_revoke = matches!(lease.phase, Phase::Pausing | Phase::Paused);
         lease.phase = Phase::Releasing { reason, deadline };
         let epoch = lease.epoch;
-        worker.set_filter(LeaseGate::Pending(epoch));
         worker.send(HostToMod::LeaseRevoked {
             lease: epoch,
             reason,
@@ -289,7 +317,11 @@ impl<'a> Broker<'a> {
         if lease.phase != Phase::Paused || !worker.available() {
             return Err(Error::State);
         }
-        worker.send(HostToMod::Resume {})?;
+        worker.set_filter(LeaseGate::Resuming(lease.epoch));
+        if let Err(cause) = worker.send(HostToMod::Resume {}) {
+            worker.set_filter(LeaseGate::None);
+            return Err(cause.into());
+        }
         lease.phase = Phase::Resuming;
         self.transition(id, AudioState::Idle);
         Ok(())
@@ -302,6 +334,14 @@ impl<'a> Broker<'a> {
         reason: RevokeReason,
         now: Instant,
     ) -> Result<u64, Error> {
+        if let Ok(lease) = self.owned(id, worker) {
+            if matches!(reason, RevokeReason::Tts | RevokeReason::Stt)
+                && matches!(lease.phase, Phase::Releasing { reason: pending, .. } if pending == reason)
+            {
+                self.deferred_resume = true;
+            }
+            return Err(Error::State); // No epoch can be returned before release is confirmed.
+        }
         if self.safe_mode || self.owner.is_some() {
             return Err(Error::State);
         }
@@ -312,7 +352,12 @@ impl<'a> Broker<'a> {
             return Err(Error::State);
         }
         let (lease, _) = self.suspended.take().unwrap();
+        self.deferred_resume = false;
         if lease.generation != worker.generation() {
+            return Err(Error::State);
+        }
+        if lease.paused_before_revoke {
+            self.transition(id, AudioState::Paused);
             return Err(Error::State);
         }
         self.grant(id, worker, &lease.device, lease.rate, now)
@@ -341,7 +386,8 @@ impl<'a> Broker<'a> {
     ) -> Option<ModToHost> {
         let lease = self.owned(id, worker).ok()?;
         if let Phase::Releasing { reason, deadline } = lease.phase {
-            if now < deadline
+            let received = worker.observed_ack(lease.epoch).unwrap_or(now);
+            if received < deadline
                 && matches!(event, ModToHost::LeaseReleased { lease: epoch } if epoch == lease.epoch)
             {
                 worker.set_filter(LeaseGate::None);
@@ -415,6 +461,17 @@ impl<'a> Broker<'a> {
         worker: &mut impl Port,
         now: Instant,
     ) -> Result<(), Error> {
+        if self.deferred_resume {
+            if let Some((lease, reason)) = &self.suspended {
+                if lease.id == id && worker.matches_id(id) {
+                    if let Err(error @ Error::Worker(_)) =
+                        self.resume_after(id, worker, *reason, now)
+                    {
+                        return Err(error);
+                    }
+                }
+            }
+        }
         let Some(lease) = self
             .owner
             .as_ref()
@@ -424,6 +481,14 @@ impl<'a> Broker<'a> {
         };
         let gen = lease.generation;
         let reason = if let Phase::Releasing { reason, deadline } = lease.phase {
+            if worker
+                .observed_ack(lease.epoch)
+                .is_some_and(|at| at < deadline)
+            {
+                worker.set_filter(LeaseGate::None);
+                self.release(id, reason, false);
+                return self.poll(id, worker, now);
+            }
             if now >= deadline && worker.generation() == gen && !worker.reaped(gen) {
                 worker.kill(now)?;
             }
@@ -437,22 +502,23 @@ impl<'a> Broker<'a> {
         Ok(())
     }
 
-    // Process the old generation before a scheduled supervisor retry can replace it.
     pub(super) fn drive(
         &mut self,
         worker: &mut Supervisor<'_>,
         now: Instant,
     ) -> Result<Vec<ModToHost>, Error> {
         let id = worker.broker_id();
-        self.poll(id, worker, now)?;
         let mut events = Vec::new();
         let tick = worker.tick_with(now, |event| events.push(event));
-        self.poll(id, worker, now)?;
-        tick.map_err(|error| Error::Worker(error.worker_cause()))?;
-        Ok(events
+        // Deliver in wire order before resuming or applying expiry. The receipt record
+        // also covers an ack not yet delivered by the bounded event queue.
+        let intents = events
             .into_iter()
             .filter_map(|event| self.event(id, worker, event, now))
-            .collect())
+            .collect();
+        self.poll(id, worker, now)?;
+        tick.map_err(|error| Error::Worker(error.worker_cause()))?;
+        Ok(intents)
     }
 }
 
@@ -468,6 +534,8 @@ mod tests {
         reaped: bool,
         killed: usize,
         messages: Vec<HostToMod>,
+        during_revoke: Option<fn(&mut LeaseGate, Instant)>,
+        receipt_time: Option<Instant>,
         filter: LeaseGate,
     }
     #[rustfmt::skip]
@@ -480,7 +548,14 @@ mod tests {
         fn available(&self) -> bool { self.available }
         fn audio(&self) -> bool { self.audio }
         fn set_filter(&mut self, filter: LeaseGate) { self.filter = filter; }
-        fn send(&mut self, msg: HostToMod) -> Result<(), LaunchError> { self.messages.push(msg); Ok(()) }
+        fn send(&mut self, msg: HostToMod) -> Result<(), LaunchError> {
+            if let HostToMod::LeaseRevoked { lease, .. } = msg {
+                self.filter = LeaseGate::Pending(lease);
+                if let Some(reader) = self.during_revoke.take() { reader(&mut self.filter, self.receipt_time.unwrap()); }
+            }
+            self.messages.push(msg); Ok(())
+        }
+        fn observed_ack(&self, epoch: u64) -> Option<Instant> { self.filter.ack_time(epoch) }
         fn kill(&mut self, _: Instant) -> Result<(), LaunchError> {
             self.killed += 1;
             if !self.reaped {
@@ -672,6 +747,83 @@ mod tests {
         let mut broker = Broker::new(false, Duration::from_secs(1));
         broker.observe(|id, state| seen.push((id.into(), state)));
         broker
+    }
+
+    #[test]
+    fn short_tts_does_not_lose_its_end_or_undo_a_pause() {
+        for paused in [false, true] {
+            let (mut b, mut w) = (new(), Worker::ready());
+            let now = Instant::now();
+            acquire(&mut b, "a", &mut w).unwrap();
+            if paused {
+                b.pause("a", &mut w).unwrap();
+                b.event("a", &mut w, status(Status::Paused), now);
+            }
+            b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
+            b.resume_after("a", &mut w, RevokeReason::Tts, now).ok();
+            assert_eq!(w.messages.len(), if paused { 3 } else { 2 });
+            b.event("a", &mut w, released(1), now);
+            b.poll("a", &mut w, now).unwrap(); // Previously left the slot suspended indefinitely.
+            assert_eq!(
+                b.state(None),
+                if paused {
+                    AudioState::Paused
+                } else {
+                    AudioState::Idle
+                }
+            );
+            assert_eq!(b.event("a", &mut w, turn(2), now).is_some(), !paused);
+        }
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn revoke_barrier_records_an_immediate_ack_even_while_writing() {
+        for delay in [0, 999] {
+            let (mut b, mut w) = (new(), Worker::ready());
+            let now = Instant::now();
+            acquire(&mut b, "a", &mut w).unwrap();
+            let mut gate = audio_gate();
+            let early = observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), now);
+            assert_eq!(early, Decision::Discard(DiscardReason::StaleLease));
+            // In the fixture the writer yields to the reader before the write can complete.
+            w.receipt_time = Some(now + Duration::from_millis(delay));
+            w.during_revoke = Some(|filter, at| {
+                let ack = observe_inbound(&mut audio_gate(), filter, Decode::Known(released(1)), at);
+                assert_eq!(ack, Decision::Accept(released(1)));
+            });
+            assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Err(Error::Busy));
+            b.revoke("a", &mut w, RevokeReason::User, now).unwrap();
+            b.poll("a", &mut w, now + Duration::from_secs(2)).unwrap();
+            assert_eq!((w.killed, b.state(None)), (0, AudioState::Paused));
+        }
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn listening_confirms_resume_before_next_wire_intent() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        acquire(&mut b, "a", &mut w).unwrap();
+        b.pause("a", &mut w).unwrap();
+        b.event("a", &mut w, status(Status::Paused), now);
+        b.resume("a", &mut w).unwrap();
+        let mut gate = audio_gate();
+        let input = |msg| Decode::Known(msg);
+        assert!(matches!(observe_inbound(&mut gate, &mut w.filter, input(turn(1)), now), Decision::Discard(_)));
+        assert_eq!(observe_inbound(&mut gate, &mut w.filter, input(listening()), now), Decision::Accept(listening()));
+        assert_eq!(observe_inbound(&mut gate, &mut w.filter, input(turn(1)), now), Decision::Accept(turn(1)));
+    }
+
+    #[rustfmt::skip]
+    fn audio_gate() -> Gate {
+        let caps = vec![Capability::AudioFrames, Capability::ConversationIntent, Capability::StatusPublish];
+        let token = "0".repeat(32);
+        let mut gate = Gate::new(1, token.clone(), caps.clone());
+        let ready = ModToHost::Ready { protocol: 1, mod_id: "fixture.worker".into(), generation: 1,
+            session_token: token, capabilities: caps };
+        assert!(matches!(gate.receive(Decode::Known(ready)), Decision::Accept(_)));
+        gate
     }
 
     #[test]

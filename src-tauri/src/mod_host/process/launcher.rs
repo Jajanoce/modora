@@ -97,7 +97,7 @@ pub(super) fn launch(
 mod linux {
     use super::{
         super::{
-            broker::{filter_inbound, LeaseGate},
+            broker::{observe_inbound, LeaseGate},
             framing::*,
             protocol::*,
         },
@@ -413,6 +413,10 @@ mod linux {
             *self.lease_filter.lock().unwrap() = filter;
         }
 
+        pub(crate) fn observed_ack(&self, epoch: u64) -> Option<Instant> {
+            self.lease_filter.lock().unwrap().ack_time(epoch)
+        }
+
         pub(crate) fn negotiated_audio(&self) -> bool {
             self.capabilities.contains(&Capability::AudioFrames)
         }
@@ -432,6 +436,11 @@ mod linux {
             write_frame(&mut frame, &payload)
                 .map_err(|_| LaunchError::Wire(ErrorCode::Protocol))?;
             let stdin = self.stdin.as_mut().ok_or(LaunchError::Closed)?;
+            if let HostToMod::LeaseRevoked { lease, .. } = message {
+                // Same lock as stdout admission; no lock is held through the write.
+                // This orders host observations, not when the worker emitted a frame.
+                *self.lease_filter.lock().unwrap() = LeaseGate::Pending(lease);
+            }
             if let Err(cause) = send_frame(stdin, &frame, &self.terminal, &self.cancel) {
                 self.stdin.take(); // A partial frame cannot be retried.
                                    // Close only the write side: stdout still owns queued replies and its terminal cause.
@@ -630,14 +639,14 @@ mod linux {
                 Ok(None) => return LaunchError::Closed,
                 Err(_) => return LaunchError::Wire(ErrorCode::Protocol),
             };
-            let inbound = ModToHost::decode(&payload);
             let decision = {
                 let mut filter = filter.lock().unwrap();
-                let decision = filter_inbound(&mut gate, *filter, inbound);
-                if matches!(decision, Decision::Accept(ModToHost::LeaseReleased { .. })) {
-                    *filter = LeaseGate::None; // Acknowledge the pending epoch at most once.
-                }
-                decision
+                observe_inbound(
+                    &mut gate,
+                    &mut filter,
+                    ModToHost::decode(&payload),
+                    Instant::now(),
+                )
             };
             match decision {
                 Decision::Accept(message) => {

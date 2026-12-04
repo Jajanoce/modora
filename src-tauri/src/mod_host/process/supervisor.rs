@@ -410,6 +410,9 @@ impl Port for Supervisor<'_> {
         self.fail_running(LaunchError::Timeout, now)
             .map_err(SupervisorError::worker_cause)
     }
+    fn observed_ack(&self, epoch: u64) -> Option<Instant> {
+        self.worker.as_ref()?.observed_ack(epoch)
+    }
     fn reaped(&self, generation: u64) -> bool { self.reaped_generation == Some(generation) }
 }
 
