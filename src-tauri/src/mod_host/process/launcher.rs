@@ -309,6 +309,7 @@ mod linux {
         stdin: Option<ChildStdin>,
         events: Option<mpsc::Receiver<ModToHost>>,
         terminal: Arc<Mutex<Option<LaunchError>>>,
+        send_error: Option<LaunchError>,
         stderr: Arc<Mutex<StderrTail>>,
         cancel: Arc<AtomicBool>,
         readers: Vec<JoinHandle<()>>,
@@ -322,6 +323,7 @@ mod linux {
                 child: Some(child),
                 events: None,
                 terminal: Arc::default(),
+                send_error: None,
                 stderr: Arc::default(),
                 cancel: Arc::default(),
                 readers: Vec::new(),
@@ -389,7 +391,7 @@ mod linux {
         }
 
         pub(crate) fn send(&mut self, message: HostToMod) -> Result<(), LaunchError> {
-            if let Some(cause) = *self.terminal.lock().unwrap() {
+            if let Some(cause) = self.terminal.lock().unwrap().or(self.send_error) {
                 return Err(cause);
             }
             if message
@@ -405,8 +407,8 @@ mod linux {
             let stdin = self.stdin.as_mut().ok_or(LaunchError::Closed)?;
             if let Err(cause) = send_frame(stdin, &frame, &self.terminal, &self.cancel) {
                 self.stdin.take(); // A partial frame cannot be retried.
-                let cause = *self.terminal.lock().unwrap().get_or_insert(cause);
-                self.cancel.store(true, Ordering::Release);
+                                   // Close only the write side: stdout still owns queued replies and its terminal cause.
+                self.send_error = Some(cause);
                 return Err(cause);
             }
             Ok(())
@@ -823,6 +825,18 @@ mod tests {
                 unsafe { libc::pause() };
             }
         }
+        if mode == "reply-then-exit" {
+            let ping = read_frame(&mut input).unwrap().unwrap();
+            assert!(matches!(
+                HostToMod::decode(&ping),
+                Decode::Known(HostToMod::Ping { .. })
+            ));
+            // More replies than the host FIFO can hold: some must still be on stdout.
+            for nonce in 0..20 {
+                write_frame(&mut out, &ModToHost::Pong { nonce }.encode().unwrap()).unwrap();
+            }
+            return;
+        }
         if let Some(ping) = read_frame(&mut input).unwrap() {
             let Decode::Known(HostToMod::Ping { nonce }) = HostToMod::decode(&ping) else {
                 panic!("not ping")
@@ -1045,6 +1059,46 @@ mod tests {
             worker.kill_and_reap().unwrap();
             f.assert_reaped();
         }
+    }
+
+    #[test]
+    fn a_broken_send_does_not_discard_replies_before_eof() {
+        let f = Fixture::new();
+        let mut worker = f.start("reply-then-exit").unwrap();
+        worker.send(HostToMod::Ping { nonce: 0 }).unwrap();
+        let pid = f.report()["pid"].as_u64().unwrap() as libc::id_t;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        // Observe exit without consuming the child's identity before group cleanup.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        loop {
+            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            assert_eq!(
+                unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) },
+                0
+            );
+            if unsafe { info.si_pid() } != 0 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "worker did not exit");
+            std::thread::yield_now();
+        }
+        // send used to cancel Pipe here, dropping replies not yet read from stdout.
+        assert_eq!(
+            worker.send(HostToMod::Ping { nonce: 1 }),
+            Err(LaunchError::Closed)
+        );
+        for nonce in 0..20 {
+            assert_eq!(
+                worker.recv_timeout(Duration::from_secs(1)),
+                Ok(ModToHost::Pong { nonce })
+            );
+        }
+        assert_eq!(
+            worker.recv_timeout(Duration::from_secs(1)),
+            Err(LaunchError::Closed)
+        );
+        worker.kill_and_reap().unwrap();
+        f.assert_reaped();
     }
 
     #[test]
