@@ -96,7 +96,11 @@ pub(super) fn launch(
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{
-        super::{framing::*, protocol::*},
+        super::{
+            broker::{filter_inbound, LeaseGate},
+            framing::*,
+            protocol::*,
+        },
         *,
     };
     use sha2::{Digest, Sha256};
@@ -325,6 +329,7 @@ mod linux {
         cancel: Arc<AtomicBool>,
         readers: Vec<JoinHandle<()>>,
         capabilities: Vec<Capability>,
+        lease_filter: Arc<Mutex<LeaseGate>>,
     }
 
     impl RunningWorker {
@@ -339,6 +344,7 @@ mod linux {
                 cancel: Arc::default(),
                 readers: Vec::new(),
                 capabilities: Vec::new(),
+                lease_filter: Arc::default(),
             }
         }
 
@@ -370,6 +376,7 @@ mod linux {
                     .spawn(move || drain_stderr(Pipe(stderr, stop, STDERR_RING_LIMIT), &label, log))
                     .map_err(|_| LaunchError::Spawn)?,
             );
+            let filter = Arc::clone(&self.lease_filter);
             let (terminal, stop, echo) = (
                 Arc::clone(&self.terminal),
                 Arc::clone(&self.cancel),
@@ -383,6 +390,7 @@ mod linux {
                             Gate::new(generation, echo, approved),
                             &id,
                             &tx,
+                            &filter,
                         );
                         // `tx` is owned by this closure and outlives cause publication.
                         terminal.lock().unwrap().get_or_insert(result);
@@ -399,6 +407,14 @@ mod linux {
             };
             self.capabilities = capabilities;
             Ok(())
+        }
+
+        pub(crate) fn lease_filter(&mut self, filter: LeaseGate) {
+            *self.lease_filter.lock().unwrap() = filter;
+        }
+
+        pub(crate) fn negotiated_audio(&self) -> bool {
+            self.capabilities.contains(&Capability::AudioFrames)
         }
 
         pub(crate) fn send(&mut self, message: HostToMod) -> Result<(), LaunchError> {
@@ -606,6 +622,7 @@ mod linux {
         mut gate: Gate,
         id: &str,
         tx: &mpsc::SyncSender<ModToHost>,
+        filter: &Mutex<LeaseGate>,
     ) -> LaunchError {
         loop {
             let payload = match read_frame(&mut source) {
@@ -613,7 +630,16 @@ mod linux {
                 Ok(None) => return LaunchError::Closed,
                 Err(_) => return LaunchError::Wire(ErrorCode::Protocol),
             };
-            match gate.receive(ModToHost::decode(&payload)) {
+            let inbound = ModToHost::decode(&payload);
+            let decision = {
+                let mut filter = filter.lock().unwrap();
+                let decision = filter_inbound(&mut gate, *filter, inbound);
+                if matches!(decision, Decision::Accept(ModToHost::LeaseReleased { .. })) {
+                    *filter = LeaseGate::None; // Acknowledge the pending epoch at most once.
+                }
+                decision
+            };
+            match decision {
                 Decision::Accept(message) => {
                     if matches!(&message, ModToHost::Ready { mod_id, .. } if mod_id != id) {
                         return LaunchError::Wire(ErrorCode::Protocol);
@@ -656,6 +682,7 @@ mod linux {
                 Gate::new(7, "0".repeat(32), vec![]),
                 "fixture.worker",
                 &tx,
+                &Mutex::default(),
             );
             finished.send(cause).unwrap();
         });

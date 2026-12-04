@@ -1,5 +1,6 @@
 use super::{
     super::manifest::ProcessManifest,
+    broker::{LeaseGate, Port},
     launcher::{launch_with_timeout, LaunchError, RunningWorker, StartupError},
     protocol::{HostToMod, ModToHost, Status},
 };
@@ -36,6 +37,13 @@ pub(super) enum SupervisorError {
 }
 
 impl SupervisorError {
+    pub(super) fn worker_cause(self) -> LaunchError {
+        match self {
+            Self::Launch(cause) => cause,
+            _ => LaunchError::Closed,
+        }
+    }
+
     pub(super) fn code(self) -> &'static str {
         match self {
             Self::SafeMode => "E_SAFE_MODE",
@@ -126,6 +134,7 @@ pub(super) struct Supervisor<'a> {
     failures: u32,
     backoff: Backoff,
     worker: Option<RunningWorker>,
+    reaped_generation: Option<u64>,
     health: Option<Health>,
     pub(super) last_failure: Option<LaunchError>,
     pub(super) startup_error: Option<StartupError>,
@@ -153,6 +162,7 @@ impl<'a> Supervisor<'a> {
             failures: 0,
             backoff: Backoff::default(),
             worker: None,
+            reaped_generation: None,
             health: None,
             last_failure: None,
             startup_error: None,
@@ -160,6 +170,10 @@ impl<'a> Supervisor<'a> {
             #[cfg(test)]
             launcher: None,
         }
+    }
+
+    pub(super) fn broker_id(&self) -> &'a str {
+        &self.manifest.id
     }
 
     pub(super) fn state(&self) -> State {
@@ -255,11 +269,22 @@ impl<'a> Supervisor<'a> {
     fn fail_running(&mut self, cause: LaunchError, now: Instant) -> Result<(), SupervisorError> {
         let mut worker = self.worker.take().expect("live state owns its worker");
         let reap = worker.kill_and_reap();
+        if reap.is_ok() {
+            self.reaped_generation = Some(self.generation);
+        }
         self.record_failure(cause, now, reap.is_err());
         reap.map_err(SupervisorError::Launch)
     }
 
     pub(super) fn tick(&mut self, now: Instant) -> Result<(), SupervisorError> {
+        self.tick_with(now, |_| {})
+    }
+
+    pub(super) fn tick_with(
+        &mut self,
+        now: Instant,
+        mut tap: impl FnMut(ModToHost),
+    ) -> Result<(), SupervisorError> {
         if self.state == State::Crashed && self.backoff.retry_at.is_some_and(|at| now >= at) {
             return self.launch_next();
         }
@@ -274,10 +299,13 @@ impl<'a> Supervisor<'a> {
                 .expect("live worker")
                 .recv_timeout(Duration::ZERO);
             match event {
-                Ok(ModToHost::Status { state }) => self.transition(match state {
-                    Status::Listening | Status::Capturing => State::Active,
-                    Status::Paused | Status::Stopped => State::Ready,
-                }),
+                Ok(msg @ ModToHost::Status { state }) => {
+                    self.transition(match state {
+                        Status::Listening | Status::Capturing => State::Active,
+                        Status::Paused | Status::Stopped => State::Ready,
+                    });
+                    tap(msg);
+                }
                 Ok(ModToHost::Pong { nonce }) => {
                     let health = self.health.as_mut().expect("live health");
                     if health
@@ -289,7 +317,7 @@ impl<'a> Supervisor<'a> {
                         self.reset_streak_if_healthy(now);
                     }
                 }
-                Ok(_) => {} // I4 will wire the broker's event sink.
+                Ok(msg) => tap(msg),
                 Err(LaunchError::Timeout) => break, // No received event yet.
                 Err(cause) => return self.fail_running(cause, now),
             }
@@ -336,6 +364,9 @@ impl<'a> Supervisor<'a> {
             Ok(StopVia::Kill)
         })();
         let reap = worker.kill_and_reap();
+        if reap.is_ok() {
+            self.reaped_generation = Some(self.generation);
+        }
         self.transition(if reap.is_ok() {
             State::Stopped
         } else {
@@ -353,6 +384,33 @@ impl<'a> Supervisor<'a> {
         }
         first.map_or(Ok(()), Err)
     }
+}
+
+#[rustfmt::skip] // Simple port accessors share one line with their method.
+impl Port for Supervisor<'_> {
+    fn matches_id(&self, id: &str) -> bool { self.broker_id() == id }
+    fn generation(&self) -> u64 { self.generation }
+    fn available(&self) -> bool { matches!(self.state, State::Ready | State::Active) }
+    fn audio(&self) -> bool { self.worker.as_ref().is_some_and(|worker| worker.negotiated_audio()) }
+    fn set_filter(&mut self, filter: LeaseGate) {
+        if let Some(worker) = &mut self.worker {
+            worker.lease_filter(filter);
+        }
+    }
+    fn send(&mut self, message: HostToMod) -> Result<(), LaunchError> {
+        self.worker
+            .as_mut()
+            .ok_or(LaunchError::Closed)?
+            .send(message)
+    }
+    fn kill(&mut self, now: Instant) -> Result<(), LaunchError> {
+        if self.worker.is_none() {
+            return Err(LaunchError::Cleanup);
+        }
+        self.fail_running(LaunchError::Timeout, now)
+            .map_err(SupervisorError::worker_cause)
+    }
+    fn reaped(&self, generation: u64) -> bool { self.reaped_generation == Some(generation) }
 }
 
 #[cfg(test)]

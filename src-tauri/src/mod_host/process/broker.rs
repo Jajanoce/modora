@@ -1,0 +1,697 @@
+use super::{launcher::LaunchError, protocol::*, supervisor::Supervisor};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+pub(super) const RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum LeaseGate {
+    #[default]
+    None,
+    Active(u64),
+    Pending(u64),
+}
+
+pub(super) fn filter_inbound(
+    gate: &mut Gate,
+    filter: LeaseGate,
+    inbound: Decode<ModToHost>,
+) -> Decision {
+    let epoch = match (&inbound, filter) {
+        (Decode::Known(ModToHost::LeaseReleased { .. }), LeaseGate::Pending(epoch)) => Some(epoch),
+        (Decode::Known(message), LeaseGate::Active(epoch)) if intent_epoch(message).is_some() => {
+            Some(epoch)
+        }
+        _ => None,
+    };
+    // Disallowed lease traffic has no matching epoch. The frozen gate still checks
+    // capabilities first and owns the single consecutive-discard counter.
+    gate.set_current_lease(epoch);
+    gate.receive(inbound)
+}
+
+fn intent_epoch(message: &ModToHost) -> Option<u64> {
+    match message {
+        ModToHost::WakeDetected { lease, .. }
+        | ModToHost::ProposeTranscript { lease, .. }
+        | ModToHost::RequestTurn { lease }
+        | ModToHost::CancelOwnRequest { lease } => Some(*lease),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum AudioState {
+    #[default]
+    Idle,
+    Listening,
+    Capturing,
+    TtsSuspended,
+    Paused,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Error {
+    Busy,
+    SafeMode,
+    State,
+    Capability,
+    Protocol,
+    Exhausted,
+    Worker(LaunchError),
+}
+impl Error {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::Busy => "E_BUSY",
+            Self::SafeMode => "E_SAFE_MODE",
+            Self::State => "E_LEASE_STATE",
+            Self::Capability => "E_CAPABILITY",
+            Self::Protocol => "E_PROTOCOL",
+            Self::Exhausted => "E_LEASE_EXHAUSTED",
+            Self::Worker(cause) => cause.code(),
+        }
+    }
+}
+impl From<LaunchError> for Error {
+    fn from(cause: LaunchError) -> Self {
+        Self::Worker(cause)
+    }
+}
+
+pub(super) trait Port {
+    fn matches_id(&self, _: &str) -> bool {
+        true
+    }
+    fn generation(&self) -> u64;
+    fn available(&self) -> bool;
+    fn audio(&self) -> bool;
+    fn set_filter(&mut self, filter: LeaseGate);
+    fn send(&mut self, message: HostToMod) -> Result<(), LaunchError>;
+    fn kill(&mut self, now: Instant) -> Result<(), LaunchError>;
+    fn reaped(&self, generation: u64) -> bool;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Live,
+    CaptureRequested,
+    Pausing,
+    Paused,
+    Resuming,
+    Releasing {
+        reason: RevokeReason,
+        deadline: Instant,
+    },
+}
+struct Lease {
+    id: String,
+    generation: u64,
+    epoch: u64,
+    device: String,
+    rate: u32,
+    phase: Phase,
+}
+impl Lease {
+    fn matches(&self, id: &str, port: &impl Port) -> bool {
+        self.id == id && port.matches_id(id) && self.generation == port.generation()
+    }
+}
+type Observer<'a> = Box<dyn FnMut(&str, AudioState) + 'a>;
+
+pub(super) struct Broker<'a> {
+    safe_mode: bool,
+    timeout: Duration,
+    epoch: u64,
+    owner: Option<Lease>,
+    suspended: Option<(Lease, RevokeReason)>,
+    states: BTreeMap<String, AudioState>,
+    status: AudioState,
+    observer: Option<Observer<'a>>,
+}
+
+impl<'a> Broker<'a> {
+    pub(super) fn new(safe_mode: bool, timeout: Duration) -> Self {
+        Self {
+            safe_mode,
+            timeout,
+            epoch: 0,
+            owner: None,
+            suspended: None,
+            states: BTreeMap::new(),
+            status: AudioState::Idle,
+            observer: None,
+        }
+    }
+
+    pub(super) fn observe(&mut self, observer: impl FnMut(&str, AudioState) + 'a) {
+        self.observer = Some(Box::new(observer));
+    }
+
+    pub(super) fn state(&self, id: Option<&str>) -> AudioState {
+        id.map_or(self.status, |id| {
+            self.states.get(id).copied().unwrap_or_default()
+        })
+    }
+
+    fn transition(&mut self, id: &str, state: AudioState) {
+        self.status = state;
+        if self.state(Some(id)) != state {
+            self.states.insert(id.into(), state);
+            if let Some(observer) = &mut self.observer {
+                observer(id, state);
+            }
+        }
+    }
+
+    pub(super) fn acquire(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        device: &str,
+        rate: u32,
+        now: Instant,
+    ) -> Result<u64, Error> {
+        if self.safe_mode {
+            return Err(Error::SafeMode);
+        }
+        if self.owner.is_some() || self.suspended.is_some() {
+            return Err(Error::Busy);
+        }
+        if self.state(Some(id)) == AudioState::Paused {
+            return Err(Error::State);
+        }
+        self.grant(id, worker, device, rate, now)
+    }
+
+    fn grant(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        device: &str,
+        rate: u32,
+        now: Instant,
+    ) -> Result<u64, Error> {
+        if !worker.matches_id(id) || !worker.available() {
+            return Err(Error::State);
+        }
+        if !worker.audio() {
+            return Err(Error::Capability);
+        }
+        let epoch = self.epoch.checked_add(1).ok_or(Error::Exhausted)?;
+        let message = HostToMod::LeaseGranted {
+            lease: epoch,
+            device: device.into(),
+            sample_rate: rate,
+        };
+        if !message.valid() {
+            return Err(Error::Protocol);
+        }
+        self.epoch = epoch;
+        self.owner = Some(Lease {
+            id: id.into(),
+            generation: worker.generation(),
+            epoch,
+            device: device.into(),
+            rate,
+            phase: Phase::Live,
+        });
+        self.transition(id, AudioState::Idle);
+        worker.set_filter(LeaseGate::Active(epoch));
+        if let Err(cause) = worker.send(message) {
+            // A partial grant has uncertain delivery. Reserve the slot until reap.
+            self.owner.as_mut().unwrap().phase = Phase::Releasing {
+                reason: RevokeReason::Shutdown,
+                deadline: now,
+            };
+            worker.set_filter(LeaseGate::None);
+            return Err(cause.into());
+        }
+        Ok(epoch)
+    }
+
+    fn owned(&mut self, id: &str, worker: &impl Port) -> Result<&mut Lease, Error> {
+        self.owner
+            .as_mut()
+            .filter(|lease| lease.matches(id, worker))
+            .ok_or(Error::State)
+    }
+
+    pub(super) fn revoke(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        reason: RevokeReason,
+        now: Instant,
+    ) -> Result<(), Error> {
+        let deadline = now.checked_add(self.timeout).ok_or(Error::Protocol)?;
+        let lease = self.owned(id, worker)?;
+        if matches!(lease.phase, Phase::Releasing { .. }) {
+            return Err(Error::Busy);
+        }
+        lease.phase = Phase::Releasing { reason, deadline };
+        let epoch = lease.epoch;
+        worker.set_filter(LeaseGate::Pending(epoch));
+        worker.send(HostToMod::LeaseRevoked {
+            lease: epoch,
+            reason,
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn pause(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
+        let lease = self.owned(id, worker)?;
+        if !matches!(lease.phase, Phase::Live | Phase::CaptureRequested) {
+            return Err(Error::State);
+        }
+        lease.phase = Phase::Pausing;
+        worker.set_filter(LeaseGate::None);
+        worker.send(HostToMod::Pause {})?;
+        Ok(())
+    }
+
+    pub(super) fn resume(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
+        if self.suspended.is_some() {
+            return Err(Error::State);
+        }
+        if self.owner.is_none()
+            && self.state(Some(id)) == AudioState::Paused
+            && worker.matches_id(id)
+        {
+            // User revoke released the epoch; a subsequent acquire grants a fresh one.
+            self.transition(id, AudioState::Idle);
+            return Ok(());
+        }
+        let lease = self.owned(id, worker)?;
+        if lease.phase != Phase::Paused || !worker.available() {
+            return Err(Error::State);
+        }
+        worker.send(HostToMod::Resume {})?;
+        lease.phase = Phase::Resuming;
+        self.transition(id, AudioState::Idle);
+        Ok(())
+    }
+
+    pub(super) fn resume_after(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        reason: RevokeReason,
+        now: Instant,
+    ) -> Result<u64, Error> {
+        if self.safe_mode || self.owner.is_some() {
+            return Err(Error::State);
+        }
+        let Some((lease, expected)) = &self.suspended else {
+            return Err(Error::State);
+        };
+        if lease.id != id || !worker.matches_id(id) || *expected != reason {
+            return Err(Error::State);
+        }
+        let (lease, _) = self.suspended.take().unwrap();
+        if lease.generation != worker.generation() {
+            return Err(Error::State);
+        }
+        self.grant(id, worker, &lease.device, lease.rate, now)
+    }
+
+    pub(super) fn capture(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
+        if !worker.available() || self.state(Some(id)) != AudioState::Listening {
+            return Err(Error::State);
+        }
+        let lease = self.owned(id, worker)?;
+        if lease.phase != Phase::Live {
+            return Err(Error::State);
+        }
+        worker.send(HostToMod::Capture {})?;
+        lease.phase = Phase::CaptureRequested;
+        Ok(())
+    }
+
+    // Return only current audio-derived intents for the I5 conversation path.
+    pub(super) fn event(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        event: ModToHost,
+        now: Instant,
+    ) -> Option<ModToHost> {
+        let lease = self.owned(id, worker).ok()?;
+        if let Phase::Releasing { reason, deadline } = lease.phase {
+            if now < deadline
+                && matches!(event, ModToHost::LeaseReleased { lease: epoch } if epoch == lease.epoch)
+            {
+                worker.set_filter(LeaseGate::None);
+                self.release(id, reason, false);
+            }
+            return None;
+        }
+        if let ModToHost::Status { state } = event {
+            let state = match state {
+                Status::Paused | Status::Stopped if lease.phase != Phase::Resuming => {
+                    lease.phase = Phase::Paused;
+                    worker.set_filter(LeaseGate::None);
+                    if state == Status::Paused {
+                        AudioState::Paused
+                    } else {
+                        AudioState::Stopped
+                    }
+                }
+                Status::Listening | Status::Capturing
+                    if matches!(lease.phase, Phase::Live | Phase::Resuming)
+                        || (state == Status::Capturing
+                            && lease.phase == Phase::CaptureRequested) =>
+                {
+                    lease.phase = Phase::Live;
+                    worker.set_filter(LeaseGate::Active(lease.epoch));
+                    if state == Status::Listening {
+                        AudioState::Listening
+                    } else {
+                        AudioState::Capturing
+                    }
+                }
+                _ => return None,
+            };
+            self.transition(id, state);
+        } else if matches!(lease.phase, Phase::Live | Phase::CaptureRequested)
+            && intent_epoch(&event) == Some(lease.epoch)
+        {
+            if matches!(event, ModToHost::ProposeTranscript { .. })
+                && lease.phase == Phase::CaptureRequested
+            {
+                lease.phase = Phase::Live;
+            }
+            return Some(event);
+        }
+        None
+    }
+
+    fn release(&mut self, id: &str, reason: RevokeReason, reaped: bool) {
+        let lease = self.owner.take().expect("only the owner can be released");
+        if matches!(reason, RevokeReason::Tts | RevokeReason::Stt) {
+            self.suspended = Some((lease, reason));
+        }
+        self.transition(
+            id,
+            if reaped {
+                AudioState::Stopped
+            } else {
+                match reason {
+                    RevokeReason::Tts => AudioState::TtsSuspended,
+                    RevokeReason::Stt => AudioState::Idle,
+                    RevokeReason::User => AudioState::Paused,
+                    RevokeReason::Shutdown => AudioState::Stopped,
+                }
+            },
+        );
+    }
+
+    pub(super) fn poll(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        now: Instant,
+    ) -> Result<(), Error> {
+        let Some(lease) = self
+            .owner
+            .as_ref()
+            .filter(|lease| lease.id == id && worker.matches_id(id))
+        else {
+            return Ok(());
+        };
+        let gen = lease.generation;
+        let reason = if let Phase::Releasing { reason, deadline } = lease.phase {
+            if now >= deadline && worker.generation() == gen && !worker.reaped(gen) {
+                worker.kill(now)?;
+            }
+            reason
+        } else {
+            RevokeReason::Shutdown
+        };
+        if worker.reaped(gen) {
+            self.release(id, reason, true);
+        }
+        Ok(())
+    }
+
+    // Process the old generation before a scheduled supervisor retry can replace it.
+    pub(super) fn drive(
+        &mut self,
+        worker: &mut Supervisor<'_>,
+        now: Instant,
+    ) -> Result<Vec<ModToHost>, Error> {
+        let id = worker.broker_id();
+        self.poll(id, worker, now)?;
+        let mut events = Vec::new();
+        let tick = worker.tick_with(now, |event| events.push(event));
+        self.poll(id, worker, now)?;
+        tick.map_err(|error| Error::Worker(error.worker_cause()))?;
+        Ok(events
+            .into_iter()
+            .filter_map(|event| self.event(id, worker, event, now))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Worker {
+        generation: u64,
+        available: bool,
+        audio: bool,
+        reaped: bool,
+        killed: usize,
+        messages: Vec<HostToMod>,
+        filter: LeaseGate,
+    }
+    #[rustfmt::skip]
+    impl Worker {
+        fn ready() -> Self { Self { generation: 1, available: true, audio: true, ..Self::default() } }
+    }
+    #[rustfmt::skip]
+    impl Port for Worker {
+        fn generation(&self) -> u64 { self.generation }
+        fn available(&self) -> bool { self.available }
+        fn audio(&self) -> bool { self.audio }
+        fn set_filter(&mut self, filter: LeaseGate) { self.filter = filter; }
+        fn send(&mut self, msg: HostToMod) -> Result<(), LaunchError> { self.messages.push(msg); Ok(()) }
+        fn kill(&mut self, _: Instant) -> Result<(), LaunchError> {
+            self.killed += 1;
+            if !self.reaped {
+                return Err(LaunchError::Cleanup);
+            }
+            self.available = false;
+            Ok(())
+        }
+        fn reaped(&self, generation: u64) -> bool { self.reaped && self.generation == generation }
+    }
+
+    fn new() -> Broker<'static> {
+        Broker::new(false, Duration::from_secs(1))
+    }
+    fn acquire(b: &mut Broker<'_>, id: &str, worker: &mut Worker) -> Result<u64, Error> {
+        b.acquire(id, worker, "default", 16_000, Instant::now())
+    }
+    #[rustfmt::skip]
+    fn listening() -> ModToHost { status(Status::Listening) }
+    #[rustfmt::skip]
+    fn status(state: Status) -> ModToHost { ModToHost::Status { state } }
+    #[rustfmt::skip]
+    fn released(lease: u64) -> ModToHost { ModToHost::LeaseReleased { lease } }
+    #[rustfmt::skip]
+    fn turn(lease: u64) -> ModToHost { ModToHost::RequestTurn { lease } }
+
+    #[test]
+    fn leases_are_exclusive_and_epoch_is_global() {
+        let (mut b, mut a, mut other) = (new(), Worker::ready(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut a), Ok(1));
+        assert_eq!(
+            a.messages,
+            [HostToMod::LeaseGranted {
+                lease: 1,
+                device: "default".into(),
+                sample_rate: 16_000
+            }]
+        );
+        assert_eq!(acquire(&mut b, "b", &mut other), Err(Error::Busy));
+        b.revoke("a", &mut a, RevokeReason::User, now).unwrap();
+        assert_eq!(acquire(&mut b, "b", &mut other), Err(Error::Busy));
+        b.event("a", &mut a, released(1), now);
+        assert_eq!(acquire(&mut b, "b", &mut other), Ok(2));
+    }
+
+    #[test]
+    fn rejects_safe_mode_unready_missing_capability_and_bad_wire_input() {
+        let (mut b, mut w) = (Broker::new(true, Duration::ZERO), Worker::ready());
+        assert_eq!(acquire(&mut b, "a", &mut w), Err(Error::SafeMode));
+        let mut b = new();
+        w.available = false;
+        assert_eq!(acquire(&mut b, "a", &mut w), Err(Error::State));
+        w.available = true;
+        w.audio = false;
+        assert_eq!(acquire(&mut b, "a", &mut w), Err(Error::Capability));
+        w.audio = true;
+        assert_eq!(
+            b.acquire("a", &mut w, "default", 7_999, Instant::now()),
+            Err(Error::Protocol)
+        );
+        assert!(w.messages.is_empty());
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+    }
+
+    #[test]
+    fn revoke_only_accepts_the_matching_pending_ack_and_derives_state() {
+        for (reason, state) in [
+            (RevokeReason::Tts, AudioState::TtsSuspended),
+            (RevokeReason::Stt, AudioState::Idle),
+            (RevokeReason::User, AudioState::Paused),
+            (RevokeReason::Shutdown, AudioState::Stopped),
+        ] {
+            let (mut b, mut w) = (new(), Worker::ready());
+            let now = Instant::now();
+            assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+            b.event("a", &mut w, listening(), now);
+            assert_eq!(
+                b.event("a", &mut w, released(1), now),
+                None,
+                "unsolicited ack"
+            );
+            assert_eq!(b.event("a", &mut w, turn(0), now), None, "stale intent");
+            b.revoke("a", &mut w, reason, now).unwrap();
+            assert_eq!(
+                w.messages.last(),
+                Some(&HostToMod::LeaseRevoked { lease: 1, reason })
+            );
+            assert_eq!(b.event("a", &mut w, turn(1), now), None);
+            assert_eq!(b.event("a", &mut w, released(2), now), None);
+            assert_eq!(b.event("a", &mut w, released(1), now), None);
+            assert_eq!(b.state(Some("a")), state);
+            assert_eq!(b.state(None), state);
+        }
+    }
+
+    #[test]
+    fn expiry_reserves_lease_until_confirmed_reap() {
+        let (mut b, mut a, mut other) = (new(), Worker::ready(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut a), Ok(1));
+        b.revoke("a", &mut a, RevokeReason::User, now).unwrap();
+        b.poll("a", &mut a, now + Duration::from_millis(999))
+            .unwrap();
+        assert_eq!(a.killed, 0);
+        let deadline = now + Duration::from_secs(1);
+        assert_eq!(b.event("a", &mut a, released(1), deadline), None);
+        assert_eq!(
+            b.poll("a", &mut a, deadline),
+            Err(Error::Worker(LaunchError::Cleanup))
+        );
+        assert_eq!(a.killed, 1);
+        assert_eq!(acquire(&mut b, "b", &mut other), Err(Error::Busy));
+        a.reaped = true;
+        b.poll("a", &mut a, deadline).unwrap();
+        assert_eq!(b.state(Some("a")), AudioState::Stopped);
+        assert_eq!(acquire(&mut b, "b", &mut other), Ok(2));
+    }
+
+    #[test]
+    fn pause_and_capture_follow_confirmed_state() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(b.capture("a", &mut w), Err(Error::State));
+        acquire(&mut b, "a", &mut w).unwrap();
+        assert_eq!(b.capture("a", &mut w), Err(Error::State));
+        b.event("a", &mut w, listening(), now);
+        b.capture("a", &mut w).unwrap();
+        assert_eq!(w.messages.last(), Some(&HostToMod::Capture {}));
+        b.event("a", &mut w, status(Status::Capturing), now);
+        assert_eq!(b.capture("a", &mut w), Err(Error::State));
+        b.pause("a", &mut w).unwrap();
+        assert_ne!(b.state(None), AudioState::Paused);
+        assert_eq!(b.event("a", &mut w, turn(1), now), None);
+        b.event("a", &mut w, status(Status::Paused), now);
+        assert_eq!(b.state(None), AudioState::Paused);
+        assert_eq!(b.capture("a", &mut w), Err(Error::State));
+        b.resume("a", &mut w).unwrap();
+        assert_eq!(b.state(None), AudioState::Idle);
+        b.event("a", &mut w, listening(), now);
+        assert_eq!(b.state(None), AudioState::Listening);
+    }
+
+    #[test]
+    fn resume_after_tts_or_stt_grants_a_new_epoch_and_does_not_admit_old_events() {
+        for reason in [RevokeReason::Tts, RevokeReason::Stt] {
+            let (mut b, mut w) = (new(), Worker::ready());
+            let now = Instant::now();
+            acquire(&mut b, "a", &mut w).unwrap();
+            b.revoke("a", &mut w, reason, now).unwrap();
+            assert_eq!(b.resume_after("a", &mut w, reason, now), Err(Error::State));
+            b.event("a", &mut w, released(1), now);
+            assert_eq!(b.resume("a", &mut w), Err(Error::State));
+            assert_eq!(b.capture("a", &mut w), Err(Error::State));
+            assert_eq!(b.resume_after("a", &mut w, reason, now), Ok(2));
+            assert_eq!(b.event("a", &mut w, turn(1), now), None);
+            assert_eq!(b.event("a", &mut w, turn(2), now), Some(turn(2)));
+        }
+    }
+
+    #[test]
+    fn crash_reap_updates_only_the_owner_and_observer_is_idempotent() {
+        let mut seen = Vec::new();
+        let (mut a, mut other) = (Worker::ready(), Worker::ready());
+        let now = Instant::now();
+        {
+            let mut b = new_with_observer(&mut seen);
+            acquire(&mut b, "a", &mut a).unwrap();
+            b.event("a", &mut a, listening(), now);
+            b.event("a", &mut a, listening(), now);
+            a.available = false;
+            assert_eq!(acquire(&mut b, "b", &mut other), Err(Error::Busy));
+            a.reaped = true;
+            b.poll("a", &mut a, now).unwrap();
+            b.poll("a", &mut a, now).unwrap();
+            assert_eq!(b.state(Some("a")), AudioState::Stopped);
+            assert_eq!(b.state(Some("b")), AudioState::Idle);
+            assert_eq!(acquire(&mut b, "b", &mut other), Ok(2));
+        }
+        assert_eq!(
+            seen,
+            [
+                ("a".into(), AudioState::Listening),
+                ("a".into(), AudioState::Stopped)
+            ]
+        );
+    }
+    fn new_with_observer(seen: &mut Vec<(String, AudioState)>) -> Broker<'_> {
+        let mut broker = Broker::new(false, Duration::from_secs(1));
+        broker.observe(|id, state| seen.push((id.into(), state)));
+        broker
+    }
+
+    #[test]
+    #[rustfmt::skip] // Keep each table assertion with its full gate input.
+    fn adapter_routes_suppressed_frames_as_counted_stale_leases() {
+        let token = "0".repeat(32);
+        let setup = |audio| {
+            let caps = if audio { vec![Capability::AudioFrames, Capability::ConversationIntent] } else { vec![] };
+            let mut gate = Gate::new(1, token.clone(), caps.clone());
+            let ready = ModToHost::Ready { protocol: 1, mod_id: "fixture.worker".into(), generation: 1,
+                session_token: token.clone(), capabilities: caps };
+            assert!(matches!(gate.receive(Decode::Known(ready)), Decision::Accept(_)));
+            gate
+        };
+        let mut gate = setup(true);
+        for _ in 0..7 {
+            assert!(matches!(filter_inbound(&mut gate, LeaseGate::Active(1), Decode::Known(released(1))), Decision::Discard(_)));
+        }
+        assert_eq!(filter_inbound(&mut gate, LeaseGate::Pending(1), Decode::Known(turn(1))), Decision::Fatal(ErrorCode::Protocol));
+        assert_eq!(filter_inbound(&mut setup(false), LeaseGate::Pending(1), Decode::Known(released(1))), Decision::Fatal(ErrorCode::Capability));
+        assert!(matches!(filter_inbound(&mut setup(true), LeaseGate::Pending(1), Decode::Known(released(1))), Decision::Accept(_)));
+    }
+}
