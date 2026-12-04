@@ -97,7 +97,7 @@ pub(super) fn launch(
 mod linux {
     use super::{
         super::{
-            broker::{observe_inbound, LeaseGate},
+            broker::{filter_inbound, observe_inbound, LeaseGate},
             framing::*,
             protocol::*,
         },
@@ -105,6 +105,7 @@ mod linux {
     };
     use sha2::{Digest, Sha256};
     use std::{
+        cell::Cell,
         collections::VecDeque,
         fs::{self, DirBuilder, OpenOptions},
         io::{self, BufRead, BufReader, Read, Write},
@@ -365,6 +366,11 @@ mod linux {
             }
             let child = self.child.as_mut().ok_or(LaunchError::Closed)?;
             let stdout = child.stdout.take().ok_or(LaunchError::Spawn)?;
+            // SAFETY: stdout is the owned host pipe endpoint and must never block
+            // while the read snapshot is ordered against the write barrier.
+            if unsafe { libc::fcntl(stdout.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+                return Err(LaunchError::Spawn);
+            }
             let stderr = child.stderr.take().ok_or(LaunchError::Spawn)?;
             let (tx, rx) = mpsc::sync_channel(EVENT_QUEUE);
             self.events = Some(rx);
@@ -375,7 +381,9 @@ mod linux {
             );
             self.readers.push(
                 thread::Builder::new()
-                    .spawn(move || drain_stderr(Pipe(stderr, stop, STDERR_RING_LIMIT), &label, log))
+                    .spawn(move || {
+                        drain_stderr(Pipe(stderr, stop, STDERR_RING_LIMIT, None), &label, log)
+                    })
                     .map_err(|_| LaunchError::Spawn)?,
             );
             let filter = Arc::clone(&self.lease_filter);
@@ -387,12 +395,14 @@ mod linux {
             self.readers.push(
                 thread::Builder::new()
                     .spawn(move || {
+                        let last_read = Cell::new((LeaseGate::None, Instant::now()));
                         let result = read_events(
-                            Pipe(stdout, stop, 0),
+                            Pipe(stdout, stop, 0, Some((&filter, &last_read))),
                             Gate::new(generation, echo, approved),
                             &id,
                             &tx,
                             &filter,
+                            &last_read,
                         );
                         // `tx` is owned by this closure and outlives cause publication.
                         terminal.lock().unwrap().get_or_insert(result);
@@ -601,8 +611,10 @@ mod linux {
     }
 
     // Poll gives cleanup a bounded cancellation point even if a descendant holds the pipe.
-    struct Pipe<T>(T, Arc<AtomicBool>, usize);
-    impl<T: Read + AsRawFd> Read for Pipe<T> {
+    type ReadStamp = Cell<(LeaseGate, Instant)>;
+    type ReadObserver<'a> = (&'a Mutex<LeaseGate>, &'a ReadStamp);
+    struct Pipe<'a, T>(T, Arc<AtomicBool>, usize, Option<ReadObserver<'a>>);
+    impl<T: Read + AsRawFd> Read for Pipe<'_, T> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let mut fd = libc::pollfd {
                 fd: self.0.as_raw_fd(),
@@ -632,10 +644,42 @@ mod linux {
                         self.2 -= n;
                         return Ok(n);
                     }
-                    _ => return self.0.read(buf),
+                    _ => {
+                        let Some((filter, stamp)) = self.3 else {
+                            return self.0.read(buf);
+                        };
+                        let filter = filter.lock().unwrap();
+                        // Only the nonblocking read and its snapshot are serialized;
+                        // poll, frame reassembly, decode and queue delivery are not.
+                        match self.0.read(buf) {
+                            Ok(n) => {
+                                if n != 0 {
+                                    stamp.set((*filter, Instant::now()));
+                                }
+                                return Ok(n);
+                            }
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                            other => return other,
+                        }
+                    }
                 }
             }
         }
+    }
+
+    fn admit_frame(
+        gate: &mut Gate,
+        filter: &mut LeaseGate,
+        msg: Decode<ModToHost>,
+        read: (LeaseGate, Instant),
+    ) -> Decision {
+        if let Decode::Known(ModToHost::LeaseReleased { lease }) = &msg {
+            if !matches!(read.0, LeaseGate::Pending(epoch) if epoch == *lease) {
+                // Do not overwrite the newer filter when counting a stale receipt.
+                return filter_inbound(gate, LeaseGate::None, msg);
+            }
+        }
+        observe_inbound(gate, filter, msg, read.1)
     }
 
     fn read_events(
@@ -644,6 +688,7 @@ mod linux {
         id: &str,
         tx: &mpsc::SyncSender<ModToHost>,
         filter: &Mutex<LeaseGate>,
+        last_read: &ReadStamp,
     ) -> LaunchError {
         loop {
             let payload = match read_frame(&mut source) {
@@ -653,11 +698,11 @@ mod linux {
             };
             let decision = {
                 let mut filter = filter.lock().unwrap();
-                observe_inbound(
+                admit_frame(
                     &mut gate,
                     &mut filter,
                     ModToHost::decode(&payload),
-                    Instant::now(),
+                    last_read.get(),
                 )
             };
             match decision {
@@ -673,6 +718,42 @@ mod linux {
                 Decision::Fatal(code) => return LaunchError::Wire(code),
             }
         }
+    }
+
+    #[test]
+    fn a_release_read_before_the_barrier_stays_stale_if_admission_is_delayed() {
+        let token = "0".repeat(32);
+        let mut gate = Gate::new(7, token.clone(), vec![Capability::AudioFrames]);
+        let ready = ModToHost::Ready {
+            protocol: 1,
+            mod_id: "fixture.worker".into(),
+            generation: 7,
+            session_token: token,
+            capabilities: vec![Capability::AudioFrames],
+        };
+        assert!(matches!(
+            gate.receive(Decode::Known(ready)),
+            Decision::Accept(_)
+        ));
+        let at = Instant::now();
+        let mut post_write = LeaseGate::Pending(1);
+        let release = || Decode::Known(ModToHost::LeaseReleased { lease: 1 });
+        // The frame was read, then the reader lost its turn before admission.
+        assert!(matches!(
+            admit_frame(&mut gate, &mut post_write, release(), (LeaseGate::None, at)),
+            Decision::Discard(_)
+        ));
+        assert!(post_write.ack_time(1).is_none());
+        assert!(matches!(
+            admit_frame(
+                &mut gate,
+                &mut post_write,
+                release(),
+                (LeaseGate::Pending(1), at)
+            ),
+            Decision::Accept(_)
+        ));
+        assert_eq!(post_write.ack_time(1), Some(at));
     }
 
     #[test]
@@ -704,6 +785,7 @@ mod linux {
                 "fixture.worker",
                 &tx,
                 &Mutex::default(),
+                &Cell::new((LeaseGate::None, Instant::now())),
             );
             finished.send(cause).unwrap();
         });
