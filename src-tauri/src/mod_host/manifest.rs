@@ -171,6 +171,92 @@ pub(super) fn validate(bytes: &[u8]) -> Result<Manifest, &'static str> {
     Ok(manifest)
 }
 
+// Process manifests remain separate from v1 import until I6.
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ProcessManifest {
+    schema_version: u32,
+    kind: String,
+    pub(super) id: String,
+    #[serde(deserialize_with = "version")]
+    pub(super) version: Version,
+    host_api: ApiRange,
+    pub(super) entry: String,
+    pub(super) platforms: Vec<ProcessPlatform>,
+    pub(super) capabilities: Vec<String>,
+    pub(super) settings: BTreeMap<String, Setting>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProcessPlatform {
+    pub(super) os: String,
+    pub(super) arch: String,
+    pub(super) digest: String,
+}
+
+#[allow(dead_code)] // Not called by production until I6.
+impl ProcessManifest {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        const CAPABILITIES: [&str; 3] = ["audio.frames", "conversation.intent", "status.publish"];
+        let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
+        let manifest: Self = serde_json::from_value(json).map_err(|_| SCHEMA)?;
+        let ApiRange { min, max } = &manifest.host_api;
+        let mut targets = BTreeSet::new();
+        if manifest.schema_version != 2
+            || manifest.kind != "process"
+            || !valid_id(&manifest.id)
+            || min.cmp_precedence(max).is_gt()
+            || !valid_process_entry(&manifest.entry)
+            || manifest.platforms.is_empty()
+            || manifest.platforms.iter().any(|platform| {
+                platform.os != "linux"
+                    || !matches!(platform.arch.as_str(), "x86_64" | "aarch64")
+                    || platform.digest.len() != 64
+                    || !platform
+                        .digest
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                    || !targets.insert((platform.os.as_str(), platform.arch.as_str()))
+            })
+            || manifest
+                .settings
+                .values()
+                .any(|field| !field.accepts(&field.default_value()))
+        {
+            return Err(SCHEMA);
+        }
+        if !SUPPORTED.iter().any(|api| {
+            api.major == min.major
+                && api.major == max.major
+                && !api.cmp_precedence(min).is_lt()
+                && !api.cmp_precedence(max).is_gt()
+        }) {
+            return Err("E_UNSUPPORTED_API");
+        }
+        if manifest.capabilities.is_empty()
+            || !unique(&manifest.capabilities)
+            || manifest
+                .capabilities
+                .iter()
+                .any(|cap| !CAPABILITIES.contains(&cap.as_str()))
+        {
+            return Err(CAPABILITY);
+        }
+        Ok(manifest)
+    }
+}
+
+fn valid_process_entry(entry: &str) -> bool {
+    // This is lexical and platform-neutral; I3a must check symlinks at launch.
+    !entry.contains(['\\', '\0'])
+        && !matches!(entry.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+        && entry
+            .split('/')
+            .all(|part| !part.is_empty() && part != "..")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +272,290 @@ mod tests {
 
     fn check(value: &Value) -> Result<Manifest, &'static str> {
         validate(&serde_json::to_vec(value).unwrap())
+    }
+
+    fn process_fixture() -> Value {
+        json!({"schemaVersion":2,"kind":"process","id":"fixture.process","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},"entry":"bin/worker",
+            "platforms":[
+                {"os":"linux","arch":"x86_64","digest":"a".repeat(64)},
+                {"os":"linux","arch":"aarch64","digest":"7".repeat(64)}],
+            "capabilities":["audio.frames","conversation.intent","status.publish"],
+            "settings":{"enabled":{"type":"boolean","default":true}}})
+    }
+
+    fn check_process(document: &Value) -> Result<(), &'static str> {
+        ProcessManifest::parse(&serde_json::to_vec(document).unwrap()).map(|_| ())
+    }
+
+    #[test]
+    fn process_accepts_a_valid_manifest() {
+        assert_eq!(check_process(&process_fixture()), Ok(()));
+    }
+
+    #[test]
+    fn process_requires_schema_two_and_process_kind() {
+        let mut wrong_version = process_fixture();
+        wrong_version["schemaVersion"] = json!(1);
+        let mut wrong_kind = process_fixture();
+        wrong_kind["kind"] = json!("speech-bubble");
+        let mut wrong_shape = fixture();
+        wrong_shape["schemaVersion"] = json!(2);
+        for document in [wrong_version, wrong_kind, wrong_shape] {
+            assert_eq!(check_process(&document), Err("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn process_rejects_unknown_fields() {
+        for field in ["url", "args"] {
+            let mut document = process_fixture();
+            document[field] = json!([]);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"), "{field}");
+        }
+        let mut document = process_fixture();
+        document["platforms"][0]["url"] = json!("https://example.invalid/worker");
+        assert_eq!(check_process(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn process_rejects_invalid_id_version_and_api() {
+        for (field, value, error) in [
+            ("id", json!("Fixture.invalid"), "E_SCHEMA"),
+            ("version", json!("1.01.0"), "E_SCHEMA"),
+            ("hostApi", json!({"min":"1.1.0","max":"1.0.0"}), "E_SCHEMA"),
+            (
+                "hostApi",
+                json!({"min":"2.0.0","max":"2.0.0"}),
+                "E_UNSUPPORTED_API",
+            ),
+        ] {
+            let mut document = process_fixture();
+            document[field] = value;
+            assert_eq!(check_process(&document), Err(error), "{field}");
+        }
+    }
+
+    #[test]
+    fn process_rejects_non_package_entry_paths() {
+        for entry in [
+            "",
+            "/worker",
+            "C:/worker",
+            "../worker",
+            "bin/../worker",
+            "bin//worker",
+            "bin/",
+            "bin\\worker",
+            "bin/wo\0rker",
+        ] {
+            let mut document = process_fixture();
+            document["entry"] = json!(entry);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"), "{entry:?}");
+        }
+    }
+
+    #[test]
+    fn process_requires_a_platform_and_rejects_unknown_platforms() {
+        let mut document = process_fixture();
+        document["platforms"] = json!([]);
+        assert_eq!(check_process(&document), Err("E_SCHEMA"));
+        for (field, value) in [("os", "windows"), ("arch", "riscv64")] {
+            let mut document = process_fixture();
+            document["platforms"][0][field] = json!(value);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"), "{value}");
+        }
+    }
+
+    #[test]
+    fn process_rejects_a_duplicate_platform_even_with_a_different_digest() {
+        let mut document = process_fixture();
+        document["platforms"][1]["arch"] = json!("x86_64");
+        assert_eq!(check_process(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn process_requires_a_lowercase_hex_sha256_digest() {
+        for digest in ["a".repeat(63), "A".repeat(64), "g".repeat(64)] {
+            let mut document = process_fixture();
+            document["platforms"][0]["digest"] = json!(digest);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn process_rejects_an_unknown_capability() {
+        let mut document = process_fixture();
+        document["capabilities"] = json!(["bubble.visibility"]);
+        assert_eq!(check_process(&document), Err("E_CAPABILITY"));
+    }
+
+    #[test]
+    fn process_rejects_duplicate_capabilities() {
+        let mut document = process_fixture();
+        document["capabilities"] = json!(["audio.frames", "audio.frames"]);
+        assert_eq!(check_process(&document), Err("E_CAPABILITY"));
+    }
+
+    #[test]
+    fn process_requires_at_least_one_capability() {
+        let mut document = process_fixture();
+        document["capabilities"] = json!([]);
+        assert_eq!(check_process(&document), Err("E_CAPABILITY"));
+    }
+
+    #[test]
+    fn process_reuses_v1_settings_validation() {
+        let settings = json!({"level":{"type":"integer","min":1,"max":2,"default":3}});
+        let mut v1 = fixture();
+        v1.as_object_mut().unwrap().remove("contribution");
+        v1["settings"] = settings.clone();
+        let mut v2 = process_fixture();
+        v2["settings"] = settings;
+        assert_eq!(check(&v1).map(|_| ()), Err("E_SCHEMA"));
+        assert_eq!(check_process(&v2), check(&v1).map(|_| ()));
+    }
+
+    #[test]
+    fn v2_bytes_are_still_rejected_by_v1_validation_and_import() {
+        let bytes = serde_json::to_vec(&process_fixture()).unwrap();
+        assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
+        let package = tempfile::tempdir().unwrap();
+        let file = package.path().join("mod.json");
+        std::fs::write(&file, &bytes).unwrap();
+        assert_eq!(
+            super::super::import::Candidate::read(&file).err(),
+            Some("E_SCHEMA")
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    fn v1_cases() -> Vec<(&'static str, Vec<u8>, Result<(), &'static str>)> {
+        let mut cases = vec![("valid", serde_json::to_vec(&fixture()).unwrap(), Ok(()))];
+        for (name, pointer, value, error) in [
+            ("schema-version", "/schemaVersion", json!(2), "E_SCHEMA"),
+            ("identity", "/id", json!("Fixture.invalid"), "E_SCHEMA"),
+            ("semver", "/version", json!("1.01.0"), "E_SCHEMA"),
+            ("reversed-api", "/hostApi/min", json!("1.1.0"), "E_SCHEMA"),
+            (
+                "unsupported-api",
+                "/hostApi",
+                json!({"min":"2.0.0","max":"2.0.0"}),
+                "E_UNSUPPORTED_API",
+            ),
+            (
+                "settings-default",
+                "/settings/mode/default",
+                json!("invalid"),
+                "E_SCHEMA",
+            ),
+            (
+                "unknown-capability",
+                "/capabilities",
+                json!(["audio"]),
+                "E_CAPABILITY",
+            ),
+            (
+                "duplicate-capability",
+                "/capabilities",
+                json!([BUBBLE, BUBBLE]),
+                "E_CAPABILITY",
+            ),
+            (
+                "duplicate-claim",
+                "/exclusive",
+                json!([EXCLUSIVE, EXCLUSIVE]),
+                "E_CAPABILITY",
+            ),
+            (
+                "unknown-claim",
+                "/exclusive/0",
+                json!("unknown"),
+                "E_CAPABILITY",
+            ),
+            ("unbacked-claim", "/capabilities", json!([]), "E_CAPABILITY"),
+            (
+                "unbacked-contribution",
+                "/capabilities",
+                json!([]),
+                "E_CAPABILITY",
+            ),
+            (
+                "null-contribution",
+                "/contribution",
+                Value::Null,
+                "E_SCHEMA",
+            ),
+            (
+                "contribution-kind",
+                "/contribution/kind",
+                json!("unknown"),
+                "E_SCHEMA",
+            ),
+            (
+                "missing-main",
+                "/contribution/windows",
+                json!(["overlay", "overlay"]),
+                "E_SCHEMA",
+            ),
+            (
+                "missing-overlay",
+                "/contribution/windows",
+                json!(["main", "main"]),
+                "E_SCHEMA",
+            ),
+            (
+                "window-count",
+                "/contribution/windows",
+                json!(["main"]),
+                "E_SCHEMA",
+            ),
+            (
+                "missing-mode",
+                "/contribution/modeSetting",
+                json!("absent"),
+                "E_SCHEMA",
+            ),
+            (
+                "invalid-mode",
+                "/settings/mode/values",
+                json!(["observe", "invalid"]),
+                "E_SCHEMA",
+            ),
+        ] {
+            let mut document = fixture();
+            if name == "unbacked-claim" {
+                document.as_object_mut().unwrap().remove("contribution");
+            } else if name == "unbacked-contribution" {
+                document["exclusive"] = json!([]);
+            }
+            *document.pointer_mut(pointer).unwrap() = value;
+            cases.push((name, serde_json::to_vec(&document).unwrap(), Err(error)));
+        }
+        let mut document = fixture();
+        document["kind"] = json!("process");
+        document["entry"] = json!("bin/worker");
+        document["platforms"] = json!([]);
+        cases.push((
+            "v2-fields-on-v1",
+            serde_json::to_vec(&document).unwrap(),
+            Err("E_SCHEMA"),
+        ));
+        let valid = serde_json::to_string(&fixture()).unwrap();
+        let duplicate = format!("{{\"schemaVersion\":1,{}", &valid[1..]);
+        cases.push((
+            "duplicate-json-key",
+            duplicate.into_bytes(),
+            Err("E_SCHEMA"),
+        ));
+        cases
+    }
+
+    #[test]
+    fn v1_contract_preserves_acceptance_and_exact_errors() {
+        for (name, bytes, expected) in v1_cases() {
+            assert_eq!(validate(&bytes).map(|_| ()), expected, "{name}");
+        }
     }
 
     #[test]
