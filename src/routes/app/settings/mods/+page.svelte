@@ -1,0 +1,160 @@
+<script lang="ts">
+	import { onMount, untrack } from 'svelte';
+	import { createModHostClient, type ModHostResult } from '$lib/services/mod-host/client';
+	import { mapModHostError, modHostErrorMessageKey } from '$lib/services/mod-host/errors';
+	import ConfirmPurge from '$lib/components/mod-host/ConfirmPurge.svelte';
+	import ImportDialog from '$lib/components/mod-host/ImportDialog.svelte';
+	import ModSettingsForm from '$lib/components/mod-host/ModSettingsForm.svelte';
+	import type { ImportCandidate, ModHostSnapshot, ModView } from '$lib/services/mod-host/types';
+	import { isTauri } from '$lib/services/platform/platform';
+	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
+	import * as m from '$lib/paraglide/messages';
+
+	const client = createModHostClient();
+	let mainWindow = $state(false);
+	let snapshot = $state.raw<ModHostSnapshot | null>(null);
+	let error = $state('');
+	let busy = $state(false);
+	let showImport = $state(false);
+	const installed = (id: string) => snapshot?.mods.some((mod) => mod.id === id) ?? false;
+	let generation = 0;
+	const allowed = $derived(mainWindow && modsDeveloperMode.enabled);
+
+	onMount(() => {
+		let mounted = true;
+		if (isTauri()) {
+			void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
+				if (mounted) mainWindow = getCurrentWindow().label === 'main';
+			}).catch(() => { /* Keep IPC disabled when window identity is unavailable. */ });
+		}
+		return () => { mounted = false; generation++; };
+	});
+
+	async function run<T>(operation: (current: () => boolean) => Promise<ModHostResult<T>>, apply: (value: T) => void) {
+		if (!allowed || busy) return;
+		const ticket = ++generation;
+		const current = () => ticket === generation && allowed;
+		busy = true;
+		error = '';
+		try {
+			const result = await operation(current);
+			if (!current()) return;
+			if (result.status === 'ok') apply(result.value);
+			else if (result.status === 'error') {
+				error = m[modHostErrorMessageKey(result.code)]();
+				if (result.code === 'E_SAFE_MODE') {
+					// The host can report an ambiguous committed result; re-read instead of retrying.
+					const refreshed = await client.list();
+					if (current() && refreshed.status === 'ok') snapshot = refreshed.value;
+				}
+			} else error = 'The Mod Host is unavailable.';
+		} finally {
+			if (ticket === generation) busy = false;
+		}
+	}
+
+	function runSnapshot(operation: () => Promise<ModHostResult<ModHostSnapshot>>) {
+		return run(operation, (value) => { snapshot = value; });
+	}
+
+	$effect(() => {
+		if (allowed) untrack(() => { void runSnapshot(client.list); });
+		else {
+			generation++;
+			snapshot = null;
+			busy = false;
+			error = '';
+			showImport = false;
+		}
+	});
+
+	function toggle(mod: ModView) {
+		if (!snapshot) return;
+		const revision = snapshot.revision;
+		void runSnapshot(() => mod.active ? client.deactivate(mod.id, revision) : client.activate(mod.id, revision));
+	}
+
+	function approvePackage(path: string, candidate: ImportCandidate, revision: number, consent: boolean) {
+		if (snapshot?.revision !== revision || (candidate.requiresConsent && !consent)) return;
+		const update = installed(candidate.id);
+		void run(async (current) => {
+			const approved = await client.approveImport(path, revision, candidate.digest);
+			if (approved.status !== 'ok' || !current()) return approved;
+			snapshot = approved.value;
+			return update
+				? client.update(path, approved.value.revision, candidate.digest, consent)
+				: client.install(path, approved.value.revision, candidate.digest);
+		}, (value) => { snapshot = value; showImport = false; });
+	}
+
+	function purgeData(id: string, revision: number) {
+		if (snapshot?.revision !== revision || installed(id)) return;
+		void run(async (current) => {
+			const result = await client.purge(id, revision, true);
+			return result.status === 'ok' && current() ? client.list() : result;
+		}, (value) => { snapshot = value; });
+	}
+</script>
+
+<div class="page">
+	<header class="page-header">
+		<h2>Mods</h2>
+		<p>Manage local mod packages and inspect their provenance.</p>
+	</header>
+	{#if !modsDeveloperMode.enabled}
+		<p>Enable Mods administration in Developer settings.</p>
+	{:else if !mainWindow}
+		<p>Mods administration is available only in the main desktop window.</p>
+	{:else}
+		{#if error}<p role="alert">{error}</p>{/if}
+		<button type="button" class="btn btn-sm btn-secondary" disabled={busy} onclick={() => runSnapshot(client.list)}>Refresh</button>
+		{#if snapshot && showImport}
+			<ImportDialog {busy} revision={snapshot.revision} {installed}
+				inspect={(path, accept) => { void run(() => client.inspectImport(path), accept); }}
+				approve={approvePackage} close={() => { showImport = false; error = ''; }} />
+		{:else}
+			<button type="button" class="btn btn-sm btn-primary" disabled={busy || !snapshot} onclick={() => { showImport = true; }}>
+				Import package
+			</button>
+		{/if}
+		{#if snapshot?.mods.length === 0}<p>No installed mods.</p>{/if}
+		{#each snapshot?.mods ?? [] as mod (mod.id)}
+			<section class="section" aria-label={mod.id}>
+				<h3>{mod.id}</h3>
+				<p>{mod.version} · <span>{mod.disabled ? 'Disabled' : mod.active ? 'Active' : 'Inactive'}</span></p>
+				{#if mod.disabled}<p>{m[modHostErrorMessageKey(mapModHostError(mod.disabled))]()}</p>{/if}
+				<dl>
+					<dt>Source</dt><dd>{mod.provenance.source}</dd>
+					<dt>Imported</dt><dd>{new Date(mod.provenance.importedAt * 1000).toLocaleString()}</dd>
+					<dt>Approval</dt><dd>{mod.provenance.approval}</dd>
+				</dl>
+				<details>
+					<summary>{m.mod_host_integrity_label()}</summary>
+					<code>{mod.provenance.digest}</code>
+				</details>
+				<button type="button" class="btn btn-sm btn-secondary" disabled={busy || !!mod.disabled} onclick={() => toggle(mod)}>
+					{mod.active ? 'Deactivate' : 'Activate'}
+				</button>
+				{#if snapshot}
+					{@const revision = snapshot.revision}
+					<button type="button" class="btn btn-sm btn-secondary" disabled={busy}
+						onclick={() => runSnapshot(() => client.rollback(mod.id, revision))}>Rollback</button>
+					<button type="button" class="btn btn-sm btn-secondary" disabled={busy}
+						onclick={() => runSnapshot(() => client.uninstall(mod.id, revision))}>Uninstall</button>
+					{#if mod.settingsSchema && Object.keys(mod.settingsSchema).length}
+						<ModSettingsForm schema={mod.settingsSchema} values={mod.settings} disabled={busy || !!mod.disabled}
+							save={(settings) => { void runSnapshot(() => client.setSettings(mod.id, settings, revision)); }} />
+					{/if}
+				{/if}
+			</section>
+		{/each}
+		{#if snapshot}<ConfirmPurge blocked={busy} revision={snapshot.revision} {installed} purge={purgeData} />{/if}
+	{/if}
+</div>
+
+<style>
+	dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; }
+	dd { margin: 0; }
+	details { margin-block: .5rem; }
+	code { overflow-wrap: anywhere; }
+</style>
