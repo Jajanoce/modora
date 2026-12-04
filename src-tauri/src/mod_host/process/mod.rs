@@ -1,4 +1,5 @@
-#![allow(dead_code)] // I3a wires the process seam into the host and removes this allowance.
-
 pub(super) mod framing;
+#[allow(dead_code)] // The lifecycle and import increments will supply production callers.
+pub(super) mod launcher;
+#[allow(dead_code)] // Worker-side decoding and lease control are not wired yet.
 pub(super) mod protocol;
