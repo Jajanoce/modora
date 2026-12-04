@@ -229,7 +229,17 @@ impl<'a> Supervisor<'a> {
         }
     }
 
+    fn reset_streak_if_healthy(&mut self, now: Instant) {
+        if self.health.as_ref().is_some_and(|health| {
+            now.saturating_duration_since(health.ready_since) >= self.timing.reset
+        }) {
+            self.failures = 0;
+        }
+    }
+
     fn record_failure(&mut self, cause: LaunchError, now: Instant, cleanup_failed: bool) {
+        // No additional Pong is needed when an exit is observed between checks.
+        self.reset_streak_if_healthy(now);
         self.last_failure = Some(cause);
         self.health = None;
         self.transition(State::Crashed);
@@ -276,9 +286,7 @@ impl<'a> Supervisor<'a> {
                     {
                         health.pending = None;
                         health.next_ping = now + self.timing.ping;
-                        if now.saturating_duration_since(health.ready_since) >= self.timing.reset {
-                            self.failures = 0;
-                        }
+                        self.reset_streak_if_healthy(now);
                     }
                 }
                 Ok(_) => {} // I4 will wire the broker's event sink.
@@ -524,6 +532,58 @@ mod tests {
         for (failures, delay) in [(1, 40), (2, 80), (3, 150), (65, 150)] {
             backoff.schedule(now, &timing, failures);
             assert_eq!(backoff.retry_at, Some(now + Duration::from_millis(delay)));
+        }
+    }
+
+    #[test]
+    fn exit_between_pings_resets_the_streak_only_at_or_after_the_threshold() {
+        for (elapsed, expected, failures) in [
+            (Duration::from_millis(59_999), State::Disabled, 5),
+            (Duration::from_secs(60), State::Crashed, 1),
+            (Duration::from_secs(61), State::Crashed, 1),
+        ] {
+            let f = fixture();
+            let mut s = supervisor(&f, false, |_| "supervisor-clean");
+            s.timing.limit = 5;
+            s.timing.reset = Duration::from_secs(60);
+            s.timing.ping = Duration::from_secs(5);
+            s.failures = 4;
+            s.start().unwrap();
+            let ready = s.health.as_ref().unwrap().ready_since;
+            let before_reset = ready + Duration::from_secs(59);
+            s.tick(before_reset).unwrap();
+            assert!(s.health.as_ref().unwrap().pending.is_some());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while s.health.as_ref().unwrap().pending.is_some() {
+                assert!(Instant::now() < deadline, "worker did not answer Ping");
+                s.tick(before_reset).unwrap();
+                std::thread::yield_now();
+            }
+            assert_eq!(s.failures, 4);
+            let exit_time = ready + elapsed;
+            assert!(exit_time < s.health.as_ref().unwrap().next_ping);
+            let pid = f.report()["pid"].as_i64().unwrap() as libc::pid_t;
+            assert_eq!(unsafe { libc::kill(-pid, libc::SIGKILL) }, 0);
+            assert!(s
+                .worker
+                .as_ref()
+                .unwrap()
+                .wait_exited(Duration::from_secs(3))
+                .unwrap());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while s.state() == State::Ready {
+                assert!(Instant::now() < deadline, "worker exit was not observed");
+                // The old reset was inside the Pong arm, so EOF skipped it.
+                s.tick(exit_time).unwrap();
+                std::thread::yield_now();
+            }
+            f.assert_reaped();
+            assert_eq!(s.state(), expected, "healthy for {elapsed:?}");
+            assert_eq!(s.failures, failures);
+            assert_eq!(
+                s.backoff.retry_at,
+                (expected == State::Crashed).then(|| exit_time + s.timing.retry)
+            );
         }
     }
 
