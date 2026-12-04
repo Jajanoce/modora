@@ -66,7 +66,18 @@ pub(super) fn launch(
     generation: u64,
 ) -> Result<RunningWorker, StartupError> {
     const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-    linux::launch_with(manifest, package, data, generation, HANDSHAKE_TIMEOUT)
+    launch_with_timeout(manifest, package, data, generation, HANDSHAKE_TIMEOUT)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn launch_with_timeout(
+    manifest: &ProcessManifest,
+    package: &Path,
+    data: &Path,
+    generation: u64,
+    timeout: std::time::Duration,
+) -> Result<RunningWorker, StartupError> {
+    linux::launch_with(manifest, package, data, generation, timeout)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -437,14 +448,38 @@ mod linux {
                 .collect()
         }
 
+        pub(crate) fn wait_exited(&self, timeout: Duration) -> Result<bool, LaunchError> {
+            let child = self.child.as_ref().ok_or(LaunchError::Closed)?;
+            let start = Instant::now();
+            loop {
+                // WNOWAIT preserves the owned PID/PGID until group cleanup.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+                let rc = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) };
+                if rc == 0 && unsafe { info.si_pid() } != 0 {
+                    return Ok(true);
+                }
+                if rc < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    return Err(LaunchError::Cleanup);
+                }
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Ok(false);
+                }
+                thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+        }
+
+        pub(crate) fn terminate_group(&self) -> Result<(), LaunchError> {
+            let child = self.child.as_ref().ok_or(LaunchError::Closed)?;
+            signal_group(child, libc::SIGTERM)
+        }
+
         pub(crate) fn kill_and_reap(&mut self) -> Result<(), LaunchError> {
             self.events.take(); // Unblock a reader waiting on the bounded FIFO.
             self.stdin.take();
             let result = if let Some(child) = &mut self.child {
-                // The unreaped child reserves this PID; its initial PGID is its PID.
-                let rc = unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-                let group_signaled =
-                    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+                let group_signaled = signal_group(child, libc::SIGKILL).is_ok();
                 if child.kill().is_ok() && child.wait().is_ok() {
                     self.child = None;
                     if group_signaled {
@@ -467,6 +502,16 @@ mod linux {
                 return Err(LaunchError::Cleanup);
             }
             result
+        }
+    }
+
+    fn signal_group(child: &Child, signal: libc::c_int) -> Result<(), LaunchError> {
+        // The unreaped child reserves this PID; its initial PGID is its PID.
+        let rc = unsafe { libc::kill(-(child.id() as libc::pid_t), signal) };
+        if rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(LaunchError::Cleanup)
         }
     }
 
@@ -709,7 +754,7 @@ mod linux {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+pub(in crate::mod_host::process) mod tests {
     use super::*;
     use crate::mod_host::process::{framing::*, protocol::*};
     use sha2::{Digest, Sha256};
@@ -753,7 +798,7 @@ mod tests {
         let pid = std::process::id();
         let pgid = unsafe { libc::getpgrp() };
         fs::write("report.json", serde_json::to_vec(&serde_json::json!({
-            "pid": pid, "pgid": pgid, "cwd": std::env::current_dir().unwrap(),
+            "pid": pid, "pgid": pgid, "generation": generation, "cwd": std::env::current_dir().unwrap(),
             "args": std::env::args().collect::<Vec<_>>(),
             "env": std::env::vars().collect::<std::collections::BTreeMap<_,_>>(),
             "token_leaked": std::env::args().chain(std::env::vars().flat_map(|(k,v)| [k,v])).any(|v| v.contains(&session_token)),
@@ -779,7 +824,7 @@ mod tests {
                 out.write_all(&65_537u32.to_be_bytes()).unwrap();
                 return;
             }
-            "no-term" => {
+            "no-term" | "supervisor-kill" => {
                 unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
             }
             "stderr" => {
@@ -805,7 +850,7 @@ mod tests {
             } else {
                 session_token
             },
-            capabilities: if mode == "superset" {
+            capabilities: if matches!(mode.as_str(), "superset" | "supervisor-status") {
                 vec![Capability::StatusPublish]
             } else {
                 vec![Capability::AudioFrames]
@@ -824,6 +869,36 @@ mod tests {
             loop {
                 unsafe { libc::pause() };
             }
+        }
+        if mode.starts_with("supervisor-") {
+            if mode == "supervisor-crash" {
+                return;
+            }
+            while let Some(payload) = read_frame(&mut input).unwrap() {
+                match HostToMod::decode(&payload) {
+                    Decode::Known(HostToMod::Quit {}) => {
+                        fs::write("quit-received", b"quit").unwrap();
+                        if !matches!(mode.as_str(), "supervisor-term" | "supervisor-kill") {
+                            return;
+                        }
+                    }
+                    Decode::Known(HostToMod::Ping { nonce }) if mode != "supervisor-mute" => {
+                        if mode == "supervisor-status" {
+                            let state = match nonce {
+                                1 => Status::Listening,
+                                2 => Status::Paused,
+                                _ => Status::Stopped,
+                            };
+                            write_frame(&mut out, &ModToHost::Status { state }.encode().unwrap())
+                                .unwrap();
+                        }
+                        write_frame(&mut out, &ModToHost::Pong { nonce }.encode().unwrap())
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            return;
         }
         if mode == "reply-then-exit" {
             let ping = read_frame(&mut input).unwrap().unwrap();
@@ -846,15 +921,15 @@ mod tests {
         let _ = read_frame(&mut input);
     }
 
-    struct Fixture {
+    pub(in crate::mod_host::process) struct Fixture {
         _temp: tempfile::TempDir,
-        package: PathBuf,
-        data: PathBuf,
-        manifest: ProcessManifest,
+        pub(in crate::mod_host::process) package: PathBuf,
+        pub(in crate::mod_host::process) data: PathBuf,
+        pub(in crate::mod_host::process) manifest: ProcessManifest,
     }
 
     impl Fixture {
-        fn new() -> Self {
+        pub(in crate::mod_host::process) fn new() -> Self {
             let temp = tempfile::tempdir().unwrap();
             let package = temp.path().join("package");
             fs::create_dir(&package).unwrap();
@@ -882,12 +957,21 @@ mod tests {
         }
 
         fn start_detailed(&self, mode: &'static str) -> Result<RunningWorker, StartupError> {
+            self.start_generation(mode, 7, Duration::from_secs(3))
+        }
+
+        pub(in crate::mod_host::process) fn start_generation(
+            &self,
+            mode: &'static str,
+            generation: u64,
+            timeout: Duration,
+        ) -> Result<RunningWorker, StartupError> {
             launch_fixture(
                 &self.manifest,
                 &self.package,
                 &self.data,
-                7,
-                Duration::from_secs(3),
+                generation,
+                timeout,
                 |cmd: &mut Command| {
                     cmd.args(WORKER_ARGS).env(MODE, mode);
                     unsafe {
@@ -902,11 +986,11 @@ mod tests {
             )
         }
 
-        fn report(&self) -> serde_json::Value {
+        pub(in crate::mod_host::process) fn report(&self) -> serde_json::Value {
             serde_json::from_slice(&fs::read(self.data.join("report.json")).unwrap()).unwrap()
         }
 
-        fn assert_reaped(&self) {
+        pub(in crate::mod_host::process) fn assert_reaped(&self) {
             let report = self.report();
             assert_eq!(report["pid"], report["pgid"]);
             let pid = report["pid"].as_u64().unwrap() as libc::pid_t;

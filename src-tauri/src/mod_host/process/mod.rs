@@ -3,3 +3,6 @@ pub(super) mod framing;
 pub(super) mod launcher;
 #[allow(dead_code)] // Worker-side decoding and lease control are not wired yet.
 pub(super) mod protocol;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // Host integration follows in I6.
+pub(super) mod supervisor;
