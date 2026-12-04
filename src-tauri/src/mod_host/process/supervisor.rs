@@ -410,6 +410,7 @@ impl Port for Supervisor<'_> {
         self.fail_running(LaunchError::Timeout, now)
             .map_err(SupervisorError::worker_cause)
     }
+    fn revoke_written_at(&self) -> Option<Instant> { self.worker.as_ref()?.revoke_written_at() }
     fn observed_ack(&self, epoch: u64) -> Option<Instant> {
         self.worker.as_ref()?.observed_ack(epoch)
     }

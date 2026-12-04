@@ -117,6 +117,9 @@ pub(super) trait Port {
     fn kill(&mut self, now: Instant) -> Result<(), LaunchError>;
     fn reaped(&self, generation: u64) -> bool;
     fn observed_ack(&self, epoch: u64) -> Option<Instant>;
+    fn revoke_written_at(&self) -> Option<Instant> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -275,18 +278,24 @@ impl<'a> Broker<'a> {
         reason: RevokeReason,
         now: Instant,
     ) -> Result<(), Error> {
-        let deadline = now.checked_add(self.timeout).ok_or(Error::Protocol)?;
+        let timeout = self.timeout;
         let lease = self.owned(id, worker)?;
         if matches!(lease.phase, Phase::Releasing { .. }) {
             return Err(Error::Busy);
         }
         lease.paused_before_revoke = matches!(lease.phase, Phase::Pausing | Phase::Paused);
-        lease.phase = Phase::Releasing { reason, deadline };
-        let epoch = lease.epoch;
+        // Uncertain/failed writes retain the slot and expire immediately.
+        lease.phase = Phase::Releasing {
+            reason,
+            deadline: now,
+        };
         worker.send(HostToMod::LeaseRevoked {
-            lease: epoch,
+            lease: lease.epoch,
             reason,
         })?;
+        let sent = worker.revoke_written_at().unwrap_or(now);
+        let deadline = sent.checked_add(timeout).ok_or(Error::Protocol)?;
+        lease.phase = Phase::Releasing { reason, deadline };
         Ok(())
     }
 
@@ -550,8 +559,9 @@ mod tests {
         fn set_filter(&mut self, filter: LeaseGate) { self.filter = filter; }
         fn send(&mut self, msg: HostToMod) -> Result<(), LaunchError> {
             if let HostToMod::LeaseRevoked { lease, .. } = msg {
-                self.filter = LeaseGate::Pending(lease);
+                self.filter = LeaseGate::None;
                 if let Some(reader) = self.during_revoke.take() { reader(&mut self.filter, self.receipt_time.unwrap()); }
+                self.filter = LeaseGate::Pending(lease);
             }
             self.messages.push(msg); Ok(())
         }
@@ -778,25 +788,23 @@ mod tests {
 
     #[test]
     #[rustfmt::skip]
-    fn revoke_barrier_records_an_immediate_ack_even_while_writing() {
-        for delay in [0, 999] {
-            let (mut b, mut w) = (new(), Worker::ready());
-            let now = Instant::now();
-            acquire(&mut b, "a", &mut w).unwrap();
-            let mut gate = audio_gate();
-            let early = observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), now);
-            assert_eq!(early, Decision::Discard(DiscardReason::StaleLease));
-            // In the fixture the writer yields to the reader before the write can complete.
-            w.receipt_time = Some(now + Duration::from_millis(delay));
-            w.during_revoke = Some(|filter, at| {
-                let ack = observe_inbound(&mut audio_gate(), filter, Decode::Known(released(1)), at);
-                assert_eq!(ack, Decision::Accept(released(1)));
-            });
-            assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Err(Error::Busy));
-            b.revoke("a", &mut w, RevokeReason::User, now).unwrap();
-            b.poll("a", &mut w, now + Duration::from_secs(2)).unwrap();
-            assert_eq!((w.killed, b.state(None)), (0, AudioState::Paused));
-        }
+    fn revoke_barrier_discards_an_ack_during_the_write_and_counts_it() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        acquire(&mut b, "a", &mut w).unwrap();
+        let mut gate = audio_gate();
+        assert_eq!(observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), now), Decision::Discard(DiscardReason::StaleLease));
+        w.receipt_time = Some(now);
+        w.during_revoke = Some(|filter, at| {
+            let ack = observe_inbound(&mut audio_gate(), filter, Decode::Known(released(1)), at);
+            assert_eq!(ack, Decision::Discard(DiscardReason::StaleLease));
+        });
+        b.revoke("a", &mut w, RevokeReason::User, now).unwrap();
+        assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Err(Error::Busy));
+        let at = now + Duration::from_millis(999);
+        assert_eq!(observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at), Decision::Accept(released(1)));
+        b.poll("a", &mut w, now + Duration::from_secs(2)).unwrap();
+        assert_eq!((w.killed, b.state(None)), (0, AudioState::Paused));
     }
 
     #[test]

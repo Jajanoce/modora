@@ -330,6 +330,7 @@ mod linux {
         readers: Vec<JoinHandle<()>>,
         capabilities: Vec<Capability>,
         lease_filter: Arc<Mutex<LeaseGate>>,
+        revoke_written_at: Option<Instant>,
     }
 
     impl RunningWorker {
@@ -345,6 +346,7 @@ mod linux {
                 readers: Vec::new(),
                 capabilities: Vec::new(),
                 lease_filter: Arc::default(),
+                revoke_written_at: None,
             }
         }
 
@@ -417,6 +419,10 @@ mod linux {
             self.lease_filter.lock().unwrap().ack_time(epoch)
         }
 
+        pub(crate) fn revoke_written_at(&self) -> Option<Instant> {
+            self.revoke_written_at
+        }
+
         pub(crate) fn negotiated_audio(&self) -> bool {
             self.capabilities.contains(&Capability::AudioFrames)
         }
@@ -436,16 +442,22 @@ mod linux {
             write_frame(&mut frame, &payload)
                 .map_err(|_| LaunchError::Wire(ErrorCode::Protocol))?;
             let stdin = self.stdin.as_mut().ok_or(LaunchError::Closed)?;
-            if let HostToMod::LeaseRevoked { lease, .. } = message {
-                // Same lock as stdout admission; no lock is held through the write.
-                // This orders host observations, not when the worker emitted a frame.
-                *self.lease_filter.lock().unwrap() = LeaseGate::Pending(lease);
+            if matches!(message, HostToMod::LeaseRevoked { .. }) {
+                *self.lease_filter.lock().unwrap() = LeaseGate::None;
+                self.revoke_written_at = None;
             }
             if let Err(cause) = send_frame(stdin, &frame, &self.terminal, &self.cancel) {
                 self.stdin.take(); // A partial frame cannot be retried.
                                    // Close only the write side: stdout still owns queued replies and its terminal cause.
                 self.send_error = Some(cause);
                 return Err(cause);
+            }
+            if let HostToMod::LeaseRevoked { lease, .. } = message {
+                // Fail closed: an immediate ack observed before write completion is
+                // stale and can cost a restart. This orders observations, not emissions.
+                let mut filter = self.lease_filter.lock().unwrap();
+                *filter = LeaseGate::Pending(lease);
+                self.revoke_written_at = Some(Instant::now());
             }
             Ok(())
         }
@@ -936,6 +948,36 @@ pub(in crate::mod_host::process) mod tests {
             }
             return;
         }
+        if mode.starts_with("lease-ack-") {
+            while let Some(msg) = read_frame(&mut input).unwrap() {
+                let Decode::Known(msg) = HostToMod::decode(&msg) else {
+                    panic!("fixture input")
+                };
+                match msg {
+                    HostToMod::LeaseGranted { lease, .. } if mode == "lease-ack-early" => {
+                        write_frame(
+                            &mut out,
+                            &ModToHost::LeaseReleased { lease }.encode().unwrap(),
+                        )
+                        .unwrap();
+                    }
+                    HostToMod::Ping { nonce } => {
+                        // Pong fences stdout after the preceding frame, without a sleep.
+                        if mode == "lease-ack-after" && nonce == 2 {
+                            write_frame(
+                                &mut out,
+                                &ModToHost::LeaseReleased { lease: 1 }.encode().unwrap(),
+                            )
+                            .unwrap();
+                        }
+                        write_frame(&mut out, &ModToHost::Pong { nonce }.encode().unwrap())
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if mode == "reply-then-exit" {
             let ping = read_frame(&mut input).unwrap().unwrap();
             assert!(matches!(
@@ -1176,6 +1218,49 @@ pub(in crate::mod_host::process) mod tests {
             let mut worker = f.start(mode).unwrap();
             assert_eq!(worker.recv_timeout(Duration::from_secs(1)), Err(cause));
             assert_eq!(worker.send(HostToMod::Ping { nonce: 1 }), Err(cause));
+            worker.kill_and_reap().unwrap();
+            f.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn the_pipe_reader_uses_the_revoke_barrier() {
+        use crate::mod_host::process::broker::LeaseGate;
+        for (mode, confirmed) in [("lease-ack-early", false), ("lease-ack-after", true)] {
+            let f = Fixture::new();
+            let mut worker = f.start(mode).unwrap();
+            let timeout = Duration::from_secs(2);
+            worker.lease_filter(LeaseGate::Active(1));
+            worker
+                .send(HostToMod::LeaseGranted {
+                    lease: 1,
+                    device: "fixture".into(),
+                    sample_rate: 16_000,
+                })
+                .unwrap();
+            worker.send(HostToMod::Ping { nonce: 1 }).unwrap();
+            assert_eq!(
+                worker.recv_timeout(timeout),
+                Ok(ModToHost::Pong { nonce: 1 })
+            );
+            worker
+                .send(HostToMod::LeaseRevoked {
+                    lease: 1,
+                    reason: RevokeReason::User,
+                })
+                .unwrap();
+            worker.send(HostToMod::Ping { nonce: 2 }).unwrap();
+            if confirmed {
+                assert_eq!(
+                    worker.recv_timeout(timeout),
+                    Ok(ModToHost::LeaseReleased { lease: 1 })
+                );
+            }
+            assert_eq!(
+                worker.recv_timeout(timeout),
+                Ok(ModToHost::Pong { nonce: 2 })
+            );
+            assert_eq!(worker.observed_ack(1).is_some(), confirmed);
             worker.kill_and_reap().unwrap();
             f.assert_reaped();
         }
