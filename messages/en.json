@@ -102,5 +102,19 @@
 	"footer_terms": "Terms of Use",
 	"footer_license": "AGPL-3.0 License",
 	"footer_copyright": "© 2026 Juice Boxx Games LLC. Open source under AGPL-3.0.",
-	"language": "Language"
+	"language": "Language",
+	"mod_host_error_schema": "The package or settings are invalid.",
+	"mod_host_error_unsupported_api": "This package requires a different Mod Host API version.",
+	"mod_host_error_capability": "The requested capability is not supported or has not been approved.",
+	"mod_host_error_digest": "The package bytes changed. Inspect the file again before approving it.",
+	"mod_host_error_trust": "Approve this exact package before installing or updating it.",
+	"mod_host_error_conflict": "This action conflicts with the current mod state. Refresh the list and check for an active conflicting mod.",
+	"mod_host_error_unauthorized": "This window or action is not authorized to manage mods.",
+	"mod_host_error_not_found": "The mod was not found.",
+	"mod_host_error_busy": "The Mod Host is busy.",
+	"mod_host_error_storage": "The Mod Host could not access its storage.",
+	"mod_host_error_rollback_unavailable": "No compatible previous version and settings are available for rollback.",
+	"mod_host_error_safe_mode": "The Mod Host is in safe mode. Refresh the list to confirm the current state.",
+	"mod_host_error_unknown": "The Mod Host could not complete the action.",
+	"mod_host_integrity_label": "Integrity of the exact bytes you approved"
 }

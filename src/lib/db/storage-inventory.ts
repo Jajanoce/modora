@@ -11,6 +11,7 @@ export const STORAGE_INVENTORY = {
 	},
 	localStorage: {
 		settings: 'utsuwa-settings',
+		modsDeveloperMode: 'utsuwa-mods-developer-mode',
 		mcp: 'utsuwa-mcp-v1',
 		display: 'utsuwa-display',
 		animations: 'utsuwa-animations',

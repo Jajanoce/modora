@@ -1,0 +1,47 @@
+import { mapModHostError } from './errors.ts';
+import type { ModHostError } from './errors.ts';
+import type { ImportCandidate, ModHostSnapshot, ModSettings } from './types.ts';
+
+type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+export type ModHostResult<T> =
+	| { status: 'ok'; value: T }
+	| { status: 'unavailable' }
+	| { status: 'error'; code: ModHostError };
+
+export function createModHostClient(injectedInvoke?: Invoke) {
+	async function call<T>(command: string, args?: Record<string, unknown>): Promise<ModHostResult<T>> {
+		try {
+			let invoke = injectedInvoke;
+			if (!invoke) {
+				if (typeof window === 'undefined') return { status: 'unavailable' };
+				const native = await import('@tauri-apps/api/core');
+				if (!native.isTauri()) return { status: 'unavailable' };
+				invoke = native.invoke;
+			}
+			return { status: 'ok', value: await invoke(command, args) as T };
+		} catch (error) {
+			return { status: 'error', code: mapModHostError(error) };
+		}
+	}
+	return {
+		getSnapshot: () => call<ModHostSnapshot>('mod_host_get_snapshot'),
+		list: () => call<ModHostSnapshot>('mod_host_list'),
+		inspectImport: (path: string) => call<ImportCandidate>('mod_host_inspect_import', { path }),
+		approveImport: (path: string, expectedRevision: number, expectedDigest: string) =>
+			call<ModHostSnapshot>('mod_host_approve_import', { path, expectedRevision, expectedDigest }),
+		install: (path: string, expectedRevision: number, expectedDigest: string) =>
+			call<ModHostSnapshot>('mod_host_install', { path, expectedRevision, expectedDigest }),
+		update: (path: string, expectedRevision: number, expectedDigest: string, capabilityConsent: boolean) =>
+			call<ModHostSnapshot>('mod_host_update', { path, expectedRevision, expectedDigest, capabilityConsent }),
+		activate: (id: string, expectedRevision: number) => call<ModHostSnapshot>('mod_host_activate', { id, expectedRevision }),
+		deactivate: (id: string, expectedRevision: number) => call<ModHostSnapshot>('mod_host_deactivate', { id, expectedRevision }),
+		rollback: (id: string, expectedRevision: number) => call<ModHostSnapshot>('mod_host_rollback', { id, expectedRevision }),
+		uninstall: (id: string, expectedRevision: number) => call<ModHostSnapshot>('mod_host_uninstall', { id, expectedRevision }),
+		setSettings: (id: string, settings: ModSettings, expectedRevision: number) =>
+			call<ModHostSnapshot>('mod_host_set_settings', { id, settings, expectedRevision }),
+		purge: (id: string, expectedRevision: number, confirmed: boolean) =>
+			call<ModHostSnapshot>('mod_host_purge', { id, expectedRevision, confirmed }),
+		revoke: (id: string, expectedRevision: number) => call<ModHostSnapshot>('mod_host_revoke', { id, expectedRevision }),
+	};
+}

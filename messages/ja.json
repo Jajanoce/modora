@@ -102,5 +102,19 @@
 	"footer_terms": "利用規約",
 	"footer_license": "AGPL-3.0ライセンス",
 	"footer_copyright": "© 2026 Juice Boxx Games LLC. AGPL-3.0のオープンソースです。",
-	"language": "言語"
+	"language": "言語",
+	"mod_host_error_schema": "パッケージまたは設定が無効です。",
+	"mod_host_error_unsupported_api": "このパッケージには別の Mod Host API バージョンが必要です。",
+	"mod_host_error_capability": "要求された機能はサポートされていないか、承認されていません。",
+	"mod_host_error_digest": "パッケージの内容が変わりました。承認する前にファイルをもう一度確認してください。",
+	"mod_host_error_trust": "インストールまたは更新の前に、このパッケージを承認してください。",
+	"mod_host_error_conflict": "現在の Mod の状態と競合しています。一覧を更新し、競合する Mod が有効になっていないか確認してください。",
+	"mod_host_error_unauthorized": "このウィンドウまたは操作には Mod を管理する権限がありません。",
+	"mod_host_error_not_found": "Mod が見つかりませんでした。",
+	"mod_host_error_busy": "Mod Host は使用中です。",
+	"mod_host_error_storage": "Mod Host の保存領域にアクセスできませんでした。",
+	"mod_host_error_rollback_unavailable": "復元できる互換性のある以前のバージョンと設定がありません。",
+	"mod_host_error_safe_mode": "Mod Host はセーフモードです。一覧を更新して現在の状態を確認してください。",
+	"mod_host_error_unknown": "Mod Host は操作を完了できませんでした。",
+	"mod_host_integrity_label": "承認した正確なバイト列の完全性"
 }
