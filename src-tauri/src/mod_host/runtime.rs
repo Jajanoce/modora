@@ -9,6 +9,7 @@
 use super::{
     host::{BubbleView, Host, Snapshot},
     import::Candidate,
+    manifest::Setting,
     trust,
 };
 use serde::Serialize;
@@ -162,6 +163,7 @@ pub(crate) struct CandidateView {
     pub(crate) capabilities: Vec<String>,
     pub(crate) exclusive: bool,
     pub(crate) requires_consent: bool,
+    pub(crate) settings_schema: BTreeMap<String, Setting>,
 }
 
 /// Invalidation payload. It must never carry package, settings or provenance data.
@@ -318,6 +320,7 @@ impl ModHostState {
                 capabilities: candidate.manifest.capabilities.clone(),
                 exclusive: !candidate.manifest.exclusive.is_empty(),
                 requires_consent,
+                settings_schema: candidate.manifest.settings,
             })
         })
     }
@@ -929,6 +932,78 @@ mod tests {
 
         let invalidation = serde_json::to_value(Invalidation { revision: 7 }).unwrap();
         assert_eq!(invalidation, json!({"revision": 7}));
+    }
+
+    #[test]
+    fn admin_inspection_reports_the_validated_schema_without_mutation() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&directory.path().join("host"));
+        let schema = json!({
+            "enabled": {"type": "boolean", "default": true},
+            "limit": {"type": "integer", "min": 1, "max": 3, "default": 2},
+            "label": {"type": "string", "maxLength": 4, "default": "auto"},
+            "mode": {"type": "enum", "values": ["observe", "show-normal"], "default": "observe"}
+        });
+        let bytes = data_manifest("fixture.data", "1.0.0", &[], schema.clone());
+        let path = input(directory.path(), "mod.json", &bytes);
+
+        // The existing require_main check in inspect_import precedes candidate IO.
+        for label in ["overlay", "popup"] {
+            assert_eq!(
+                state.inspect_import(&caller(label), path_string(&path)).err(),
+                Some("E_UNAUTHORIZED")
+            );
+        }
+        let before = state.snapshot(&main_caller()).unwrap();
+        let preview = state
+            .inspect_import(&main_caller(), path_string(&path))
+            .unwrap();
+        let document = serde_json::to_value(preview).unwrap();
+        assert_eq!(document["settingsSchema"], schema);
+        assert_eq!(document["digest"], sha256(&bytes));
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+    }
+
+    #[test]
+    fn admin_list_and_snapshot_report_committed_schema_without_changing_registry() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, sink) = start(&root);
+        let schema = json!({"limit": {"type": "integer", "min": 1, "max": 3, "default": 2}});
+        let bytes = data_manifest("fixture.data", "1.0.0", &[], schema.clone());
+        let path = input(directory.path(), "mod.json", &bytes);
+        let revision = install_fixture(&state, &path, &bytes, 0);
+        let registry_path = root.join("registry.json");
+        let registry = std::fs::read(&registry_path).unwrap();
+        let events = sink.revisions();
+
+        // The existing registry field is `schema`; settingsSchema is only a DTO field.
+        let disk: Value = serde_json::from_slice(&registry).unwrap();
+        assert_eq!(disk["mods"]["fixture.data"]["schema"], schema);
+        assert!(disk["mods"]["fixture.data"].get("settingsSchema").is_none());
+        for snapshot in [state.snapshot(&main_caller()), state.list(&main_caller())] {
+            let document = serde_json::to_value(snapshot.unwrap()).unwrap();
+            assert_eq!(document["revision"], revision);
+            assert_eq!(document["mods"][0]["settingsSchema"], schema);
+            assert_eq!(document["mods"][0]["settings"], json!({"limit": 2}));
+        }
+        assert_eq!(
+            state.list(&caller("overlay")).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        assert_eq!(
+            state.snapshot(&caller("overlay")).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        let projection =
+            serde_json::to_value(state.projection(&caller("overlay")).unwrap()).unwrap();
+        assert_eq!(
+            projection,
+            json!({"revision": revision, "bubble": {"owner": null, "mode": "observe"}})
+        );
+        assert_eq!(std::fs::read(&registry_path).unwrap(), registry);
+        assert_eq!(sink.revisions(), events);
     }
 
     #[test]

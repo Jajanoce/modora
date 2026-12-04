@@ -52,7 +52,7 @@ pub(super) struct Contribution {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-pub(super) enum Setting {
+pub(crate) enum Setting {
     Boolean {
         default: bool,
     },

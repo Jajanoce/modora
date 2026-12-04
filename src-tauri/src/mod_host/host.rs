@@ -52,6 +52,7 @@ pub(crate) struct ModView {
     pub(crate) active: bool,
     pub(crate) capabilities: Vec<String>,
     pub(crate) settings: BTreeMap<String, Value>,
+    pub(crate) settings_schema: BTreeMap<String, Setting>,
     pub(crate) disabled: Option<String>,
     pub(crate) provenance: Provenance,
 }
@@ -310,6 +311,7 @@ impl Host {
                 active: self.effective_active(id, installed),
                 capabilities: installed.capabilities.clone(),
                 settings: sanitize(&installed.schema, &installed.settings),
+                settings_schema: installed.schema.clone(),
                 disabled: self.disabled.get(id).map(|reason| (*reason).to_owned()),
                 provenance: installed.provenance.clone(),
             })
