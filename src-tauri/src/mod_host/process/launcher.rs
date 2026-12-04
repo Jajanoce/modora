@@ -17,6 +17,23 @@ pub(super) enum LaunchError {
     Cleanup,
 }
 
+#[derive(Debug)]
+pub(super) struct StartupError {
+    pub(super) cause: LaunchError,
+    pub(super) stderr_tail: String,
+    pub(super) cleanup: Option<LaunchError>,
+}
+
+impl From<LaunchError> for StartupError {
+    fn from(cause: LaunchError) -> Self {
+        Self {
+            cause,
+            stderr_tail: String::new(),
+            cleanup: None,
+        }
+    }
+}
+
 impl LaunchError {
     pub(super) fn code(self) -> &'static str {
         match self {
@@ -37,7 +54,7 @@ impl LaunchError {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-use linux::launch_with;
+use linux::launch_fixture;
 #[cfg(target_os = "linux")]
 pub(super) type RunningWorker = linux::RunningWorker;
 
@@ -47,17 +64,9 @@ pub(super) fn launch(
     package: &Path,
     data: &Path,
     generation: u64,
-) -> Result<RunningWorker, LaunchError> {
-    // Production has no extra arguments and no environment variables.
+) -> Result<RunningWorker, StartupError> {
     const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-    linux::launch_with(
-        manifest,
-        package,
-        data,
-        generation,
-        HANDSHAKE_TIMEOUT,
-        |_| {},
-    )
+    linux::launch_with(manifest, package, data, generation, HANDSHAKE_TIMEOUT)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -69,8 +78,8 @@ pub(super) fn launch(
     _: &Path,
     _: &Path,
     _: u64,
-) -> Result<RunningWorker, LaunchError> {
-    Err(LaunchError::Unsupported)
+) -> Result<RunningWorker, StartupError> {
+    Err(LaunchError::Unsupported.into())
 }
 
 #[cfg(target_os = "linux")]
@@ -83,7 +92,7 @@ mod linux {
     use std::{
         collections::VecDeque,
         fs::{self, DirBuilder, OpenOptions},
-        io::{self, BufRead, BufReader, Read},
+        io::{self, BufRead, BufReader, Read, Write},
         os::{
             fd::AsRawFd,
             unix::{
@@ -106,6 +115,29 @@ mod linux {
     const STDERR_LINES_PER_SECOND: usize = 128;
     const EVENT_QUEUE: usize = 16;
     const POLL_MS: i32 = 50;
+    const SEND_TIMEOUT: Duration = Duration::from_millis(500);
+
+    #[cfg(test)]
+    pub(super) fn launch_fixture(
+        manifest: &ProcessManifest,
+        package: &Path,
+        data: &Path,
+        generation: u64,
+        timeout: Duration,
+        configure: impl FnOnce(&mut Command),
+    ) -> Result<RunningWorker, StartupError> {
+        let (entry, token, approved) = prepare(manifest, package, data)?;
+        let mut cmd = worker_command(&entry, data);
+        configure(&mut cmd);
+        start_command(
+            cmd,
+            manifest.id.clone(),
+            generation,
+            token,
+            approved,
+            timeout,
+        )
+    }
 
     pub(super) fn launch_with(
         manifest: &ProcessManifest,
@@ -113,8 +145,24 @@ mod linux {
         data: &Path,
         generation: u64,
         timeout: Duration,
-        configure: impl FnOnce(&mut Command),
-    ) -> Result<RunningWorker, LaunchError> {
+    ) -> Result<RunningWorker, StartupError> {
+        let (entry, token, approved) = prepare(manifest, package, data)?;
+        let cmd = worker_command(&entry, data);
+        start_command(
+            cmd,
+            manifest.id.clone(),
+            generation,
+            token,
+            approved,
+            timeout,
+        )
+    }
+
+    fn prepare(
+        manifest: &ProcessManifest,
+        package: &Path,
+        data: &Path,
+    ) -> Result<Prepared, LaunchError> {
         let platform = manifest
             .platforms
             .iter()
@@ -131,6 +179,12 @@ mod linux {
                     .map_err(|_| LaunchError::Wire(ErrorCode::Capability))
             })
             .collect::<Result<Vec<Capability>, _>>()?;
+        Ok((entry, token, approved))
+    }
+
+    type Prepared = (PathBuf, String, Vec<Capability>);
+
+    fn worker_command(entry: &Path, data: &Path) -> Command {
         let mut cmd = Command::new(entry);
         cmd.env_clear()
             .current_dir(data)
@@ -138,13 +192,26 @@ mod linux {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        configure(&mut cmd);
+        cmd
+    }
+
+    fn start_command(
+        mut cmd: Command,
+        id: String,
+        generation: u64,
+        token: String,
+        approved: Vec<Capability>,
+        timeout: Duration,
+    ) -> Result<RunningWorker, StartupError> {
         let child = cmd.spawn().map_err(|_| LaunchError::Spawn)?;
         let mut worker = RunningWorker::new(child);
-        let result = worker.handshake(manifest.id.clone(), generation, token, approved, timeout);
-        if let Err(error) = result {
-            worker.kill_and_reap()?;
-            return Err(error);
+        if let Err(cause) = worker.handshake(id, generation, token, approved, timeout) {
+            let cleanup = worker.kill_and_reap().err();
+            return Err(StartupError {
+                cause,
+                stderr_tail: worker.stderr_tail(),
+                cleanup,
+            });
         }
         Ok(worker)
     }
@@ -241,7 +308,7 @@ mod linux {
         child: Option<Child>,
         stdin: Option<ChildStdin>,
         events: Option<mpsc::Receiver<ModToHost>>,
-        terminal: Arc<Mutex<LaunchError>>,
+        terminal: Arc<Mutex<Option<LaunchError>>>,
         stderr: Arc<Mutex<StderrTail>>,
         cancel: Arc<AtomicBool>,
         readers: Vec<JoinHandle<()>>,
@@ -254,7 +321,7 @@ mod linux {
                 stdin: child.stdin.take(),
                 child: Some(child),
                 events: None,
-                terminal: Arc::new(Mutex::new(LaunchError::Closed)),
+                terminal: Arc::default(),
                 stderr: Arc::default(),
                 cancel: Arc::default(),
                 readers: Vec::new(),
@@ -270,6 +337,11 @@ mod linux {
             approved: Vec<Capability>,
             timeout: Duration,
         ) -> Result<(), LaunchError> {
+            let stdin = self.stdin.as_ref().ok_or(LaunchError::Spawn)?;
+            // SAFETY: the worker owns this pipe FD; only the host end becomes nonblocking.
+            if unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+                return Err(LaunchError::Spawn);
+            }
             let child = self.child.as_mut().ok_or(LaunchError::Closed)?;
             let stdout = child.stdout.take().ok_or(LaunchError::Spawn)?;
             let stderr = child.stderr.take().ok_or(LaunchError::Spawn)?;
@@ -282,7 +354,7 @@ mod linux {
             );
             self.readers.push(
                 thread::Builder::new()
-                    .spawn(move || drain_stderr(Pipe(stderr, stop), &label, log))
+                    .spawn(move || drain_stderr(Pipe(stderr, stop, STDERR_RING_LIMIT), &label, log))
                     .map_err(|_| LaunchError::Spawn)?,
             );
             let (terminal, stop, echo) = (
@@ -294,12 +366,13 @@ mod linux {
                 thread::Builder::new()
                     .spawn(move || {
                         let result = read_events(
-                            Pipe(stdout, stop),
+                            Pipe(stdout, stop, 0),
                             Gate::new(generation, echo, approved),
                             &id,
                             &tx,
                         );
-                        *terminal.lock().unwrap() = result;
+                        // `tx` is owned by this closure and outlives cause publication.
+                        terminal.lock().unwrap().get_or_insert(result);
                     })
                     .map_err(|_| LaunchError::Spawn)?,
             );
@@ -316,6 +389,9 @@ mod linux {
         }
 
         pub(crate) fn send(&mut self, message: HostToMod) -> Result<(), LaunchError> {
+            if let Some(cause) = *self.terminal.lock().unwrap() {
+                return Err(cause);
+            }
             if message
                 .required_capability()
                 .is_some_and(|cap| !self.capabilities.contains(&cap))
@@ -323,8 +399,17 @@ mod linux {
                 return Err(LaunchError::Wire(ErrorCode::Capability));
             }
             let payload = message.encode().map_err(LaunchError::Wire)?;
-            write_frame(self.stdin.as_mut().ok_or(LaunchError::Closed)?, &payload)
-                .map_err(|_| LaunchError::Closed)
+            let mut frame = Vec::new();
+            write_frame(&mut frame, &payload)
+                .map_err(|_| LaunchError::Wire(ErrorCode::Protocol))?;
+            let stdin = self.stdin.as_mut().ok_or(LaunchError::Closed)?;
+            if let Err(cause) = send_frame(stdin, &frame, &self.terminal, &self.cancel) {
+                self.stdin.take(); // A partial frame cannot be retried.
+                let cause = *self.terminal.lock().unwrap().get_or_insert(cause);
+                self.cancel.store(true, Ordering::Release);
+                return Err(cause);
+            }
+            Ok(())
         }
 
         pub(crate) fn recv_timeout(&self, timeout: Duration) -> Result<ModToHost, LaunchError> {
@@ -334,7 +419,9 @@ mod linux {
                 .recv_timeout(timeout)
                 .map_err(|error| match error {
                     mpsc::RecvTimeoutError::Timeout => LaunchError::Timeout,
-                    mpsc::RecvTimeoutError::Disconnected => *self.terminal.lock().unwrap(),
+                    mpsc::RecvTimeoutError::Disconnected => {
+                        self.terminal.lock().unwrap().unwrap_or(LaunchError::Closed)
+                    }
                 })
         }
 
@@ -349,7 +436,7 @@ mod linux {
         }
 
         pub(crate) fn kill_and_reap(&mut self) -> Result<(), LaunchError> {
-            self.cancel.store(true, Ordering::Release);
+            self.events.take(); // Unblock a reader waiting on the bounded FIFO.
             self.stdin.take();
             let result = if let Some(child) = &mut self.child {
                 // The unreaped child reserves this PID; its initial PGID is its PID.
@@ -369,6 +456,7 @@ mod linux {
             } else {
                 Ok(())
             };
+            self.cancel.store(true, Ordering::Release);
             let mut reader_failed = false;
             for reader in self.readers.drain(..) {
                 reader_failed |= reader.join().is_err();
@@ -386,8 +474,50 @@ mod linux {
         }
     }
 
+    fn send_frame(
+        stdin: &mut ChildStdin,
+        mut bytes: &[u8],
+        terminal: &Mutex<Option<LaunchError>>,
+        cancelled: &AtomicBool,
+    ) -> Result<(), LaunchError> {
+        let deadline = Instant::now() + SEND_TIMEOUT;
+        let mut fd = libc::pollfd {
+            fd: stdin.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        while !bytes.is_empty() {
+            if let Some(cause) = *terminal.lock().unwrap() {
+                return Err(cause);
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Err(LaunchError::Closed);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(LaunchError::Timeout);
+            }
+            match stdin.write(bytes) {
+                Ok(0) => return Err(LaunchError::Closed),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let ms = remaining.as_millis().clamp(1, POLL_MS as u128) as i32;
+                    // SAFETY: one initialized pollfd for the owned pipe FD.
+                    if unsafe { libc::poll(&mut fd, 1, ms) } < 0
+                        && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+                    {
+                        return Err(LaunchError::Closed);
+                    }
+                }
+                Err(_) => return Err(LaunchError::Closed),
+            }
+        }
+        Ok(())
+    }
+
     // Poll gives cleanup a bounded cancellation point even if a descendant holds the pipe.
-    struct Pipe<T>(T, Arc<AtomicBool>);
+    struct Pipe<T>(T, Arc<AtomicBool>, usize);
     impl<T: Read + AsRawFd> Read for Pipe<T> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let mut fd = libc::pollfd {
@@ -395,9 +525,15 @@ mod linux {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            while !self.1.load(Ordering::Acquire) {
+            loop {
+                let cancelled = self.1.load(Ordering::Acquire);
+                if cancelled && self.2 == 0 {
+                    return Ok(0);
+                }
+                let timeout = if cancelled { 0 } else { POLL_MS };
                 // SAFETY: one initialized pollfd, referencing the pipe owned by this reader.
-                match unsafe { libc::poll(&mut fd, 1, POLL_MS) } {
+                match unsafe { libc::poll(&mut fd, 1, timeout) } {
+                    0 if cancelled => return Ok(0),
                     0 => {}
                     -1 => {
                         let err = io::Error::last_os_error();
@@ -405,10 +541,16 @@ mod linux {
                             return Err(err);
                         }
                     }
+                    _ if cancelled => {
+                        // Salvage already buffered stderr without waiting for an escaped writer.
+                        let limit = buf.len().min(self.2);
+                        let n = self.0.read(&mut buf[..limit])?;
+                        self.2 -= n;
+                        return Ok(n);
+                    }
                     _ => return self.0.read(buf),
                 }
             }
-            Ok(0)
         }
     }
 
@@ -429,15 +571,74 @@ mod linux {
                     if matches!(&message, ModToHost::Ready { mod_id, .. } if mod_id != id) {
                         return LaunchError::Wire(ErrorCode::Protocol);
                     }
-                    match tx.try_send(message) {
-                        Ok(()) => {}
-                        Err(mpsc::TrySendError::Full(_)) => return LaunchError::Backpressure,
-                        Err(mpsc::TrySendError::Disconnected(_)) => return LaunchError::Closed,
+                    if tx.send(message).is_err() {
+                        return LaunchError::Closed;
                     }
                 }
                 Decision::Discard(_) => {}
                 Decision::Fatal(code) => return LaunchError::Wire(code),
             }
+        }
+    }
+
+    #[test]
+    fn a_full_queue_preserves_the_ready_then_event_order() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let ready = ModToHost::Ready {
+            protocol: 1,
+            mod_id: "fixture.worker".into(),
+            generation: 7,
+            session_token: "0".repeat(32),
+            capabilities: vec![],
+        };
+        let pong = ModToHost::Pong { nonce: 9 };
+        let mut bytes = Vec::new();
+        for message in [&ready, &pong] {
+            write_frame(&mut bytes, &message.encode().unwrap()).unwrap();
+        }
+        let (at_backlog, wait_backlog) = mpsc::sync_channel(0);
+        let (finished, wait_finished) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut input = bytes.as_slice();
+            let offset = input.len() - pong.encode().unwrap().len() - 4;
+            let (first, rest) = input.split_at(offset);
+            input = rest;
+            let source = first.chain(NotifyOnRead(input, Some(at_backlog)));
+            let cause = read_events(
+                source,
+                Gate::new(7, "0".repeat(32), vec![]),
+                "fixture.worker",
+                &tx,
+            );
+            finished.send(cause).unwrap();
+        });
+        wait_backlog.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            wait_finished.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)), Ok(ready));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Ok(ModToHost::Pong { nonce: 9 })
+        );
+        assert_eq!(
+            wait_finished.recv_timeout(Duration::from_secs(1)),
+            Ok(LaunchError::Closed)
+        );
+        reader.join().unwrap();
+    }
+
+    #[cfg(test)]
+    struct NotifyOnRead<'a>(&'a [u8], Option<mpsc::SyncSender<()>>);
+
+    #[cfg(test)]
+    impl Read for NotifyOnRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(signal) = self.1.take() {
+                let _ = signal.send(());
+            }
+            self.0.read(buf)
         }
     }
 
@@ -462,7 +663,7 @@ mod linux {
     fn drain_stderr(source: impl Read, id: &str, tail: Arc<Mutex<StderrTail>>) {
         let mut source = BufReader::new(source);
         let prefix = format!("[{id}] ");
-        let max = STDERR_LINE_LIMIT - prefix.len() - 1;
+        let max = STDERR_LINE_LIMIT.saturating_sub(prefix.len() + 1);
         let mut line = Vec::with_capacity(max);
         let mut window = Instant::now();
         let mut retained = 0;
@@ -557,6 +758,12 @@ mod tests {
             "token_is_hex": session_token.len() == 32 && session_token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
         })).unwrap()).unwrap();
         match mode.as_str() {
+            "startup-diagnostic" => {
+                std::io::stderr()
+                    .write_all(b"worker configuration missing\n")
+                    .unwrap();
+                return;
+            }
             "never-ready" => {
                 let _ = read_frame(&mut input);
                 return;
@@ -603,6 +810,19 @@ mod tests {
             },
         };
         write_frame(&mut out, &ready.encode().unwrap()).unwrap();
+        if matches!(mode.as_str(), "eof-after-ready" | "invalid-after-ready") {
+            if mode == "invalid-after-ready" {
+                out.write_all(b"oops").unwrap();
+            }
+            drop(out);
+            let _ = read_frame(&mut input);
+            return;
+        }
+        if mode == "stalled-input" {
+            loop {
+                unsafe { libc::pause() };
+            }
+        }
         if let Some(ping) = read_frame(&mut input).unwrap() {
             let Decode::Known(HostToMod::Ping { nonce }) = HostToMod::decode(&ping) else {
                 panic!("not ping")
@@ -644,7 +864,11 @@ mod tests {
         }
 
         fn start(&self, mode: &'static str) -> Result<RunningWorker, LaunchError> {
-            launch_with(
+            self.start_detailed(mode).map_err(|failure| failure.cause)
+        }
+
+        fn start_detailed(&self, mode: &'static str) -> Result<RunningWorker, StartupError> {
+            launch_fixture(
                 &self.manifest,
                 &self.package,
                 &self.data,
@@ -777,6 +1001,61 @@ mod tests {
         assert!(tail
             .lines()
             .all(|line| line.starts_with("[fixture.worker] ") && line.len() <= 512));
+    }
+
+    #[test]
+    fn send_is_bounded_and_preserves_its_terminal_cause() {
+        let f = Fixture::new();
+        let mut worker = f.start("stalled-input").unwrap();
+        let pid = f.report()["pid"].as_i64().unwrap() as libc::pid_t;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let blocked =
+                (0..32_768).find_map(|nonce| worker.send(HostToMod::Ping { nonce }).err());
+            let next = worker.send(HostToMod::Ping { nonce: 0 });
+            worker.kill_and_reap().unwrap();
+            tx.send((blocked, next)).unwrap();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(3));
+        if result.is_err() {
+            // The RED test must also clean up the old blocking implementation.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+        writer.join().unwrap();
+        f.assert_reaped();
+        assert_eq!(
+            result.unwrap(),
+            (Some(LaunchError::Timeout), Err(LaunchError::Timeout))
+        );
+    }
+
+    #[test]
+    fn stdout_failure_is_delivered_as_the_same_typed_cause_on_send() {
+        for (mode, cause) in [
+            ("eof-after-ready", LaunchError::Closed),
+            (
+                "invalid-after-ready",
+                LaunchError::Wire(ErrorCode::Protocol),
+            ),
+        ] {
+            let f = Fixture::new();
+            let mut worker = f.start(mode).unwrap();
+            assert_eq!(worker.recv_timeout(Duration::from_secs(1)), Err(cause));
+            assert_eq!(worker.send(HostToMod::Ping { nonce: 1 }), Err(cause));
+            worker.kill_and_reap().unwrap();
+            f.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn failed_start_retains_tagged_stderr_and_original_cause() {
+        let f = Fixture::new();
+        let failure = f.start_detailed("startup-diagnostic").err().unwrap();
+        assert_eq!(failure.cause, LaunchError::Closed);
+        assert!(failure
+            .stderr_tail
+            .contains("[fixture.worker] worker configuration missing\n"));
+        f.assert_reaped();
     }
 
     #[test]
