@@ -57,6 +57,9 @@
 	import { fadeFast } from '$lib/utils/motion';
 	import { startCompanionSession } from '$lib/services/session/companion-session';
 	import { createEventSession } from '$lib/services/session/event-session.svelte';
+	import { mcpStore } from '$lib/stores/mcp.svelte';
+	import { ttsStore } from '$lib/stores/tts.svelte';
+	import { connectDesktopModConversation } from '$lib/services/platform/mod-conversation';
 
 	let canvasRef: HTMLCanvasElement | null = null;
 
@@ -154,6 +157,23 @@
 			onEvent: events.open
 		})
 	);
+
+	let modConversation = $state.raw<ReturnType<typeof connectDesktopModConversation>>();
+	onMount(() => {
+		const conversation = connectDesktopModConversation(
+			isTauri(),
+			() => !ttsStore.isSpeaking && mcpStore.pendingConfirmation === null,
+			(text) => handleSend(text)
+		);
+		modConversation = conversation;
+		return () => conversation.dispose();
+	});
+	$effect(() => {
+		modConversation?.update({
+			speaking: ttsStore.isSpeaking,
+			confirmationPending: mcpStore.pendingConfirmation !== null
+		});
+	});
 
 	// Shown-image previews are blob: URLs (shared between the chat history and the
 	// thinking overlay). Free them all when leaving the app so a long session's
