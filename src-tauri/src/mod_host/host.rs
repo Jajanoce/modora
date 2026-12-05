@@ -1,6 +1,6 @@
 use super::{
     import::{self, Candidate},
-    manifest::{self, Manifest, Setting},
+    manifest::{self, Manifest, ModKind, Setting},
     store::Store,
     trust::{self, Approval, ApprovalKind, Pin, Provenance},
 };
@@ -18,6 +18,7 @@ const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
 const SAFE_MODE: &str = "E_SAFE_MODE";
+const UNSUPPORTED: &str = "E_UNSUPPORTED";
 const TRUST: &str = "E_TRUST";
 const ROLLBACK: &str = "E_ROLLBACK_UNAVAILABLE";
 const DEFAULT_MODE: &str = "observe";
@@ -49,6 +50,7 @@ pub(crate) struct BubbleView {
 pub(crate) struct ModView {
     pub(crate) id: String,
     pub(crate) version: String,
+    pub(crate) kind: ModKind,
     pub(crate) active: bool,
     pub(crate) capabilities: Vec<String>,
     pub(crate) settings: BTreeMap<String, Value>,
@@ -308,6 +310,8 @@ impl Host {
             .map(|(id, installed)| ModView {
                 id: id.clone(),
                 version: installed.version.clone(),
+                // Only contribution manifests can be installed until I6a-2.
+                kind: ModKind::Contribution,
                 active: self.effective_active(id, installed),
                 capabilities: installed.capabilities.clone(),
                 settings: sanitize(&installed.schema, &installed.settings),
@@ -434,8 +438,8 @@ impl Host {
 
     fn place(&self, candidate: &Candidate) -> Result<(), &'static str> {
         self.store.place_package(
-            &candidate.manifest.id,
-            &candidate.manifest.version.to_string(),
+            candidate.manifest.id(),
+            &candidate.manifest.version().to_string(),
             &candidate.bytes,
         )
     }
@@ -462,7 +466,7 @@ impl Host {
         self.guard(expected_revision)?;
         let candidate = Candidate::read(input)?;
         require_digest(&candidate, expected_digest)?;
-        let id = candidate.manifest.id.clone();
+        let id = candidate.manifest.id().to_owned();
         let mut next = self.state.clone();
         next.approvals.insert(
             id.clone(),
@@ -501,7 +505,9 @@ impl Host {
         self.guard(expected_revision)?;
         let candidate = Candidate::read(input)?;
         require_digest(&candidate, expected_digest)?;
-        let id = candidate.manifest.id.clone();
+        // Process installation, placement and update land together in I6a-2.
+        let manifest = candidate.manifest.contribution().ok_or(UNSUPPORTED)?;
+        let id = manifest.id.clone();
         if self.state.mods.contains_key(&id) {
             return Err(CONFLICT);
         }
@@ -513,20 +519,20 @@ impl Host {
             false,
         )?;
         let preserved = self.store.load_settings(&id)?.unwrap_or_default();
-        let settings = sanitize(&candidate.manifest.settings, &preserved);
+        let settings = sanitize(&manifest.settings, &preserved);
         self.place(&candidate)?;
         let mut next = self.state.clone();
         next.mods.insert(
             id.clone(),
             Installed {
-                version: candidate.manifest.version.to_string(),
+                version: manifest.version.to_string(),
                 digest: candidate.digest.clone(),
                 active: false,
                 provenance: provenance(&candidate, grant, imported_at),
-                capabilities: candidate.manifest.capabilities.clone(),
-                exclusive: exclusive(&candidate.manifest),
-                bubble: bubble(&candidate.manifest),
-                schema: candidate.manifest.settings.clone(),
+                capabilities: manifest.capabilities.clone(),
+                exclusive: exclusive(manifest),
+                bubble: bubble(manifest),
+                schema: manifest.settings.clone(),
                 settings: settings.clone(),
                 previous: None,
             },
@@ -568,14 +574,17 @@ impl Host {
         self.guard(expected_revision)?;
         let candidate = Candidate::read(input)?;
         require_digest(&candidate, expected_digest)?;
-        let id = candidate.manifest.id.clone();
+        // A kind change needs process storage; until I6a-2 every v2 update is
+        // refused before anything is placed.
+        let manifest = candidate.manifest.contribution().ok_or(UNSUPPORTED)?;
+        let id = manifest.id.clone();
         let installed = self.state.mods.get(&id).ok_or(NOT_FOUND)?.clone();
         let current = Version::parse(&installed.version).map_err(|_| STORAGE)?;
-        if !candidate.manifest.version.cmp_precedence(&current).is_gt() {
+        if !manifest.version.cmp_precedence(&current).is_gt() {
             return Err(CONFLICT);
         }
         let claimed_active = self.claimed_active(&id, &installed);
-        if claimed_active && exclusive(&candidate.manifest) {
+        if claimed_active && exclusive(manifest) {
             if self.conflicting_owner(&id).is_some() {
                 return Err(CONFLICT);
             }
@@ -587,21 +596,21 @@ impl Host {
             Some(&installed.capabilities),
             capability_consent,
         )?;
-        let settings = sanitize(&candidate.manifest.settings, &installed.settings);
+        let settings = sanitize(&manifest.settings, &installed.settings);
         self.place(&candidate)?;
         let previous = Prior::capture(&installed);
         let mut next = self.state.clone();
         next.mods.insert(
             id.clone(),
             Installed {
-                version: candidate.manifest.version.to_string(),
+                version: manifest.version.to_string(),
                 digest: candidate.digest.clone(),
                 active: claimed_active,
                 provenance: provenance(&candidate, grant, imported_at),
-                capabilities: candidate.manifest.capabilities.clone(),
-                exclusive: exclusive(&candidate.manifest),
-                bubble: bubble(&candidate.manifest),
-                schema: candidate.manifest.settings.clone(),
+                capabilities: manifest.capabilities.clone(),
+                exclusive: exclusive(manifest),
+                bubble: bubble(manifest),
+                schema: manifest.settings.clone(),
                 settings: settings.clone(),
                 previous: Some(previous),
             },

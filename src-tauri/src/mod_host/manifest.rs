@@ -10,6 +10,14 @@ const EXCLUSIVE: &str = "ui.bubble.visibility";
 const MODES: [&str; 3] = ["observe", "hide-when-present", "show-normal"];
 const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 
+/// Manifest kind carried by a validated candidate and by the mod projection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ModKind {
+    Contribution,
+    Process,
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Manifest {
@@ -171,8 +179,6 @@ pub(super) fn validate(bytes: &[u8]) -> Result<Manifest, &'static str> {
     Ok(manifest)
 }
 
-// Process manifests remain separate from v1 import until I6.
-#[allow(dead_code)]
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ProcessManifest {
@@ -196,7 +202,6 @@ pub(super) struct ProcessPlatform {
     pub(super) digest: String,
 }
 
-#[allow(dead_code)] // Not called by production until I6.
 impl ProcessManifest {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         const CAPABILITIES: [&str; 3] = ["audio.frames", "conversation.intent", "status.publish"];
@@ -249,12 +254,74 @@ impl ProcessManifest {
 }
 
 fn valid_process_entry(entry: &str) -> bool {
-    // This is lexical and platform-neutral; I3a must check symlinks at launch.
+    // This is lexical and platform-neutral; the import path checks symlinks.
     !entry.contains(['\\', '\0'])
         && !matches!(entry.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
         && entry
             .split('/')
             .all(|part| !part.is_empty() && part != "..")
+}
+
+/// A validated manifest, tagged by the `schemaVersion` that selected its parser.
+#[derive(Debug, PartialEq)]
+pub(super) enum ParsedManifest {
+    Contribution(Manifest),
+    Process(ProcessManifest),
+}
+
+impl ParsedManifest {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Contribution(manifest) => &manifest.id,
+            Self::Process(manifest) => &manifest.id,
+        }
+    }
+
+    pub(super) fn version(&self) -> &Version {
+        match self {
+            Self::Contribution(manifest) => &manifest.version,
+            Self::Process(manifest) => &manifest.version,
+        }
+    }
+
+    pub(super) fn capabilities(&self) -> &[String] {
+        match self {
+            Self::Contribution(manifest) => &manifest.capabilities,
+            Self::Process(manifest) => &manifest.capabilities,
+        }
+    }
+
+    pub(super) fn settings(&self) -> &BTreeMap<String, Setting> {
+        match self {
+            Self::Contribution(manifest) => &manifest.settings,
+            Self::Process(manifest) => &manifest.settings,
+        }
+    }
+
+    pub(super) fn contribution(&self) -> Option<&Manifest> {
+        match self {
+            Self::Contribution(manifest) => Some(manifest),
+            Self::Process(_) => None,
+        }
+    }
+
+    pub(super) fn process(&self) -> Option<&ProcessManifest> {
+        match self {
+            Self::Contribution(_) => None,
+            Self::Process(manifest) => Some(manifest),
+        }
+    }
+}
+
+/// Strict additive dispatch: v1 keeps its parser and exact codes, v2 uses the
+/// process parser, and any other `schemaVersion` stays a schema rejection.
+pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'static str> {
+    let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
+    match json.get("schemaVersion").and_then(Value::as_u64) {
+        Some(1) => validate(bytes).map(ParsedManifest::Contribution),
+        Some(2) => ProcessManifest::parse(bytes).map(ParsedManifest::Process),
+        _ => Err(SCHEMA),
+    }
 }
 
 #[cfg(test)]
@@ -423,9 +490,13 @@ mod tests {
         let package = tempfile::tempdir().unwrap();
         let file = package.path().join("mod.json");
         std::fs::write(&file, &bytes).unwrap();
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         assert_eq!(
             super::super::import::Candidate::read(&file).err(),
-            Some("E_SCHEMA")
+            Some("E_ENTRY")
         );
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }

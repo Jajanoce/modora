@@ -9,7 +9,7 @@
 use super::{
     host::{BubbleView, Host, Snapshot},
     import::Candidate,
-    manifest::Setting,
+    manifest::{ModKind, Setting},
     trust,
 };
 use serde::Serialize;
@@ -160,6 +160,8 @@ pub(crate) struct CandidateView {
     pub(crate) id: String,
     pub(crate) version: String,
     pub(crate) digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<ModKind>,
     pub(crate) capabilities: Vec<String>,
     pub(crate) exclusive: bool,
     pub(crate) requires_consent: bool,
@@ -321,19 +323,23 @@ impl ModHostState {
         self.read(|host| {
             let candidate = Candidate::read(Path::new(path))?;
             let requires_consent = host
-                .current_capabilities(&candidate.manifest.id)
+                .current_capabilities(candidate.manifest.id())
                 .as_ref()
                 .is_some_and(|prior| {
-                    trust::capabilities_changed(prior, &candidate.manifest.capabilities)
+                    trust::capabilities_changed(prior, candidate.manifest.capabilities())
                 });
             Ok(CandidateView {
-                id: candidate.manifest.id.clone(),
-                version: candidate.manifest.version.to_string(),
+                id: candidate.manifest.id().to_owned(),
+                version: candidate.manifest.version().to_string(),
                 digest: candidate.digest.clone(),
-                capabilities: candidate.manifest.capabilities.clone(),
-                exclusive: !candidate.manifest.exclusive.is_empty(),
+                kind: candidate.manifest.process().map(|_| ModKind::Process),
+                capabilities: candidate.manifest.capabilities().to_vec(),
+                exclusive: candidate
+                    .manifest
+                    .contribution()
+                    .is_some_and(|manifest| !manifest.exclusive.is_empty()),
                 requires_consent,
-                settings_schema: candidate.manifest.settings,
+                settings_schema: candidate.manifest.settings().clone(),
             })
         })
     }
@@ -1040,6 +1046,96 @@ mod tests {
         assert!(sink.revisions().is_empty());
     }
 
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_import_fixture(arch: &str) -> Value {
+        json!({
+            "schemaVersion": 2, "kind": "process", "id": "fixture.worker", "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"}, "entry": "bin/worker",
+            "platforms": [{"os": "linux", "arch": arch, "digest": sha256(b"fixture worker")}],
+            "capabilities": ["audio.frames", "conversation.intent", "status.publish"],
+            "settings": {"enabled": {"type": "boolean", "default": true}},
+        })
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_preview_and_digest_bound_approval_do_not_install() {
+        use std::os::unix::fs::PermissionsExt;
+        let source = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&source.path().join("host"));
+        let caller = main_caller();
+        let manifest = process_import_fixture(std::env::consts::ARCH);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let path = input(source.path(), "mod.json", &bytes);
+        let bin = source.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let entry = input(&bin, "worker", b"fixture worker");
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let digest = sha256(&bytes);
+
+        assert_eq!(
+            serde_json::to_value(state.inspect_import(&caller, path_string(&path)).unwrap()).unwrap(),
+            json!({"id": "fixture.worker", "version": "1.0.0", "digest": digest,
+                "kind": "process", "capabilities": manifest["capabilities"], "exclusive": false,
+                "requiresConsent": false, "settingsSchema": manifest["settings"]})
+        );
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(
+            state.approve_import(&caller, path_string(&path), 0, "wrong").err(), Some("E_DIGEST")
+        );
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        let approved = state.approve_import(&caller, path_string(&path), 0, &digest).unwrap();
+        assert_eq!(approved.revision, 1);
+        assert!(approved.mods.is_empty());
+        assert_eq!(state.install(&caller, path_string(&path), 1, &digest).err(), Some("E_UNSUPPORTED"));
+        assert_eq!(state.snapshot(&caller).unwrap(), approved);
+        assert_eq!(sink.revisions(), [1]);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_preview_and_approval_verify_the_entry_and_current_platform() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let source = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&source.path().join("host"));
+        let caller = main_caller();
+        let before = state.snapshot(&caller).unwrap();
+        let arch = std::env::consts::ARCH;
+        let other_arch = if arch == "x86_64" { "aarch64" } else { "x86_64" };
+        let bytes = serde_json::to_vec(&process_import_fixture(arch)).unwrap();
+        let path = input(source.path(), "mod.json", &bytes);
+        let verify = |code, digest: &str| {
+            assert_eq!(state.inspect_import(&caller, path_string(&path)).err(), Some(code));
+            assert_eq!(state.approve_import(&caller, path_string(&path), 0, digest).err(), Some(code));
+            assert_eq!(state.snapshot(&caller).unwrap(), before);
+            assert!(sink.revisions().is_empty());
+        };
+        let digest = sha256(&bytes);
+        verify("E_ENTRY", &digest);
+        let bin = source.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let entry = input(&bin, "worker", b"unexpected worker");
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
+        verify("E_ENTRY", &digest);
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+        verify("E_DIGEST", &digest);
+        fs::write(&entry, b"fixture worker").unwrap();
+        fs::rename(&entry, bin.join("target")).unwrap();
+        symlink(bin.join("target"), &entry).unwrap();
+        verify("E_ENTRY", &digest);
+        fs::remove_file(&entry).unwrap();
+        fs::rename(bin.join("target"), &entry).unwrap();
+        let real_bin = source.path().join("real-bin");
+        fs::rename(&bin, &real_bin).unwrap();
+        symlink(&real_bin, &bin).unwrap();
+        verify("E_ENTRY", &digest);
+        let other = serde_json::to_vec(&process_import_fixture(other_arch)).unwrap();
+        fs::write(&path, &other).unwrap();
+        verify("E_PLATFORM", &sha256(&other));
+    }
+
     #[test]
     fn admin_list_and_snapshot_report_committed_schema_without_changing_registry() {
         let directory = tempfile::tempdir().unwrap();
@@ -1062,6 +1158,7 @@ mod tests {
             assert_eq!(document["revision"], revision);
             assert_eq!(document["mods"][0]["settingsSchema"], schema);
             assert_eq!(document["mods"][0]["settings"], json!({"limit": 2}));
+            assert_eq!(document["mods"][0]["kind"], "contribution");
         }
         assert_eq!(
             state.list(&caller("overlay")).err(),
