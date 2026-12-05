@@ -156,6 +156,7 @@ pub(super) struct Broker<'a> {
     timeout: Duration,
     epoch: u64,
     owner: Option<Lease>,
+    // Resuming entries retain only device/rate until the next grant; they hold no lease.
     paused_owners: BTreeMap<String, Lease>,
     suspended: Option<(Lease, RevokeReason)>,
     deferred_resume: bool,
@@ -368,14 +369,15 @@ impl<'a> Broker<'a> {
         worker: &mut impl Port,
         reason: RevokeReason,
         now: Instant,
-    ) -> Result<u64, Error> {
+    ) -> Result<Option<u64>, Error> {
         if let Ok(lease) = self.owned(id, worker) {
             if matches!(reason, RevokeReason::Tts | RevokeReason::Stt)
                 && matches!(lease.phase, Phase::Releasing { reason: pending, .. } if pending == reason)
             {
                 self.deferred_resume = true;
+                return Ok(None); // The end is accepted; no lease exists until release settles.
             }
-            return Err(Error::State); // No epoch can be returned before release is confirmed.
+            return Err(Error::State);
         }
         if self.safe_mode || self.owner.is_some() {
             return Err(Error::State);
@@ -386,16 +388,25 @@ impl<'a> Broker<'a> {
         if lease.id != id || !worker.matches_id(id) || *expected != reason {
             return Err(Error::State);
         }
-        let (lease, _) = self.suspended.take().unwrap();
-        self.deferred_resume = false;
-        if lease.generation != worker.generation() {
+        if worker.reaped(lease.generation) {
+            self.suspended = None;
+            self.deferred_resume = false;
+            return Ok(None);
+        }
+        if lease.generation != worker.generation() || !worker.available() {
             return Err(Error::State);
         }
+        if !worker.audio() {
+            return Err(Error::Capability);
+        }
+        let (lease, _) = self.suspended.take().unwrap();
+        self.deferred_resume = false;
         if lease.paused_before_revoke {
             self.transition(id, AudioState::Paused);
             return Err(Error::State);
         }
         self.grant(id, worker, &lease.device, lease.rate, now)
+            .map(Some)
     }
 
     pub(super) fn capture(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
@@ -473,16 +484,17 @@ impl<'a> Broker<'a> {
     fn release(&mut self, id: &str, reason: RevokeReason, reaped: bool) {
         let lease = self.owner.take().expect("only the owner can be released");
         self.paused_owners.remove(id);
-        if !reaped
-            && matches!(reason, RevokeReason::Tts | RevokeReason::Stt)
-            && lease.paused_before_revoke
-        {
-            let mut paused = lease.clone();
-            paused.phase = Phase::Paused;
-            self.paused_owners.insert(id.into(), paused);
-        }
-        if matches!(reason, RevokeReason::Tts | RevokeReason::Stt) {
+        let voice_revoke = matches!(reason, RevokeReason::Tts | RevokeReason::Stt);
+        if voice_revoke && !(reaped && self.deferred_resume) {
+            if !reaped && lease.paused_before_revoke {
+                let mut paused = lease.clone();
+                // Revocation ended the active epoch, not the user's pause.
+                paused.phase = Phase::Paused;
+                self.paused_owners.insert(id.into(), paused);
+            }
             self.suspended = Some((lease, reason));
+        } else {
+            self.deferred_resume = false;
         }
         self.transition(
             id,
@@ -629,7 +641,7 @@ mod tests {
     }
 
     fn new() -> Broker<'static> {
-        Broker::new(false, Duration::from_secs(1))
+        Broker::new(false, RELEASE_TIMEOUT)
     }
     fn acquire(b: &mut Broker<'_>, id: &str, worker: &mut Worker) -> Result<u64, Error> {
         b.acquire(id, worker, "default", 16_000, Instant::now())
@@ -767,11 +779,11 @@ mod tests {
             let now = Instant::now();
             acquire(&mut b, "a", &mut w).unwrap();
             b.revoke("a", &mut w, reason, now).unwrap();
-            assert_eq!(b.resume_after("a", &mut w, reason, now), Err(Error::State));
+            assert_eq!(b.resume_after("a", &mut w, reason, now), Ok(None));
             b.event("a", &mut w, released(1), now);
             assert_eq!(b.resume("a", &mut w), Err(Error::State));
             assert_eq!(b.capture("a", &mut w), Err(Error::State));
-            assert_eq!(b.resume_after("a", &mut w, reason, now), Ok(2));
+            assert_eq!(b.resume_after("a", &mut w, reason, now), Ok(Some(2)));
             assert_eq!(b.event("a", &mut w, turn(1), now), None);
             assert_eq!(b.event("a", &mut w, turn(2), now), Some(turn(2)));
         }
@@ -856,6 +868,24 @@ mod tests {
         assert_eq!(observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at), Decision::Accept(released(1)));
         b.poll("a", &mut w, now + Duration::from_secs(2)).unwrap();
         assert_eq!((w.killed, b.state(None)), (0, AudioState::Paused));
+    }
+
+    #[test]
+    fn ending_voice_work_before_ack_is_successfully_deferred() {
+        for reason in [RevokeReason::Tts, RevokeReason::Stt] {
+            let (mut b, mut a, mut other) = (new(), Worker::ready(), Worker::ready());
+            let now = Instant::now();
+            assert_eq!(acquire(&mut b, "a", &mut a), Ok(1));
+            b.revoke("a", &mut a, reason, now).unwrap();
+            // The accepted end is deferred, not rejected just because the worker still owes an ack.
+            assert_eq!(b.resume_after("a", &mut a, reason, now).map(drop), Ok(()));
+            assert_eq!(acquire(&mut b, "b", &mut other), Err(Error::Busy));
+            a.reaped = true;
+            b.poll("a", &mut a, now + RELEASE_TIMEOUT).unwrap();
+            assert_eq!(b.state(Some("a")), AudioState::Stopped);
+            assert_eq!(a.messages.len(), 2, "no regrant to the reaped worker");
+            assert_eq!(acquire(&mut b, "b", &mut other), Ok(2));
+        }
     }
 
     #[test]
