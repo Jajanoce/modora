@@ -5,6 +5,7 @@
 	import { page } from '$app/stores';
 	import { Icon } from '$lib/components/ui';
 	import { localPath } from '$lib/config/links';
+	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
 	import { mcpStore } from '$lib/stores/mcp.svelte';
 
 	let { children } = $props();
@@ -20,6 +21,7 @@
 		...(mcpStore.capability === 'none' ? [] : [{ href: localPath('app', '/settings/mcp'), label: 'MCP', icon: 'modules', keywords: 'servers tools integrations' }]),
 		{ href: localPath('app', '/settings/memory'), label: 'Memory', icon: 'brain', keywords: 'facts relationship memories graph' },
 		{ href: localPath('app', '/settings/data'), label: 'Data', icon: 'database', keywords: 'export import backup save' },
+		...(modsDeveloperMode.enabled ? [{ href: localPath('app', '/settings/mods'), label: 'Mods', icon: 'modules', keywords: 'mods packages' }] : []),
 		{ href: localPath('app', '/settings/developer'), label: 'Developer', icon: 'code', keywords: 'debug logs reset diagnostics' }
 	]);
 	const filteredItems = $derived(navItems.filter(item => `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase())));
@@ -27,6 +29,7 @@
 
 	onMount(() => {
 		if (mcpStore.capability === 'unknown') void mcpStore.detectCapability();
+		return modsDeveloperMode.listen();
 	});
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
