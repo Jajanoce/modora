@@ -8,6 +8,23 @@ export type SettingDeclaration =
 
 export type SettingsSchema = Record<string, SettingDeclaration>;
 
+export type ProcessState = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed' | 'disabled';
+
+export type MicState = 'idle' | 'listening' | 'capturing' | 'tts-suspended' | 'paused' | 'stopped';
+
+export interface ProcessView {
+	state: ProcessState;
+	mic: MicState;
+	generation: number;
+	sequence: number;
+	failures: number;
+	lastError: string | null;
+}
+
+export interface ProcessStatusEntry extends ProcessView {
+	id: string;
+}
+
 export interface ModView {
 	id: string;
 	version: string;
@@ -22,6 +39,8 @@ export interface ModView {
 		importedAt: number;
 		approval: 'local' | 'curated';
 	};
+	kind: 'contribution' | 'process';
+	process?: ProcessView;
 }
 
 export interface ModHostSnapshot {

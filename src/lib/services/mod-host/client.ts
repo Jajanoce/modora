@@ -1,6 +1,6 @@
 import { mapModHostError } from './errors.ts';
 import type { ModHostError } from './errors.ts';
-import type { ImportCandidate, ModHostSnapshot, ModSettings } from './types.ts';
+import type { ImportCandidate, ModHostSnapshot, ModSettings, ProcessStatusEntry, ProcessView } from './types.ts';
 
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -43,5 +43,10 @@ export function createModHostClient(injectedInvoke?: Invoke) {
 		purge: (id: string, expectedRevision: number, confirmed: boolean) =>
 			call<ModHostSnapshot>('mod_host_purge', { id, expectedRevision, confirmed }),
 		revoke: (id: string, expectedRevision: number) => call<ModHostSnapshot>('mod_host_revoke', { id, expectedRevision }),
+		processStart: (id: string) => call<ProcessView>('mod_host_process_start', { id }),
+		processStop: (id: string) => call<ProcessView>('mod_host_process_stop', { id }),
+		processPause: (id: string) => call<ProcessView>('mod_host_process_pause', { id }),
+		processResume: (id: string) => call<ProcessView>('mod_host_process_resume', { id }),
+		processStatus: () => call<{ processes: ProcessStatusEntry[] }>('mod_host_process_status'),
 	};
 }

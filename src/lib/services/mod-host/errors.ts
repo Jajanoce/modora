@@ -11,6 +11,11 @@ const messageKeys = {
 	E_STORAGE: 'mod_host_error_storage',
 	E_ROLLBACK_UNAVAILABLE: 'mod_host_error_rollback_unavailable',
 	E_SAFE_MODE: 'mod_host_error_safe_mode',
+	E_NOT_PROCESS: 'mod_host_error_not_process',
+	E_NOT_ACTIVE: 'mod_host_error_not_active',
+	E_NOT_RUNNING: 'mod_host_error_not_running',
+	E_UNSUPPORTED: 'mod_host_error_unsupported',
+	E_DISABLED: 'mod_host_error_disabled',
 	UNKNOWN: 'mod_host_error_unknown',
 } as const;
 

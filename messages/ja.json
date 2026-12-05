@@ -116,5 +116,10 @@
 	"mod_host_error_rollback_unavailable": "復元できる互換性のある以前のバージョンと設定がありません。",
 	"mod_host_error_safe_mode": "Mod Host はセーフモードです。一覧を更新して現在の状態を確認してください。",
 	"mod_host_error_unknown": "Mod Host は操作を完了できませんでした。",
-	"mod_host_integrity_label": "承認した正確なバイト列の完全性"
+	"mod_host_integrity_label": "承認した正確なバイト列の完全性",
+	"mod_host_error_not_process": "この Mod はバックグラウンドプロセスを実行しません。",
+	"mod_host_error_not_active": "起動する前に、この Mod のバージョンを有効化して承認してください。",
+	"mod_host_error_not_running": "プロセスは実行されていません。",
+	"mod_host_error_unsupported": "このシステムではバックグラウンドプロセスはサポートされていません。",
+	"mod_host_error_disabled": "繰り返し失敗したため、プロセスは無効になりました。最後のエラーを確認してから、もう一度起動してください。"
 }

@@ -116,5 +116,10 @@
 	"mod_host_error_rollback_unavailable": "No compatible previous version and settings are available for rollback.",
 	"mod_host_error_safe_mode": "The Mod Host is in safe mode. Refresh the list to confirm the current state.",
 	"mod_host_error_unknown": "The Mod Host could not complete the action.",
-	"mod_host_integrity_label": "Integrity of the exact bytes you approved"
+	"mod_host_integrity_label": "Integrity of the exact bytes you approved",
+	"mod_host_error_not_process": "This mod does not run a background process.",
+	"mod_host_error_not_active": "Activate and approve this exact mod version before starting it.",
+	"mod_host_error_not_running": "The process is not running.",
+	"mod_host_error_unsupported": "Background processes are not supported on this system.",
+	"mod_host_error_disabled": "The process was disabled after repeated failures. Check its last error, then start it again."
 }
