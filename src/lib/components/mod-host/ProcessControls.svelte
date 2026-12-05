@@ -15,7 +15,7 @@
 	}
 	let { process, active, blocked, pending, error, start, stop, pause, resume }: Props = $props();
 	const actions = $derived(processActions(process));
-	const idle = $derived(blocked || pending);
+	const locked = $derived(blocked || pending);
 </script>
 
 <section aria-label="Process">
@@ -29,8 +29,8 @@
 	{/if}
 	{#if !active}<p class="hint">Activate this mod to start its process.</p>{/if}
 	{#if error}<p role="alert">{error}</p>{/if}
-	<button type="button" class="btn btn-sm btn-secondary" disabled={idle || !active || !actions.start} onclick={start}>Start process</button>
-	<button type="button" class="btn btn-sm btn-secondary" disabled={idle || !actions.stop} onclick={stop}>Stop process</button>
-	<button type="button" class="btn btn-sm btn-secondary" disabled={idle || !actions.pause} onclick={pause}>Pause microphone</button>
-	<button type="button" class="btn btn-sm btn-secondary" disabled={idle || !actions.resume} onclick={resume}>Resume microphone</button>
+	<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !active || !actions.start} onclick={start}>Start process</button>
+	<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !actions.stop} onclick={stop}>Stop process</button>
+	<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !actions.pause} onclick={pause}>Pause microphone</button>
+	<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !actions.resume} onclick={resume}>Resume microphone</button>
 </section>

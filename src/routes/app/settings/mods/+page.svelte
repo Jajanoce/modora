@@ -25,6 +25,8 @@
 	let processes = $state.raw<Record<string, ProcessView>>({});
 	let pendingProcess = $state.raw<Record<string, boolean>>({});
 	let processErrors = $state.raw<Record<string, string>>({});
+	let listening = $state(false);
+	const hasProcessMod = $derived(!!snapshot?.mods.some((mod) => mod.kind === 'process'));
 	const allowed = $derived(mainWindow && modsDeveloperMode.enabled);
 
 	onMount(() => {
@@ -80,9 +82,14 @@
 		const mods = snapshot.mods;
 		untrack(() => {
 			const ids = new Set(mods.map((mod) => mod.id));
-			let next = Object.fromEntries(Object.entries(processes).filter(([id]) => ids.has(id)));
+			function keep<T>(record: Record<string, T>) {
+				return Object.fromEntries(Object.entries(record).filter(([id]) => ids.has(id)));
+			}
+			let next = keep(processes);
 			for (const mod of mods) if (mod.kind === 'process' && isProcessView(mod.process)) next = mergeProcessView(next, mod.id, mod.process);
 			processes = next;
+			pendingProcess = keep(pendingProcess);
+			processErrors = keep(processErrors);
 		});
 	});
 
@@ -96,10 +103,22 @@
 		}
 		let stopped = false;
 		let stop: (() => void) | undefined;
+		const onFocus = () => { if (hasProcessMod) void syncProcesses(); };
+		window.addEventListener('focus', onFocus);
 		void subscribeModHostProcess((id, view) => { if (!stopped) processes = mergeProcessView(processes, id, view); })
-			.then((unlisten) => { if (stopped) unlisten(); else stop = unlisten; })
+			.then((unlisten) => { if (stopped) unlisten(); else { stop = unlisten; listening = true; } })
 			.catch(() => { /* Command results and status reads still update the view. */ });
-		return () => { stopped = true; stop?.(); };
+		return () => {
+			stopped = true;
+			listening = false;
+			window.removeEventListener('focus', onFocus);
+			stop?.();
+		};
+	});
+
+	$effect(() => {
+		// A change between the snapshot and the subscription emits no event, so read the status once both exist.
+		if (listening && hasProcessMod) untrack(() => { void syncProcesses(); });
 	});
 
 	async function syncProcesses() {
@@ -125,7 +144,7 @@
 		processErrors = { ...processErrors, [id]: '' };
 		try {
 			const result = await command(id);
-			if (ticket !== epoch || !allowed) return;
+			if (ticket !== epoch || !allowed || !snapshot?.mods.some((mod) => mod.id === id)) return;
 			if (result.status === 'ok' && isProcessView(result.value)) {
 				processes = mergeProcessView(processes, id, result.value);
 				return;

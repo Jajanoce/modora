@@ -1,15 +1,18 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, waitForHydration } from './helpers';
 
-type ProcessView = { state: string; mic: string; generation: number; sequence: number; failures: number; lastError: string | null };
+import type { ProcessState, ProcessStatusEntry, ProcessView } from '../../src/lib/services/mod-host/types';
+
 type ProcessStub = {
 	requests: [string, Record<string, unknown> | undefined][];
 	failNext?: string;
+	hangNext?: boolean;
+	removed: boolean;
 	set: (id: string, patch: Partial<ProcessView>) => void;
 	emit: (id: string, process: ProcessView) => void;
 };
 
-async function stubProcessHost(page: Page, options: { active?: boolean; state?: string; failures?: number; lastError?: string | null } = {}) {
+async function stubProcessHost(page: Page, options: { active?: boolean; state?: ProcessState; failures?: number; lastError?: string | null; driftAfterList?: boolean } = {}) {
 	await page.addInitScript((options) => {
 		const callbacks = new Map<number, (event: unknown) => void>();
 		let nextCallback = 0;
@@ -19,6 +22,7 @@ async function stubProcessHost(page: Page, options: { active?: boolean; state?: 
 		};
 		const stub: ProcessStub = {
 			requests: [],
+			removed: false,
 			set(id, patch) { views[id] = { ...views[id], ...patch, sequence: views[id].sequence + 1 }; },
 			emit(id, process) {
 				if (handler !== undefined) callbacks.get(handler)?.({ event: 'mod-host-process', id: 1, payload: { id, process } });
@@ -43,9 +47,20 @@ async function stubProcessHost(page: Page, options: { active?: boolean; state?: 
 					stub.requests.push([command, args]);
 					if (stub.failNext) { const code = stub.failNext; stub.failNext = undefined; throw code; }
 					if (command === 'mod_host_list') {
-						return { revision: 4, mods: [mod('local.worker', 'process', options.active ?? true), mod('local.plain', 'contribution', true)] };
+						const mods = [mod('local.worker', 'process', options.active ?? true), mod('local.plain', 'contribution', true)];
+						const snapshot = { revision: 4, mods: stub.removed ? mods.slice(1) : mods };
+						// The host moves on after the snapshot was read and before the listener exists.
+						if (options.driftAfterList) setTimeout(() => stub.set('local.worker', { state: 'running', mic: 'idle', failures: 0, lastError: null }));
+						return snapshot;
 					}
-					if (command === 'mod_host_process_status') return { processes: Object.entries(views).map(([id, view]) => ({ id, ...structuredClone(view) })) };
+					if (command === 'mod_host_uninstall') {
+						stub.removed = true;
+						return { revision: 5, mods: [mod('local.plain', 'contribution', true)] };
+					}
+					if (command === 'mod_host_process_status') {
+						return { processes: Object.entries(views).map(([id, view]): ProcessStatusEntry => ({ id, ...structuredClone(view) })) };
+					}
+					if (stub.hangNext) { stub.hangNext = false; return new Promise(() => {}); }
 					const id = String(args?.id);
 					const view = views[id];
 					if (command === 'mod_host_process_start') {
@@ -114,17 +129,17 @@ test('start, pause, resume and stop send revision-free commands and show the hos
 
 test('a crash event shows the failure streak and the closed last error', async ({ page }) => {
 	const worker = await openMods(page);
-	await emit(page, view(10, { state: 'crashed', mic: 'stopped', failures: 2, lastError: 'E_PONG' }));
+	await emit(page, view(10, { state: 'crashed', mic: 'stopped', failures: 2, lastError: 'E_TIMEOUT' }));
 	await expect(worker.getByText('Crashed', { exact: true })).toBeVisible();
 	await expect(worker.getByText('Consecutive failures: 2', { exact: true })).toBeVisible();
-	await expect(worker.getByText('Last error: E_PONG', { exact: true })).toBeVisible();
+	await expect(worker.getByText('Last error: E_TIMEOUT', { exact: true })).toBeVisible();
 });
 
 test('a stale event never overwrites a newer view', async ({ page }) => {
 	const worker = await openMods(page);
 	await emit(page, view(10, {}));
 	await expect(worker.getByText('Running', { exact: true })).toBeVisible();
-	await emit(page, view(9, { state: 'crashed', mic: 'stopped', failures: 1, lastError: 'E_PONG' }));
+	await emit(page, view(9, { state: 'crashed', mic: 'stopped', failures: 1, lastError: 'E_TIMEOUT' }));
 	await emit(page, view(10, { state: 'stopping', mic: 'stopped' }));
 	await expect(worker.getByText('Running', { exact: true })).toBeVisible();
 	await expect(worker.getByText('Crashed', { exact: true })).toHaveCount(0);
@@ -133,7 +148,7 @@ test('a stale event never overwrites a newer view', async ({ page }) => {
 });
 
 test('a disabled process explains itself and a refused start shows the mapped error', async ({ page }) => {
-	const worker = await openMods(page, { state: 'disabled', failures: 5, lastError: 'E_PONG' });
+	const worker = await openMods(page, { state: 'disabled', failures: 5, lastError: 'E_TIMEOUT' });
 	await expect(worker.getByText('Disabled', { exact: true }).first()).toBeVisible();
 	await expect(worker.getByText('The Mod Host disabled this process.', { exact: false })).toBeVisible();
 	await worker.getByRole('button', { name: 'Start process', exact: true }).click();
@@ -161,4 +176,40 @@ test('the purge confirmation says that purge also deletes stored models', async 
 	await openMods(page);
 	await expect(page.getByText('including any models stored there', { exact: false })).toBeVisible();
 	await expect(page.getByText('Uninstall keeps', { exact: false })).toContainText('models');
+});
+
+test('a change between the snapshot and the subscription is recovered by a status read', async ({ page }) => {
+	const worker = await openMods(page, { state: 'crashed', failures: 1, lastError: 'E_TIMEOUT', driftAfterList: true });
+	await expect(worker.getByText('Running', { exact: true })).toBeVisible();
+	await expect(worker.getByText('Crashed', { exact: true })).toHaveCount(0);
+	expect((await requests(page)).map(([name]) => name)).toContain('mod_host_process_status');
+});
+
+test('window focus re-reads the process status through the same ordered merge', async ({ page }) => {
+	const worker = await openMods(page);
+	await expect(worker.getByText('Stopped', { exact: true })).toBeVisible();
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.set('local.worker', { state: 'running', mic: 'idle' }));
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect(worker.getByText('Running', { exact: true })).toBeVisible();
+});
+
+test('a reinstalled mod starts without the previous error or pending flag', async ({ page }) => {
+	const worker = await openMods(page);
+	const arm = (key: 'failNext' | 'hangNext', value: string | boolean) =>
+		page.evaluate(([key, value]) => { Object.assign((window as unknown as { processStub: ProcessStub }).processStub, { [key as string]: value }); }, [key, value]);
+	await worker.getByRole('button', { name: 'Start process', exact: true }).click();
+	await expect(worker.getByText('Running', { exact: true })).toBeVisible();
+	await arm('failNext', 'E_NOT_RUNNING');
+	await worker.getByRole('button', { name: 'Pause microphone', exact: true }).click();
+	await expect(worker.getByRole('alert')).toContainText('The process is not running');
+	await arm('hangNext', true);
+	await worker.getByRole('button', { name: 'Pause microphone', exact: true }).click();
+	await expect(worker.getByRole('button', { name: 'Stop process', exact: true })).toBeDisabled();
+	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
+	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.removed = false; });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const again = page.getByRole('region', { name: 'local.worker', exact: true });
+	await expect(again.getByRole('button', { name: 'Stop process', exact: true })).toBeEnabled();
+	await expect(again.getByRole('alert')).toHaveCount(0);
 });
