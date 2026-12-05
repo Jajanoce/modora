@@ -22,7 +22,7 @@
 
 <section class="section" aria-label="Purge retained mod data">
 	<h3>Purge retained mod data</h3>
-	<p class="hint">Uninstall keeps local settings. Purge permanently deletes the retained data for an uninstalled mod.</p>
+	<p class="hint">Uninstall keeps local settings and any data the mod stored, including models. Purge permanently deletes the retained data for an uninstalled mod, including any models stored there.</p>
 	<label>Uninstalled mod ID <input type="text" bind:value={id} oninput={() => { reviewed = null; }} disabled={blocked} /></label>
 	<button type="button" class="btn btn-sm btn-secondary" disabled={blocked || !eligible}
 		onclick={() => { reviewed = { id: target, revision }; }}>Review data purge</button>

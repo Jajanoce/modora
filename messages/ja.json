@@ -121,5 +121,5 @@
 	"mod_host_error_not_active": "起動する前に、この Mod のバージョンを有効化して承認してください。",
 	"mod_host_error_not_running": "プロセスは実行されていません。",
 	"mod_host_error_unsupported": "このシステムではバックグラウンドプロセスはサポートされていません。",
-	"mod_host_error_disabled": "繰り返し失敗したため、プロセスは無効になりました。最後のエラーを確認してから、もう一度起動してください。"
+	"mod_host_error_disabled": "Mod Host によってプロセスが無効になりました。最後のエラーを確認してから、もう一度起動してください。"
 }

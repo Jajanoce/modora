@@ -16,6 +16,12 @@ export function isProcessView(value: unknown): value is ProcessView {
 		&& (view.lastError === null || typeof view.lastError === 'string');
 }
 
+const micLabels: Record<MicState, string> = {
+	idle: 'Idle', listening: 'Listening', capturing: 'Capturing', 'tts-suspended': 'Suspended during speech', paused: 'Paused', stopped: 'Off',
+};
+
+export const micLabel = (mic: MicState) => micLabels[mic];
+
 /** Pausing is a microphone property, so "Paused" is composed from a running process. */
 export function processLabel(view: ProcessView) {
 	return view.state === 'running' && view.mic === 'paused' ? 'Paused' : labels[view.state];

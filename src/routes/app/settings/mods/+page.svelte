@@ -5,7 +5,10 @@
 	import ConfirmPurge from '$lib/components/mod-host/ConfirmPurge.svelte';
 	import ImportDialog from '$lib/components/mod-host/ImportDialog.svelte';
 	import ModSettingsForm from '$lib/components/mod-host/ModSettingsForm.svelte';
-	import type { ImportCandidate, ModHostSnapshot, ModView } from '$lib/services/mod-host/types';
+	import ProcessControls from '$lib/components/mod-host/ProcessControls.svelte';
+	import { subscribeModHostProcess } from '$lib/services/mod-host/process-events';
+	import { isProcessView, mergeProcessView } from '$lib/services/mod-host/process';
+	import type { ImportCandidate, ModHostSnapshot, ModView, ProcessView } from '$lib/services/mod-host/types';
 	import { isTauri } from '$lib/services/platform/platform';
 	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
 	import * as m from '$lib/paraglide/messages';
@@ -18,6 +21,10 @@
 	let showImport = $state(false);
 	const installed = (id: string) => snapshot?.mods.some((mod) => mod.id === id) ?? false;
 	let generation = 0;
+	let epoch = 0;
+	let processes = $state.raw<Record<string, ProcessView>>({});
+	let pendingProcess = $state.raw<Record<string, boolean>>({});
+	let processErrors = $state.raw<Record<string, string>>({});
 	const allowed = $derived(mainWindow && modsDeveloperMode.enabled);
 
 	onMount(() => {
@@ -68,6 +75,69 @@
 		}
 	});
 
+	$effect(() => {
+		if (!snapshot) return;
+		const mods = snapshot.mods;
+		untrack(() => {
+			const ids = new Set(mods.map((mod) => mod.id));
+			let next = Object.fromEntries(Object.entries(processes).filter(([id]) => ids.has(id)));
+			for (const mod of mods) if (mod.kind === 'process' && isProcessView(mod.process)) next = mergeProcessView(next, mod.id, mod.process);
+			processes = next;
+		});
+	});
+
+	$effect(() => {
+		if (!allowed) {
+			epoch++;
+			processes = {};
+			pendingProcess = {};
+			processErrors = {};
+			return;
+		}
+		let stopped = false;
+		let stop: (() => void) | undefined;
+		void subscribeModHostProcess((id, view) => { if (!stopped) processes = mergeProcessView(processes, id, view); })
+			.then((unlisten) => { if (stopped) unlisten(); else stop = unlisten; })
+			.catch(() => { /* Command results and status reads still update the view. */ });
+		return () => { stopped = true; stop?.(); };
+	});
+
+	async function syncProcesses() {
+		const ticket = epoch;
+		const result = await client.processStatus();
+		if (ticket !== epoch || !allowed || result.status !== 'ok' || !Array.isArray(result.value?.processes)) return;
+		let next = processes;
+		for (const entry of result.value.processes) {
+			if (typeof entry?.id === 'string' && isProcessView(entry)) next = mergeProcessView(next, entry.id, entry);
+		}
+		processes = next;
+	}
+
+	async function refresh() {
+		await runSnapshot(client.list);
+		if (snapshot?.mods.some((mod) => mod.kind === 'process')) await syncProcesses();
+	}
+
+	async function processAction(id: string, command: (id: string) => Promise<ModHostResult<ProcessView>>) {
+		if (!allowed || pendingProcess[id]) return;
+		const ticket = epoch;
+		pendingProcess = { ...pendingProcess, [id]: true };
+		processErrors = { ...processErrors, [id]: '' };
+		try {
+			const result = await command(id);
+			if (ticket !== epoch || !allowed) return;
+			if (result.status === 'ok' && isProcessView(result.value)) {
+				processes = mergeProcessView(processes, id, result.value);
+				return;
+			}
+			processErrors = { ...processErrors, [id]: result.status === 'error'
+				? m[modHostErrorMessageKey(result.code)]() : 'The Mod Host is unavailable.' };
+			if (!(result.status === 'error' && result.code === 'E_UNAUTHORIZED')) await syncProcesses();
+		} finally {
+			if (ticket === epoch) pendingProcess = { ...pendingProcess, [id]: false };
+		}
+	}
+
 	function toggle(mod: ModView) {
 		if (!snapshot) return;
 		const revision = snapshot.revision;
@@ -107,7 +177,7 @@
 		<p>Mods administration is available only in the main desktop window.</p>
 	{:else}
 		{#if error}<p role="alert">{error}</p>{/if}
-		<button type="button" class="btn btn-sm btn-secondary" disabled={busy} onclick={() => runSnapshot(client.list)}>Refresh</button>
+		<button type="button" class="btn btn-sm btn-secondary" disabled={busy} onclick={refresh}>Refresh</button>
 		{#if snapshot && showImport}
 			<ImportDialog {busy} revision={snapshot.revision} {installed}
 				inspect={(path, accept) => { void run(() => client.inspectImport(path), accept); }}
@@ -135,6 +205,17 @@
 				<button type="button" class="btn btn-sm btn-secondary" disabled={busy || !!mod.disabled} onclick={() => toggle(mod)}>
 					{mod.active ? 'Deactivate' : 'Activate'}
 				</button>
+				{#if mod.kind === 'process'}
+					{@const view = processes[mod.id] ?? mod.process}
+					{#if view}
+						<ProcessControls process={view} active={mod.active} blocked={busy} pending={!!pendingProcess[mod.id]}
+							error={processErrors[mod.id] ?? ''}
+							start={() => { void processAction(mod.id, client.processStart); }}
+							stop={() => { void processAction(mod.id, client.processStop); }}
+							pause={() => { void processAction(mod.id, client.processPause); }}
+							resume={() => { void processAction(mod.id, client.processResume); }} />
+					{/if}
+				{/if}
 				{#if snapshot}
 					{@const revision = snapshot.revision}
 					<button type="button" class="btn btn-sm btn-secondary" disabled={busy}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isProcessView, mergeProcessView, processActions, processLabel } from './process.ts';
+import { isProcessView, mergeProcessView, micLabel, processActions, processLabel } from './process.ts';
 import type { ProcessView } from './types.ts';
 
 const view = (over: Partial<ProcessView> = {}): ProcessView =>
@@ -49,4 +49,11 @@ test('merge keeps the higher sequence per mod and drops stale or repeated views'
 	const other = mergeProcessView(merged, 'local.b', view({ sequence: 1 }));
 	assert.deepEqual(Object.keys(other).sort(), ['local.a', 'local.b']);
 	assert.equal(other['local.a'], next);
+});
+
+test('microphone labels cover every broker state in plain words', () => {
+	assert.deepEqual(
+		(['idle', 'listening', 'capturing', 'tts-suspended', 'paused', 'stopped'] as const).map(micLabel),
+		['Idle', 'Listening', 'Capturing', 'Suspended during speech', 'Paused', 'Off'],
+	);
 });
