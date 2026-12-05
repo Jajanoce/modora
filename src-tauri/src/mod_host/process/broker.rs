@@ -375,7 +375,7 @@ impl<'a> Broker<'a> {
                 && matches!(lease.phase, Phase::Releasing { reason: pending, .. } if pending == reason)
             {
                 self.deferred_resume = true;
-                return Ok(None); // The end is accepted; no lease exists until release settles.
+                return Ok(None); // Accepted without granting a new epoch; retain the slot.
             }
             return Err(Error::State);
         }
@@ -389,9 +389,16 @@ impl<'a> Broker<'a> {
             return Err(Error::State);
         }
         if worker.reaped(lease.generation) {
+            let was_paused = lease.paused_before_revoke;
             self.suspended = None;
             self.deferred_resume = false;
-            return Ok(None);
+            self.paused_owners.remove(id);
+            self.transition(id, AudioState::Stopped);
+            return if was_paused {
+                Err(Error::State)
+            } else {
+                Ok(None)
+            };
         }
         if lease.generation != worker.generation() || !worker.available() {
             return Err(Error::State);
@@ -422,8 +429,8 @@ impl<'a> Broker<'a> {
         Ok(())
     }
 
-    // Return only current audio-derived intents for the I5 conversation path.
-    pub(super) fn event(
+    // Internal wire-state step; drive settles any deferred regrant in the same tick.
+    fn event(
         &mut self,
         id: &str,
         worker: &mut impl Port,
@@ -783,7 +790,12 @@ mod tests {
             b.event("a", &mut w, released(1), now);
             assert_eq!(b.resume("a", &mut w), Err(Error::State));
             assert_eq!(b.capture("a", &mut w), Err(Error::State));
-            assert_eq!(b.resume_after("a", &mut w, reason, now), Ok(Some(2)));
+            // The same tick that delivers the ack polls the broker; no second end.
+            b.poll("a", &mut w, now).unwrap();
+            assert!(matches!(
+                w.messages.last(),
+                Some(HostToMod::LeaseGranted { lease: 2, .. })
+            ));
             assert_eq!(b.event("a", &mut w, turn(1), now), None);
             assert_eq!(b.event("a", &mut w, turn(2), now), Some(turn(2)));
         }
@@ -878,7 +890,7 @@ mod tests {
             assert_eq!(acquire(&mut b, "a", &mut a), Ok(1));
             b.revoke("a", &mut a, reason, now).unwrap();
             // The accepted end is deferred, not rejected just because the worker still owes an ack.
-            assert_eq!(b.resume_after("a", &mut a, reason, now).map(drop), Ok(()));
+            assert_eq!(b.resume_after("a", &mut a, reason, now), Ok(None));
             assert_eq!(acquire(&mut b, "b", &mut other), Err(Error::Busy));
             a.reaped = true;
             b.poll("a", &mut a, now + RELEASE_TIMEOUT).unwrap();
@@ -921,18 +933,18 @@ mod tests {
             b.event("a", &mut w, status(Status::Paused), now);
             b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
             b.event("a", &mut w, released(1), now);
+            w.reaped = reaped;
             assert_eq!(
                 b.resume_after("a", &mut w, RevokeReason::Tts, now),
                 Err(Error::State)
             );
-            assert_eq!(b.state(None), AudioState::Paused);
             if reaped {
-                w.reaped = true;
                 b.poll("a", &mut w, now).unwrap();
                 assert_eq!(b.state(Some("a")), AudioState::Stopped);
                 assert_eq!(b.resume("a", &mut w), Err(Error::State));
                 continue;
             }
+            assert_eq!(b.state(None), AudioState::Paused);
             b.resume("a", &mut w).unwrap();
             assert_eq!(w.messages.last(), Some(&HostToMod::Resume {})); // No silent Idle shortcut.
             assert_eq!(b.state(None), AudioState::Idle);
