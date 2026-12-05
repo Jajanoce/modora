@@ -1068,6 +1068,9 @@ pub(in crate::mod_host::process) mod tests {
                 match HostToMod::decode(&payload) {
                     Decode::Known(HostToMod::Quit {}) => {
                         fs::write("quit-received", b"quit").unwrap();
+                        if let Some(code) = mode.strip_prefix("supervisor-quit-exit-") {
+                            std::process::exit(code.parse().unwrap());
+                        }
                         if !matches!(mode.as_str(), "supervisor-term" | "supervisor-kill") {
                             return;
                         }

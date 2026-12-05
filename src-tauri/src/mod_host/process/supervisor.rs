@@ -300,11 +300,14 @@ impl<'a> Supervisor<'a> {
             }
             Err(failure) => {
                 let cause = failure.cause;
-                let cleanup_failed = failure.cleanup.is_some();
-                // A natural status only classifies when no host-side check failed:
-                // a bad frame, a timeout or a failed reap keeps its own error.
+                let cleanup = failure.cleanup;
                 let exit = failure.exit.filter(|_| cause == LaunchError::Closed);
                 self.startup_error = Some(failure);
+                // No exit status is authoritative until cleanup confirms the reap.
+                if let Some(cleanup) = cleanup {
+                    self.record_failure(cleanup, Instant::now(), true);
+                    return Err(SupervisorError::Launch(cleanup));
+                }
                 match exit.map(exit_outcome) {
                     Some(ExitOutcome::Setup(code)) => {
                         self.retain_exit(exit.expect("known natural exit"), code);
@@ -319,7 +322,7 @@ impl<'a> Supervisor<'a> {
                             LaunchError::Exit(exit),
                             code,
                             Instant::now(),
-                            cleanup_failed,
+                            false,
                         );
                         Err(SupervisorError::Launch(LaunchError::Exit(exit)))
                     }
@@ -330,7 +333,7 @@ impl<'a> Supervisor<'a> {
                         Ok(())
                     }
                     None => {
-                        self.record_failure(cause, Instant::now(), cleanup_failed);
+                        self.record_failure(cause, Instant::now(), false);
                         Err(SupervisorError::Launch(cause))
                     }
                 }
@@ -545,28 +548,43 @@ impl<'a> Supervisor<'a> {
             }
             Ok(StopVia::Kill)
         })();
-        // Sample before reaping: the requested quit may have exited cleanly,
-        // but a status produced by our own TERM/KILL is not a worker failure.
-        let clean_quit = matches!(phase, Ok(StopVia::Quit))
-            && worker.exit_status() == Some(WorkerExit::Code(0));
+        // Sample a natural quit before reaping; our own TERM/KILL is not a failure.
+        let exit = if matches!(phase, Ok(StopVia::Quit)) {
+            worker.exit_status()
+        } else {
+            None
+        };
         let reap = worker.kill_and_reap();
+        let outcome = reap.and(phase);
+        let mut state = State::Crashed;
         if reap.is_ok() {
             self.reaped_generation = Some(self.generation);
-            if clean_quit {
-                self.last_failure = None;
-                self.last_error = None;
-            }
+            state = State::Stopped;
         }
-        let outcome = reap.and(phase);
         if let Err(cause) = outcome {
             self.last_failure = Some(cause);
             self.last_error = Some(cause.code());
-        }
-        self.transition(if reap.is_ok() {
-            State::Stopped
         } else {
-            State::Crashed
-        });
+            match exit.map(exit_outcome) {
+                Some(ExitOutcome::Streak(code)) => {
+                    self.retain_exit(exit.expect("known natural exit"), code);
+                    self.failures = self.failures.saturating_add(1);
+                    if self.failures >= self.timing.limit {
+                        state = State::Disabled;
+                    }
+                }
+                Some(ExitOutcome::Setup(code)) => {
+                    self.retain_exit(exit.expect("known natural exit"), code);
+                    state = State::Disabled;
+                }
+                Some(ExitOutcome::Stopped) | None => {
+                    self.last_failure = None;
+                    self.last_error = None;
+                }
+            }
+        }
+        // A requested stop never schedules a restart, even after a nonzero exit.
+        self.transition(state);
         outcome.map(Some).map_err(SupervisorError::Launch)
     }
 
@@ -1064,6 +1082,63 @@ mod tests {
         assert_eq!(s.reaped_generation, Some(1));
         assert!(s.backoff.retry_at.is_none());
         f.assert_reaped();
+    }
+
+    #[test]
+    fn startup_cleanup_failure_prevails_over_natural_exit() {
+        let f = fixture();
+        for code in [0, 1, 3, 4] {
+            let mut s = supervisor(&f, false, |_| unreachable!());
+            s.launcher = Some(Box::new(move |_, _| Err(StartupError {
+                cause: LaunchError::Closed,
+                stderr_tail: String::new(),
+                cleanup: Some(LaunchError::Cleanup),
+                exit: Some(WorkerExit::Code(code)),
+            })));
+            assert_eq!(s.start().err().map(|e| e.code()), Some("E_WORKER_CLEANUP"));
+            assert_eq!(s.last_error_code(), Some("E_WORKER_CLEANUP"));
+            assert_eq!((s.state, s.reaped_generation, s.backoff.retry_at),
+                (State::Disabled, None, None));
+        }
+    }
+
+    #[test]
+    fn explicit_quit_classifies_natural_failures_without_retrying() {
+        for (mode, code, before, failures, state) in [
+            ("supervisor-quit-exit-1", "E_WORKER_CRASH", 0, 1, State::Stopped),
+            ("supervisor-quit-exit-2", "E_WORKER_PROTOCOL", 2, 3, State::Disabled),
+            ("supervisor-quit-exit-3", "E_WORKER_HANDSHAKE", 0, 0, State::Disabled),
+            ("supervisor-quit-exit-4", "E_WORKER_CONFIG", 0, 0, State::Disabled),
+            ("supervisor-quit-exit-9", "E_WORKER_EXIT", 0, 1, State::Stopped),
+        ] {
+            let f = fixture();
+            let mut s = supervisor(&f, false, |_| mode);
+            s.start().unwrap();
+            s.failures = before;
+            assert_eq!(s.stop(), Ok(Some(StopVia::Quit)), "{mode}");
+            assert_eq!((s.state, s.last_error_code(), s.failures),
+                (state, Some(code), failures), "{mode}");
+            assert!(s.backoff.retry_at.is_none());
+            s.tick(Instant::now() + Duration::from_secs(1)).unwrap();
+            assert_eq!((s.generation, s.reaped_generation), (1, Some(1)));
+            f.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn explicit_stop_escalation_is_not_a_worker_failure() {
+        for (mode, via) in [("supervisor-term", StopVia::Term), ("supervisor-kill", StopVia::Kill)] {
+            let f = fixture();
+            let mut s = supervisor(&f, false, |_| mode);
+            s.start().unwrap();
+            s.last_error = Some("E_MODEL");
+            s.failures = 1;
+            assert_eq!(s.stop(), Ok(Some(via)));
+            assert_eq!((s.state, s.last_error_code(), s.failures), (State::Stopped, None, 1));
+            assert!(s.backoff.retry_at.is_none());
+            assert_eq!(s.reaped_generation, Some(1));
+            f.assert_reaped();
+        }
     }
 
     #[test]
