@@ -173,6 +173,9 @@ pub(crate) struct Invalidation {
     pub(crate) revision: u64,
 }
 
+pub(crate) use super::process::facade::ConversationState;
+use super::process::facade::{ConversationFlags, ConversationSink, Intent, TurnRequested};
+
 pub(crate) trait InvalidationSink: Send + Sync {
     fn publish(&self, revision: u64);
 }
@@ -190,6 +193,16 @@ impl AppEvents {
 impl InvalidationSink for AppEvents {
     fn publish(&self, revision: u64) {
         let _ = self.app.emit(REVISION_EVENT, Invalidation { revision });
+    }
+}
+
+impl ConversationSink for AppEvents {
+    fn accepted(&mut self, intent: Intent) {
+        let _ = self.app.emit_to("main", "mod-host-intent", intent);
+    }
+
+    fn turn_requested(&mut self, _: TurnRequested) {
+        // The STT hand-off is defined but not executed in v0.
     }
 }
 
@@ -495,6 +508,68 @@ fn now() -> u64 {
 
 fn caller_for(window: &tauri::WebviewWindow, state: &ModHostState) -> Result<Caller, String> {
     Caller::authenticate(window, state.policy()).map_err(|error| error.to_owned())
+}
+
+fn report_conversation_state(
+    caller: Caller,
+    state: &ConversationState,
+    flags: ConversationFlags,
+) -> Result<(), &'static str> {
+    caller.require_main()?;
+    state.report(flags);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_conversation_state(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    conversation: tauri::State<'_, ConversationState>,
+    speaking: bool,
+    confirmation_pending: bool,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    report_conversation_state(
+        caller,
+        &conversation,
+        ConversationFlags {
+            speaking,
+            confirmation_pending,
+        },
+    )
+    .map_err(str::to_owned)
+}
+
+#[cfg(test)]
+mod conversation_access_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_authenticated_main_can_report_conversation_flags() {
+        let policy = OriginPolicy::for_tests(&["tauri://localhost"]);
+        let local = Url::parse("tauri://localhost/app").unwrap();
+        let external = Url::parse("https://example.invalid/app").unwrap();
+        let flags = ConversationFlags {
+            speaking: true,
+            confirmation_pending: true,
+        };
+        let state = ConversationState::default();
+        for label in ["overlay", "other"] {
+            let caller = Caller::from_parts(label, &local, &policy).unwrap();
+            assert_eq!(
+                report_conversation_state(caller, &state, flags),
+                Err("E_UNAUTHORIZED")
+            );
+            assert_eq!(state.flags(), ConversationFlags::default());
+        }
+        assert_eq!(
+            Caller::from_parts("main", &external, &policy).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        let main = Caller::from_parts("main", &local, &policy).unwrap();
+        assert_eq!(report_conversation_state(main, &state, flags), Ok(()));
+        assert_eq!(state.flags(), flags);
+    }
 }
 
 #[tauri::command]

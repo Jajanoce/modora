@@ -1,0 +1,471 @@
+use super::protocol::ModToHost;
+use serde::Serialize;
+use std::sync::Mutex;
+
+// I6b attaches a nonblocking mailbox for the owner of the broker and supervisors.
+// Implementations enqueue in call order and never call back into this state.
+pub(in crate::mod_host) trait ConversationBridge: Send + Sync {
+    fn flags_changed(&self, flags: ConversationFlags);
+}
+
+#[derive(Default)]
+pub(crate) struct ConversationState(Mutex<ConversationControl>);
+
+#[derive(Default)]
+struct ConversationControl {
+    flags: ConversationFlags,
+    bridge: Option<Box<dyn ConversationBridge>>,
+}
+
+impl ConversationState {
+    pub(in crate::mod_host) fn flags(&self) -> ConversationFlags {
+        self.0.lock().unwrap().flags
+    }
+
+    pub(in crate::mod_host) fn attach(&self, bridge: Box<dyn ConversationBridge>) {
+        let mut control = self.0.lock().unwrap();
+        bridge.flags_changed(control.flags);
+        control.bridge = Some(bridge);
+    }
+
+    pub(in crate::mod_host) fn report(&self, flags: ConversationFlags) {
+        let mut control = self.0.lock().unwrap();
+        if flags == control.flags {
+            return;
+        }
+        control.flags = flags;
+        // I5 has no installed v2 runtime yet: with no bridge, just retain the flags.
+        if let Some(bridge) = &control.bridge {
+            bridge.flags_changed(flags);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(in crate::mod_host) struct ConversationFlags {
+    pub speaking: bool,
+    pub confirmation_pending: bool,
+}
+
+impl ConversationFlags {
+    fn blocks_intents(self) -> bool {
+        self.speaking || self.confirmation_pending
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::mod_host) struct Intent {
+    pub id: String,
+    pub mod_id: String,
+    pub lease: u64,
+    pub text: String,
+    pub confidence: f64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::mod_host) struct TurnRequested {
+    pub mod_id: String,
+    pub lease: u64,
+}
+
+pub(in crate::mod_host) trait ConversationSink {
+    fn accepted(&mut self, intent: Intent);
+    // STT hand-off is a notice only. No chat turn or tool approval is created here.
+    fn turn_requested(&mut self, request: TurnRequested);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetectionState {
+    Detected,
+    CaptureRequested,
+    Proposed,
+}
+
+struct Detection {
+    mod_id: String,
+    lease: u64,
+    id: String,
+    timestamp: u64,
+    state: DetectionState,
+}
+
+// One facade per broker. A single exclusive lease needs at most one detection record.
+pub(in crate::mod_host) struct Facade<S> {
+    sink: S,
+    flags: ConversationFlags,
+    detection: Option<Detection>,
+    last_id: u64,
+    dropped: u64,
+}
+
+impl<S: ConversationSink> Facade<S> {
+    pub(in crate::mod_host) fn new(sink: S) -> Self {
+        Self {
+            sink,
+            flags: ConversationFlags::default(),
+            detection: None,
+            last_id: 0,
+            dropped: 0,
+        }
+    }
+
+    pub(in crate::mod_host) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    pub(in crate::mod_host) fn set_flags(&mut self, flags: ConversationFlags) {
+        if flags.blocks_intents() {
+            if let Some(detection) = &mut self.detection {
+                // Never let an old proposal through after the guard clears.
+                detection.state = DetectionState::Proposed;
+            }
+        }
+        self.flags = flags;
+    }
+
+    fn drop_intent(&mut self) {
+        self.dropped = self.dropped.saturating_add(1);
+    }
+
+    // Accept events only from the broker's guarded output, never directly from an IPC caller.
+    pub(in crate::mod_host) fn handle(
+        &mut self,
+        mod_id: &str,
+        event: ModToHost,
+        mut capture: impl FnMut() -> bool,
+    ) {
+        let lease = match &event {
+            ModToHost::WakeDetected { lease, .. }
+            | ModToHost::ProposeTranscript { lease, .. }
+            | ModToHost::RequestTurn { lease }
+            | ModToHost::CancelOwnRequest { lease } => *lease,
+            _ => return,
+        };
+        if self.flags.blocks_intents() {
+            self.drop_intent();
+            return;
+        }
+        let same_detection = self
+            .detection
+            .as_mut()
+            .filter(|d| d.lease == lease && d.mod_id == mod_id);
+        if let ModToHost::WakeDetected { ts_ms, .. } = event {
+            if same_detection
+                .is_some_and(|d| d.timestamp == ts_ms || d.state != DetectionState::Proposed)
+            {
+                self.drop_intent();
+                return;
+            }
+            let Some(id) = self.last_id.checked_add(1) else {
+                self.drop_intent();
+                return;
+            };
+            self.last_id = id;
+            let mut detection = Detection {
+                mod_id: mod_id.into(),
+                lease,
+                id: id.to_string(),
+                timestamp: ts_ms,
+                state: DetectionState::Detected,
+            };
+            detection.state = if capture() {
+                DetectionState::CaptureRequested
+            } else {
+                DetectionState::Proposed
+            };
+            self.detection = Some(detection);
+            return;
+        }
+        let Some(detection) =
+            same_detection.filter(|d| d.state == DetectionState::CaptureRequested)
+        else {
+            self.drop_intent();
+            return;
+        };
+        detection.state = DetectionState::Proposed;
+        match event {
+            ModToHost::ProposeTranscript {
+                text, confidence, ..
+            } => self.sink.accepted(Intent {
+                id: detection.id.clone(),
+                mod_id: mod_id.into(),
+                lease,
+                text,
+                confidence,
+            }),
+            ModToHost::RequestTurn { .. } => self.sink.turn_requested(TurnRequested {
+                mod_id: mod_id.into(),
+                lease,
+            }),
+            ModToHost::CancelOwnRequest { .. } => {}
+            _ => unreachable!("only current conversation intents reach the detection"),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<S: ConversationSink> Facade<S> {
+    // I6b supplies this event feed and ordered flag changes from ConversationState.
+    pub(super) fn drive(
+        &mut self,
+        broker: &mut super::broker::Broker<'_>,
+        worker: &mut super::supervisor::Supervisor<'_>,
+        now: std::time::Instant,
+    ) -> Result<(), super::broker::Error> {
+        let id = worker.broker_id();
+        broker.sync_tts(id, worker, self.flags.speaking, now)?;
+        for event in broker.drive(worker, now)? {
+            self.handle(id, event, || broker.capture(id, worker).is_ok());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Sink {
+        accepted: Vec<Intent>,
+        requested: Vec<TurnRequested>,
+    }
+    impl ConversationSink for Sink {
+        fn accepted(&mut self, intent: Intent) {
+            self.accepted.push(intent);
+        }
+        fn turn_requested(&mut self, request: TurnRequested) {
+            self.requested.push(request);
+        }
+    }
+
+    fn wake(lease: u64, ts_ms: u64) -> ModToHost {
+        ModToHost::WakeDetected {
+            lease,
+            engine: "fixture".into(),
+            score: 0.5,
+            ts_ms,
+        }
+    }
+
+    fn transcript(lease: u64) -> ModToHost {
+        ModToHost::ProposeTranscript {
+            lease,
+            text: "  hola\nqué tal  ".into(),
+            confidence: 0.75,
+        }
+    }
+
+    #[test]
+    fn synthetic_worker_capture_tts_and_capabilities_use_the_real_pipe_chain() {
+        use super::super::{
+            broker::{Broker, Port, RELEASE_TIMEOUT},
+            launcher::tests::Fixture,
+            protocol::HostToMod,
+            supervisor::{State, Supervisor, Timing},
+        };
+        use std::time::{Duration, Instant};
+        for authorized in [true, false] {
+            let mut f = Fixture::new();
+            f.manifest.capabilities.push("status.publish".into());
+            if authorized {
+                f.manifest.capabilities.push("conversation.intent".into());
+            }
+            let mut worker =
+                Supervisor::new(&f.manifest, &f.package, &f.data, false, Timing::default());
+            worker.launcher = Some(Box::new(|gen, timeout| {
+                f.start_generation(
+                    if authorized {
+                        "conversation"
+                    } else {
+                        "conversation-denied"
+                    },
+                    gen,
+                    timeout,
+                )
+            }));
+            worker.start().unwrap();
+            let id = worker.broker_id();
+            let mut broker = Broker::new(false, RELEASE_TIMEOUT);
+            let mut facade = Facade::new(Sink::default());
+            assert_eq!(
+                broker
+                    .acquire(id, &mut worker, "default", 16_000, Instant::now())
+                    .unwrap(),
+                1
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                facade
+                    .drive(&mut broker, &mut worker, Instant::now())
+                    .unwrap();
+                if worker.state() == State::Crashed || facade.dropped() == 1 {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            if !authorized {
+                assert_eq!(worker.last_failure.unwrap().code(), "E_CAPABILITY");
+                assert!(facade.sink.accepted.is_empty());
+                f.assert_reaped();
+                continue;
+            }
+            assert_eq!(facade.dropped(), 1);
+            assert_eq!(facade.sink.accepted.len(), 1);
+            facade.set_flags(ConversationFlags {
+                speaking: true,
+                confirmation_pending: false,
+            });
+            facade
+                .drive(&mut broker, &mut worker, Instant::now())
+                .unwrap();
+            worker.send(HostToMod::Ping { nonce: 123 }).unwrap(); // Fence the fixture's ack after the revoke write.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while broker.state(None) != super::super::broker::AudioState::TtsSuspended {
+                assert!(
+                    Instant::now() < deadline,
+                    "expected TTS revoke acknowledgment"
+                );
+                facade
+                    .drive(&mut broker, &mut worker, Instant::now())
+                    .unwrap();
+                std::thread::yield_now();
+            }
+            assert_eq!(facade.sink.accepted.len(), 1);
+            assert!(facade.sink.requested.is_empty());
+            facade.set_flags(ConversationFlags::default());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while facade.sink.accepted.len() == 1 {
+                assert!(
+                    Instant::now() < deadline,
+                    "new epoch did not emit a transcript"
+                );
+                facade
+                    .drive(&mut broker, &mut worker, Instant::now())
+                    .unwrap();
+                std::thread::yield_now();
+            }
+            assert_eq!(facade.sink.accepted[0].text, "  synthetic transcript  ");
+            assert_eq!(
+                facade
+                    .sink
+                    .accepted
+                    .iter()
+                    .map(|intent| intent.lease)
+                    .collect::<Vec<_>>(),
+                [1, 2]
+            );
+            worker.stop().unwrap();
+            f.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn each_wake_captures_and_emits_at_most_one_exact_intent() {
+        let mut facade = Facade::new(Sink::default());
+        let mut captures = 0;
+        let mut capture = || {
+            captures += 1;
+            true
+        };
+        for event in [
+            wake(7, 1),
+            transcript(7),
+            transcript(7),
+            ModToHost::RequestTurn { lease: 7 },
+            wake(7, 2),
+            transcript(7),
+        ] {
+            facade.handle("fixture.worker", event, &mut capture);
+        }
+        assert_eq!(captures, 2);
+        assert_eq!(facade.dropped(), 2);
+        let intents = facade.sink.accepted;
+        assert_eq!(intents.len(), 2);
+        assert_ne!(intents[0].id, intents[1].id);
+        assert_eq!(intents[0].mod_id, "fixture.worker");
+        assert_eq!(intents[0].lease, 7);
+        assert_eq!(intents[0].text, "  hola\nqué tal  ");
+        assert_eq!(intents[0].confidence, 0.75);
+        assert!(facade.sink.requested.is_empty());
+    }
+
+    #[test]
+    fn voice_or_confirmation_blocks_capture_and_cannot_replay_a_transcript() {
+        for flags in [
+            ConversationFlags {
+                speaking: true,
+                confirmation_pending: false,
+            },
+            ConversationFlags {
+                speaking: false,
+                confirmation_pending: true,
+            },
+        ] {
+            let mut facade = Facade::new(Sink::default());
+            facade.handle("fixture.worker", wake(7, 1), || true);
+            facade.set_flags(flags);
+            facade.handle("fixture.worker", wake(7, 2), || panic!("blocked capture"));
+            facade.handle("fixture.worker", transcript(7), || {
+                panic!("capture from transcript")
+            });
+            facade.set_flags(ConversationFlags::default());
+            facade.handle("fixture.worker", transcript(7), || {
+                panic!("capture from transcript")
+            });
+            assert_eq!(facade.dropped(), 3);
+            assert!(facade.sink.accepted.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejected_capture_or_cancellation_does_not_admit_text() {
+        let mut facade = Facade::new(Sink::default());
+        facade.handle("fixture.worker", wake(7, 1), || false);
+        facade.handle("fixture.worker", transcript(7), || {
+            panic!("capture from transcript")
+        });
+        facade.handle("fixture.worker", wake(7, 2), || true);
+        facade.handle(
+            "fixture.worker",
+            ModToHost::CancelOwnRequest { lease: 7 },
+            || false,
+        );
+        facade.handle("fixture.worker", transcript(7), || {
+            panic!("capture after cancellation")
+        });
+        assert!(facade.sink.accepted.is_empty());
+    }
+
+    #[test]
+    fn a_turn_request_is_notice_only_and_spends_the_detection() {
+        let mut facade = Facade::new(Sink::default());
+        facade.handle("fixture.worker", wake(7, 1), || true);
+        facade.handle(
+            "fixture.worker",
+            ModToHost::RequestTurn { lease: 7 },
+            || panic!("turn request must not capture"),
+        );
+        facade.handle("fixture.worker", transcript(7), || false);
+        assert!(facade.sink.accepted.is_empty());
+        assert_eq!(
+            facade.sink.requested,
+            [TurnRequested {
+                mod_id: "fixture.worker".into(),
+                lease: 7
+            }]
+        );
+        assert_eq!(facade.dropped(), 1);
+    }
+
+    #[test]
+    fn a_new_lease_cannot_reuse_another_leases_detection() {
+        let mut facade = Facade::new(Sink::default());
+        facade.handle("fixture.worker", wake(7, 1), || true);
+        facade.handle("fixture.worker", transcript(8), || false);
+        facade.handle("other.worker", transcript(7), || false);
+        assert!(facade.sink.accepted.is_empty());
+        assert_eq!(facade.dropped(), 2);
+    }
+}

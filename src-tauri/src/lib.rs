@@ -3,7 +3,7 @@ use tauri::Manager;
 
 mod mod_host;
 mod window_policy;
-use mod_host::runtime::{mods_dir, AppEvents, ModHostState, OriginPolicy};
+use mod_host::runtime::{mods_dir, AppEvents, ConversationState, ModHostState, OriginPolicy};
 use window_policy::{close_action, CloseAction, WindowEventKind};
 
 // Preserve the Core startup prefix from 6b3f184, restored by 6574ceb.
@@ -101,6 +101,7 @@ pub fn run() {
                 Err(_) => ModHostState::unavailable("E_STORAGE", policy, events),
             };
             app.manage(state);
+            app.manage(ConversationState::default());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -148,7 +149,8 @@ pub fn run() {
             mod_host::runtime::mod_host_uninstall,
             mod_host::runtime::mod_host_set_settings,
             mod_host::runtime::mod_host_purge,
-            mod_host::runtime::mod_host_revoke
+            mod_host::runtime::mod_host_revoke,
+            mod_host::runtime::mod_host_conversation_state
         ])
         .build(tauri::generate_context!())
         .expect(TAURI_STARTUP_ERROR);

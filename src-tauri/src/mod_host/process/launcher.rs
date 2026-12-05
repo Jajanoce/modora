@@ -980,7 +980,15 @@ pub(in crate::mod_host::process) mod tests {
             } else {
                 session_token
             },
-            capabilities: if matches!(mode.as_str(), "superset" | "supervisor-status") {
+            capabilities: if mode == "conversation" {
+                vec![
+                    Capability::AudioFrames,
+                    Capability::StatusPublish,
+                    Capability::ConversationIntent,
+                ]
+            } else if mode == "conversation-denied" {
+                vec![Capability::AudioFrames, Capability::StatusPublish]
+            } else if matches!(mode.as_str(), "superset" | "supervisor-status") {
                 vec![Capability::StatusPublish]
             } else {
                 vec![Capability::AudioFrames]
@@ -1025,6 +1033,54 @@ pub(in crate::mod_host::process) mod tests {
                         write_frame(&mut out, &ModToHost::Pong { nonce }.encode().unwrap())
                             .unwrap();
                     }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if mode.starts_with("conversation") {
+            let mut epoch = 0;
+            let mut released = None;
+            while let Some(payload) = read_frame(&mut input).unwrap() {
+                let Decode::Known(command) = HostToMod::decode(&payload) else {
+                    panic!("fixture command")
+                };
+                let mut emit =
+                    |message: ModToHost| write_frame(&mut out, &message.encode().unwrap()).unwrap();
+                match command {
+                    HostToMod::LeaseGranted { lease, .. } => {
+                        epoch = lease;
+                        emit(ModToHost::Status {
+                            state: Status::Listening,
+                        });
+                        emit(ModToHost::WakeDetected {
+                            lease,
+                            engine: "fixture".into(),
+                            score: 0.5,
+                            ts_ms: lease,
+                        });
+                    }
+                    HostToMod::Capture {} => {
+                        for _ in 0..2 {
+                            emit(ModToHost::ProposeTranscript {
+                                lease: epoch,
+                                text: "  synthetic transcript  ".into(),
+                                confidence: 0.75,
+                            });
+                        }
+                    }
+                    HostToMod::LeaseRevoked { lease, reason } => {
+                        assert_eq!(reason, RevokeReason::Tts);
+                        released = Some(lease);
+                        emit(ModToHost::RequestTurn { lease }); // Revoked work is stale.
+                    }
+                    HostToMod::Ping { nonce } => {
+                        if let Some(lease) = released.take() {
+                            emit(ModToHost::LeaseReleased { lease });
+                        }
+                        emit(ModToHost::Pong { nonce });
+                    }
+                    HostToMod::Quit {} => return,
                     _ => {}
                 }
             }

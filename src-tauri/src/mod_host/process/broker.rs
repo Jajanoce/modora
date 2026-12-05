@@ -321,6 +321,45 @@ impl<'a> Broker<'a> {
         Ok(())
     }
 
+    pub(super) fn sync_tts(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        speaking: bool,
+        now: Instant,
+    ) -> Result<(), Error> {
+        let owner = self
+            .owner
+            .as_ref()
+            .filter(|lease| lease.matches(id, worker));
+        if speaking && owner.is_some_and(|lease| !matches!(lease.phase, Phase::Releasing { .. })) {
+            return self.revoke(id, worker, RevokeReason::Tts, now);
+        }
+        let releasing = owner.is_some_and(|lease| {
+            matches!(
+                lease.phase,
+                Phase::Releasing {
+                    reason: RevokeReason::Tts,
+                    ..
+                }
+            )
+        });
+        let suspended = self
+            .suspended
+            .as_ref()
+            .is_some_and(|(lease, reason)| lease.id == id && *reason == RevokeReason::Tts);
+        if speaking && releasing {
+            // A second playback started before the outstanding revoke was acknowledged.
+            self.deferred_resume = false;
+        } else if !speaking && (releasing || suspended) {
+            match self.resume_after(id, worker, RevokeReason::Tts, now) {
+                Ok(_) | Err(Error::State) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn pause(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
         let lease = self.owned(id, worker)?;
         if !matches!(lease.phase, Phase::Live | Phase::CaptureRequested) {

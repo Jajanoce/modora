@@ -120,7 +120,8 @@ impl Health {
 }
 
 #[cfg(test)]
-type TestLauncher<'a> = Box<dyn FnMut(u64, Duration) -> Result<RunningWorker, StartupError> + 'a>;
+pub(super) type TestLauncher<'a> =
+    Box<dyn FnMut(u64, Duration) -> Result<RunningWorker, StartupError> + 'a>;
 
 // One owner drives tick after start. No fleet lock is needed or held across I/O.
 pub(super) struct Supervisor<'a> {
@@ -140,7 +141,7 @@ pub(super) struct Supervisor<'a> {
     pub(super) startup_error: Option<StartupError>,
     sink: Option<Box<dyn FnMut(State) + 'a>>,
     #[cfg(test)]
-    launcher: Option<TestLauncher<'a>>,
+    pub(super) launcher: Option<TestLauncher<'a>>,
 }
 
 impl<'a> Supervisor<'a> {
