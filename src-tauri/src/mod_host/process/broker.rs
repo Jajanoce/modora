@@ -192,7 +192,10 @@ impl<'a> Broker<'a> {
     }
 
     fn transition(&mut self, id: &str, state: AudioState) {
-        self.status = state;
+        // Another owner's real stream state takes precedence over a per-mod update.
+        if self.owner.as_ref().is_none_or(|owner| owner.id == id) {
+            self.status = state;
+        }
         if self.state(Some(id)) != state {
             self.states.insert(id.into(), state);
             if let Some(observer) = &mut self.observer {
@@ -344,6 +347,8 @@ impl<'a> Broker<'a> {
         if self.owner.is_none()
             && self.state(Some(id)) == AudioState::Paused
             && worker.matches_id(id)
+            && worker.available()
+            && !worker.reaped(worker.generation())
         {
             // User revoke released the epoch; a subsequent acquire grants a fresh one.
             self.transition(id, AudioState::Idle);
@@ -393,7 +398,7 @@ impl<'a> Broker<'a> {
             self.suspended = None;
             self.deferred_resume = false;
             self.paused_owners.remove(id);
-            self.transition(id, AudioState::Stopped);
+            self.report_reaped(id, was_paused);
             return if was_paused {
                 Err(Error::State)
             } else {
@@ -488,12 +493,25 @@ impl<'a> Broker<'a> {
         None
     }
 
+    fn report_reaped(&mut self, id: &str, user_paused: bool) {
+        // Process cleanup closes the stream, but cannot clear the user's pause.
+        self.transition(
+            id,
+            if user_paused {
+                AudioState::Paused
+            } else {
+                AudioState::Stopped
+            },
+        );
+    }
+
     fn release(&mut self, id: &str, reason: RevokeReason, reaped: bool) {
         let lease = self.owner.take().expect("only the owner can be released");
         self.paused_owners.remove(id);
         let voice_revoke = matches!(reason, RevokeReason::Tts | RevokeReason::Stt);
+        let user_paused = voice_revoke && lease.paused_before_revoke;
         if voice_revoke && !(reaped && self.deferred_resume) {
-            if !reaped && lease.paused_before_revoke {
+            if !reaped && user_paused {
                 let mut paused = lease.clone();
                 // Revocation ended the active epoch, not the user's pause.
                 paused.phase = Phase::Paused;
@@ -503,19 +521,19 @@ impl<'a> Broker<'a> {
         } else {
             self.deferred_resume = false;
         }
-        self.transition(
-            id,
-            if reaped {
-                AudioState::Stopped
-            } else {
+        if reaped {
+            self.report_reaped(id, user_paused);
+        } else {
+            self.transition(
+                id,
                 match reason {
                     RevokeReason::Tts => AudioState::TtsSuspended,
                     RevokeReason::Stt => AudioState::Idle,
                     RevokeReason::User => AudioState::Paused,
                     RevokeReason::Shutdown => AudioState::Stopped,
-                }
-            },
-        );
+                },
+            );
+        }
     }
 
     pub(super) fn poll(
@@ -524,11 +542,12 @@ impl<'a> Broker<'a> {
         worker: &mut impl Port,
         now: Instant,
     ) -> Result<(), Error> {
-        if self
+        if let Some(paused) = self
             .paused_owners
             .get(id)
-            .is_some_and(|lease| worker.matches_id(id) && worker.reaped(lease.generation))
+            .filter(|lease| worker.matches_id(id) && worker.reaped(lease.generation))
         {
+            let user_paused = paused.phase == Phase::Paused;
             self.paused_owners.remove(id);
             if self
                 .suspended
@@ -538,7 +557,7 @@ impl<'a> Broker<'a> {
                 self.suspended = None;
                 self.deferred_resume = false;
             }
-            self.transition(id, AudioState::Stopped);
+            self.report_reaped(id, user_paused);
         }
         if self.deferred_resume {
             if let Some((lease, reason)) = &self.suspended {
@@ -923,6 +942,32 @@ mod tests {
     }
 
     #[test]
+    fn reap_removes_the_old_owner_but_retains_the_users_pause() {
+        for poll_first in [false, true] {
+            let (mut b, mut w) = (new(), Worker::ready());
+            let now = Instant::now();
+            assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+            b.pause("a", &mut w).unwrap();
+            b.event("a", &mut w, status(Status::Paused), now);
+            b.revoke("a", &mut w, RevokeReason::Stt, now).unwrap();
+            b.event("a", &mut w, released(1), now);
+            w.available = false;
+            w.reaped = true;
+            if poll_first {
+                b.poll("a", &mut w, now).unwrap();
+            }
+            assert_eq!(
+                b.resume_after("a", &mut w, RevokeReason::Stt, now),
+                Err(Error::State)
+            );
+            assert_eq!(b.state(Some("a")), AudioState::Paused);
+            assert!(!b.paused_owners.contains_key("a"));
+            assert_eq!(b.resume("a", &mut w), Err(Error::State));
+            assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Ok(2));
+        }
+    }
+
+    #[test]
     fn paused_owner_resumes_explicitly_and_reacquires_with_a_new_epoch() {
         for reaped in [false, true] {
             let (mut b, mut w) = (new(), Worker::ready());
@@ -940,7 +985,7 @@ mod tests {
             );
             if reaped {
                 b.poll("a", &mut w, now).unwrap();
-                assert_eq!(b.state(Some("a")), AudioState::Stopped);
+                assert_eq!(b.state(Some("a")), AudioState::Paused);
                 assert_eq!(b.resume("a", &mut w), Err(Error::State));
                 continue;
             }
