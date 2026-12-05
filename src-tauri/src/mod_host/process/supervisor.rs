@@ -577,10 +577,11 @@ impl<'a> Supervisor<'a> {
                     self.retain_exit(exit.expect("known natural exit"), code);
                     state = State::Disabled;
                 }
-                Some(ExitOutcome::Stopped) | None => {
+                Some(ExitOutcome::Stopped) => {
                     self.last_failure = None;
                     self.last_error = None;
                 }
+                None => {} // No natural exit observed; preserve the prior diagnostic.
             }
         }
         // A requested stop never schedules a restart, even after a nonzero exit.
@@ -1126,15 +1127,18 @@ mod tests {
     }
 
     #[test]
-    fn explicit_stop_escalation_is_not_a_worker_failure() {
+    fn explicit_stop_escalation_preserves_the_prior_failure() {
         for (mode, via) in [("supervisor-term", StopVia::Term), ("supervisor-kill", StopVia::Kill)] {
             let f = fixture();
             let mut s = supervisor(&f, false, |_| mode);
             s.start().unwrap();
+            s.last_failure = Some(LaunchError::Exit(WorkerExit::Code(1)));
             s.last_error = Some("E_MODEL");
             s.failures = 1;
             assert_eq!(s.stop(), Ok(Some(via)));
-            assert_eq!((s.state, s.last_error_code(), s.failures), (State::Stopped, None, 1));
+            assert_eq!((s.state, s.last_error_code(), s.failures),
+                (State::Stopped, Some("E_MODEL"), 1));
+            assert_eq!(s.last_failure, Some(LaunchError::Exit(WorkerExit::Code(1))));
             assert!(s.backoff.retry_at.is_none());
             assert_eq!(s.reaped_generation, Some(1));
             f.assert_reaped();
