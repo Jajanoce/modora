@@ -459,6 +459,7 @@ impl<'a> Supervisor<'a> {
                 self.startup_error = Some(failure);
                 // No exit status is authoritative until cleanup confirms the reap.
                 if let Some(cleanup) = cleanup {
+                    self.cleanup_failed = true;
                     self.record_failure(cleanup, Instant::now(), true);
                     return Err(SupervisorError::Launch(cleanup));
                 }
@@ -1268,6 +1269,10 @@ mod tests {
             assert_eq!(s.last_error_code(), Some("E_WORKER_CLEANUP"));
             assert_eq!((s.state, s.reaped_generation, s.backoff.retry_at),
                 (State::Disabled, None, None));
+            assert!(s.cleanup_failed, "startup exit {code} was not reaped");
+            assert_eq!(s.stop(), Err(SupervisorError::Launch(LaunchError::Cleanup)));
+            assert!(s.start_explicit().is_err());
+            assert_eq!((s.state, s.generation), (State::Disabled, 1));
         }
     }
 
