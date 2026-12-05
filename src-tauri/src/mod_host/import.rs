@@ -7,15 +7,28 @@ const ENTRY: &str = "E_ENTRY";
 #[cfg(target_os = "linux")]
 const DIGEST: &str = "E_DIGEST";
 const PLATFORM: &str = "E_PLATFORM";
+/// Hard cap for one v2 entry, enforced while hashing and while copying. The
+/// metadata length alone is not trusted because the source can grow meanwhile.
+pub(super) const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(super) fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// The already-verified platform entry. The open descriptor is carried into the
+/// package copy so the published bytes are the ones this host checked.
+pub(super) struct ProcessEntry {
+    pub(super) relative: String,
+    pub(super) digest: String,
+    pub(super) size: u64,
+    pub(super) file: std::fs::File,
 }
 
 pub(super) struct Candidate {
     pub bytes: Vec<u8>,
     pub manifest: ParsedManifest,
     pub digest: String,
+    pub entry: Option<ProcessEntry>,
 }
 
 impl Candidate {
@@ -50,21 +63,27 @@ impl Candidate {
             .read_to_end(&mut bytes)
             .map_err(|_| "E_SCHEMA")?;
         let manifest = manifest::validate_candidate(&bytes)?;
-        if let Some(process) = manifest.process() {
-            verify_process_entry(path, process)?;
-        }
+        let entry = match manifest.process() {
+            Some(process) => Some(verify_process_entry(path, process)?),
+            None => None,
+        };
         let digest = sha256(&bytes);
         Ok(Self {
             bytes,
             manifest,
             digest,
+            entry,
         })
     }
 }
 
-/// Verifies the v2 entry for the current platform before any preview or
-/// approval. The package root is the directory that holds the manifest file.
-fn verify_process_entry(manifest: &Path, process: &ProcessManifest) -> Result<(), &'static str> {
+/// Verifies the v2 entry for the current platform before any preview,
+/// approval, restart projection or rollback. The package root is the directory
+/// that holds the manifest file.
+pub(super) fn verify_process_entry(
+    manifest_path: &Path,
+    process: &ProcessManifest,
+) -> Result<ProcessEntry, &'static str> {
     let platform = process
         .platforms
         .iter()
@@ -72,11 +91,11 @@ fn verify_process_entry(manifest: &Path, process: &ProcessManifest) -> Result<()
             platform.os == std::env::consts::OS && platform.arch == std::env::consts::ARCH
         })
         .ok_or(PLATFORM)?;
-    let package = manifest
+    let package = manifest_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    verified_entry(package, &process.entry, &platform.digest).map(|_| ())
+    verified_entry(package, &process.entry, &platform.digest)
 }
 
 /// Opens and hashes a source entry through directory file descriptors so no
@@ -87,12 +106,17 @@ pub(super) fn verified_entry(
     package: &Path,
     relative: &str,
     digest: &str,
-) -> Result<std::fs::File, &'static str> {
+) -> Result<ProcessEntry, &'static str> {
     use std::{
         io::{Seek, SeekFrom},
         os::unix::fs::{MetadataExt, OpenOptionsExt},
     };
 
+    // A top-level "mod.json" component would collide with the manifest file the
+    // store writes in every package. Other names are not restricted.
+    if relative.split('/').next() == Some("mod.json") {
+        return Err(ENTRY);
+    }
     // The parser already rejects non-normal entry components; each remaining
     // name is opened under a pinned directory descriptor, never by full path.
     let mut parts = relative.split('/');
@@ -114,13 +138,33 @@ pub(super) fn verified_entry(
     if !metadata.is_file() || metadata.mode() & 0o111 == 0 {
         return Err(ENTRY);
     }
+    if metadata.len() > MAX_ENTRY_BYTES {
+        return Err(ENTRY);
+    }
     let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).map_err(|_| DIGEST)?;
+    let mut size = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|_| DIGEST)?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        if size > MAX_ENTRY_BYTES {
+            return Err(ENTRY);
+        }
+        hash.update(&buffer[..read]);
+    }
     if format!("{:x}", hash.finalize()) != digest {
         return Err(DIGEST);
     }
     file.seek(SeekFrom::Start(0)).map_err(|_| ENTRY)?;
-    Ok(file)
+    Ok(ProcessEntry {
+        relative: relative.to_owned(),
+        digest: digest.to_owned(),
+        size,
+        file,
+    })
 }
 
 /// `openat(2)` with `O_NOFOLLOW`, so a replaced component cannot redirect us.
@@ -158,7 +202,7 @@ pub(super) fn verified_entry(
     _package: &Path,
     _relative: &str,
     _digest: &str,
-) -> Result<std::fs::File, &'static str> {
+) -> Result<ProcessEntry, &'static str> {
     Err("E_UNSUPPORTED")
 }
 

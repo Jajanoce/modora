@@ -11,9 +11,10 @@ const MODES: [&str; 3] = ["observe", "hide-when-present", "show-normal"];
 const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 
 /// Manifest kind carried by a validated candidate and by the mod projection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ModKind {
+    #[default]
     Contribution,
     Process,
 }
@@ -270,6 +271,13 @@ pub(super) enum ParsedManifest {
 }
 
 impl ParsedManifest {
+    pub(super) fn kind(&self) -> ModKind {
+        match self {
+            Self::Contribution(_) => ModKind::Contribution,
+            Self::Process(_) => ModKind::Process,
+        }
+    }
+
     pub(super) fn id(&self) -> &str {
         match self {
             Self::Contribution(manifest) => &manifest.id,

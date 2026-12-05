@@ -1057,9 +1057,62 @@ mod tests {
         })
     }
 
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_manifest_for(version: &str, capabilities: &[&str], digest: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2, "kind": "process", "id": "fixture.worker", "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"}, "entry": "bin/worker",
+            "platforms": [{"os": "linux", "arch": std::env::consts::ARCH, "digest": digest}],
+            "capabilities": capabilities,
+            "settings": {"enabled": {"type": "boolean", "default": true}},
+        }))
+        .unwrap()
+    }
+
+    /// A source tree with one verified entry, its `mod.json` bytes and a host root.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    struct Process {
+        temp: tempfile::TempDir,
+        root: PathBuf,
+        path: PathBuf,
+        digest: String,
+        bytes: Vec<u8>,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl Process {
+        fn new(version: &str, capabilities: &[&str]) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source");
+            fs::create_dir_all(source.join("bin")).unwrap();
+            let entry = input(&source.join("bin"), "worker", b"fixture worker");
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+            let digest = sha256(b"fixture worker");
+            let root = temp.path().join("host");
+            let path = source.join("mod.json");
+            let mut process = Self { temp, root, path, digest, bytes: Vec::new() };
+            process.publish(version, capabilities);
+            process
+        }
+
+        /// Rewrites `mod.json`; the verified entry bytes stay unchanged.
+        fn publish(&mut self, version: &str, capabilities: &[&str]) {
+            self.bytes = process_manifest_for(version, capabilities, &self.digest);
+            fs::write(&self.path, &self.bytes).unwrap();
+        }
+    }
+
+    /// Sets the fixture's only setting through the public settings command.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn set_enabled(state: &ModHostState, caller: &Caller, value: bool, rev: u64) -> Snapshot {
+        let settings = BTreeMap::from([("enabled".to_owned(), json!(value))]);
+        state.set_settings(caller, "fixture.worker", settings, rev).unwrap()
+    }
+
     #[test]
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-    fn process_preview_and_digest_bound_approval_do_not_install() {
+    fn process_preview_and_digest_bound_approval_defer_installation() {
         use std::os::unix::fs::PermissionsExt;
         let source = tempfile::tempdir().unwrap();
         let (state, sink) = start(&source.path().join("host"));
@@ -1089,9 +1142,11 @@ mod tests {
         let approved = state.approve_import(&caller, path_string(&path), 0, &digest).unwrap();
         assert_eq!(approved.revision, 1);
         assert!(approved.mods.is_empty());
-        assert_eq!(state.install(&caller, path_string(&path), 1, &digest).err(), Some("E_UNSUPPORTED"));
-        assert_eq!(state.snapshot(&caller).unwrap(), approved);
-        assert_eq!(sink.revisions(), [1]);
+        let installed = state.install(&caller, path_string(&path), 1, &digest).unwrap();
+        assert_eq!(installed.revision, 2);
+        assert_eq!(installed.mods.len(), 1);
+        assert!(!installed.mods[0].active);
+        assert_eq!(sink.revisions(), [1, 2]);
     }
 
     #[test]
@@ -1134,6 +1189,261 @@ mod tests {
         let other = serde_json::to_vec(&process_import_fixture(other_arch)).unwrap();
         fs::write(&path, &other).unwrap();
         verify("E_PLATFORM", &sha256(&other));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_install_places_only_the_verified_files_and_activation_does_not_run_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let caps = ["audio.frames", "conversation.intent", "status.publish"];
+        let mut process = Process::new("1.0.0", &caps);
+        let source = process.temp.path().join("source");
+        let marker = process.temp.path().join("worker-ran");
+        let worker = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+        let entry = source.join("bin/worker");
+        fs::write(&entry, &worker).unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o751)).unwrap();
+        input(&source, "extra-model.bin", b"not part of the package");
+        process.digest = sha256(worker.as_bytes());
+        process.publish("1.0.0", &caps);
+        let (state, sink) = start(&process.root);
+        let caller = main_caller();
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        assert_eq!(installed, 2);
+        let published = process.root.join("packages/fixture.worker");
+        let package = published.join("1.0.0");
+        let names = |dir: &Path| {
+            let mut values: Vec<_> = fs::read_dir(dir).unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            values.sort();
+            values
+        };
+        assert_eq!(names(&package), ["bin", "mod.json"]);
+        assert_eq!(names(&package.join("bin")), ["worker"]);
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), process.bytes);
+        let stored = package.join("bin/worker");
+        assert_eq!(fs::read(&stored).unwrap(), worker.as_bytes());
+        for path in [&published, &package, &package.join("bin"), &stored] {
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let installed_view = state.snapshot(&caller).unwrap();
+        assert_eq!(serde_json::to_value(&installed_view.mods[0]).unwrap()["kind"], "process");
+        assert!(!installed_view.mods[0].active);
+        assert_eq!(installed_view.mods[0].settings["enabled"], true);
+        let active = state.activate(&caller, "fixture.worker", installed).unwrap();
+        assert_eq!(active.revision, 3);
+        assert!(active.mods[0].active);
+        assert_eq!(active.bubble, installed_view.bubble);
+        assert!(!marker.exists());
+        assert_eq!(sink.revisions(), [1, 2, 3]);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_rejects_a_colliding_or_oversized_entry_without_mutation() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&temp.path().join("host"));
+        let caller = main_caller();
+        let before = state.snapshot(&caller).unwrap();
+        let path = temp.path().join("mod.json");
+        for entry in ["mod.json", "mod.json/bin/worker"] {
+            let mut manifest = process_import_fixture(std::env::consts::ARCH);
+            manifest["entry"] = json!(entry);
+            let bytes = serde_json::to_vec(&manifest).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            let inspected = state.inspect_import(&caller, path_string(&path));
+            let approved = state.approve_import(&caller, path_string(&path), 0, &sha256(&bytes));
+            assert_eq!(inspected.err(), Some("E_ENTRY"), "{entry}");
+            assert_eq!(approved.err(), Some("E_ENTRY"), "{entry}");
+        }
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+
+        // An entry that grew past the limit after approval is refused on install.
+        let process = Process::new("1.0.0", &["status.publish"]);
+        let (state, sink) = start(&process.root);
+        let digest = sha256(&process.bytes);
+        let path = path_string(&process.path).to_owned();
+        let approved = state.approve_import(&caller, &path, 0, &digest).unwrap();
+        let entry = process.temp.path().join("source/bin/worker");
+        let file = fs::OpenOptions::new().write(true).open(&entry).unwrap();
+        file.set_len(256 * 1024 * 1024 + 1).unwrap();
+        assert_eq!(state.inspect_import(&caller, &path).err(), Some("E_ENTRY"));
+        let install = state.install(&caller, &path, approved.revision, &digest);
+        assert_eq!(install.err(), Some("E_ENTRY"));
+        assert_eq!(state.snapshot(&caller).unwrap(), approved);
+        assert_eq!(sink.revisions(), [1]);
+        assert!(!process.root.join("packages/fixture.worker/1.0.0").exists());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn update_rejects_a_kind_change_in_both_directions_without_placing_a_version() {
+        // Both directions for one id; the mismatch is decided before placement.
+        let caller = main_caller();
+        for process_first in [true, false] {
+            let process = Process::new("1.0.0", &["status.publish"]);
+            let data = |version| data_manifest("fixture.worker", version, &[], json!({}));
+            let (first, second) = if process_first {
+                (process.bytes.clone(), data("2.0.0"))
+            } else {
+                let next = process_manifest_for("2.0.0", &["status.publish"], &process.digest);
+                (data("1.0.0"), next)
+            };
+            let path = input(&process.temp.path().join("source"), "mod.json", &first);
+            let (state, sink) = start(&process.root);
+            let installed = install_fixture(&state, &path, &first, 0);
+            let before = state.snapshot(&caller).unwrap();
+            fs::write(&path, &second).unwrap();
+            let digest = sha256(&second);
+            let attempt = state.update(&caller, path_string(&path), installed, &digest, true);
+            assert_eq!(attempt.err(), Some("E_SCHEMA"));
+            assert_eq!(state.snapshot(&caller).unwrap(), before);
+            assert_eq!(sink.revisions(), [1, 2]);
+            assert!(!process.root.join("packages/fixture.worker/2.0.0").exists());
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_binds_consent_keeps_settings_and_rollback_restores_activation() {
+        let mut process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        let caller = main_caller();
+        let path = path_string(&process.path).to_owned();
+        let first = process.bytes.clone();
+        let installed = install_fixture(&state, &process.path, &first, 0);
+        let active = state.activate(&caller, "fixture.worker", installed).unwrap();
+        assert_eq!(active.bubble.owner, None);
+        let tuned = set_enabled(&state, &caller, false, active.revision);
+        assert_eq!(tuned.mods[0].settings["enabled"], false);
+
+        // A widened capability set needs a consent bound to exactly these bytes.
+        process.publish("1.1.0", &["audio.frames", "status.publish"]);
+        let preview = state.inspect_import(&caller, &path).unwrap();
+        assert!(preview.requires_consent);
+        let digest = preview.digest.clone();
+        let approved = state.approve_import(&caller, &path, tuned.revision, &digest).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let denied = state.update(&caller, &path, approved.revision, &digest, false);
+        assert_eq!(denied.err(), Some("E_CAPABILITY"));
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert_eq!(sink.revisions(), [1, 2, 3, 4, 5]);
+        assert!(!process.root.join("packages/fixture.worker/1.1.0").exists());
+
+        let updated = state.update(&caller, &path, approved.revision, &digest, true).unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(updated.mods[0].active);
+        assert_eq!(updated.mods[0].settings["enabled"], false);
+        assert_eq!(updated.mods[0].capabilities, ["audio.frames", "status.publish"]);
+        assert_eq!(updated.bubble.owner, None);
+        let changed = set_enabled(&state, &caller, true, updated.revision);
+        assert_eq!(changed.mods[0].settings["enabled"], true);
+
+        // Rollback keeps activation only for a granted digest; re-approve the
+        // exact prior bytes before restoring them.
+        fs::write(&path, &first).unwrap();
+        let grant = state.approve_import(&caller, &path, changed.revision, &sha256(&first));
+        let rolled = state.rollback(&caller, "fixture.worker", grant.unwrap().revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert_eq!(rolled.mods[0].kind, ModKind::Process);
+        assert!(rolled.mods[0].active);
+        assert_eq!(rolled.mods[0].settings["enabled"], false);
+        assert_eq!(rolled.bubble.owner, None);
+        drop(state);
+
+        let (restarted, _) = start(&process.root);
+        let snapshot = restarted.snapshot(&caller).unwrap();
+        assert_eq!(snapshot, rolled);
+        assert_eq!(snapshot.mods[0].disabled, None);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn restart_disables_only_a_process_mod_with_an_invalid_stored_entry() {
+        let process = Process::new("1.0.0", &["status.publish"]);
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(process.temp.path(), "data.json", &data);
+        let (state, _) = start(&process.root);
+        let caller = main_caller();
+        let data_revision = install_fixture(&state, &data_path, &data, 0);
+        let revision = install_fixture(&state, &process.path, &process.bytes, data_revision);
+        let active = state.activate(&caller, "fixture.data", revision).unwrap();
+        fs::remove_file(process.root.join("packages/fixture.worker/1.0.0/bin/worker")).unwrap();
+        drop(state);
+
+        let (state, sink) = start(&process.root);
+        let snapshot = state.snapshot(&caller).unwrap();
+        assert_eq!(snapshot.revision, active.revision);
+        let view = |id: &str| snapshot.mods.iter().find(|item| item.id == id).unwrap();
+        assert!(view("fixture.data").active);
+        assert_eq!(view("fixture.data").disabled, None);
+        assert_eq!(view("fixture.worker").disabled.as_deref(), Some("E_ENTRY"));
+        assert!(!view("fixture.worker").active);
+        let activate = state.activate(&caller, "fixture.worker", snapshot.revision);
+        assert_eq!(activate.err(), Some("E_ENTRY"));
+        assert_eq!(sink.revisions(), Vec::<u64>::new());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_lifecycle_revoke_deactivate_uninstall_and_purge_use_existing_commands() {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, _) = start(&process.root);
+        let caller = main_caller();
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        let active = state.activate(&caller, "fixture.worker", installed).unwrap();
+        let inactive = state.deactivate(&caller, "fixture.worker", active.revision).unwrap();
+        assert!(!inactive.mods[0].active);
+        let reactivated = state.activate(&caller, "fixture.worker", inactive.revision).unwrap();
+        let revoked = state.revoke(&caller, "fixture.worker", reactivated.revision).unwrap();
+        assert!(!revoked.mods[0].active);
+        let activate = state.activate(&caller, "fixture.worker", revoked.revision);
+        assert_eq!(activate.err(), Some("E_TRUST"));
+
+        let removed = state.uninstall(&caller, "fixture.worker", revoked.revision).unwrap();
+        assert!(removed.mods.is_empty());
+        assert!(!process.root.join("packages/fixture.worker").exists());
+        let mirror = process.root.join("data/fixture.worker/settings.json");
+        assert_eq!(fs::read_to_string(&mirror).unwrap(), r#"{"enabled":true}"#);
+        let denied = state.purge(&caller, "fixture.worker", removed.revision, false);
+        assert_eq!(denied.err(), Some("E_UNAUTHORIZED"));
+        let purged = state.purge(&caller, "fixture.worker", removed.revision, true).unwrap();
+        assert_eq!(purged.revision, removed.revision);
+        assert!(!process.root.join("data/fixture.worker").exists());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_package_publication_failure_leaves_no_staging_or_registry_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut process = Process::new("1.0.0", &["status.publish"]);
+        let (state, sink) = start(&process.root);
+        let caller = main_caller();
+        let path = path_string(&process.path).to_owned();
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        process.publish("1.1.0", &["status.publish"]);
+        let digest = state.inspect_import(&caller, &path).unwrap().digest;
+        let approved = state.approve_import(&caller, &path, installed, &digest).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let package = process.root.join("packages/fixture.worker");
+
+        // A read-only package parent fails only the final rename, after the full
+        // version directory was staged.
+        fs::set_permissions(&package, fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = state.update(&caller, &path, approved.revision, &digest, false);
+        fs::set_permissions(&package, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(failed.err(), Some("E_STORAGE"));
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert_eq!(sink.revisions(), [1, 2, 3]);
+        assert!(!package.join("1.1.0").exists());
+        assert_eq!(fs::read_dir(process.root.join("staging")).unwrap().count(), 0);
+
+        let updated = state.update(&caller, &path, approved.revision, &digest, false).unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(package.join("1.1.0/bin/worker").is_file());
     }
 
     #[test]

@@ -18,7 +18,6 @@ const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
 const SAFE_MODE: &str = "E_SAFE_MODE";
-const UNSUPPORTED: &str = "E_UNSUPPORTED";
 const TRUST: &str = "E_TRUST";
 const ROLLBACK: &str = "E_ROLLBACK_UNAVAILABLE";
 const DEFAULT_MODE: &str = "observe";
@@ -73,11 +72,18 @@ struct State {
     revocations: BTreeMap<String, BTreeSet<String>>,
 }
 
+fn is_contribution_kind(kind: &ModKind) -> bool {
+    matches!(kind, ModKind::Contribution)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
     version: String,
     digest: String,
+    /// Missing in v1 storage; v1 records stay byte-identical on commit.
+    #[serde(default, skip_serializing_if = "is_contribution_kind")]
+    kind: ModKind,
     active: bool,
     provenance: Provenance,
     capabilities: Vec<String>,
@@ -95,6 +101,8 @@ struct Installed {
 struct Prior {
     version: String,
     digest: String,
+    #[serde(default, skip_serializing_if = "is_contribution_kind")]
+    kind: ModKind,
     provenance: Provenance,
     capabilities: Vec<String>,
     exclusive: bool,
@@ -114,6 +122,7 @@ impl Prior {
         Self {
             version: installed.version.clone(),
             digest: installed.digest.clone(),
+            kind: installed.kind,
             provenance: installed.provenance.clone(),
             capabilities: installed.capabilities.clone(),
             exclusive: installed.exclusive,
@@ -260,7 +269,16 @@ impl Host {
             } else {
                 match self.store.package_bytes(id, &installed.version) {
                     Ok(bytes) if import::sha256(&bytes) != installed.digest => Some("E_DIGEST"),
-                    Ok(bytes) => manifest::validate(&bytes).err(),
+                    Ok(bytes) => match manifest::validate_candidate(&bytes) {
+                        Err(error) => Some(error),
+                        // A tampered record kind must not change what can run.
+                        Ok(parsed) if parsed.kind() != installed.kind => Some(SCHEMA),
+                        Ok(parsed) => parsed.process().and_then(|process| {
+                            self.store
+                                .verify_process_entry(id, &installed.version, process)
+                                .err()
+                        }),
+                    },
                     Err(_) => Some(STORAGE),
                 }
             };
@@ -310,8 +328,7 @@ impl Host {
             .map(|(id, installed)| ModView {
                 id: id.clone(),
                 version: installed.version.clone(),
-                // Only contribution manifests can be installed until I6a-2.
-                kind: ModKind::Contribution,
+                kind: installed.kind,
                 active: self.effective_active(id, installed),
                 capabilities: installed.capabilities.clone(),
                 settings: sanitize(&installed.schema, &installed.settings),
@@ -437,11 +454,15 @@ impl Host {
     }
 
     fn place(&self, candidate: &Candidate) -> Result<(), &'static str> {
-        self.store.place_package(
-            candidate.manifest.id(),
-            &candidate.manifest.version().to_string(),
-            &candidate.bytes,
-        )
+        let id = candidate.manifest.id();
+        let version = candidate.manifest.version().to_string();
+        if candidate.manifest.process().is_some() {
+            let entry = candidate.entry.as_ref().ok_or("E_ENTRY")?;
+            self.store
+                .place_process_package(id, &version, &candidate.bytes, entry)
+        } else {
+            self.store.place_package(id, &version, &candidate.bytes)
+        }
     }
 
     #[allow(dead_code)]
@@ -505,9 +526,8 @@ impl Host {
         self.guard(expected_revision)?;
         let candidate = Candidate::read(input)?;
         require_digest(&candidate, expected_digest)?;
-        // Process installation, placement and update land together in I6a-2.
-        let manifest = candidate.manifest.contribution().ok_or(UNSUPPORTED)?;
-        let id = manifest.id.clone();
+        let kind = candidate.manifest.kind();
+        let id = candidate.manifest.id().to_owned();
         if self.state.mods.contains_key(&id) {
             return Err(CONFLICT);
         }
@@ -519,20 +539,22 @@ impl Host {
             false,
         )?;
         let preserved = self.store.load_settings(&id)?.unwrap_or_default();
-        let settings = sanitize(&manifest.settings, &preserved);
+        let settings = sanitize(candidate.manifest.settings(), &preserved);
+        let contribution = candidate.manifest.contribution();
         self.place(&candidate)?;
         let mut next = self.state.clone();
         next.mods.insert(
             id.clone(),
             Installed {
-                version: manifest.version.to_string(),
+                version: candidate.manifest.version().to_string(),
                 digest: candidate.digest.clone(),
+                kind,
                 active: false,
                 provenance: provenance(&candidate, grant, imported_at),
-                capabilities: manifest.capabilities.clone(),
-                exclusive: exclusive(manifest),
-                bubble: bubble(manifest),
-                schema: manifest.settings.clone(),
+                capabilities: candidate.manifest.capabilities().to_vec(),
+                exclusive: contribution.is_some_and(exclusive),
+                bubble: contribution.and_then(bubble),
+                schema: candidate.manifest.settings().clone(),
                 settings: settings.clone(),
                 previous: None,
             },
@@ -573,18 +595,33 @@ impl Host {
     ) -> Result<Snapshot, &'static str> {
         self.guard(expected_revision)?;
         let candidate = Candidate::read(input)?;
+        let kind = candidate.manifest.kind();
+        let id = candidate.manifest.id().to_owned();
+        // v0 deliberately has no cross-kind migration in either direction. This
+        // decision precedes the digest check, trust and placement, so a same-id
+        // kind change is always E_SCHEMA and never writes bytes.
+        if self
+            .state
+            .mods
+            .get(&id)
+            .is_some_and(|installed| installed.kind != kind)
+        {
+            return Err(SCHEMA);
+        }
         require_digest(&candidate, expected_digest)?;
-        // A kind change needs process storage; until I6a-2 every v2 update is
-        // refused before anything is placed.
-        let manifest = candidate.manifest.contribution().ok_or(UNSUPPORTED)?;
-        let id = manifest.id.clone();
         let installed = self.state.mods.get(&id).ok_or(NOT_FOUND)?.clone();
         let current = Version::parse(&installed.version).map_err(|_| STORAGE)?;
-        if !manifest.version.cmp_precedence(&current).is_gt() {
+        if !candidate
+            .manifest
+            .version()
+            .cmp_precedence(&current)
+            .is_gt()
+        {
             return Err(CONFLICT);
         }
+        let contribution = candidate.manifest.contribution();
         let claimed_active = self.claimed_active(&id, &installed);
-        if claimed_active && exclusive(manifest) {
+        if claimed_active && contribution.is_some_and(exclusive) {
             if self.conflicting_owner(&id).is_some() {
                 return Err(CONFLICT);
             }
@@ -596,21 +633,22 @@ impl Host {
             Some(&installed.capabilities),
             capability_consent,
         )?;
-        let settings = sanitize(&manifest.settings, &installed.settings);
+        let settings = sanitize(candidate.manifest.settings(), &installed.settings);
         self.place(&candidate)?;
         let previous = Prior::capture(&installed);
         let mut next = self.state.clone();
         next.mods.insert(
             id.clone(),
             Installed {
-                version: manifest.version.to_string(),
+                version: candidate.manifest.version().to_string(),
                 digest: candidate.digest.clone(),
+                kind,
                 active: claimed_active,
                 provenance: provenance(&candidate, grant, imported_at),
-                capabilities: manifest.capabilities.clone(),
-                exclusive: exclusive(manifest),
-                bubble: bubble(manifest),
-                schema: manifest.settings.clone(),
+                capabilities: candidate.manifest.capabilities().to_vec(),
+                exclusive: contribution.is_some_and(exclusive),
+                bubble: contribution.and_then(bubble),
+                schema: candidate.manifest.settings().clone(),
                 settings: settings.clone(),
                 previous: Some(previous),
             },
@@ -692,6 +730,7 @@ impl Host {
         if !installed.active {
             return Ok(self.snapshot());
         }
+        // I6b: stop the running process and release its leases here first.
         let mut next = self.state.clone();
         if let Some(record) = next.mods.get_mut(id) {
             record.active = false;
@@ -716,12 +755,22 @@ impl Host {
         if import::sha256(&bytes) != prior.digest {
             return Err("E_DIGEST");
         }
-        let manifest = manifest::validate(&bytes).map_err(|_| ROLLBACK)?;
-        if manifest.settings != prior.schema
-            || exclusive(&manifest) != prior.exclusive
-            || bubble(&manifest) != prior.bubble
+        let prior_manifest = manifest::validate_candidate(&bytes).map_err(|_| ROLLBACK)?;
+        // A tampered registry must not restore a different kind of mod.
+        if prior_manifest.kind() != installed.kind || prior_manifest.kind() != prior.kind {
+            return Err(SCHEMA);
+        }
+        let prior_contribution = prior_manifest.contribution();
+        if prior_manifest.settings() != &prior.schema
+            || prior_contribution.is_some_and(exclusive) != prior.exclusive
+            || prior_contribution.and_then(bubble) != prior.bubble
         {
             return Err(STORAGE);
+        }
+        // Verify the stored entry now; a bad prior package cannot be restored.
+        if let Some(process) = prior_manifest.process() {
+            self.store
+                .verify_process_entry(id, &prior.version, process)?;
         }
         if prior.schema != installed.schema {
             return Err(ROLLBACK);
@@ -741,6 +790,7 @@ impl Host {
             Installed {
                 version: prior.version,
                 digest: prior.digest,
+                kind: prior.kind,
                 active: claimed_active,
                 provenance: prior.provenance,
                 capabilities: prior.capabilities,
@@ -767,6 +817,7 @@ impl Host {
         if !manifest::valid_id(id) {
             return Err(STORAGE);
         }
+        // I6b: stop the process and clear runtime state before detaching files.
         self.store.write_settings(id, &installed.settings)?;
         let detached = self
             .store
@@ -829,6 +880,7 @@ impl Host {
             .map(|record| record.digest.clone())
             .or_else(|| approval.map(|approval| approval.digest.clone()))
             .ok_or(NOT_FOUND)?;
+        // I6b: stop the process, release the lease and clear queued events here.
         let mut next = self.state.clone();
         let mut changed = next.approvals.remove(id).is_some();
         if let Some(record) = next.mods.get_mut(id) {
