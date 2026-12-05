@@ -1,8 +1,8 @@
 use super::{
     super::manifest::ProcessManifest,
     broker::{LeaseGate, Port},
-    launcher::{launch_with_timeout, LaunchError, RunningWorker, StartupError},
-    protocol::{HostToMod, ModToHost, Status},
+    launcher::{launch_with_timeout, LaunchError, RunningWorker, StartupError, WorkerExit},
+    protocol::{ErrorCode, HostToMod, ModToHost, Status},
 };
 use std::{
     path::Path,
@@ -108,6 +108,46 @@ struct Health {
     nonce: u64,
 }
 
+/// How one natural worker termination maps onto state, lastError and retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitOutcome {
+    /// Requested or unrequested clean exit: no failure and no automatic retry.
+    Stopped,
+    /// Failure that counts against the existing failure streak.
+    Streak(&'static str),
+    /// Setup refusal: straight to Disabled, no streak and no automatic retry.
+    Setup(&'static str),
+}
+
+/// The single policy table for a worker's natural exit status. Every other
+/// exit code and every signal is `E_WORKER_EXIT` under the same streak.
+const EXIT_POLICY: [(i32, ExitOutcome); 5] = [
+    (0, ExitOutcome::Stopped),
+    (1, ExitOutcome::Streak("E_WORKER_CRASH")),
+    (2, ExitOutcome::Streak("E_WORKER_PROTOCOL")),
+    (3, ExitOutcome::Setup("E_WORKER_HANDSHAKE")),
+    (4, ExitOutcome::Setup("E_WORKER_CONFIG")),
+];
+
+fn exit_outcome(exit: WorkerExit) -> ExitOutcome {
+    let WorkerExit::Code(code) = exit else {
+        return ExitOutcome::Streak("E_WORKER_EXIT");
+    };
+    EXIT_POLICY
+        .iter()
+        .find_map(|&(status, outcome)| (status == code).then_some(outcome))
+        .unwrap_or(ExitOutcome::Streak("E_WORKER_EXIT"))
+}
+
+/// Closed wire codes whose worker fault is only recorded, never a transition.
+fn wire_error(code: ErrorCode) -> Option<&'static str> {
+    match code {
+        ErrorCode::AudioDevice => Some("E_AUDIO_DEVICE"),
+        ErrorCode::Model => Some("E_MODEL"),
+        _ => None,
+    }
+}
+
 impl Health {
     fn new(now: Instant, timing: &Timing) -> Self {
         Self {
@@ -137,6 +177,10 @@ pub(super) struct Supervisor<'a> {
     worker: Option<RunningWorker>,
     reaped_generation: Option<u64>,
     health: Option<Health>,
+    /// Set when stdout reached EOF before the worker exit was visible.
+    eof_since: Option<Instant>,
+    /// Closed lastError code for the process view.
+    last_error: Option<&'static str>,
     pub(super) last_failure: Option<LaunchError>,
     pub(super) startup_error: Option<StartupError>,
     sink: Option<Box<dyn FnMut(State) + 'a>>,
@@ -165,6 +209,8 @@ impl<'a> Supervisor<'a> {
             worker: None,
             reaped_generation: None,
             health: None,
+            eof_since: None,
+            last_error: None,
             last_failure: None,
             startup_error: None,
             sink: None,
@@ -179,6 +225,10 @@ impl<'a> Supervisor<'a> {
 
     pub(super) fn state(&self) -> State {
         self.state
+    }
+
+    pub(super) fn last_error_code(&self) -> Option<&'static str> {
+        self.last_error
     }
 
     pub(super) fn on_state(&mut self, sink: impl FnMut(State) + 'a) {
@@ -205,6 +255,19 @@ impl<'a> Supervisor<'a> {
         }
     }
 
+    /// Explicit user start of a disabled process: clears the failure streak
+    /// before one launch attempt. `E_DISABLED` only if it stays disabled.
+    pub(super) fn start_explicit(&mut self) -> Result<(), SupervisorError> {
+        if self.safe_mode {
+            return Err(SupervisorError::SafeMode);
+        }
+        if self.state == State::Disabled {
+            self.failures = 0;
+            return self.launch_next();
+        }
+        self.start()
+    }
+
     fn spawn(&mut self) -> Result<RunningWorker, StartupError> {
         #[cfg(test)]
         if let Some(launch) = &mut self.launcher {
@@ -221,6 +284,7 @@ impl<'a> Supervisor<'a> {
 
     fn launch_next(&mut self) -> Result<(), SupervisorError> {
         self.backoff.retry_at = None;
+        self.eof_since = None;
         self.generation = self
             .generation
             .checked_add(1)
@@ -237,9 +301,39 @@ impl<'a> Supervisor<'a> {
             Err(failure) => {
                 let cause = failure.cause;
                 let cleanup_failed = failure.cleanup.is_some();
+                // A natural status only classifies when no host-side check failed:
+                // a bad frame, a timeout or a failed reap keeps its own error.
+                let exit = failure.exit.filter(|_| cause == LaunchError::Closed);
                 self.startup_error = Some(failure);
-                self.record_failure(cause, Instant::now(), cleanup_failed);
-                Err(SupervisorError::Launch(cause))
+                match exit.map(exit_outcome) {
+                    Some(ExitOutcome::Setup(code)) => {
+                        self.retain_exit(exit.expect("known natural exit"), code);
+                        self.health = None;
+                        self.backoff.retry_at = None;
+                        self.transition(State::Disabled);
+                        Err(SupervisorError::Disabled)
+                    }
+                    Some(ExitOutcome::Streak(code)) => {
+                        let exit = exit.expect("known natural exit");
+                        self.record_failure_with(
+                            LaunchError::Exit(exit),
+                            code,
+                            Instant::now(),
+                            cleanup_failed,
+                        );
+                        Err(SupervisorError::Launch(LaunchError::Exit(exit)))
+                    }
+                    Some(ExitOutcome::Stopped) => {
+                        self.last_error = None;
+                        self.health = None;
+                        self.transition(State::Stopped);
+                        Ok(())
+                    }
+                    None => {
+                        self.record_failure(cause, Instant::now(), cleanup_failed);
+                        Err(SupervisorError::Launch(cause))
+                    }
+                }
             }
         }
     }
@@ -253,9 +347,20 @@ impl<'a> Supervisor<'a> {
     }
 
     fn record_failure(&mut self, cause: LaunchError, now: Instant, cleanup_failed: bool) {
+        self.record_failure_with(cause, cause.code(), now, cleanup_failed);
+    }
+
+    fn record_failure_with(
+        &mut self,
+        cause: LaunchError,
+        code: &'static str,
+        now: Instant,
+        cleanup_failed: bool,
+    ) {
         // No additional Pong is needed when an exit is observed between checks.
         self.reset_streak_if_healthy(now);
         self.last_failure = Some(cause);
+        self.last_error = Some(code);
         self.health = None;
         self.transition(State::Crashed);
         self.failures = self.failures.saturating_add(1);
@@ -267,6 +372,13 @@ impl<'a> Supervisor<'a> {
         }
     }
 
+    /// Record a natural exit status with its closed code. The status stays
+    /// available to the caller through `last_failure` after the worker is gone.
+    fn retain_exit(&mut self, exit: WorkerExit, code: &'static str) {
+        self.last_failure = Some(LaunchError::Exit(exit));
+        self.last_error = Some(code);
+    }
+
     fn fail_running(&mut self, cause: LaunchError, now: Instant) -> Result<(), SupervisorError> {
         let mut worker = self.worker.take().expect("live state owns its worker");
         let reap = worker.kill_and_reap();
@@ -275,6 +387,66 @@ impl<'a> Supervisor<'a> {
         }
         self.record_failure(cause, now, reap.is_err());
         reap.map_err(SupervisorError::Launch)
+    }
+
+    /// Classify an observed natural exit. The worker is reaped only after the
+    /// group is signalled, so its PID/PGID identity stays valid until then.
+    fn classify_exit(&mut self, exit: WorkerExit, now: Instant) -> Result<(), SupervisorError> {
+        let mut worker = self.worker.take().expect("live state owns its worker");
+        let reap = worker.kill_and_reap();
+        if reap.is_ok() {
+            self.reaped_generation = Some(self.generation);
+        }
+        self.eof_since = None;
+        if reap.is_err() {
+            self.record_failure(LaunchError::Cleanup, now, true);
+            return Err(SupervisorError::Launch(LaunchError::Cleanup));
+        }
+        match exit_outcome(exit) {
+            ExitOutcome::Stopped => {
+                self.last_error = None;
+                self.health = None;
+                self.backoff.retry_at = None;
+                self.transition(State::Stopped);
+                Ok(())
+            }
+            ExitOutcome::Streak(code) => {
+                self.record_failure_with(LaunchError::Exit(exit), code, now, false);
+                Ok(())
+            }
+            ExitOutcome::Setup(code) => {
+                self.retain_exit(exit, code);
+                self.health = None;
+                self.backoff.retry_at = None;
+                self.transition(State::Disabled);
+                Ok(())
+            }
+        }
+    }
+
+    /// Handle a closed transport. Pipe EOF can arrive just before the exit is
+    /// visible, so keep the worker and recheck instead of guessing a cause.
+    fn observe_eof(&mut self, now: Instant) -> Result<(), SupervisorError> {
+        if let Some(exit) = self
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.exit_status())
+        {
+            return self.classify_exit(exit, now);
+        }
+        let eof = *self.eof_since.get_or_insert(now);
+        if now.saturating_duration_since(eof) < self.timing.quit {
+            return Ok(());
+        }
+        // A worker that closed its transport but never exits is not a clean stop.
+        self.fail_running(LaunchError::Closed, now)
+    }
+
+    fn fail_send(&mut self, cause: LaunchError, now: Instant) -> Result<(), SupervisorError> {
+        if cause == LaunchError::Closed {
+            return self.observe_eof(now);
+        }
+        self.fail_running(cause, now)
     }
 
     pub(super) fn tick(&mut self, now: Instant) -> Result<(), SupervisorError> {
@@ -318,8 +490,16 @@ impl<'a> Supervisor<'a> {
                         self.reset_streak_if_healthy(now);
                     }
                 }
+                Ok(msg @ ModToHost::Error { code }) => {
+                    if let Some(error) = wire_error(code) {
+                        // A reported runtime fault keeps the process state.
+                        self.last_error = Some(error);
+                    }
+                    tap(msg);
+                }
                 Ok(msg) => tap(msg),
                 Err(LaunchError::Timeout) => break, // No received event yet.
+                Err(LaunchError::Closed) => return self.observe_eof(now),
                 Err(cause) => return self.fail_running(cause, now),
             }
         }
@@ -336,7 +516,7 @@ impl<'a> Supervisor<'a> {
                 .expect("live worker")
                 .send(HostToMod::Ping { nonce })
             {
-                return self.fail_running(cause, now);
+                return self.fail_send(cause, now);
             }
             health.pending = Some((nonce, Instant::now().max(now) + self.timing.health));
         }
@@ -345,6 +525,7 @@ impl<'a> Supervisor<'a> {
 
     pub(super) fn stop(&mut self) -> Result<Option<StopVia>, SupervisorError> {
         self.backoff.retry_at = None;
+        self.eof_since = None;
         let Some(mut worker) = self.worker.take() else {
             if self.state != State::Disabled {
                 self.transition(State::Stopped);
@@ -364,16 +545,29 @@ impl<'a> Supervisor<'a> {
             }
             Ok(StopVia::Kill)
         })();
+        // Sample before reaping: the requested quit may have exited cleanly,
+        // but a status produced by our own TERM/KILL is not a worker failure.
+        let clean_quit = matches!(phase, Ok(StopVia::Quit))
+            && worker.exit_status() == Some(WorkerExit::Code(0));
         let reap = worker.kill_and_reap();
         if reap.is_ok() {
             self.reaped_generation = Some(self.generation);
+            if clean_quit {
+                self.last_failure = None;
+                self.last_error = None;
+            }
+        }
+        let outcome = reap.and(phase);
+        if let Err(cause) = outcome {
+            self.last_failure = Some(cause);
+            self.last_error = Some(cause.code());
         }
         self.transition(if reap.is_ok() {
             State::Stopped
         } else {
             State::Crashed
         });
-        reap.and(phase).map(Some).map_err(SupervisorError::Launch)
+        outcome.map(Some).map_err(SupervisorError::Launch)
     }
 
     pub(super) fn stop_all(mods: &mut [Self]) -> Result<(), SupervisorError> {
@@ -461,6 +655,19 @@ mod tests {
             assert!(
                 Instant::now() < until,
                 "expected {target:?}, got {:?}",
+                s.state
+            );
+            s.tick(Instant::now()).unwrap();
+            std::thread::yield_now();
+        }
+    }
+
+    fn wait_for_exit(s: &mut Supervisor<'_>) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while matches!(s.state, State::Ready | State::Active) {
+            assert!(
+                Instant::now() < until,
+                "worker exit was not observed: {:?}",
                 s.state
             );
             s.tick(Instant::now()).unwrap();
@@ -679,5 +886,196 @@ mod tests {
         assert_eq!(s.failures, 1);
         assert_eq!(s.backoff.delay, timing().retry);
         f.assert_reaped();
+    }
+
+    #[test]
+    fn a_clean_worker_exit_stops_without_a_failure_code_or_retry() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "supervisor-clean");
+        s.start().unwrap();
+        assert_eq!(s.stop(), Ok(Some(StopVia::Quit)));
+        assert_eq!(
+            (s.state, s.failures, s.last_error_code()),
+            (State::Stopped, 0, None)
+        );
+        assert_eq!((s.backoff.retry_at, s.reaped_generation), (None, Some(1)));
+        f.assert_reaped();
+
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "supervisor-eof");
+        s.start().unwrap();
+        wait_for_exit(&mut s);
+        assert_eq!(
+            (s.state, s.failures, s.last_error_code()),
+            (State::Stopped, 0, None)
+        );
+        assert_eq!((s.backoff.retry_at, s.reaped_generation), (None, Some(1)));
+        f.assert_reaped();
+        let generation = s.generation;
+        s.tick(Instant::now() + Duration::from_secs(3600)).unwrap();
+        assert_eq!((s.state, s.generation), (State::Stopped, generation));
+    }
+
+    #[test]
+    fn worker_exit_codes_use_the_closed_codes_and_the_failure_streak() {
+        for (mode, code) in [
+            ("exit-after-ready-1", "E_WORKER_CRASH"),
+            ("exit-after-ready-2", "E_WORKER_PROTOCOL"),
+            ("exit-after-ready-7", "E_WORKER_EXIT"),
+            ("signal-after-ready", "E_WORKER_EXIT"),
+        ] {
+            let f = fixture();
+            let mut s = supervisor(&f, false, |_| mode);
+            s.start().unwrap();
+            wait_for_exit(&mut s);
+            assert_eq!(s.state, State::Crashed, "{mode}");
+            assert_eq!(s.failures, 1, "{mode}");
+            assert_eq!(s.last_error_code(), Some(code), "{mode}");
+            assert_eq!(s.backoff.delay, timing().retry, "{mode}");
+            assert!(s.backoff.retry_at.is_some(), "{mode}");
+            assert_eq!(s.reaped_generation, Some(1), "{mode}");
+            f.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn worker_setup_exit_codes_disable_without_a_streak_or_retry() {
+        for (mode, code) in [
+            ("exit-before-ready-3", "E_WORKER_HANDSHAKE"),
+            ("exit-before-ready-4", "E_WORKER_CONFIG"),
+        ] {
+            let f = fixture();
+            let mut s = supervisor(&f, false, |_| mode);
+            let observed = (
+                s.start().err(),
+                s.state,
+                s.failures,
+                s.last_error_code(),
+                s.backoff.retry_at,
+            );
+            assert_eq!(
+                observed,
+                (
+                    Some(SupervisorError::Disabled),
+                    State::Disabled,
+                    0,
+                    Some(code),
+                    None
+                ),
+                "{mode}"
+            );
+            let generation = s.generation;
+            s.tick(Instant::now() + Duration::from_secs(3600)).unwrap();
+            assert_eq!(
+                (s.state, s.generation, s.failures),
+                (State::Disabled, generation, 0),
+                "{mode}"
+            );
+            f.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn host_launch_errors_keep_their_code_and_the_failure_streak() {
+        for (cause, code) in [
+            (LaunchError::Entry, "E_ENTRY"),
+            (LaunchError::Timeout, "E_TIMEOUT"),
+        ] {
+            let f = fixture();
+            let mut s = Supervisor::new(&f.manifest, &f.package, &f.data, false, timing());
+            s.launcher = Some(Box::new(move |_, _| Err(cause.into())));
+            let observed = (
+                s.start().err(),
+                s.state,
+                s.failures,
+                s.last_error_code(),
+                s.backoff.retry_at.is_some(),
+            );
+            assert_eq!(
+                observed,
+                (
+                    Some(SupervisorError::Launch(cause)),
+                    State::Crashed,
+                    1,
+                    Some(code),
+                    true
+                ),
+                "{code}"
+            );
+            assert!(!f.data.join("report.json").exists(), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_host_detected_failure_keeps_its_code_after_the_host_kills_the_worker() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "invalid-after-ready");
+        s.start().unwrap();
+        wait_for_exit(&mut s);
+        assert_eq!(s.state, State::Crashed);
+        assert_eq!(s.failures, 1);
+        assert_eq!(s.last_error_code(), Some("E_PROTOCOL"));
+        assert_eq!(s.reaped_generation, Some(1));
+        f.assert_reaped();
+    }
+
+    #[test]
+    fn an_explicit_start_from_disabled_clears_the_streak_and_launches() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |generation| {
+            if generation <= 3 {
+                "exit-after-ready-1"
+            } else {
+                "supervisor-clean"
+            }
+        });
+        s.start().unwrap();
+        for generation in 1..=3 {
+            wait_for_exit(&mut s);
+            assert_eq!(s.failures, generation);
+            if generation < 3 {
+                s.tick(s.backoff.retry_at.unwrap()).unwrap();
+            }
+        }
+        assert_eq!((s.state, s.failures), (State::Disabled, 3));
+        assert_eq!(s.start_explicit(), Ok(()));
+        assert_eq!((s.state, s.failures, s.generation), (State::Ready, 0, 4));
+        assert_eq!(s.stop(), Ok(Some(StopVia::Quit)));
+        f.assert_reaped();
+    }
+
+    #[test]
+    fn a_wire_runtime_error_is_the_last_error_without_a_transition() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "supervisor-wire-error");
+        s.start().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while s.last_error_code().is_none() {
+            assert!(Instant::now() < until, "wire error was not recorded");
+            s.tick(Instant::now()).unwrap();
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            (s.last_error_code(), s.state, s.failures),
+            (Some("E_AUDIO_DEVICE"), State::Ready, 0)
+        );
+        assert_eq!(s.stop(), Ok(Some(StopVia::Quit)));
+        assert_eq!((s.state, s.last_error_code()), (State::Stopped, None));
+        assert_eq!(s.reaped_generation, Some(1));
+        assert!(s.backoff.retry_at.is_none());
+        f.assert_reaped();
+    }
+
+    #[test]
+    fn failed_stop_reap_surfaces_the_closed_cleanup_cause() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "exit-after-ready-0");
+        s.start().unwrap();
+        let pid = f.report()["pid"].as_i64().unwrap() as libc::pid_t;
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        assert_eq!(s.stop().err().map(|error| error.code()), Some("E_WORKER_CLEANUP"));
+        assert_eq!((s.state, s.reaped_generation), (State::Crashed, None));
+        assert_eq!(s.last_error_code(), Some("E_WORKER_CLEANUP"));
+        assert!(s.backoff.retry_at.is_none());
     }
 }

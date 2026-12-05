@@ -15,6 +15,14 @@ pub(super) enum LaunchError {
     Closed,
     Backpressure,
     Cleanup,
+    Exit(WorkerExit),
+}
+
+/// Natural termination of the owned worker, observed without reaping it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WorkerExit {
+    Code(i32),
+    Signal(i32),
 }
 
 #[derive(Debug)]
@@ -22,6 +30,8 @@ pub(super) struct StartupError {
     pub(super) cause: LaunchError,
     pub(super) stderr_tail: String,
     pub(super) cleanup: Option<LaunchError>,
+    /// Natural exit status when the worker was already gone before ready.
+    pub(super) exit: Option<WorkerExit>,
 }
 
 impl From<LaunchError> for StartupError {
@@ -30,6 +40,7 @@ impl From<LaunchError> for StartupError {
             cause,
             stderr_tail: String::new(),
             cleanup: None,
+            exit: None,
         }
     }
 }
@@ -49,6 +60,7 @@ impl LaunchError {
             Self::Closed => "E_WORKER_CLOSED",
             Self::Backpressure => "E_WORKER_BACKPRESSURE",
             Self::Cleanup => "E_WORKER_CLEANUP",
+            Self::Exit(_) => "E_WORKER_EXIT",
         }
     }
 }
@@ -222,11 +234,18 @@ mod linux {
         let child = cmd.spawn().map_err(|_| LaunchError::Spawn)?;
         let mut worker = RunningWorker::new(child);
         if let Err(cause) = worker.handshake(id, generation, token, approved, timeout) {
+            // EOF can arrive just before the exit is visible: wait, bounded by
+            // the handshake timeout, for the status the worker already committed.
+            if matches!(cause, LaunchError::Closed) {
+                let _ = worker.wait_exited(timeout);
+            }
+            let exit = worker.exit_status();
             let cleanup = worker.kill_and_reap().err();
             return Err(StartupError {
                 cause,
                 stderr_tail: worker.stderr_tail(),
                 cleanup,
+                exit,
             });
         }
         Ok(worker)
@@ -493,6 +512,25 @@ mod linux {
                 .iter()
                 .map(String::as_str)
                 .collect()
+        }
+
+        /// Natural exit status, sampled without reaping so the owned PID/PGID
+        /// stays valid until the group has been cleaned up.
+        pub(crate) fn exit_status(&self) -> Option<WorkerExit> {
+            let child = self.child.as_ref()?;
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            let rc = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, flags) };
+            if rc != 0 || unsafe { info.si_pid() } == 0 {
+                return None;
+            }
+            match info.si_code {
+                libc::CLD_EXITED => Some(WorkerExit::Code(unsafe { info.si_status() })),
+                libc::CLD_KILLED | libc::CLD_DUMPED => {
+                    Some(WorkerExit::Signal(unsafe { info.si_status() }))
+                }
+                _ => None,
+            }
         }
 
         pub(crate) fn wait_exited(&self, timeout: Duration) -> Result<bool, LaunchError> {
@@ -934,6 +972,9 @@ pub(in crate::mod_host::process) mod tests {
             "token_leaked": std::env::args().chain(std::env::vars().flat_map(|(k,v)| [k,v])).any(|v| v.contains(&session_token)),
             "token_is_hex": session_token.len() == 32 && session_token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
         })).unwrap()).unwrap();
+        if let Some(code) = mode.strip_prefix("exit-before-ready-") {
+            std::process::exit(code.parse().unwrap());
+        }
         match mode.as_str() {
             "startup-diagnostic" => {
                 std::io::stderr()
@@ -995,6 +1036,16 @@ pub(in crate::mod_host::process) mod tests {
             },
         };
         write_frame(&mut out, &ready.encode().unwrap()).unwrap();
+        if mode == "supervisor-eof" {
+            return;
+        }
+        if let Some(code) = mode.strip_prefix("exit-after-ready-") {
+            std::process::exit(code.parse().unwrap());
+        }
+        if mode == "signal-after-ready" {
+            unsafe { libc::raise(libc::SIGTERM) };
+            unreachable!("default SIGTERM disposition terminates the fixture");
+        }
         if matches!(mode.as_str(), "eof-after-ready" | "invalid-after-ready") {
             if mode == "invalid-after-ready" {
                 out.write_all(b"oops").unwrap();
@@ -1010,7 +1061,8 @@ pub(in crate::mod_host::process) mod tests {
         }
         if mode.starts_with("supervisor-") {
             if mode == "supervisor-crash" {
-                return;
+                // A crashing worker exits non-zero; exit 0 is a clean stop now.
+                std::process::exit(1);
             }
             while let Some(payload) = read_frame(&mut input).unwrap() {
                 match HostToMod::decode(&payload) {
@@ -1021,6 +1073,17 @@ pub(in crate::mod_host::process) mod tests {
                         }
                     }
                     Decode::Known(HostToMod::Ping { nonce }) if mode != "supervisor-mute" => {
+                        if mode == "supervisor-wire-error" {
+                            write_frame(
+                                &mut out,
+                                &ModToHost::Error {
+                                    code: ErrorCode::AudioDevice,
+                                }
+                                .encode()
+                                .unwrap(),
+                            )
+                            .unwrap();
+                        }
                         if mode == "supervisor-status" {
                             let state = match nonce {
                                 1 => Status::Listening,
