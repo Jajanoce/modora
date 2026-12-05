@@ -217,13 +217,7 @@ impl<'a> Broker<'a> {
         if self.state(Some(id)) == AudioState::Paused {
             return Err(Error::State);
         }
-        if self
-            .paused_owners
-            .values()
-            .any(|lease| lease.phase == Phase::Resuming && lease.id != id)
-        {
-            return Err(Error::Busy);
-        }
+        // A resumed record supplies parameters, not a reservation on the slot.
         if let Some(owner) = self.paused_owners.get(id) {
             if !owner.matches(id, worker) || owner.phase != Phase::Resuming {
                 return Err(Error::State);
@@ -862,6 +856,28 @@ mod tests {
         assert_eq!(observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at), Decision::Accept(released(1)));
         b.poll("a", &mut w, now + Duration::from_secs(2)).unwrap();
         assert_eq!((w.killed, b.state(None)), (0, AudioState::Paused));
+    }
+
+    #[test]
+    fn resuming_without_a_lease_does_not_reserve_the_slot() {
+        let (mut b, mut a, mut other) = (new(), Worker::ready(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut a), Ok(1));
+        b.pause("a", &mut a).unwrap();
+        b.event("a", &mut a, status(Status::Paused), now);
+        b.revoke("a", &mut a, RevokeReason::Tts, now).unwrap();
+        b.event("a", &mut a, released(1), now);
+        assert_eq!(
+            b.resume_after("a", &mut a, RevokeReason::Tts, now),
+            Err(Error::State)
+        );
+        b.resume("a", &mut a).unwrap();
+        assert_eq!(a.messages.last(), Some(&HostToMod::Resume {}));
+        assert_eq!(b.state(None), AudioState::Idle);
+        // A has not requested a new lease. B may acquire, but A may not overlap it.
+        assert_eq!(acquire(&mut b, "b", &mut other), Ok(2));
+        assert_eq!(acquire(&mut b, "a", &mut a), Err(Error::Busy));
+        assert_eq!(a.messages.last(), Some(&HostToMod::Resume {}));
     }
 
     #[test]
