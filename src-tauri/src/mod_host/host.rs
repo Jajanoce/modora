@@ -394,6 +394,20 @@ impl Host {
         self.store.mark_clean()
     }
 
+    /// The integration records a clean run only after every worker was reaped.
+    /// A test that asked for an unclean run keeps its marker.
+    #[allow(dead_code)] // I6b-1b shutdown calls this after a confirmed stop_all.
+    pub(super) fn finish(&self, reaps_confirmed: bool) {
+        if !reaps_confirmed {
+            return;
+        }
+        #[cfg(test)]
+        if !self.clean_on_drop {
+            return;
+        }
+        let _ = self.mark_clean();
+    }
+
     #[cfg(test)]
     pub(super) fn fail_after_rename(&self) {
         self.store.fail_after_rename();
@@ -810,12 +824,26 @@ impl Host {
         id: &str,
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
+        self.deactivate_checked(id, expected_revision, || Ok(()))
+    }
+
+    /// The hook runs after every fail-closed check and before the commit, so a
+    /// failed process stop blocks the transition and an `expectedRevision`
+    /// conflict never stops a process.
+    pub(super) fn deactivate_checked(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+        before_commit: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<Snapshot, &'static str> {
         self.guard(expected_revision)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
         if !installed.active {
             return Ok(self.snapshot());
         }
-        // I6b: stop the running process and release its leases here first.
+        // I6b: stop and reap the running process and release its leases here,
+        // before the registry commit; a failed stop blocks the transition.
+        before_commit()?;
         let mut next = self.state.clone();
         if let Some(record) = next.mods.get_mut(id) {
             record.active = false;
@@ -897,12 +925,24 @@ impl Host {
         id: &str,
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
+        self.uninstall_checked(id, expected_revision, || Ok(()))
+    }
+
+    /// The process stop and runtime retirement happen before the settings
+    /// rewrite, the package detach and the commit.
+    pub(super) fn uninstall_checked(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+        before_commit: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<Snapshot, &'static str> {
         self.guard(expected_revision)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
         if !manifest::valid_id(id) {
             return Err(STORAGE);
         }
-        // I6b: stop the process and clear runtime state before detaching files.
+        // I6b: stop the process and clear runtime state before any file moves.
+        before_commit()?;
         self.store.write_settings(id, &installed.settings)?;
         let detached = self
             .store
@@ -955,6 +995,17 @@ impl Host {
         id: &str,
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
+        self.revoke_checked(id, expected_revision, || Ok(()))
+    }
+
+    /// The process stop and lease release happen after the lookups and before
+    /// any approval or activation change is committed.
+    pub(super) fn revoke_checked(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+        before_commit: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<Snapshot, &'static str> {
         self.guard(expected_revision)?;
         let approval = self.state.approvals.get(id);
         let installed = self.state.mods.get(id);
@@ -966,6 +1017,7 @@ impl Host {
             .or_else(|| approval.map(|approval| approval.digest.clone()))
             .ok_or(NOT_FOUND)?;
         // I6b: stop the process, release the lease and clear queued events here.
+        before_commit()?;
         let mut next = self.state.clone();
         let mut changed = next.approvals.remove(id).is_some();
         if let Some(record) = next.mods.get_mut(id) {
@@ -2899,5 +2951,82 @@ mod tests {
         assert_eq!(host.prepare_launch("fixture.worker").err(), Some(STORAGE));
         assert!(!root.join("data/fixture.worker/launch-settings.json").exists());
         assert_eq!(host.get_snapshot().revision, active.revision);
+    }
+
+    #[test]
+    fn checked_activation_changes_run_the_stop_hook_after_the_revision_guard() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let approved = host.approve_import(&path, 1, 0).unwrap();
+        let installed = host.install(&path, 2, approved.revision).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+
+        let calls = std::cell::Cell::new(0);
+        let blocked = || {
+            calls.set(calls.get() + 1);
+            Err("E_BUSY")
+        };
+        // A stale revision is refused before the hook can stop anything.
+        assert_eq!(
+            host.deactivate_checked("fixture.data", active.revision + 1, &blocked),
+            Err("E_CONFLICT")
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(host.get_snapshot(), active);
+
+        // A failed stop leaves the active mod, the revision and the registry
+        // exactly as they were.
+        let registry = fs::read(root.join("registry.json")).unwrap();
+        assert_eq!(
+            host.deactivate_checked("fixture.data", active.revision, &blocked),
+            Err("E_BUSY")
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(host.get_snapshot(), active);
+        assert_eq!(fs::read(root.join("registry.json")).unwrap(), registry);
+
+        let deactivated = host
+            .deactivate_checked("fixture.data", active.revision, || Ok(()))
+            .unwrap();
+        assert!(!deactivated.mods[0].active);
+        assert_eq!(deactivated.revision, active.revision + 1);
+    }
+
+    #[test]
+    fn checked_uninstall_and_revoke_abort_before_any_registry_or_file_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let approved = host.approve_import(&path, 1, 0).unwrap();
+        let installed = host.install(&path, 2, approved.revision).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        let registry = fs::read(root.join("registry.json")).unwrap();
+        let package = root.join("packages/fixture.data/1.0.0/mod.json");
+
+        assert_eq!(
+            host.uninstall_checked("fixture.data", active.revision, || Err("E_BUSY")),
+            Err("E_BUSY")
+        );
+        assert_eq!(host.get_snapshot(), active);
+        assert_eq!(fs::read(root.join("registry.json")).unwrap(), registry);
+        assert_eq!(fs::read(&package).unwrap(), bytes);
+
+        assert_eq!(
+            host.revoke_checked("fixture.data", active.revision, || Err("E_BUSY")),
+            Err("E_BUSY")
+        );
+        assert_eq!(host.get_snapshot(), active);
+        assert_eq!(fs::read(root.join("registry.json")).unwrap(), registry);
+
+        // The unhooked methods keep their previous behavior.
+        let removed = host.uninstall("fixture.data", active.revision).unwrap();
+        assert_eq!(removed.revision, active.revision + 1);
+        assert!(removed.mods.is_empty());
+        assert!(!package.exists());
     }
 }

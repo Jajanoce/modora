@@ -7,6 +7,9 @@
 
 use serde::Serialize;
 
+/// Main-window event carrying one ordered `{id, process}` view change.
+pub(crate) const PROCESS_EVENT: &str = "mod-host-process";
+
 /// The frozen process projection of Addendum C. Fields never carry free text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +22,19 @@ pub(crate) struct ProcessView {
     pub(crate) last_error: Option<&'static str>,
 }
 
+/// `mod_host_process_status` result: every installed process mod, stopped included.
+#[derive(Serialize)]
+pub(crate) struct ProcessStatus {
+    pub(crate) processes: Vec<ProcessStatusEntry>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ProcessStatusEntry {
+    pub(crate) id: String,
+    #[serde(flatten)]
+    pub(crate) process: ProcessView,
+}
+
 #[cfg(target_os = "linux")]
 pub(in crate::mod_host) use imp::ProcessRuntime;
 #[cfg(all(test, target_os = "linux"))]
@@ -29,10 +45,13 @@ mod imp {
     use super::super::{
         broker::{Broker, RELEASE_TIMEOUT},
         launcher::{LaunchError, RunningWorker, StartupError},
-        supervisor::{Observation, State, Supervisor, SupervisorError, Timing},
+        supervisor::{State, Supervisor, SupervisorError, Timing},
     };
-    use super::ProcessView;
-    use crate::mod_host::{host::Host, manifest::ModKind};
+    use super::{ProcessStatus, ProcessStatusEntry, ProcessView};
+    use crate::mod_host::{
+        host::{Host, Snapshot},
+        manifest::ModKind,
+    };
     use std::{
         collections::BTreeMap,
         time::{Duration, Instant},
@@ -94,6 +113,9 @@ mod imp {
         sequence: BTreeMap<String, u64>,
         pending: Vec<(String, ProcessView)>,
         safe_mode: bool,
+        /// Latches an unconfirmed shutdown reap so no later call can claim a
+        /// clean run after the owned workers map is already empty.
+        shutdown_unconfirmed: bool,
         /// The one shared microphone owner; I6b-2 drives it.
         #[allow(dead_code)]
         broker: Broker<'static>,
@@ -114,6 +136,7 @@ mod imp {
                 sequence: BTreeMap::new(),
                 pending: Vec::new(),
                 safe_mode,
+                shutdown_unconfirmed: false,
                 broker: Broker::new(safe_mode, RELEASE_TIMEOUT),
                 #[cfg(test)]
                 factory: None,
@@ -121,16 +144,26 @@ mod imp {
         }
 
         fn base(&self, id: &str) -> Base {
-            self.workers.get(id).map_or_else(
-                || base(State::Stopped, 0, 0, None),
-                |worker| {
-                    base(
-                        worker.state(),
-                        worker.generation,
-                        worker.failures(),
-                        worker.last_error_code(),
-                    )
-                },
+            let Some(worker) = self.workers.get(id) else {
+                return base(State::Stopped, 0, 0, None);
+            };
+            // An unconfirmed reap is terminal and reported through the view
+            // only: the public state is disabled, the closed cleanup code
+            // carries the cause, and the supervisor keeps its last phase.
+            if worker.cleanup_failed {
+                return Base {
+                    state: "disabled",
+                    mic: "stopped",
+                    generation: worker.generation,
+                    failures: worker.failures(),
+                    last_error: Some("E_WORKER_CLEANUP"),
+                };
+            }
+            base(
+                worker.state(),
+                worker.generation,
+                worker.failures(),
+                worker.last_error_code(),
             )
         }
 
@@ -156,17 +189,31 @@ mod imp {
         /// Drains every phase the supervisor recorded, in occurrence order. No
         /// caller re-enters the slot lock while these views are built.
         fn observe(&mut self, id: &str) {
-            let observations: Vec<Observation> = match self.workers.get_mut(id) {
-                Some(worker) => worker.take_observations(),
+            let (cleanup_failed, observations) = match self.workers.get_mut(id) {
+                Some(worker) => (worker.cleanup_failed, worker.take_observations()),
                 None => return,
             };
             for observation in observations {
-                let base = base(
-                    observation.state,
-                    observation.generation,
-                    observation.failures,
-                    observation.last_error,
-                );
+                // The terminal phase after a failed reap is projected as the
+                // same disabled view the public stop returns.
+                let base = if cleanup_failed
+                    && matches!(observation.state, State::Crashed | State::Disabled)
+                {
+                    Base {
+                        state: "disabled",
+                        mic: "stopped",
+                        generation: observation.generation,
+                        failures: observation.failures,
+                        last_error: Some("E_WORKER_CLEANUP"),
+                    }
+                } else {
+                    base(
+                        observation.state,
+                        observation.generation,
+                        observation.failures,
+                        observation.last_error,
+                    )
+                };
                 self.emit(id, base);
             }
         }
@@ -178,7 +225,7 @@ mod imp {
         ) -> Result<ProcessView, &'static str> {
             if let Some(worker) = self.workers.get(id) {
                 if worker.cleanup_failed {
-                    return Err("E_WORKER_CLEANUP");
+                    return Err("E_DISABLED");
                 }
                 match worker.state() {
                     State::Starting | State::Ready | State::Active | State::Crashed => {
@@ -228,7 +275,10 @@ mod imp {
                 Err(SupervisorError::Disabled) => Err("E_DISABLED"),
                 Err(SupervisorError::Busy) => Err("E_BUSY"),
                 Err(SupervisorError::Launch(cause)) if cause == LaunchError::Cleanup => {
-                    Err("E_WORKER_CLEANUP")
+                    // A failed cleanup leaves the attempt disabled, so start
+                    // refuses with the existing E_DISABLED and the cause stays
+                    // readable from the process view.
+                    Err("E_DISABLED")
                 }
                 Err(SupervisorError::Launch(_)) => {
                     if self
@@ -252,8 +302,15 @@ mod imp {
             if host.installed_kind(id)? != ModKind::Process {
                 return Err("E_NOT_PROCESS");
             }
-            self.stop_worker(id)?;
-            Ok(self.view(id))
+            match self.stop_worker(id) {
+                // The unconfirmed reap is reported through the view, never as a
+                // command error: state=disabled, lastError=E_WORKER_CLEANUP.
+                Err("E_WORKER_CLEANUP") => Ok(self.view(id)),
+                result => {
+                    result?;
+                    Ok(self.view(id))
+                }
+            }
         }
 
         fn stop_worker(&mut self, id: &str) -> Result<(), &'static str> {
@@ -269,7 +326,39 @@ mod imp {
             &mut self,
             id: &str,
         ) -> Result<(), &'static str> {
-            self.stop_worker(id)
+            match self.stop_worker(id) {
+                // A registry transition cannot proceed while the old worker's
+                // reap is unconfirmed. E_BUSY is deliberately reused so the
+                // admin allowlist and the v1 commands do not grow; this block
+                // clears only when the app restarts and the worker is gone.
+                Err("E_WORKER_CLEANUP") => Err("E_BUSY"),
+                result => result,
+            }
+        }
+
+        /// Every installed process mod, stopped and never started included.
+        pub(in crate::mod_host) fn status(&self, host: &Host) -> ProcessStatus {
+            ProcessStatus {
+                processes: host
+                    .get_snapshot()
+                    .mods
+                    .into_iter()
+                    .filter(|view| view.kind == ModKind::Process)
+                    .map(|view| ProcessStatusEntry {
+                        id: view.id.clone(),
+                        process: self.view(&view.id),
+                    })
+                    .collect(),
+            }
+        }
+
+        /// Adds the runtime-only projection to every process mod of a snapshot.
+        pub(in crate::mod_host) fn attach(&self, snapshot: &mut Snapshot) {
+            for view in &mut snapshot.mods {
+                if view.kind == ModKind::Process {
+                    view.process = Some(self.view(&view.id));
+                }
+            }
         }
 
         /// One bounded tick over the owned workers. A restart needs a fresh gate
@@ -323,9 +412,14 @@ mod imp {
             *next = next.saturating_add(1);
         }
 
-        pub(in crate::mod_host) fn shutdown(&mut self) {
+        /// Stops and reaps every owned worker. The boolean reports whether
+        /// every reap was confirmed, so shutdown can keep the unclean marker.
+        pub(in crate::mod_host) fn shutdown(&mut self) -> bool {
             let mut workers: Vec<_> = std::mem::take(&mut self.workers).into_values().collect();
-            let _ = Supervisor::stop_all(&mut workers);
+            if Supervisor::stop_all(&mut workers).is_err() {
+                self.shutdown_unconfirmed = true;
+            }
+            !self.shutdown_unconfirmed
         }
 
         pub(in crate::mod_host) fn take_pending(&mut self) -> Vec<(String, ProcessView)> {
@@ -376,8 +470,8 @@ mod imp {
 
 #[cfg(not(target_os = "linux"))]
 mod imp {
-    use super::ProcessView;
-    use crate::mod_host::host::Host;
+    use super::{ProcessStatus, ProcessView};
+    use crate::mod_host::host::{Host, Snapshot};
     use std::time::Instant;
 
     pub(in crate::mod_host) struct ProcessRuntime;
@@ -389,9 +483,11 @@ mod imp {
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop_for_registry(&mut self, _: &str) -> Result<(), &'static str> { Ok(()) }
+        pub(in crate::mod_host) fn status(&self, _: &Host) -> ProcessStatus { ProcessStatus { processes: Vec::new() } }
+        pub(in crate::mod_host) fn attach(&self, _: &mut Snapshot) {}
         pub(in crate::mod_host) fn tick(&mut self, _: &Host, _: Instant) -> Vec<(String, ProcessView)> { Vec::new() }
         pub(in crate::mod_host) fn remove(&mut self, _: &str) {}
-        pub(in crate::mod_host) fn shutdown(&mut self) {}
+        pub(in crate::mod_host) fn shutdown(&mut self) -> bool { true }
         pub(in crate::mod_host) fn take_pending(&mut self) -> Vec<(String, ProcessView)> { Vec::new() }
     }
 }
@@ -477,26 +573,140 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfirmed_reap_stays_failed_and_blocks_start_stop_registry_and_remove() {
+    fn an_unconfirmed_reap_is_a_disabled_view_and_blocks_registry_and_start() {
         let (_temp, host, mut runtime) = setup();
         let worker = runtime.inject_fixture(|_| "exit-after-ready-0");
         runtime.start(&host, "fixture.worker").unwrap();
         reap_externally(&worker);
         runtime.take_pending();
-        let refused = Some("E_WORKER_CLEANUP");
-        assert_eq!(runtime.stop_for_registry("fixture.worker").err(), refused);
-        assert_eq!(phases(runtime.take_pending()), [("stopping", 3), ("crashed", 4)]);
-        for _ in 0..2 {
-            assert_eq!(runtime.stop_for_registry("fixture.worker").err(), refused);
-            assert_eq!(runtime.stop(&host, "fixture.worker").err(), refused);
-        }
+        // A registry transition cannot commit while the old worker's reap is
+        // unconfirmed; E_BUSY is deliberately reused for that refusal.
+        assert_eq!(
+            runtime.stop_for_registry("fixture.worker").err(),
+            Some("E_BUSY")
+        );
+        assert_eq!(
+            phases(runtime.take_pending()),
+            [("stopping", 3), ("disabled", 4)]
+        );
         let view = runtime.view("fixture.worker");
-        assert_eq!((view.state, view.last_error), ("crashed", Some("E_WORKER_CLEANUP")));
-        assert_eq!(runtime.start(&host, "fixture.worker").err(), Some("E_WORKER_CLEANUP"));
+        assert_eq!(
+            (view.state, view.failures, view.last_error),
+            ("disabled", 0, Some("E_WORKER_CLEANUP"))
+        );
+        // The public stop reports the failed view, never a command error.
+        assert_eq!(runtime.stop(&host, "fixture.worker").unwrap(), view);
         assert!(runtime.take_pending().is_empty());
+        // A later start refuses without launching or clearing the failure.
+        for _ in 0..2 {
+            assert_eq!(
+                runtime.start(&host, "fixture.worker").err(),
+                Some("E_DISABLED")
+            );
+        }
+        assert_eq!(runtime.view("fixture.worker"), view);
+        assert!(runtime.take_pending().is_empty());
+        // A blocked stop leaves no pending retry.
+        runtime.tick(&host, Instant::now() + Duration::from_secs(30));
+        assert_eq!(worker.starts(), 1);
+        assert!(runtime.take_pending().is_empty());
+        // A reinstall cannot reuse the unconfirmed owner.
         runtime.remove("fixture.worker");
         assert_eq!(runtime.view("fixture.worker"), view);
         assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    fn status_and_snapshot_projection_cover_process_mods_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut host = host(temp.path());
+        let bytes = serde_json::to_vec(&json!({
+            "schemaVersion": 1, "id": "fixture.data", "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"}, "capabilities": [],
+            "exclusive": [], "settings": {},
+        }))
+        .unwrap();
+        let path = temp.path().join("data.json");
+        fs::write(&path, &bytes).unwrap();
+        let revision = host.get_snapshot().revision;
+        let approved = host.approve_import(&path, 1, revision).unwrap();
+        host.install(&path, 2, approved.revision).unwrap();
+
+        let runtime = ProcessRuntime::new(false);
+        let status = serde_json::to_value(runtime.status(&host)).unwrap();
+        assert_eq!(
+            status,
+            json!({"processes": [{"id": "fixture.worker", "state": "stopped",
+                "mic": "stopped", "generation": 0, "sequence": 0,
+                "failures": 0, "lastError": null}]})
+        );
+
+        let mut snapshot = host.get_snapshot();
+        runtime.attach(&mut snapshot);
+        let document = serde_json::to_value(&snapshot).unwrap();
+        let mods = document["mods"].as_array().unwrap();
+        let process = mods.iter().find(|view| view["id"] == "fixture.worker").unwrap();
+        assert_eq!(
+            process["process"],
+            json!({"state": "stopped", "mic": "stopped", "generation": 0,
+                "sequence": 0, "failures": 0, "lastError": null})
+        );
+        assert_eq!(snapshot.mods.len(), 2);
+        assert_eq!(
+            snapshot
+                .mods
+                .iter()
+                .find(|view| view.id == "fixture.worker")
+                .unwrap()
+                .process,
+            Some(runtime.view("fixture.worker"))
+        );
+        // The v1 contribution keeps its exact shape: no process field at all.
+        let contribution = mods.iter().find(|view| view["id"] == "fixture.data").unwrap();
+        assert!(contribution.get("process").is_none());
+        assert_eq!(
+            contribution.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+            [
+                "active",
+                "capabilities",
+                "disabled",
+                "id",
+                "kind",
+                "provenance",
+                "settings",
+                "settingsSchema",
+                "version"
+            ]
+        );
+    }
+
+    #[test]
+    fn shutdown_reaps_every_worker_and_latches_an_unconfirmed_reap() {
+        let (temp, host, mut runtime) = setup();
+        let marker = temp.path().join("host/run.marker");
+        let worker = runtime.inject_fixture(|_| "supervisor-clean");
+        runtime.start(&host, "fixture.worker").unwrap();
+        assert!(marker.exists());
+        let confirmed = runtime.shutdown();
+        assert!(confirmed);
+        worker.assert_reaped();
+        host.finish(confirmed);
+        assert!(!marker.exists());
+
+        // One unconfirmed reap keeps every later shutdown from claiming a clean
+        // run, even after the owned workers map is empty.
+        let (temp, host, mut runtime) = setup();
+        let marker = temp.path().join("host/run.marker");
+        let worker = runtime.inject_fixture(|_| "exit-after-ready-0");
+        runtime.start(&host, "fixture.worker").unwrap();
+        reap_externally(&worker);
+        assert!(marker.exists());
+        for _ in 0..2 {
+            let confirmed = runtime.shutdown();
+            assert!(!confirmed);
+            host.finish(confirmed);
+            assert!(marker.exists());
+        }
     }
 
     #[test]
@@ -518,7 +728,7 @@ mod tests {
         let view = runtime.view("fixture.worker");
         assert_eq!((view.state, view.last_error, view.failures), ("disabled", Some("E_WORKER_CLEANUP"), 1));
         runtime.tick(&host, now + Duration::from_secs(30));
-        assert_eq!(runtime.start(&host, "fixture.worker").err(), Some("E_WORKER_CLEANUP"));
+        assert_eq!(runtime.start(&host, "fixture.worker").err(), Some("E_DISABLED"));
         assert_eq!(worker.starts(), 1);
         assert_eq!(runtime.view("fixture.worker").state, "disabled");
     }
