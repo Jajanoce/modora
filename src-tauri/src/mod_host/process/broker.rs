@@ -1,6 +1,6 @@
 use super::{launcher::LaunchError, protocol::*, supervisor::Supervisor};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
 };
 
@@ -158,6 +158,7 @@ pub(super) struct Broker<'a> {
     owner: Option<Lease>,
     // Resuming entries retain only device/rate until the next grant; they hold no lease.
     paused_owners: BTreeMap<String, Lease>,
+    voice_paused_after_reap: BTreeSet<String>,
     suspended: Option<(Lease, RevokeReason)>,
     deferred_resume: bool,
     states: BTreeMap<String, AudioState>,
@@ -173,6 +174,7 @@ impl<'a> Broker<'a> {
             epoch: 0,
             owner: None,
             paused_owners: BTreeMap::new(),
+            voice_paused_after_reap: BTreeSet::new(),
             suspended: None,
             deferred_resume: false,
             states: BTreeMap::new(),
@@ -192,6 +194,9 @@ impl<'a> Broker<'a> {
     }
 
     fn transition(&mut self, id: &str, state: AudioState) {
+        if state != AudioState::Paused {
+            self.voice_paused_after_reap.remove(id);
+        }
         // Another owner's real stream state takes precedence over a per-mod update.
         if self.owner.as_ref().is_none_or(|owner| owner.id == id) {
             self.status = state;
@@ -347,10 +352,10 @@ impl<'a> Broker<'a> {
         if self.owner.is_none()
             && self.state(Some(id)) == AudioState::Paused
             && worker.matches_id(id)
-            && worker.available()
-            && !worker.reaped(worker.generation())
+            && (!self.voice_paused_after_reap.contains(id)
+                || (worker.available() && !worker.reaped(worker.generation())))
         {
-            // User revoke released the epoch; a subsequent acquire grants a fresh one.
+            // An ordinary user revoke needs only a local preference clear.
             self.transition(id, AudioState::Idle);
             return Ok(());
         }
@@ -494,7 +499,10 @@ impl<'a> Broker<'a> {
     }
 
     fn report_reaped(&mut self, id: &str, user_paused: bool) {
-        // Process cleanup closes the stream, but cannot clear the user's pause.
+        // Only a voice-interrupted pause needs a new live generation to resume.
+        if user_paused {
+            self.voice_paused_after_reap.insert(id.into());
+        }
         self.transition(
             id,
             if user_paused {
@@ -939,6 +947,20 @@ mod tests {
         assert_eq!(acquire(&mut b, "b", &mut other), Ok(2));
         assert_eq!(acquire(&mut b, "a", &mut a), Err(Error::Busy));
         assert_eq!(a.messages.last(), Some(&HostToMod::Resume {}));
+    }
+
+    #[test]
+    fn ordinary_ownerless_pause_can_clear_after_exit_without_sending_resume() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.revoke("a", &mut w, RevokeReason::User, now).unwrap();
+        b.event("a", &mut w, released(1), now);
+        w.available = false;
+        w.reaped = true;
+        assert_eq!(b.resume("a", &mut w), Ok(()));
+        assert_eq!(b.state(None), AudioState::Idle);
+        assert_eq!(w.messages.len(), 2, "no Resume and no regrant");
     }
 
     #[test]
