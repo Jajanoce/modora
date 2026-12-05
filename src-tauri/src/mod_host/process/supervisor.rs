@@ -5,7 +5,8 @@ use super::{
     protocol::{ErrorCode, HostToMod, ModToHost, Status},
 };
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -161,13 +162,31 @@ impl Health {
 
 #[cfg(test)]
 pub(super) type TestLauncher<'a> =
-    Box<dyn FnMut(u64, Duration) -> Result<RunningWorker, StartupError> + 'a>;
+    Box<dyn FnMut(u64, Duration) -> Result<RunningWorker, StartupError> + Send + 'a>;
 
+#[cfg(test)]
+pub(super) type InjectedLauncher =
+    Arc<dyn Fn(u64, Duration) -> Result<RunningWorker, StartupError> + Send + Sync>;
+
+/// Launch identity borrowed by tests and owned by the runtime owner, so a
+/// supervisor can live inside the host slot without a self-reference.
+enum Launch<'a> {
+    Borrowed {
+        manifest: &'a ProcessManifest,
+        package: &'a Path,
+        data: &'a Path,
+    },
+    Owned {
+        manifest: ProcessManifest,
+        package: PathBuf,
+        data: PathBuf,
+    },
+}
+
+/// `broker_id` borrows from the owned launch data for the supervisor's lifetime.
 // One owner drives tick after start. No fleet lock is needed or held across I/O.
 pub(super) struct Supervisor<'a> {
-    manifest: &'a ProcessManifest,
-    package: &'a Path,
-    data: &'a Path,
+    launch: Launch<'a>,
     timing: Timing,
     safe_mode: bool,
     state: State,
@@ -176,6 +195,9 @@ pub(super) struct Supervisor<'a> {
     backoff: Backoff,
     worker: Option<RunningWorker>,
     reaped_generation: Option<u64>,
+    /// An unconfirmed reap is terminal: stop, start or a registry action must
+    /// never turn it into a success or reuse its id.
+    pub(super) cleanup_failed: bool,
     health: Option<Health>,
     /// Set when stdout reached EOF before the worker exit was visible.
     eof_since: Option<Instant>,
@@ -183,9 +205,22 @@ pub(super) struct Supervisor<'a> {
     last_error: Option<&'static str>,
     pub(super) last_failure: Option<LaunchError>,
     pub(super) startup_error: Option<StartupError>,
-    sink: Option<Box<dyn FnMut(State) + 'a>>,
+    observations: Vec<Observation>,
+    sink: Option<Box<dyn FnMut(State) + Send + 'a>>,
     #[cfg(test)]
     pub(super) launcher: Option<TestLauncher<'a>>,
+    #[cfg(test)]
+    pub(super) injected: Option<InjectedLauncher>,
+}
+
+/// One owner-visible change. The runtime owner drains these in order after a
+/// call, so every phase reaches the event feed without a re-entrant lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Observation {
+    pub(super) state: State,
+    pub(super) generation: u64,
+    pub(super) failures: u32,
+    pub(super) last_error: Option<&'static str>,
 }
 
 impl<'a> Supervisor<'a> {
@@ -196,10 +231,38 @@ impl<'a> Supervisor<'a> {
         safe_mode: bool,
         timing: Timing,
     ) -> Self {
+        Self::with_launch(
+            Launch::Borrowed {
+                manifest,
+                package,
+                data,
+            },
+            safe_mode,
+            timing,
+        )
+    }
+
+    pub(super) fn owned(
+        manifest: ProcessManifest,
+        package: PathBuf,
+        data: PathBuf,
+        safe_mode: bool,
+        timing: Timing,
+    ) -> Self {
+        Self::with_launch(
+            Launch::Owned {
+                manifest,
+                package,
+                data,
+            },
+            safe_mode,
+            timing,
+        )
+    }
+
+    fn with_launch(launch: Launch<'a>, safe_mode: bool, timing: Timing) -> Self {
         Self {
-            manifest,
-            package,
-            data,
+            launch,
             timing,
             safe_mode,
             state: State::Installed,
@@ -208,19 +271,77 @@ impl<'a> Supervisor<'a> {
             backoff: Backoff::default(),
             worker: None,
             reaped_generation: None,
+            cleanup_failed: false,
             health: None,
             eof_since: None,
             last_error: None,
             last_failure: None,
             startup_error: None,
+            observations: Vec::new(),
             sink: None,
             #[cfg(test)]
             launcher: None,
+            #[cfg(test)]
+            injected: None,
         }
     }
 
-    pub(super) fn broker_id(&self) -> &'a str {
-        &self.manifest.id
+    /// Refreshes the owned launch data from the host gate right before a
+    /// restart. The supervisor id never changes for one runtime entry.
+    pub(super) fn set_launch(
+        &mut self,
+        manifest: ProcessManifest,
+        package: PathBuf,
+        data: PathBuf,
+    ) {
+        self.launch = Launch::Owned {
+            manifest,
+            package,
+            data,
+        };
+    }
+
+    /// Generation numbers continue after the previous owner of the same id, so a
+    /// stale lease or reap can never match a reinstalled worker.
+    pub(super) fn seed(&mut self, generation: u64) {
+        self.generation = generation;
+    }
+
+    /// A prelaunch delivery failure is a failed launch, not a spawn.
+    pub(super) fn fail_launch(&mut self, cause: LaunchError, now: Instant) {
+        self.startup_error = Some(cause.into());
+        self.record_failure(cause, now, false);
+    }
+
+    /// Defensive terminal state for a gate that no longer authorizes the entry.
+    /// An unconfirmed reap stays failed: it is never rewritten as stopped.
+    pub(super) fn abandon(&mut self, code: &'static str) {
+        if self.cleanup_failed {
+            self.last_error = Some(LaunchError::Cleanup.code());
+            self.observe();
+            return;
+        }
+        self.backoff.retry_at = None;
+        self.eof_since = None;
+        self.health = None;
+        self.last_error = Some(code);
+        self.transition(State::Stopped);
+        self.observe();
+    }
+
+    pub(super) fn restart_due(&self, now: Instant) -> bool {
+        self.state == State::Crashed && self.backoff.retry_at.is_some_and(|at| now >= at)
+    }
+
+    pub(super) fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    pub(super) fn broker_id(&self) -> &str {
+        match &self.launch {
+            Launch::Borrowed { manifest, .. } => &manifest.id,
+            Launch::Owned { manifest, .. } => &manifest.id,
+        }
     }
 
     pub(super) fn state(&self) -> State {
@@ -231,7 +352,7 @@ impl<'a> Supervisor<'a> {
         self.last_error
     }
 
-    pub(super) fn on_state(&mut self, sink: impl FnMut(State) + 'a) {
+    pub(super) fn on_state(&mut self, sink: impl FnMut(State) + Send + 'a) {
         self.sink = Some(Box::new(sink));
     }
 
@@ -241,7 +362,21 @@ impl<'a> Supervisor<'a> {
             if let Some(sink) = &mut self.sink {
                 sink(state);
             }
+            self.observe();
         }
+    }
+
+    fn observe(&mut self) {
+        self.observations.push(Observation {
+            state: self.state,
+            generation: self.generation,
+            failures: self.failures,
+            last_error: self.last_error,
+        });
+    }
+
+    pub(super) fn take_observations(&mut self) -> Vec<Observation> {
+        std::mem::take(&mut self.observations)
     }
 
     pub(super) fn start(&mut self) -> Result<(), SupervisorError> {
@@ -270,19 +405,38 @@ impl<'a> Supervisor<'a> {
 
     fn spawn(&mut self) -> Result<RunningWorker, StartupError> {
         #[cfg(test)]
+        if let Some(launch) = &self.injected {
+            return launch(self.generation, self.timing.handshake);
+        }
+        #[cfg(test)]
         if let Some(launch) = &mut self.launcher {
             return launch(self.generation, self.timing.handshake);
         }
+        let (manifest, package, data) = match &self.launch {
+            Launch::Borrowed {
+                manifest,
+                package,
+                data,
+            } => (*manifest, *package, *data),
+            Launch::Owned {
+                manifest,
+                package,
+                data,
+            } => (manifest, package.as_path(), data.as_path()),
+        };
         launch_with_timeout(
-            self.manifest,
-            self.package,
-            self.data,
+            manifest,
+            package,
+            data,
             self.generation,
             self.timing.handshake,
         )
     }
 
     fn launch_next(&mut self) -> Result<(), SupervisorError> {
+        if self.cleanup_failed {
+            return Err(SupervisorError::Launch(LaunchError::Cleanup));
+        }
         self.backoff.retry_at = None;
         self.eof_since = None;
         self.generation = self
@@ -365,14 +519,16 @@ impl<'a> Supervisor<'a> {
         self.last_failure = Some(cause);
         self.last_error = Some(code);
         self.health = None;
-        self.transition(State::Crashed);
         self.failures = self.failures.saturating_add(1);
+        self.transition(State::Crashed);
         if cleanup_failed || self.failures >= self.timing.limit {
             self.backoff.retry_at = None;
             self.transition(State::Disabled);
         } else {
             self.backoff.schedule(now, &self.timing, self.failures);
         }
+        // Covers a repeated failure that leaves the state unchanged.
+        self.observe();
     }
 
     /// Record a natural exit status with its closed code. The status stays
@@ -387,7 +543,11 @@ impl<'a> Supervisor<'a> {
         let reap = worker.kill_and_reap();
         if reap.is_ok() {
             self.reaped_generation = Some(self.generation);
+        } else {
+            self.cleanup_failed = true;
         }
+        // The closed cleanup cause wins: no cause is authoritative without a reap.
+        let cause = if reap.is_err() { LaunchError::Cleanup } else { cause };
         self.record_failure(cause, now, reap.is_err());
         reap.map_err(SupervisorError::Launch)
     }
@@ -402,6 +562,7 @@ impl<'a> Supervisor<'a> {
         }
         self.eof_since = None;
         if reap.is_err() {
+            self.cleanup_failed = true;
             self.record_failure(LaunchError::Cleanup, now, true);
             return Err(SupervisorError::Launch(LaunchError::Cleanup));
         }
@@ -497,6 +658,7 @@ impl<'a> Supervisor<'a> {
                     if let Some(error) = wire_error(code) {
                         // A reported runtime fault keeps the process state.
                         self.last_error = Some(error);
+                        self.observe();
                     }
                     tap(msg);
                 }
@@ -527,6 +689,10 @@ impl<'a> Supervisor<'a> {
     }
 
     pub(super) fn stop(&mut self) -> Result<Option<StopVia>, SupervisorError> {
+        // Persist the failure: no later call may report a worker we could not reap.
+        if self.cleanup_failed {
+            return Err(SupervisorError::Launch(LaunchError::Cleanup));
+        }
         self.backoff.retry_at = None;
         self.eof_since = None;
         let Some(mut worker) = self.worker.take() else {
@@ -560,6 +726,8 @@ impl<'a> Supervisor<'a> {
         if reap.is_ok() {
             self.reaped_generation = Some(self.generation);
             state = State::Stopped;
+        } else {
+            self.cleanup_failed = true;
         }
         if let Err(cause) = outcome {
             self.last_failure = Some(cause);
@@ -659,7 +827,7 @@ mod tests {
     fn supervisor<'a>(
         f: &'a Fixture,
         safe: bool,
-        mode: impl Fn(u64) -> &'static str + 'a,
+        mode: impl Fn(u64) -> &'static str + Send + 'a,
     ) -> Supervisor<'a> {
         let mut s = Supervisor::new(&f.manifest, &f.package, &f.data, safe, timing());
         s.launcher = Some(Box::new(move |generation, timeout| {
@@ -1153,8 +1321,24 @@ mod tests {
         let pid = f.report()["pid"].as_i64().unwrap() as libc::pid_t;
         assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
         assert_eq!(s.stop().err().map(|error| error.code()), Some("E_WORKER_CLEANUP"));
+        // Repeating the same stop cannot turn the unconfirmed reap into success.
+        assert_eq!(s.stop().err().map(|error| error.code()), Some("E_WORKER_CLEANUP"));
+        assert!(s.cleanup_failed);
         assert_eq!((s.state, s.reaped_generation), (State::Crashed, None));
         assert_eq!(s.last_error_code(), Some("E_WORKER_CLEANUP"));
         assert!(s.backoff.retry_at.is_none());
+    }
+
+    #[test]
+    fn a_seeded_generation_never_reuses_the_previous_owner_reap() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "supervisor-clean");
+        s.seed(4);
+        s.start().unwrap();
+        assert_eq!(s.generation, 5);
+        assert!(!Port::reaped(&s, 4));
+        s.stop().unwrap();
+        assert!(Port::reaped(&s, 5));
+        assert!(!Port::reaped(&s, 4));
     }
 }

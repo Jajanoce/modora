@@ -149,7 +149,8 @@ impl Lease {
         self.id == id && port.matches_id(id) && self.generation == port.generation()
     }
 }
-type Observer<'a> = Box<dyn FnMut(&str, AudioState) + 'a>;
+// The broker lives in the Send runtime owner; observers cross with it.
+type Observer<'a> = Box<dyn FnMut(&str, AudioState) + Send + 'a>;
 
 pub(super) struct Broker<'a> {
     safe_mode: bool,
@@ -183,7 +184,7 @@ impl<'a> Broker<'a> {
         }
     }
 
-    pub(super) fn observe(&mut self, observer: impl FnMut(&str, AudioState) + 'a) {
+    pub(super) fn observe(&mut self, observer: impl FnMut(&str, AudioState) + Send + 'a) {
         self.observer = Some(Box::new(observer));
     }
 
@@ -652,16 +653,16 @@ impl<'a> Broker<'a> {
         worker: &mut Supervisor<'_>,
         now: Instant,
     ) -> Result<Vec<ModToHost>, Error> {
-        let id = worker.broker_id();
+        let id = worker.broker_id().to_owned();
         let mut events = Vec::new();
         let tick = worker.tick_with(now, |event| events.push(event));
         // Deliver in wire order before resuming or applying expiry. The receipt record
         // also covers an ack not yet delivered by the bounded event queue.
         let intents = events
             .into_iter()
-            .filter_map(|event| self.event(id, worker, event, now))
+            .filter_map(|event| self.event(&id, worker, event, now))
             .collect();
-        self.poll(id, worker, now)?;
+        self.poll(&id, worker, now)?;
         tick.map_err(|error| Error::Worker(error.worker_cause()))?;
         Ok(intents)
     }

@@ -1,6 +1,7 @@
 use super::{
     import::{self, Candidate},
     manifest::{self, Manifest, ModKind, ProcessManifest, Setting},
+    process::runtime::ProcessView,
     store::Store,
     trust::{self, Approval, ApprovalKind, Pin, Provenance},
 };
@@ -58,6 +59,9 @@ pub(crate) struct ModView {
     pub(crate) settings_schema: BTreeMap<String, Setting>,
     pub(crate) disabled: Option<String>,
     pub(crate) provenance: Provenance,
+    /// Runtime-only projection; absent for v1 mods.
+    #[serde(skip_serializing_if = "Option::is_none", skip_deserializing)]
+    pub(crate) process: Option<ProcessView>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -300,6 +304,16 @@ impl Host {
         disabled
     }
 
+    /// Kind lookup for the runtime commands, which must not use the active
+    /// launch gate to serve a stop or status read.
+    pub(super) fn installed_kind(&self, id: &str) -> Result<ModKind, &'static str> {
+        self.state
+            .mods
+            .get(id)
+            .map(|installed| installed.kind)
+            .ok_or(NOT_FOUND)
+    }
+
     pub(super) fn get_snapshot(&self) -> Snapshot {
         self.snapshot()
     }
@@ -405,6 +419,7 @@ impl Host {
                 settings_schema: installed.schema.clone(),
                 disabled: self.disabled.get(id).map(|reason| (*reason).to_owned()),
                 provenance: installed.provenance.clone(),
+                process: None,
             })
             .collect();
         Snapshot {

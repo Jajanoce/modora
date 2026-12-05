@@ -213,10 +213,10 @@ impl<S: ConversationSink> Facade<S> {
         worker: &mut super::supervisor::Supervisor<'_>,
         now: std::time::Instant,
     ) -> Result<(), super::broker::Error> {
-        let id = worker.broker_id();
-        broker.sync_tts(id, worker, self.flags.speaking, now)?;
+        let id = worker.broker_id().to_owned();
+        broker.sync_tts(&id, worker, self.flags.speaking, now)?;
         for event in broker.drive(worker, now)? {
-            self.handle(id, event, || broker.capture(id, worker).is_ok());
+            self.handle(&id, event, || broker.capture(&id, worker).is_ok());
         }
         Ok(())
     }
@@ -286,12 +286,12 @@ mod tests {
                 )
             }));
             worker.start().unwrap();
-            let id = worker.broker_id();
+            let id = worker.broker_id().to_owned();
             let mut broker = Broker::new(false, RELEASE_TIMEOUT);
             let mut facade = Facade::new(Sink::default());
             assert_eq!(
                 broker
-                    .acquire(id, &mut worker, "default", 16_000, Instant::now())
+                    .acquire(&id, &mut worker, "default", 16_000, Instant::now())
                     .unwrap(),
                 1
             );
