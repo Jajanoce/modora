@@ -1,6 +1,6 @@
 use super::{
     import::{self, Candidate},
-    manifest::{self, Manifest, ModKind, Setting},
+    manifest::{self, Manifest, ModKind, ProcessManifest, Setting},
     store::Store,
     trust::{self, Approval, ApprovalKind, Pin, Provenance},
 };
@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const CONFLICT: &str = "E_CONFLICT";
 const NOT_FOUND: &str = "E_NOT_FOUND";
+const NOT_ACTIVE: &str = "E_NOT_ACTIVE";
+const NOT_PROCESS: &str = "E_NOT_PROCESS";
 const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
@@ -175,6 +177,15 @@ fn sanitize(
         .collect()
 }
 
+/// Everything one process launch needs from committed state. The package root
+/// and the private data directory (the worker's cwd) are host-owned paths.
+#[derive(Debug)]
+pub(super) struct LaunchInput {
+    pub(super) manifest: ProcessManifest,
+    pub(super) package_dir: PathBuf,
+    pub(super) data_dir: PathBuf,
+}
+
 /// Single-writer lifecycle owner over committed host storage.
 pub(super) struct Host {
     store: Store,
@@ -295,6 +306,65 @@ impl Host {
 
     pub(super) fn list(&self) -> Snapshot {
         self.snapshot()
+    }
+
+    /// Read-only launch gate. Every failure that makes the installed process
+    /// unusable as approved is `E_NOT_ACTIVE`; only an unknown id is
+    /// `E_NOT_FOUND`. The caller must hold the serialized host access that owns
+    /// this instance, so the registry cannot change between gate and launch.
+    #[allow(dead_code)] // The I6b owner wires the launch seam.
+    pub(super) fn launch_input(&self, id: &str) -> Result<LaunchInput, &'static str> {
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        if installed.kind != ModKind::Process {
+            return Err(NOT_PROCESS);
+        }
+        if self.safe_mode {
+            return Err(SAFE_MODE);
+        }
+        if !self.claimed_active(id, installed) {
+            return Err(NOT_ACTIVE);
+        }
+        // A revoked or missing grant, a damaged package and capabilities that
+        // no longer match the exact approved manifest are all the same refusal.
+        self.check_grant(id, &installed.digest, installed.provenance.approval)
+            .map_err(|_| NOT_ACTIVE)?;
+        let bytes = self
+            .store
+            .package_bytes(id, &installed.version)
+            .map_err(|_| NOT_ACTIVE)?;
+        if import::sha256(&bytes) != installed.digest {
+            return Err(NOT_ACTIVE);
+        }
+        let process = match manifest::validate_candidate(&bytes).map_err(|_| NOT_ACTIVE)? {
+            manifest::ParsedManifest::Process(process) => process,
+            manifest::ParsedManifest::Contribution(_) => return Err(NOT_ACTIVE),
+        };
+        if process.id != id
+            || process.version.to_string() != installed.version
+            || process.capabilities != installed.capabilities
+        {
+            return Err(NOT_ACTIVE);
+        }
+        Ok(LaunchInput {
+            manifest: process,
+            package_dir: self.store.package_dir(id, &installed.version),
+            data_dir: self.store.data_dir(id),
+        })
+    }
+
+    /// Gate plus atomic prelaunch settings delivery. A failing write is
+    /// `E_STORAGE` and must leave nothing launched. The caller holds the same
+    /// serialized access; this method never mutates committed registry state.
+    #[allow(dead_code)] // The I6b owner wires the launch seam.
+    pub(super) fn prepare_launch(&self, id: &str) -> Result<LaunchInput, &'static str> {
+        let input = self.launch_input(id)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        self.store.write_launch_settings(
+            &input.manifest.id,
+            &input.manifest.settings,
+            &installed.settings,
+        )?;
+        Ok(input)
     }
 
     /// Current committed capabilities for re-consent comparison before an update.
@@ -1023,6 +1093,35 @@ mod tests {
         let path = directory.join(name);
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_fixture(directory: &Path, settings: Value) -> (PathBuf, Vec<u8>) {
+        use std::os::unix::fs::PermissionsExt;
+        let source = directory.join("process");
+        fs::create_dir_all(source.join("bin")).unwrap();
+        let entry = source.join("bin/worker");
+        fs::write(&entry, b"fixture worker").unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+        let bytes = serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "kind": "process",
+            "id": "fixture.worker",
+            "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "entry": "bin/worker",
+            "platforms": [{
+                "os": "linux",
+                "arch": std::env::consts::ARCH,
+                "digest": import::sha256(b"fixture worker"),
+            }],
+            "capabilities": ["status.publish"],
+            "settings": settings,
+        }))
+        .unwrap();
+        let path = source.join("mod.json");
+        fs::write(&path, &bytes).unwrap();
+        (path, bytes)
     }
 
     fn pin(id: &str, version: &str, bytes: &[u8]) -> Pin {
@@ -2650,5 +2749,140 @@ mod tests {
 
         let restarted = Host::open(&root, pins).unwrap().get_snapshot();
         assert_eq!(restarted, rolled);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn launch_input_requires_the_exact_approved_active_process() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (path, bytes) = process_fixture(directory.path(), json!({}));
+        let mut host = Host::open(&root, vec![pin("fixture.worker", "1.0.0", &bytes)]).unwrap();
+        assert_eq!(host.launch_input("fixture.missing").err(), Some(NOT_FOUND));
+
+        let installed = host.install(&path, 1, 0).unwrap();
+        assert_eq!(host.launch_input("fixture.worker").err(), Some(NOT_ACTIVE));
+        let active = host.activate("fixture.worker", installed.revision).unwrap();
+        let input = host.launch_input("fixture.worker").unwrap();
+        assert_eq!(input.manifest.id, "fixture.worker");
+        assert_eq!(input.manifest.capabilities, ["status.publish"]);
+        assert_eq!(input.package_dir, root.join("packages/fixture.worker/1.0.0"));
+        assert_eq!(input.data_dir, root.join("data/fixture.worker"));
+
+        let package = root.join("packages/fixture.worker/1.0.0/mod.json");
+        fs::write(&package, b"{}").unwrap();
+        assert_eq!(host.launch_input("fixture.worker").err(), Some(NOT_ACTIVE));
+        fs::write(&package, &bytes).unwrap();
+
+        host.state.mods.get_mut("fixture.worker").unwrap().capabilities =
+            vec!["audio.frames".to_owned()];
+        assert_eq!(host.launch_input("fixture.worker").err(), Some(NOT_ACTIVE));
+        host.state.mods.get_mut("fixture.worker").unwrap().capabilities =
+            vec!["status.publish".to_owned()];
+        host.state
+            .mods
+            .get_mut("fixture.worker")
+            .unwrap()
+            .provenance
+            .approval = ApprovalKind::LocalApproval;
+        assert_eq!(host.launch_input("fixture.worker").err(), Some(NOT_ACTIVE));
+        assert_eq!(host.get_snapshot().revision, active.revision);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn launch_input_distinguishes_non_process_and_safe_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let contribution = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let contribution_path = input(directory.path(), "data.json", &contribution);
+        let (process_path, process_bytes) = process_fixture(directory.path(), json!({}));
+        let pins = vec![
+            pin("fixture.data", "1.0.0", &contribution),
+            pin("fixture.worker", "1.0.0", &process_bytes),
+        ];
+        let mut host = Host::open(&root, pins).unwrap();
+        let contribution = host.install(&contribution_path, 1, 0).unwrap();
+        let active = host.activate("fixture.data", contribution.revision).unwrap();
+        assert_eq!(host.launch_input("fixture.data").err(), Some(NOT_PROCESS));
+        let process = host.install(&process_path, 2, active.revision).unwrap();
+        let active = host.activate("fixture.worker", process.revision).unwrap();
+        assert!(host.launch_input("fixture.worker").is_ok());
+        drop(host);
+
+        let host = Host::open_in_safe_mode(&root, Vec::new()).unwrap();
+        assert_eq!(host.launch_input("fixture.worker").err(), Some(SAFE_MODE));
+        assert_eq!(host.get_snapshot().revision, active.revision);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn prepare_launch_delivers_exact_settings_and_keeps_the_file_until_purge() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (path, bytes) = process_fixture(
+            directory.path(),
+            json!({
+                "enabled": {"type": "boolean", "default": true},
+                "label": {"type": "string", "maxLength": 8, "default": "auto"},
+                "mode": {"type": "enum", "values": ["observe", "show-normal"], "default": "observe"},
+            }),
+        );
+        let mut host = Host::open(&root, vec![pin("fixture.worker", "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let active = host.activate("fixture.worker", installed.revision).unwrap();
+        let launch = root.join("data/fixture.worker/launch-settings.json");
+        let mirror = root.join("data/fixture.worker/settings.json");
+        let before = fs::read(&mirror).unwrap();
+        host.prepare_launch("fixture.worker").unwrap();
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true,"label":"auto","mode":"observe"}}"#
+        );
+        assert_eq!(fs::read(&mirror).unwrap(), before);
+
+        // Empty strings are values, and each launch rewrites the current settings.
+        let changed = host
+            .set_settings("fixture.worker", settings(&[("label", json!(""))]), active.revision)
+            .unwrap();
+        host.prepare_launch("fixture.worker").unwrap();
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true,"label":"","mode":"observe"}}"#
+        );
+        let mirror_now = fs::read(&mirror).unwrap();
+        host.prepare_launch("fixture.worker").unwrap();
+        assert_eq!(fs::read(&mirror).unwrap(), mirror_now);
+
+        let stopped = host.deactivate("fixture.worker", changed.revision).unwrap();
+        assert!(launch.exists());
+        let uninstalled = host.uninstall("fixture.worker", stopped.revision).unwrap();
+        assert!(launch.exists());
+        let purged = host.purge("fixture.worker", uninstalled.revision, true).unwrap();
+        assert!(!launch.exists());
+        assert_eq!(purged.revision, uninstalled.revision);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn prepare_launch_refuses_invalid_stored_settings_before_writing() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (path, bytes) = process_fixture(
+            directory.path(),
+            json!({"enabled": {"type": "boolean", "default": true}}),
+        );
+        let mut host = Host::open(&root, vec![pin("fixture.worker", "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let active = host.activate("fixture.worker", installed.revision).unwrap();
+        host.state
+            .mods
+            .get_mut("fixture.worker")
+            .unwrap()
+            .settings
+            .insert("enabled".to_owned(), json!("yes"));
+        assert_eq!(host.prepare_launch("fixture.worker").err(), Some(STORAGE));
+        assert!(!root.join("data/fixture.worker/launch-settings.json").exists());
+        assert_eq!(host.get_snapshot().revision, active.revision);
     }
 }

@@ -7,7 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{import, manifest::ProcessManifest};
+use super::{
+    import,
+    manifest::{ProcessManifest, Setting},
+};
 
 const STORAGE: &str = "E_STORAGE";
 
@@ -331,6 +334,45 @@ impl Store {
             .map(Some)
     }
 
+    /// Installed package root for one committed version.
+    pub(super) fn package_dir(&self, id: &str, version: &str) -> PathBuf {
+        self.root.join("packages").join(id).join(version)
+    }
+
+    /// Private per-mod data directory; also the worker's cwd.
+    pub(super) fn data_dir(&self, id: &str) -> PathBuf {
+        self.root.join("data").join(id)
+    }
+
+    /// Publishes the per-launch settings document. The committed registry values
+    /// are authoritative; defaults fill only missing declared keys. A failing
+    /// value, directory or write returns `E_STORAGE` before anything is launched.
+    pub(super) fn write_launch_settings(
+        &self,
+        id: &str,
+        schema: &BTreeMap<String, Setting>,
+        stored: &BTreeMap<String, Value>,
+    ) -> Result<(), &'static str> {
+        let values = schema
+            .iter()
+            .map(|(key, field)| {
+                let value = match stored.get(key) {
+                    Some(value) if field.accepts(value) => value.clone(),
+                    Some(_) => return Err(STORAGE),
+                    None => field.default_value(),
+                };
+                Ok((key.clone(), value))
+            })
+            .collect::<Result<BTreeMap<String, Value>, &'static str>>()?;
+        let bytes = serde_json::to_vec(&LaunchSettings {
+            schema_version: 1,
+            mod_id: id,
+            values,
+        })
+        .map_err(|_| STORAGE)?;
+        write_launch_atomic(&self.private_data_dir(id)?, &bytes)
+    }
+
     #[cfg(test)]
     pub(super) fn fail_after_rename(&self) {
         self.fail_after_rename
@@ -638,6 +680,80 @@ impl Drop for Staging<'_> {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchSettings<'a> {
+    schema_version: u32,
+    mod_id: &'a str,
+    values: BTreeMap<String, Value>,
+}
+
+impl Store {
+    /// Creates or validates the real private data directory used as the worker cwd.
+    fn private_data_dir(&self, id: &str) -> Result<PathBuf, &'static str> {
+        if !super::manifest::valid_id(id) {
+            return Err(STORAGE);
+        }
+        let data = self.root.join("data");
+        ensure_dir(&data)?;
+        private_real_dir(&data)?;
+        let directory = data.join(id);
+        match create_private_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(STORAGE),
+        }
+        private_real_dir(&directory)?;
+        Ok(directory)
+    }
+}
+
+fn private_real_dir(path: &Path) -> Result<(), &'static str> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| STORAGE)?;
+    if !metadata.is_dir() {
+        return Err(STORAGE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.permissions().mode() & 0o777 != 0o700
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(STORAGE);
+        }
+    }
+    Ok(())
+}
+
+/// Atomic, private delivery: exclusive temp inside the validated directory,
+/// fsync before rename and a directory sync afterwards.
+fn write_launch_atomic(directory: &Path, bytes: &[u8]) -> Result<(), &'static str> {
+    const NAME: &str = "launch-settings.json";
+    let pending = directory.join(format!("{NAME}.pending"));
+    if fs::symlink_metadata(&pending).is_ok() {
+        fs::rename(&pending, directory.join(format!("{NAME}.interrupted")))
+            .map_err(|_| STORAGE)?;
+    }
+    let mut file = private_write()
+        .create_new(true)
+        .open(&pending)
+        .map_err(|_| STORAGE)?;
+    let _staging = Staging(&pending);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| STORAGE)?;
+    }
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| STORAGE)?;
+    drop(file);
+    sync_dir(directory).map_err(|_| STORAGE)?;
+    fs::rename(&pending, directory.join(NAME)).map_err(|_| STORAGE)?;
+    sync_dir(directory).map_err(|_| STORAGE)
+}
+
 fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
     let pending = directory.join(format!("{name}.pending"));
     // Uncommitted staging from an interrupted write is quarantined, never reused.
@@ -931,5 +1047,124 @@ mod tests {
             DIR_SYNCS.with_borrow_mut(|log| log.take().unwrap()).len(),
             0
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_settings_are_exact_private_and_keep_the_mirror() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let schema: BTreeMap<String, Setting> = serde_json::from_value(json!({
+            "enabled": {"type": "boolean", "default": true},
+            "limit": {"type": "integer", "min": 1, "max": 5, "default": 1},
+            "label": {"type": "string", "maxLength": 8, "default": "auto"},
+            "mode": {"type": "enum", "values": ["observe", "show-normal"], "default": "observe"},
+        }))
+        .unwrap();
+        store
+            .write_settings(
+                "fixture.worker",
+                &BTreeMap::from([("mirror".to_owned(), json!(1))]),
+            )
+            .unwrap();
+        let mirror = fs::read(root.join("data/fixture.worker/settings.json")).unwrap();
+        let stored = BTreeMap::from([
+            ("enabled".to_owned(), json!(false)),
+            ("limit".to_owned(), json!(3)),
+            ("label".to_owned(), json!("")),
+            ("undeclared".to_owned(), json!("ignored")),
+        ]);
+        store.write_launch_settings("fixture.worker", &schema, &stored).unwrap();
+
+        let data = root.join("data/fixture.worker");
+        let launch = data.join("launch-settings.json");
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false,"label":"","limit":3,"mode":"observe"}}"#
+        );
+        assert_eq!(
+            fs::metadata(&launch).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), mirror);
+        assert_eq!(names(&data), ["launch-settings.json", "settings.json"]);
+
+        // A later launch overwrites the file and still leaves the mirror alone.
+        let stored = BTreeMap::from([("enabled".to_owned(), json!(true))]);
+        store.write_launch_settings("fixture.worker", &schema, &stored).unwrap();
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true,"label":"auto","limit":1,"mode":"observe"}}"#
+        );
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), mirror);
+
+        // An empty schema still writes the complete envelope.
+        store
+            .write_launch_settings("fixture.empty", &BTreeMap::new(), &BTreeMap::new())
+            .unwrap();
+        assert_eq!(
+            fs::read(root.join("data/fixture.empty/launch-settings.json")).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.empty","values":{}}"#
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_settings_fail_closed_without_partial_files_or_symlink_following() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let schema = BTreeMap::from([("enabled".to_owned(), Setting::Boolean { default: true })]);
+        store
+            .write_settings("fixture.worker", &BTreeMap::new())
+            .unwrap();
+        let data = root.join("data/fixture.worker");
+        fs::write(data.join("settings.json"), b"mirror").unwrap();
+
+        assert_eq!(
+            store.write_launch_settings(
+                "fixture.worker",
+                &schema,
+                &BTreeMap::from([("enabled".to_owned(), json!("yes"))])
+            ),
+            Err(STORAGE)
+        );
+        assert!(!data.join("launch-settings.json").exists());
+        assert!(!data.join("launch-settings.json.pending").exists());
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), b"mirror");
+
+        // The final rename fails deterministically and the staging file is removed.
+        fs::create_dir(data.join("launch-settings.json")).unwrap();
+        assert_eq!(
+            store.write_launch_settings("fixture.worker", &schema, &BTreeMap::new()),
+            Err(STORAGE)
+        );
+        assert!(data.join("launch-settings.json").is_dir());
+        assert!(!data.join("launch-settings.json.pending").exists());
+
+        // A public data dir and a symlinked one are both refused.
+        let public = root.join("data/fixture.public");
+        fs::create_dir(&public).unwrap();
+        fs::set_permissions(&public, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            store.write_launch_settings("fixture.public", &schema, &BTreeMap::new()),
+            Err(STORAGE)
+        );
+        fs::remove_dir_all(&data).unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, &data).unwrap();
+        assert_eq!(
+            store.write_launch_settings("fixture.worker", &schema, &BTreeMap::new()),
+            Err(STORAGE)
+        );
+        assert!(!outside.join("launch-settings.json").exists());
     }
 }
