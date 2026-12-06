@@ -150,6 +150,9 @@ pub fn run() {
             mod_host::runtime::mod_host_set_settings,
             mod_host::runtime::mod_host_purge,
             mod_host::runtime::mod_host_revoke,
+            mod_host::runtime::mod_host_process_start,
+            mod_host::runtime::mod_host_process_stop,
+            mod_host::runtime::mod_host_process_status,
             mod_host::runtime::mod_host_conversation_state
         ])
         .build(tauri::generate_context!())

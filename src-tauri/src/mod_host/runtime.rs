@@ -10,6 +10,7 @@ use super::{
     host::{BubbleView, Host, Snapshot},
     import::Candidate,
     manifest::{ModKind, Setting},
+    process::runtime::{ProcessRuntime, ProcessStatus, ProcessView, PROCESS_EVENT},
     trust,
 };
 use serde::Serialize;
@@ -17,8 +18,9 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{mpsc, Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Url};
 
@@ -180,6 +182,9 @@ use super::process::facade::{ConversationFlags, ConversationSink, Intent, TurnRe
 
 pub(crate) trait InvalidationSink: Send + Sync {
     fn publish(&self, revision: u64);
+    /// Runtime projections never bump the registry revision; they are a separate
+    /// main-window event.
+    fn process(&self, _: &str, _: ProcessView) {}
 }
 
 pub(crate) struct AppEvents {
@@ -196,6 +201,22 @@ impl InvalidationSink for AppEvents {
     fn publish(&self, revision: u64) {
         let _ = self.app.emit(REVISION_EVENT, Invalidation { revision });
     }
+
+    fn process(&self, id: &str, process: ProcessView) {
+        #[derive(Clone, Serialize)]
+        struct Payload<'a> {
+            id: &'a str,
+            process: ProcessView,
+        }
+        let _ = self.app.emit_to(
+            "main",
+            PROCESS_EVENT,
+            Payload {
+                id,
+                process,
+            },
+        );
+    }
 }
 
 impl ConversationSink for AppEvents {
@@ -210,15 +231,39 @@ impl ConversationSink for AppEvents {
 
 struct Slot {
     host: Option<Host>,
+    process: ProcessRuntime,
     startup_error: Option<&'static str>,
+    events: Outbox,
+}
+
+/// Ordered observations awaiting the one elected drainer. Appending and
+/// electing happen under the same slot lock, so no ticker tick can overtake a
+/// command that already queued its higher per-mod sequence.
+#[derive(Default)]
+struct Outbox {
+    pending: Vec<(String, ProcessView)>,
+    draining: bool,
+}
+
+/// Tick cadence for automatic restarts and health. Tests advance the same path
+/// explicitly instead of depending on wall-clock scheduling.
+#[cfg(test)]
+const TICK_INTERVAL: Duration = Duration::from_secs(3_600);
+#[cfg(not(test))]
+const TICK_INTERVAL: Duration = Duration::from_millis(100);
+
+struct Ticker {
+    cancel: mpsc::Sender<()>,
+    handle: JoinHandle<()>,
 }
 
 /// Tauri-managed runtime state. A host that cannot open leaves Core usable and
 /// reports the startup error from every host command instead of failing setup.
 pub(crate) struct ModHostState {
-    inner: Mutex<Slot>,
+    inner: Arc<Mutex<Slot>>,
     policy: OriginPolicy,
     sink: Arc<dyn InvalidationSink>,
+    ticker: Mutex<Option<Ticker>>,
 }
 
 impl ModHostState {
@@ -238,13 +283,17 @@ impl ModHostState {
             Err(error) => (None, Some(error)),
         };
         Self {
-            inner: Mutex::new(Slot {
+            inner: Arc::new(Mutex::new(Slot {
                 host,
+                process: ProcessRuntime::new(safe_mode),
                 startup_error,
-            }),
+                events: Outbox::default(),
+            })),
             policy,
             sink,
+            ticker: Mutex::new(None),
         }
+        .started()
     }
 
     pub(crate) fn unavailable(
@@ -253,13 +302,52 @@ impl ModHostState {
         sink: Arc<dyn InvalidationSink>,
     ) -> Self {
         Self {
-            inner: Mutex::new(Slot {
+            inner: Arc::new(Mutex::new(Slot {
                 host: None,
+                process: ProcessRuntime::new(false),
                 startup_error: Some(error),
-            }),
+                events: Outbox::default(),
+            })),
             policy,
             sink,
+            ticker: Mutex::new(None),
         }
+        .started()
+    }
+
+    fn started(self) -> Self {
+        let (cancel, signal) = mpsc::channel();
+        let inner = Arc::clone(&self.inner);
+        let sink = Arc::clone(&self.sink);
+        let handle = thread::spawn(move || loop {
+            if signal.recv_timeout(TICK_INTERVAL).is_ok() {
+                break;
+            }
+            tick(&inner, sink.as_ref(), Instant::now());
+        });
+        if let Ok(mut ticker) = self.ticker.lock() {
+            *ticker = Some(Ticker { cancel, handle });
+        }
+        self
+    }
+
+    /// Publishes every queued observation if this caller owns the drain duty.
+    fn flush(&self) {
+        drain(&self.inner, self.sink.as_ref());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_process(&self, now: Instant) {
+        tick(&self.inner, self.sink.as_ref(), now);
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::mod_host) fn with_process<R>(
+        &self,
+        operation: impl FnOnce(&mut ProcessRuntime) -> R,
+    ) -> R {
+        let mut slot = self.inner.lock().expect("runtime slot");
+        operation(&mut slot.process)
     }
 
     pub(crate) fn policy(&self) -> &OriginPolicy {
@@ -268,44 +356,101 @@ impl ModHostState {
 
     fn read<R>(
         &self,
-        operation: impl FnOnce(&Host) -> Result<R, &'static str>,
+        operation: impl FnOnce(&Host, &ProcessRuntime) -> Result<R, &'static str>,
     ) -> Result<R, &'static str> {
         let guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
         let host = guard.host.as_ref().ok_or(startup_error)?;
-        operation(host)
+        operation(host, &guard.process)
     }
 
-    fn mutate<R>(
+    fn mutate(
         &self,
-        operation: impl FnOnce(&mut Host) -> Result<R, &'static str>,
-    ) -> Result<R, &'static str> {
+        operation: impl FnOnce(&mut Host, &mut ProcessRuntime) -> Result<Snapshot, &'static str>,
+    ) -> Result<Snapshot, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let host = guard.host.as_mut().ok_or(startup_error)?;
+        let Slot { host, process, events, .. } = &mut *guard;
+        let host = host.as_mut().ok_or(startup_error)?;
         let before = host.get_snapshot().revision;
-        let result = operation(host);
+        let mut result = operation(host, process);
+        if let Ok(snapshot) = &mut result {
+            process.attach(snapshot);
+        }
         // A failed post-rename durability sync still leaves the new revision
         // visible, so it must be published even when the command reports an error.
         let after = host.get_snapshot().revision;
+        let elected = enqueue(events, process.take_pending());
+        drop(guard);
         if after > before {
             self.sink.publish(after);
+        }
+        if elected {
+            self.flush();
+        }
+        result
+    }
+
+    fn process_mutate<R>(
+        &self,
+        operation: impl FnOnce(&Host, &mut ProcessRuntime) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
+        let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
+        let startup_error = guard.startup_error.unwrap_or(STORAGE);
+        let Slot { host, process, events, .. } = &mut *guard;
+        let host = host.as_ref().ok_or(startup_error)?;
+        let result = operation(host, process);
+        let elected = enqueue(events, process.take_pending());
+        drop(guard);
+        if elected {
+            self.flush();
         }
         result
     }
 
     pub(crate) fn snapshot(&self, caller: &Caller) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.read(|host| Ok(host.get_snapshot()))
+        self.read(|host, process| {
+            let mut snapshot = host.get_snapshot();
+            process.attach(&mut snapshot);
+            Ok(snapshot)
+        })
     }
 
     pub(crate) fn list(&self, caller: &Caller) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.read(|host| Ok(host.list()))
+        self.read(|host, process| {
+            let mut snapshot = host.list();
+            process.attach(&mut snapshot);
+            Ok(snapshot)
+        })
+    }
+
+    pub(crate) fn process_start(
+        &self,
+        caller: &Caller,
+        id: &str,
+    ) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process| process.start(host, id))
+    }
+
+    pub(crate) fn process_stop(
+        &self,
+        caller: &Caller,
+        id: &str,
+    ) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process| process.stop(host, id))
+    }
+
+    pub(crate) fn process_status(&self, caller: &Caller) -> Result<ProcessStatus, &'static str> {
+        caller.require_main()?;
+        self.read(|host, process| Ok(process.status(host)))
     }
 
     pub(crate) fn projection(&self, _caller: &Caller) -> Result<BubbleProjection, &'static str> {
-        self.read(|host| {
+        self.read(|host, _| {
             let snapshot = host.get_snapshot();
             Ok(BubbleProjection {
                 revision: snapshot.revision,
@@ -320,7 +465,7 @@ impl ModHostState {
         path: &str,
     ) -> Result<CandidateView, &'static str> {
         caller.require_main()?;
-        self.read(|host| {
+        self.read(|host, _| {
             let candidate = Candidate::read(Path::new(path))?;
             let requires_consent = host
                 .current_capabilities(candidate.manifest.id())
@@ -352,7 +497,7 @@ impl ModHostState {
         expected_digest: &str,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| {
+        self.mutate(|host, _| {
             host.approve_import_checked(
                 Path::new(path),
                 now(),
@@ -370,7 +515,7 @@ impl ModHostState {
         expected_digest: &str,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| {
+        self.mutate(|host, _| {
             host.install_checked(
                 Path::new(path),
                 now(),
@@ -389,7 +534,7 @@ impl ModHostState {
         capability_consent: bool,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| {
+        self.mutate(|host, _| {
             host.update_checked(
                 Path::new(path),
                 now(),
@@ -407,7 +552,7 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.activate(id, expected_revision))
+        self.mutate(|host, _| host.activate(id, expected_revision))
     }
 
     pub(crate) fn deactivate(
@@ -417,7 +562,9 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.deactivate(id, expected_revision))
+        self.mutate(|host, process| {
+            host.deactivate_checked(id, expected_revision, || process.stop_for_registry(id))
+        })
     }
 
     pub(crate) fn rollback(
@@ -427,7 +574,7 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.rollback(id, expected_revision))
+        self.mutate(|host, _| host.rollback(id, expected_revision))
     }
 
     pub(crate) fn uninstall(
@@ -437,7 +584,15 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.uninstall(id, expected_revision))
+        self.mutate(|host, process| {
+            let result = host.uninstall_checked(id, expected_revision, || {
+                process.stop_for_registry(id)
+            });
+            if host.installed_kind(id).is_err() {
+                process.remove(id);
+            }
+            result
+        })
     }
 
     pub(crate) fn set_settings(
@@ -448,7 +603,7 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.set_settings(id, settings, expected_revision))
+        self.mutate(|host, _| host.set_settings(id, settings, expected_revision))
     }
 
     pub(crate) fn purge(
@@ -459,7 +614,7 @@ impl ModHostState {
         confirmed: bool,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.purge(id, expected_revision, confirmed))
+        self.mutate(|host, _| host.purge(id, expected_revision, confirmed))
     }
 
     pub(crate) fn revoke(
@@ -469,14 +624,25 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.revoke(id, expected_revision))
+        self.mutate(|host, process| {
+            host.revoke_checked(id, expected_revision, || process.stop_for_registry(id))
+        })
     }
 
-    /// Clean-shutdown hook for the Tauri integration. Failure is nonfatal to Core.
+    /// Clean-shutdown hook for the Tauri integration. Cancel ticks first so no
+    /// ticker races the shutdown, then stop and reap every worker before the
+    /// clean marker. Failure is nonfatal to Core.
     pub(crate) fn shutdown(&self) {
+        if let Ok(mut ticker) = self.ticker.lock() {
+            if let Some(ticker) = ticker.take() {
+                let _ = ticker.cancel.send(());
+                let _ = ticker.handle.join();
+            }
+        }
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(host) = guard.host.as_mut() {
-                let _ = host.mark_clean();
+            let confirmed = guard.process.shutdown();
+            if let Some(host) = guard.host.as_ref() {
+                host.finish(confirmed);
             }
         }
     }
@@ -496,6 +662,64 @@ impl ModHostState {
             if let Some(host) = guard.host.as_mut() {
                 host.fail_after_rename();
             }
+        }
+    }
+}
+
+impl Drop for ModHostState {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Runs one bounded tick, queues its observations under the slot lock and
+/// publishes them only if this caller was elected as the drainer.
+fn tick(inner: &Mutex<Slot>, sink: &dyn InvalidationSink, now: Instant) {
+    let elected = match inner.lock() {
+        Ok(mut slot) => {
+            let Slot { host, process, events, .. } = &mut *slot;
+            let queued = match host.as_ref() {
+                Some(host) => process.tick(host, now),
+                None => Vec::new(),
+            };
+            enqueue(events, queued)
+        }
+        Err(_) => return,
+    };
+    if elected {
+        drain(inner, sink);
+    }
+}
+
+/// Appends observations and elects the caller as the only drainer. The caller
+/// must hold the slot lock: a producer that finds an active drainer only queues,
+/// so publishing order stays exactly the per-mod sequence order.
+fn enqueue(events: &mut Outbox, queued: Vec<(String, ProcessView)>) -> bool {
+    events.pending.extend(queued);
+    if events.draining {
+        return false;
+    }
+    events.draining = true;
+    true
+}
+
+/// Publishes queued observations after releasing the slot lock, then releases
+/// the duty in the same lock acquisition that observes the outbox empty, so a
+/// producer that queues next cannot be left behind.
+fn drain(inner: &Mutex<Slot>, sink: &dyn InvalidationSink) {
+    loop {
+        let batch = match inner.lock() {
+            Ok(mut slot) => {
+                if slot.events.pending.is_empty() {
+                    slot.events.draining = false;
+                    return;
+                }
+                std::mem::take(&mut slot.events.pending)
+            }
+            Err(_) => return,
+        };
+        for (id, view) in batch {
+            sink.process(&id, view);
         }
     }
 }
@@ -759,6 +983,41 @@ pub(crate) fn mod_host_revoke(
         .map_err(|error| error.to_owned())
 }
 
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_start(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_start(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_stop(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_stop(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_process_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+) -> Result<ProcessStatus, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_status(&caller)
+        .map_err(|error| error.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::host::LOCAL_SOURCE;
@@ -788,9 +1047,26 @@ mod tests {
         caller("main")
     }
 
-    #[derive(Default)]
     struct RecordingSink {
         revisions: std::sync::Mutex<Vec<u64>>,
+        process: std::sync::Mutex<Vec<(String, ProcessView)>>,
+        /// Pauses the first process publish until the test releases it, proving
+        /// that no slot lock is held while a sink runs.
+        pause: std::sync::atomic::AtomicBool,
+        entered: Barrier,
+        release: Barrier,
+    }
+
+    impl Default for RecordingSink {
+        fn default() -> Self {
+            Self {
+                revisions: std::sync::Mutex::new(Vec::new()),
+                process: std::sync::Mutex::new(Vec::new()),
+                pause: std::sync::atomic::AtomicBool::new(false),
+                entered: Barrier::new(2),
+                release: Barrier::new(2),
+            }
+        }
     }
 
     impl RecordingSink {
@@ -798,14 +1074,33 @@ mod tests {
             self.revisions.lock().unwrap().clone()
         }
 
+        /// The observable process stream in publish order.
+        fn phases(&self) -> Vec<(&'static str, u64)> {
+            self.process
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, view)| (view.state, view.sequence))
+                .collect()
+        }
+
         fn clear(&self) {
             self.revisions.lock().unwrap().clear();
+            self.process.lock().unwrap().clear();
         }
     }
 
     impl InvalidationSink for RecordingSink {
         fn publish(&self, revision: u64) {
             self.revisions.lock().unwrap().push(revision);
+        }
+
+        fn process(&self, id: &str, view: ProcessView) {
+            if self.pause.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.entered.wait();
+                self.release.wait();
+            }
+            self.process.lock().unwrap().push((id.to_owned(), view));
         }
     }
 
@@ -1861,5 +2156,342 @@ mod tests {
         let restored = normal.snapshot(&main_caller()).unwrap();
         assert!(restored.mods[0].active);
         assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    use crate::mod_host::process::runtime::TestWorker;
+
+    /// Installs and activates the shared process fixture, then injects the
+    /// launcher fixture. The tuple order keeps the fixture directory alive
+    /// until after the state's shutdown reaps its workers.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn running_fixture(
+        mode: &'static str,
+    ) -> (
+        Process,
+        Arc<ModHostState>,
+        Arc<RecordingSink>,
+        Arc<TestWorker>,
+    ) {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        state
+            .activate(&main_caller(), "fixture.worker", installed)
+            .unwrap();
+        let worker = state.with_process(|runtime| runtime.inject_fixture(move |_| mode));
+        (process, state, sink, worker)
+    }
+
+    /// Reaps the fixture child outside the supervisor, leaving its reap
+    /// unconfirmed exactly like a crash another owner already collected.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn reap_externally(worker: &TestWorker) {
+        let until = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Ok(report) = fs::read(worker.data().join("report.json")) {
+                let report: Value = serde_json::from_slice(&report).unwrap();
+                break report["pid"].as_i64().unwrap() as libc::pid_t;
+            }
+            assert!(Instant::now() < until, "worker did not report");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_commands_are_main_only_and_never_publish_a_registry_revision() {
+        let (_process, state, sink, worker) = running_fixture("supervisor-clean");
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        sink.clear();
+        for label in ["overlay", "popup"] {
+            assert_eq!(
+                state.process_start(&caller(label), "fixture.worker").err(),
+                Some("E_UNAUTHORIZED")
+            );
+            assert_eq!(
+                state.process_stop(&caller(label), "fixture.worker").err(),
+                Some("E_UNAUTHORIZED")
+            );
+            assert_eq!(
+                state.process_status(&caller(label)).err(),
+                Some("E_UNAUTHORIZED")
+            );
+        }
+        assert_eq!(worker.starts(), 0);
+        assert!(sink.phases().is_empty());
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            (running.state, running.generation, running.sequence),
+            ("running", 1, 2)
+        );
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((stopped.state, stopped.sequence), ("stopped", 4));
+        // A tick that changes nothing publishes nothing and never moves the
+        // registry revision.
+        state.advance_process(Instant::now());
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("running", 2), ("stopping", 3), ("stopped", 4)]
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn status_and_snapshot_expose_stopped_process_mods_without_touching_v1_mods() {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(process.temp.path(), "data.json", &data);
+        install_fixture(&state, &data_path, &data, installed);
+        sink.clear();
+
+        let status = serde_json::to_value(state.process_status(&main_caller()).unwrap()).unwrap();
+        assert_eq!(
+            status,
+            json!({"processes": [{"id": "fixture.worker", "state": "stopped",
+                "mic": "stopped", "generation": 0, "sequence": 0,
+                "failures": 0, "lastError": null}]})
+        );
+        let snapshot = serde_json::to_value(state.snapshot(&main_caller()).unwrap()).unwrap();
+        let mods = snapshot["mods"].as_array().unwrap();
+        let worker = mods.iter().find(|view| view["id"] == "fixture.worker").unwrap();
+        assert_eq!(
+            worker["process"],
+            json!({"state": "stopped", "mic": "stopped", "generation": 0,
+                "sequence": 0, "failures": 0, "lastError": null})
+        );
+        // The v1 contribution keeps its exact shape: no process key at all.
+        let contribution = mods.iter().find(|view| view["id"] == "fixture.data").unwrap();
+        assert!(contribution.get("process").is_none());
+        assert_eq!(
+            contribution
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                "active",
+                "capabilities",
+                "disabled",
+                "id",
+                "kind",
+                "provenance",
+                "settings",
+                "settingsSchema",
+                "version"
+            ]
+        );
+        assert!(sink.revisions().is_empty());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn repeated_process_commands_are_idempotent_and_keep_the_projection_order() {
+        let (_process, state, sink, worker) = running_fixture("supervisor-clean");
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").unwrap(),
+            running
+        );
+        assert_eq!(sink.phases(), [("starting", 1), ("running", 2)]);
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            state.process_stop(&main_caller(), "fixture.worker").unwrap(),
+            stopped
+        );
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("running", 2), ("stopping", 3), ("stopped", 4)]
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_launch_gate_or_settings_failure_never_spawns_and_keeps_the_stopped_view() {
+        use std::os::unix::fs::PermissionsExt;
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        install_fixture(&state, &process.path, &process.bytes, 0);
+        let worker = state.with_process(|runtime| runtime.inject_fixture(|_| "supervisor-clean"));
+        sink.clear();
+        // The launch gate runs before any spawn: an installed but inactive
+        // process is refused and nothing is written or launched.
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").err(),
+            Some("E_NOT_ACTIVE")
+        );
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        state
+            .activate(&main_caller(), "fixture.worker", revision)
+            .unwrap();
+        // A settings delivery failure is E_STORAGE and still leaves no child.
+        let data = process.root.join("data/fixture.worker");
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = state.process_start(&main_caller(), "fixture.worker");
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(blocked.err(), Some("E_STORAGE"));
+        assert!(!data.join("launch-settings.json").exists());
+        assert_eq!(worker.starts(), 0);
+        assert!(sink.phases().is_empty());
+        let snapshot = state.snapshot(&main_caller()).unwrap();
+        let view = snapshot.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("stopped", 0));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn changed_settings_reach_the_worker_only_on_the_next_spawn() {
+        let (process, state, _sink, worker) = running_fixture("supervisor-clean");
+        let launch = process.root.join("data/fixture.worker/launch-settings.json");
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").unwrap().state,
+            "running"
+        );
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#
+        );
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        set_enabled(&state, &main_caller(), false, revision);
+        // The running worker keeps the settings it was launched with.
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#
+        );
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        // Only the next actual spawn receives the committed values.
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false}}"#
+        );
+        assert_eq!(worker.starts(), 2);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn an_unconfirmed_reap_blocks_registry_transitions_and_keeps_the_revision() {
+        let (_process, state, sink, worker) = running_fixture("exit-after-ready-0");
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        reap_externally(&worker);
+        sink.clear();
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        for blocked in [
+            state.deactivate(&main_caller(), "fixture.worker", revision),
+            state.uninstall(&main_caller(), "fixture.worker", revision),
+            state.revoke(&main_caller(), "fixture.worker", revision),
+        ] {
+            assert_eq!(blocked.err(), Some("E_BUSY"));
+        }
+        // The failed reap is a view update only: the registry keeps its exact
+        // committed revision and the process reports E_WORKER_CLEANUP.
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(sink.phases(), [("stopping", 3), ("disabled", 4)]);
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").err(),
+            Some("E_DISABLED")
+        );
+        let snapshot = state.snapshot(&main_caller()).unwrap();
+        let view = snapshot.mods[0].process.as_ref().unwrap();
+        assert_eq!(
+            (view.state, view.last_error),
+            ("disabled", Some("E_WORKER_CLEANUP"))
+        );
+        assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn shutdown_cancels_the_ticker_reaps_workers_and_keeps_an_unclean_marker() {
+        let (process, state, _sink, worker) = running_fixture("supervisor-clean");
+        let marker = process.root.join("run.marker");
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert!(marker.exists());
+        state.shutdown();
+        assert!(!marker.exists());
+        worker.assert_reaped();
+        // The cancelled ticker is joined once; a second exit is harmless.
+        state.shutdown();
+
+        // An unconfirmed reap keeps the unclean marker, even after the owned
+        // worker map is empty and shutdown runs again.
+        let (process, state, _sink, worker) = running_fixture("exit-after-ready-0");
+        let marker = process.root.join("run.marker");
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        reap_externally(&worker);
+        assert!(marker.exists());
+        state.shutdown();
+        assert!(marker.exists());
+        state.shutdown();
+        assert!(marker.exists());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_paused_publish_blocks_no_snapshot_and_keeps_the_exact_sequence() {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let sink = Arc::new(RecordingSink::default());
+        sink.pause
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let state = Arc::new(ModHostState::start(
+            &process.root,
+            false,
+            policy(),
+            sink.clone(),
+        ));
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        let active = state
+            .activate(&main_caller(), "fixture.worker", installed)
+            .unwrap();
+        let worker = state.with_process(|runtime| runtime.inject_fixture(|_| "supervisor-clean"));
+        sink.clear();
+
+        let starter = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+        };
+        sink.entered.wait();
+        // The elected drainer holds no slot lock while the sink runs: a read
+        // succeeds and a command queues the higher sequence without waiting.
+        let snapshot = state.snapshot(&main_caller()).unwrap();
+        assert_eq!(snapshot.revision, active.revision);
+        assert_eq!(
+            snapshot.mods[0]
+                .process
+                .as_ref()
+                .map(|view| (view.state, view.sequence)),
+            Some(("running", 2))
+        );
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((stopped.state, stopped.sequence), ("stopped", 4));
+        sink.release.wait();
+        assert_eq!(starter.join().unwrap().unwrap().sequence, 2);
+
+        // Nothing overtook the paused first event and no view bumped the
+        // registry revision.
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("running", 2), ("stopping", 3), ("stopped", 4)]
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
     }
 }
