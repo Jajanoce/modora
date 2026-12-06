@@ -1021,7 +1021,7 @@ pub(in crate::mod_host::process) mod tests {
             } else {
                 session_token
             },
-            capabilities: if mode == "conversation" {
+            capabilities: if mode.starts_with("conversation") && mode != "conversation-denied" {
                 vec![
                     Capability::AudioFrames,
                     Capability::StatusPublish,
@@ -1107,6 +1107,9 @@ pub(in crate::mod_host::process) mod tests {
         if mode.starts_with("conversation") {
             let mut epoch = 0;
             let mut released = None;
+            let mut cancelled = false;
+            let invalidation =
+                matches!(mode.as_str(), "conversation-cancel" | "conversation-guard");
             while let Some(payload) = read_frame(&mut input).unwrap() {
                 let Decode::Known(command) = HostToMod::decode(&payload) else {
                     panic!("fixture command")
@@ -1126,6 +1129,16 @@ pub(in crate::mod_host::process) mod tests {
                             ts_ms: lease,
                         });
                     }
+                    HostToMod::Capture {} if invalidation && !cancelled => {
+                        cancelled = true;
+                        emit(ModToHost::Status {
+                            state: Status::Capturing,
+                        });
+                        if mode == "conversation-cancel" {
+                            // The user cancels while the capture is still in flight.
+                            emit(ModToHost::CancelOwnRequest { lease: epoch });
+                        }
+                    }
                     HostToMod::Capture {} => {
                         for _ in 0..2 {
                             emit(ModToHost::ProposeTranscript {
@@ -1136,9 +1149,25 @@ pub(in crate::mod_host::process) mod tests {
                         }
                     }
                     HostToMod::LeaseRevoked { lease, reason } => {
-                        assert_eq!(reason, RevokeReason::Tts);
-                        released = Some(lease);
-                        emit(ModToHost::RequestTurn { lease }); // Revoked work is stale.
+                        if mode == "conversation" {
+                            assert_eq!(reason, RevokeReason::Tts);
+                            released = Some(lease);
+                            emit(ModToHost::RequestTurn { lease }); // Revoked work is stale.
+                        } else {
+                            // Invalidation rotates the epoch with STT. This late
+                            // transcript is written after the host's revoke barrier.
+                            assert_eq!(reason, RevokeReason::Stt);
+                            emit(ModToHost::ProposeTranscript {
+                                lease,
+                                text: "stale transcript".into(),
+                                confidence: 0.1,
+                            });
+                            if mode == "conversation-guard" {
+                                released = Some(lease); // Ack on the next Ping.
+                            } else {
+                                emit(ModToHost::LeaseReleased { lease });
+                            }
+                        }
                     }
                     HostToMod::Ping { nonce } => {
                         if let Some(lease) = released.take() {

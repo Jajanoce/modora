@@ -85,7 +85,7 @@ mod imp {
         };
         Base {
             state,
-            // I6b-2 owns the shared broker drive; until then a running process
+            // The next I6b-2 cut owns the shared broker drive; until then a running process
             // reports the broker's default idle state.
             mic: if state == "running" { "idle" } else { "stopped" },
             generation,
@@ -116,7 +116,7 @@ mod imp {
         /// Latches an unconfirmed shutdown reap so no later call can claim a
         /// clean run after the owned workers map is already empty.
         shutdown_unconfirmed: bool,
-        /// The one shared microphone owner; I6b-2 drives it.
+        /// The one shared microphone owner; the next I6b-2 cut drives it.
         #[allow(dead_code)]
         broker: Broker<'static>,
         #[cfg(test)]

@@ -6,6 +6,19 @@ use std::{
 
 pub(super) const RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The one v0 capture profile. Automatic arbitration and explicit user Start
+/// both take their grant parameters from here, so the pair never drifts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CaptureProfile {
+    pub(super) device: &'static str,
+    pub(super) sample_rate: u32,
+}
+
+pub(super) const V0_CAPTURE: CaptureProfile = CaptureProfile {
+    device: "default",
+    sample_rate: 16_000,
+};
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) enum LeaseGate {
     #[default]
@@ -76,6 +89,15 @@ pub(super) enum AudioState {
     Stopped,
 }
 
+/// One worker offered to automatic lease arbitration. The owner computes
+/// `eligible` from its own gate: an authorized install, a supervisor that is
+/// Ready or Active, and a worker that negotiated `audio.frames`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Candidate<'a> {
+    pub(super) id: &'a str,
+    pub(super) eligible: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Error {
     Busy,
@@ -102,6 +124,30 @@ impl Error {
 impl From<LaunchError> for Error {
     fn from(cause: LaunchError) -> Self {
         Self::Worker(cause)
+    }
+}
+
+/// Closed, host-only diagnostics for failed captures. The broker counts these
+/// internally: they never carry text or a payload and never become
+/// `ProcessView::last_error` or a new event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CaptureDiagnostics {
+    failures: u64,
+    last: Option<Error>,
+}
+
+impl CaptureDiagnostics {
+    pub(super) fn failures(&self) -> u64 {
+        self.failures
+    }
+
+    pub(super) fn last(&self) -> Option<Error> {
+        self.last
+    }
+
+    fn record(&mut self, error: Error) {
+        self.failures = self.failures.saturating_add(1);
+        self.last = Some(error);
     }
 }
 
@@ -164,6 +210,7 @@ pub(super) struct Broker<'a> {
     deferred_resume: bool,
     states: BTreeMap<String, AudioState>,
     status: AudioState,
+    capture_diagnostics: CaptureDiagnostics,
     observer: Option<Observer<'a>>,
 }
 
@@ -180,6 +227,7 @@ impl<'a> Broker<'a> {
             deferred_resume: false,
             states: BTreeMap::new(),
             status: AudioState::Idle,
+            capture_diagnostics: CaptureDiagnostics::default(),
             observer: None,
         }
     }
@@ -192,6 +240,27 @@ impl<'a> Broker<'a> {
         id.map_or(self.status, |id| {
             self.states.get(id).copied().unwrap_or_default()
         })
+    }
+
+    /// The automatic acquisition target for one tick: the smallest eligible mod
+    /// id, independent of the caller's iteration order. Safe mode, a held slot
+    /// (a current or suspended owner, or a reap not yet confirmed) and a user's
+    /// pause all refuse. Nothing is preempted and a pause is never reverted.
+    pub(super) fn arbitrate<'c>(&self, candidates: &[Candidate<'c>]) -> Option<&'c str> {
+        if self.safe_mode || self.owner.is_some() || self.suspended.is_some() {
+            return None;
+        }
+        candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.eligible && self.state(Some(candidate.id)) != AudioState::Paused
+            })
+            .min_by_key(|candidate| candidate.id)
+            .map(|candidate| candidate.id)
+    }
+
+    pub(super) fn capture_diagnostics(&self) -> CaptureDiagnostics {
+        self.capture_diagnostics
     }
 
     fn transition(&mut self, id: &str, state: AudioState) {
@@ -238,6 +307,16 @@ impl<'a> Broker<'a> {
             return Ok(epoch);
         }
         self.grant(id, worker, device, rate, now)
+    }
+
+    /// Explicit user Start with the one v0 capture profile.
+    pub(super) fn acquire_v0(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        now: Instant,
+    ) -> Result<u64, Error> {
+        self.acquire(id, worker, V0_CAPTURE.device, V0_CAPTURE.sample_rate, now)
     }
 
     fn grant(
@@ -320,6 +399,32 @@ impl<'a> Broker<'a> {
         let deadline = sent.checked_add(timeout).ok_or(Error::Protocol)?;
         lease.phase = Phase::Releasing { reason, deadline };
         Ok(())
+    }
+
+    /// A cancellation or a guard invalidated an in-flight capture: rotate the
+    /// epoch with `RevokeReason::Stt` so a late transcript of the old epoch can
+    /// never be admitted. The old owner stays exclusive until the matching ack
+    /// or a confirmed reap, and the deferred resume then grants a NEW epoch.
+    pub(super) fn invalidate_capture(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        lease: u64,
+        now: Instant,
+    ) -> Result<bool, Error> {
+        // capture invalidated, epoch rotated
+        let in_flight = self
+            .owner
+            .as_ref()
+            .filter(|owner| owner.epoch == lease && owner.matches(id, worker))
+            .is_some_and(|owner| matches!(owner.phase, Phase::Live | Phase::CaptureRequested));
+        if !in_flight {
+            return Ok(false);
+        }
+        self.revoke(id, worker, RevokeReason::Stt, now)?;
+        // Defer exactly like a TTS suspension: poll regrants only after the ack.
+        self.resume_after(id, worker, RevokeReason::Stt, now)?;
+        Ok(true)
     }
 
     pub(super) fn sync_tts(
@@ -467,6 +572,14 @@ impl<'a> Broker<'a> {
     }
 
     pub(super) fn capture(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
+        let result = self.request_capture(id, worker);
+        if let Err(error) = result {
+            self.capture_diagnostics.record(error);
+        }
+        result
+    }
+
+    fn request_capture(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
         if !worker.available() || self.state(Some(id)) != AudioState::Listening {
             return Err(Error::State);
         }
@@ -678,6 +791,7 @@ mod tests {
         available: bool,
         audio: bool,
         reaped: bool,
+        reaped_generation: Option<u64>,
         killed: usize,
         messages: Vec<HostToMod>,
         during_revoke: Option<fn(&mut LeaseGate, Instant)>,
@@ -711,7 +825,10 @@ mod tests {
             self.available = false;
             Ok(())
         }
-        fn reaped(&self, generation: u64) -> bool { self.reaped && self.generation == generation }
+        fn reaped(&self, generation: u64) -> bool {
+            (self.reaped && self.generation == generation)
+                || self.reaped_generation == Some(generation)
+        }
     }
 
     fn new() -> Broker<'static> {
@@ -1114,5 +1231,141 @@ mod tests {
         assert_eq!(filter_inbound(&mut gate, LeaseGate::Pending(1), Decode::Known(turn(1))), Decision::Fatal(ErrorCode::Protocol));
         assert_eq!(filter_inbound(&mut setup(false), LeaseGate::Pending(1), Decode::Known(released(1))), Decision::Fatal(ErrorCode::Capability));
         assert!(matches!(filter_inbound(&mut setup(true), LeaseGate::Pending(1), Decode::Known(released(1))), Decision::Accept(_)));
+    }
+
+    #[test]
+    fn the_single_v0_profile_is_the_grant_source() {
+        assert_eq!(
+            V0_CAPTURE,
+            CaptureProfile {
+                device: "default",
+                sample_rate: 16_000,
+            }
+        );
+        let (mut b, mut w) = (new(), Worker::ready());
+        assert_eq!(b.acquire_v0("a", &mut w, Instant::now()), Ok(1));
+        assert_eq!(
+            w.messages,
+            [HostToMod::LeaseGranted {
+                lease: 1,
+                device: V0_CAPTURE.device.into(),
+                sample_rate: V0_CAPTURE.sample_rate,
+            }]
+        );
+    }
+
+    #[test]
+    fn automatic_arbitration_is_deterministic_and_never_preempts_or_reverts_a_pause() {
+        let (mut b, mut a, mut other) = (new(), Worker::ready(), Worker::ready());
+        let now = Instant::now();
+        let pick = |id, eligible| Candidate { id, eligible };
+        assert_eq!(b.arbitrate(&[]), None);
+        assert_eq!(b.arbitrate(&[pick("b", true), pick("a", true)]), Some("a"));
+        assert_eq!(b.arbitrate(&[pick("c", true), pick("a", false)]), Some("c"));
+        assert_eq!(b.arbitrate(&[pick("a", false)]), None);
+        assert_eq!(b.acquire_v0("b", &mut other, now), Ok(1));
+        assert_eq!(b.arbitrate(&[pick("a", true)]), None, "never preempts");
+        b.revoke("b", &mut other, RevokeReason::User, now).unwrap();
+        b.event("b", &mut other, released(1), now);
+        assert_eq!(b.state(Some("b")), AudioState::Paused);
+        // A paused user is skipped, never reverted, and is not started implicitly.
+        assert_eq!(
+            b.arbitrate(&[pick("b", true), pick("c", true)]),
+            Some("c")
+        );
+        assert_eq!(b.state(Some("b")), AudioState::Paused);
+        assert_eq!(b.acquire_v0("b", &mut other, now), Err(Error::State));
+        assert_eq!(b.acquire_v0("c", &mut a, now), Ok(2));
+        assert_eq!(b.arbitrate(&[pick("d", true)]), None, "slot is held");
+    }
+
+    #[test]
+    fn a_restarted_generation_never_proves_the_old_lease_was_reaped() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.revoke("a", &mut w, RevokeReason::User, now).unwrap();
+        // The same id is back as a live generation 2 before generation 1's reap.
+        w.generation = 2;
+        b.poll("a", &mut w, now + RELEASE_TIMEOUT).unwrap();
+        assert_eq!(b.state(Some("a")), AudioState::Idle);
+        assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Err(Error::Busy));
+        // Only confirmed reap evidence for generation 1 releases the slot.
+        w.reaped_generation = Some(1);
+        b.poll("a", &mut w, now + RELEASE_TIMEOUT).unwrap();
+        assert_eq!(b.state(Some("a")), AudioState::Stopped);
+        assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Ok(2));
+    }
+
+    #[test]
+    fn capture_invalidation_rotates_the_epoch_and_rejects_the_old_epoch_at_the_gate() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.event("a", &mut w, listening(), now);
+        b.capture("a", &mut w).unwrap();
+        let late = || ModToHost::ProposeTranscript {
+            lease: 1,
+            text: "late".into(),
+            confidence: 0.5,
+        };
+        // A stale lease or an already rotating one writes nothing.
+        assert_eq!(b.invalidate_capture("a", &mut w, 0, now), Ok(false));
+        assert_eq!(b.invalidate_capture("a", &mut w, 1, now), Ok(true));
+        assert_eq!(
+            w.messages.last(),
+            Some(&HostToMod::LeaseRevoked {
+                lease: 1,
+                reason: RevokeReason::Stt
+            })
+        );
+        assert_eq!(b.invalidate_capture("a", &mut w, 1, now), Ok(false));
+        assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Err(Error::Busy));
+        // The late transcript is stale at the revoke barrier and after the regrant.
+        let mut gate = audio_gate();
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(late()), now),
+            Decision::Discard(DiscardReason::StaleLease)
+        );
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), now),
+            Decision::Accept(released(1))
+        );
+        b.poll("a", &mut w, now).unwrap();
+        assert!(matches!(
+            w.messages.last(),
+            Some(HostToMod::LeaseGranted { lease: 2, .. })
+        ));
+        assert_eq!(b.event("a", &mut w, turn(1), now), None);
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(late()), now),
+            Decision::Discard(DiscardReason::StaleLease)
+        );
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(turn(2)), now),
+            Decision::Accept(turn(2))
+        );
+    }
+
+    #[test]
+    fn capture_faults_are_counted_with_closed_codes_only() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert!(b.capture("a", &mut w).is_err());
+        assert_eq!(b.capture_diagnostics().failures(), 1);
+        assert_eq!(
+            b.capture_diagnostics().last().map(Error::code),
+            Some("E_LEASE_STATE")
+        );
+        acquire(&mut b, "a", &mut w).unwrap();
+        assert_eq!(b.capture("a", &mut w), Err(Error::State));
+        b.event("a", &mut w, listening(), now);
+        b.capture("a", &mut w).unwrap();
+        // A successful capture adds no fault and keeps the closed code.
+        assert_eq!(b.capture_diagnostics().failures(), 2);
+        assert_eq!(
+            b.capture_diagnostics().last().map(Error::code),
+            Some("E_LEASE_STATE")
+        );
     }
 }

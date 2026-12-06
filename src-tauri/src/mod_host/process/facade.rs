@@ -95,6 +95,7 @@ pub(in crate::mod_host) struct Facade<S> {
     sink: S,
     flags: ConversationFlags,
     detection: Option<Detection>,
+    capture_invalidation: Option<u64>,
     last_id: u64,
     dropped: u64,
 }
@@ -105,6 +106,7 @@ impl<S: ConversationSink> Facade<S> {
             sink,
             flags: ConversationFlags::default(),
             detection: None,
+            capture_invalidation: None,
             last_id: 0,
             dropped: 0,
         }
@@ -114,9 +116,18 @@ impl<S: ConversationSink> Facade<S> {
         self.dropped
     }
 
+    /// The epoch whose in-flight capture a guard or cancellation invalidated.
+    pub(in crate::mod_host) fn take_capture_invalidation(&mut self) -> Option<u64> {
+        self.capture_invalidation.take()
+    }
+
     pub(in crate::mod_host) fn set_flags(&mut self, flags: ConversationFlags) {
         if flags.blocks_intents() {
             if let Some(detection) = &mut self.detection {
+                // A guard that lands while the capture is still owed invalidates it.
+                if detection.state == DetectionState::CaptureRequested {
+                    self.capture_invalidation = Some(detection.lease);
+                }
                 // Never let an old proposal through after the guard clears.
                 detection.state = DetectionState::Proposed;
             }
@@ -184,6 +195,7 @@ impl<S: ConversationSink> Facade<S> {
             return;
         };
         detection.state = DetectionState::Proposed;
+        let cancelled = matches!(&event, ModToHost::CancelOwnRequest { .. });
         match event {
             ModToHost::ProposeTranscript {
                 text, confidence, ..
@@ -201,6 +213,10 @@ impl<S: ConversationSink> Facade<S> {
             ModToHost::CancelOwnRequest { .. } => {}
             _ => unreachable!("only current conversation intents reach the detection"),
         }
+        if cancelled {
+            // A cancellation while the capture was in flight rotates the epoch.
+            self.capture_invalidation = Some(lease);
+        }
     }
 }
 
@@ -215,6 +231,11 @@ impl<S: ConversationSink> Facade<S> {
     ) -> Result<(), super::broker::Error> {
         let id = worker.broker_id().to_owned();
         broker.sync_tts(&id, worker, self.flags.speaking, now)?;
+        if let Some(lease) = self.take_capture_invalidation() {
+            // The guard or cancellation killed the capture: rotate the epoch so a
+            // late transcript of the old epoch can never be admitted.
+            broker.invalidate_capture(&id, worker, lease, now)?;
+        }
         for event in broker.drive(worker, now)? {
             self.handle(&id, event, || broker.capture(&id, worker).is_ok());
         }
@@ -467,5 +488,121 @@ mod tests {
         facade.handle("other.worker", transcript(7), || false);
         assert!(facade.sink.accepted.is_empty());
         assert_eq!(facade.dropped(), 2);
+    }
+
+    #[test]
+    fn a_cancelled_or_guarded_capture_rejects_the_old_epoch_and_admits_a_new_one() {
+        use super::super::{
+            broker::{AudioState, Broker, Port, RELEASE_TIMEOUT},
+            launcher::tests::Fixture,
+            protocol::HostToMod,
+            supervisor::{Supervisor, Timing},
+        };
+        use std::time::{Duration, Instant};
+        // The guard case acknowledges on the next Ping so the new epoch cannot be
+        // granted before the guard clears; the cancellation case acknowledges at once.
+        for (mode, guard) in [
+            ("conversation-cancel", false),
+            ("conversation-guard", true),
+        ] {
+            let mut f = Fixture::new();
+            f.manifest.capabilities.push("status.publish".into());
+            f.manifest.capabilities.push("conversation.intent".into());
+            let mut worker =
+                Supervisor::new(&f.manifest, &f.package, &f.data, false, Timing::default());
+            let fixture = &f;
+            worker.launcher = Some(Box::new(move |generation, timeout| {
+                fixture.start_generation(mode, generation, timeout)
+            }));
+            worker.start().unwrap();
+            let id = worker.broker_id().to_owned();
+            let mut broker = Broker::new(false, RELEASE_TIMEOUT);
+            let mut facade = Facade::new(Sink::default());
+            assert_eq!(
+                broker.acquire_v0(&id, &mut worker, Instant::now()).unwrap(),
+                1,
+                "{mode}"
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while broker.state(None) != AudioState::Capturing {
+                assert!(Instant::now() < deadline, "{mode}: capture never started");
+                facade
+                    .drive(&mut broker, &mut worker, Instant::now())
+                    .unwrap();
+                std::thread::yield_now();
+            }
+            if guard {
+                facade.set_flags(ConversationFlags {
+                    speaking: false,
+                    confirmation_pending: true,
+                });
+                // This tick writes the STT revoke; the old owner keeps the slot.
+                facade
+                    .drive(&mut broker, &mut worker, Instant::now())
+                    .unwrap();
+                facade.set_flags(ConversationFlags::default());
+                worker.send(HostToMod::Ping { nonce: 1 }).unwrap();
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while facade.sink.accepted.is_empty() {
+                assert!(
+                    Instant::now() < deadline,
+                    "{mode}: the new epoch emitted no transcript"
+                );
+                facade
+                    .drive(&mut broker, &mut worker, Instant::now())
+                    .unwrap();
+                std::thread::yield_now();
+            }
+            assert_eq!(facade.sink.accepted.len(), 1, "{mode}");
+            assert_eq!(facade.sink.accepted[0].lease, 2, "{mode}");
+            assert_eq!(facade.sink.accepted[0].id, "2", "{mode}");
+            assert_eq!(
+                facade.sink.accepted[0].text, "  synthetic transcript  ",
+                "{mode}"
+            );
+            assert!(facade.sink.requested.is_empty(), "{mode}");
+            worker.stop().unwrap();
+            f.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn only_an_in_flight_capture_is_invalidated_by_a_guard_or_cancellation() {
+        let mut facade = Facade::new(Sink::default());
+        facade.handle("fixture.worker", wake(7, 1), || true);
+        assert_eq!(facade.take_capture_invalidation(), None);
+        facade.set_flags(ConversationFlags {
+            speaking: false,
+            confirmation_pending: true,
+        });
+        assert_eq!(facade.take_capture_invalidation(), Some(7));
+        assert_eq!(facade.take_capture_invalidation(), None);
+        facade.set_flags(ConversationFlags::default());
+        facade.handle("fixture.worker", wake(7, 2), || true);
+        // A cancellation for another lease never rotates the capture in flight.
+        facade.handle(
+            "fixture.worker",
+            ModToHost::CancelOwnRequest { lease: 8 },
+            || false,
+        );
+        assert_eq!(facade.take_capture_invalidation(), None);
+        facade.handle(
+            "fixture.worker",
+            ModToHost::CancelOwnRequest { lease: 7 },
+            || false,
+        );
+        assert_eq!(facade.take_capture_invalidation(), Some(7));
+        // A guard after the transcript holds nothing in flight.
+        facade.handle("fixture.worker", wake(7, 3), || true);
+        facade.handle("fixture.worker", transcript(7), || {
+            panic!("capture from transcript")
+        });
+        facade.set_flags(ConversationFlags {
+            speaking: true,
+            confirmation_pending: false,
+        });
+        assert_eq!(facade.take_capture_invalidation(), None);
+        assert_eq!(facade.sink.accepted.len(), 1);
     }
 }

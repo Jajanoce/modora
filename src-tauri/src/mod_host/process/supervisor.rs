@@ -348,6 +348,16 @@ impl<'a> Supervisor<'a> {
         self.state
     }
 
+    /// Lease readiness of this worker: live, Ready or Active, with
+    /// `audio.frames` negotiated. Authorization stays the host gate's decision.
+    pub(super) fn lease_ready(&self) -> bool {
+        matches!(self.state, State::Ready | State::Active)
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.negotiated_audio())
+    }
+
     pub(super) fn last_error_code(&self) -> Option<&'static str> {
         self.last_error
     }
@@ -1345,5 +1355,24 @@ mod tests {
         s.stop().unwrap();
         assert!(Port::reaped(&s, 5));
         assert!(!Port::reaped(&s, 4));
+    }
+
+    #[test]
+    fn lease_readiness_requires_a_live_audio_worker() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "supervisor-clean");
+        assert!(!s.lease_ready());
+        s.start().unwrap();
+        assert!(s.lease_ready());
+        assert_eq!(s.stop(), Ok(Some(StopVia::Quit)));
+        assert!(!s.lease_ready());
+        f.assert_reaped();
+
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "superset");
+        s.start().unwrap();
+        assert!(!s.lease_ready(), "audio.frames was not negotiated");
+        s.stop().unwrap();
+        f.assert_reaped();
     }
 }
