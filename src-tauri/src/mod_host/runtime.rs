@@ -234,6 +234,7 @@ struct Slot {
     process: ProcessRuntime,
     startup_error: Option<&'static str>,
     events: Outbox,
+    shutting_down: bool,
 }
 
 /// Ordered notifications awaiting the one elected drainer. Appending and
@@ -292,6 +293,7 @@ impl ModHostState {
                 process: ProcessRuntime::new(safe_mode),
                 startup_error,
                 events: Outbox::default(),
+                shutting_down: false,
             })),
             policy,
             sink,
@@ -311,6 +313,7 @@ impl ModHostState {
                 process: ProcessRuntime::new(false),
                 startup_error: Some(error),
                 events: Outbox::default(),
+                shutting_down: false,
             })),
             policy,
             sink,
@@ -394,13 +397,13 @@ impl ModHostState {
 
     fn process_mutate<R>(
         &self,
-        operation: impl FnOnce(&Host, &mut ProcessRuntime) -> Result<R, &'static str>,
+        operation: impl FnOnce(&Host, &mut ProcessRuntime, bool) -> Result<R, &'static str>,
     ) -> Result<R, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let Slot { host, process, events, .. } = &mut *guard;
+        let Slot { host, process, events, shutting_down, .. } = &mut *guard;
         let host = host.as_ref().ok_or(startup_error)?;
-        let result = operation(host, process);
+        let result = operation(host, process, *shutting_down);
         let elected = enqueue(events, None, process.take_pending());
         drop(guard);
         if elected {
@@ -433,7 +436,12 @@ impl ModHostState {
         id: &str,
     ) -> Result<ProcessView, &'static str> {
         caller.require_main()?;
-        self.process_mutate(|host, process| process.start(host, id))
+        self.process_mutate(|host, process, shutting_down| {
+            if shutting_down {
+                return Err("E_BUSY");
+            }
+            process.start(host, id)
+        })
     }
 
     pub(crate) fn process_stop(
@@ -442,7 +450,7 @@ impl ModHostState {
         id: &str,
     ) -> Result<ProcessView, &'static str> {
         caller.require_main()?;
-        self.process_mutate(|host, process| process.stop(host, id))
+        self.process_mutate(|host, process, _| process.stop(host, id))
     }
 
     pub(crate) fn process_status(&self, caller: &Caller) -> Result<ProcessStatus, &'static str> {
@@ -630,10 +638,12 @@ impl ModHostState {
         })
     }
 
-    /// Clean-shutdown hook for the Tauri integration. Cancel ticks first so no
-    /// ticker races the shutdown, then stop and reap every worker before the
-    /// clean marker. Failure is nonfatal to Core.
+    /// Fence launches before cancelling the ticker or waiting for reaps. A
+    /// start already holding Slot finishes first and is included in the sweep.
     pub(crate) fn shutdown(&self) {
+        if let Ok(mut slot) = self.inner.lock() {
+            slot.shutting_down = true;
+        }
         if let Ok(mut ticker) = self.ticker.lock() {
             if let Some(ticker) = ticker.take() {
                 let _ = ticker.cancel.send(());
@@ -677,7 +687,7 @@ impl Drop for ModHostState {
 /// publishes them only if this caller was elected as the drainer.
 fn tick(inner: &Mutex<Slot>, sink: &dyn InvalidationSink, now: Instant) {
     let elected = match inner.lock() {
-        Ok(mut slot) => {
+        Ok(mut slot) if !slot.shutting_down => {
             let Slot { host, process, events, .. } = &mut *slot;
             let queued = match host.as_ref() {
                 Some(host) => process.tick(host, now),
@@ -685,7 +695,7 @@ fn tick(inner: &Mutex<Slot>, sink: &dyn InvalidationSink, now: Instant) {
             };
             enqueue(events, None, queued)
         }
-        Err(_) => return,
+        _ => return,
     };
     if elected {
         drain(inner, sink);
@@ -1012,7 +1022,9 @@ pub(crate) fn mod_host_process_stop(
         .map_err(|error| error.to_owned())
 }
 
-#[tauri::command]
+// The projection needs no I/O, but Slot can be held by a handshake or reap.
+// Dispatch away from the main window's thread, like start and stop.
+#[tauri::command(async)]
 pub(crate) fn mod_host_process_status(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, ModHostState>,
@@ -2452,6 +2464,38 @@ mod tests {
         assert!(marker.exists());
         state.shutdown();
         assert!(marker.exists());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn shutdown_rejects_start_during_ticker_join_and_after_the_sweep() {
+        let (process, state, _sink, worker) = running_fixture("supervisor-clean");
+        let original = state.ticker.lock().unwrap().take().unwrap();
+        original.cancel.send(()).unwrap();
+        original.handle.join().unwrap();
+        let (cancel, signal) = mpsc::channel();
+        let (entered, joining) = mpsc::channel();
+        let (release, allow_exit) = mpsc::channel();
+        *state.ticker.lock().unwrap() = Some(Ticker {
+            cancel,
+            handle: thread::spawn(move || {
+                signal.recv().unwrap();
+                entered.send(()).unwrap();
+                allow_exit.recv().unwrap();
+            }),
+        });
+        let during = thread::scope(|scope| {
+            let shutdown = scope.spawn(|| state.shutdown());
+            joining.recv_timeout(Duration::from_secs(5)).unwrap();
+            let attempt = state.process_start(&main_caller(), "fixture.worker");
+            release.send(()).unwrap();
+            shutdown.join().unwrap();
+            attempt
+        });
+        assert_eq!(during.err(), Some("E_BUSY"));
+        assert_eq!(state.process_start(&main_caller(), "fixture.worker").err(), Some("E_BUSY"));
+        assert_eq!(worker.starts(), 0);
+        assert!(!process.root.join("run.marker").exists());
     }
 
     #[test]
