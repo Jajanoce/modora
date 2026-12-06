@@ -259,6 +259,12 @@ impl<'a> Broker<'a> {
             .map(|candidate| candidate.id)
     }
 
+    /// The current owner, whose launch identity the runtime re-validates every
+    /// tick against the committed registry.
+    pub(super) fn owner_id(&self) -> Option<&str> {
+        self.owner.as_ref().map(|lease| lease.id.as_str())
+    }
+
     pub(super) fn capture_diagnostics(&self) -> CaptureDiagnostics {
         self.capture_diagnostics
     }
@@ -412,7 +418,8 @@ impl<'a> Broker<'a> {
         lease: u64,
         now: Instant,
     ) -> Result<bool, Error> {
-        // capture invalidated, epoch rotated
+        // The broker drains a batch before the facade reacts to its wake.
+        // A cancel in that batch may still see a live lease instead of a capture.
         let in_flight = self
             .owner
             .as_ref()
@@ -421,9 +428,11 @@ impl<'a> Broker<'a> {
         if !in_flight {
             return Ok(false);
         }
-        self.revoke(id, worker, RevokeReason::Stt, now)?;
-        // Defer exactly like a TTS suspension: poll regrants only after the ack.
-        self.resume_after(id, worker, RevokeReason::Stt, now)?;
+        let revoke = self.revoke(id, worker, RevokeReason::Stt, now);
+        // revoke fences this matched owner before writing. Even on failure,
+        // confirmed reap must release the slot rather than suspend it forever.
+        self.deferred_resume = true;
+        revoke?;
         Ok(true)
     }
 
@@ -466,10 +475,42 @@ impl<'a> Broker<'a> {
         Ok(())
     }
 
+    /// A user's pause. A live owned lease gets one Pause command; a lease that
+    /// is already being revoked for voice/STT records the pause on that lease.
+    /// Without a lease the choice is recorded so arbitration never grants until
+    /// the user resumes explicitly.
     pub(super) fn pause(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
+        // A pause accepted while a voice/STT revoke is in flight belongs to the
+        // user, not to the suspension: retain it across the clear.
+        if let Some(owner) = self.owner.as_mut().filter(|lease| lease.matches(id, worker)) {
+            if matches!(
+                owner.phase,
+                Phase::Releasing {
+                    reason: RevokeReason::Tts | RevokeReason::Stt,
+                    ..
+                }
+            ) {
+                owner.paused_before_revoke = true;
+                return Ok(());
+            }
+        } else if let Some((lease, reason)) = self.suspended.as_mut() {
+            if lease.id == id && matches!(reason, RevokeReason::Tts | RevokeReason::Stt) {
+                lease.paused_before_revoke = true;
+                self.transition(id, AudioState::Paused);
+                return Ok(());
+            }
+        }
+        if self.owner.is_none() {
+            if self.state(Some(id)) != AudioState::Paused {
+                self.transition(id, AudioState::Paused);
+            }
+            return Ok(());
+        }
         let lease = self.owned(id, worker)?;
-        if !matches!(lease.phase, Phase::Live | Phase::CaptureRequested) {
-            return Err(Error::State);
+        match lease.phase {
+            Phase::Pausing | Phase::Paused => return Ok(()),
+            Phase::Live | Phase::CaptureRequested => {}
+            _ => return Err(Error::State),
         }
         lease.phase = Phase::Pausing;
         worker.set_filter(LeaseGate::None);
@@ -478,6 +519,14 @@ impl<'a> Broker<'a> {
     }
 
     pub(super) fn resume(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
+        if self.owner.is_none()
+            && self.suspended.is_none()
+            && !self.paused_owners.contains_key(id)
+            && self.state(Some(id)) != AudioState::Paused
+        {
+            // Nothing was paused for this mod: a repeated resume is a no-op.
+            return Ok(());
+        }
         if self.suspended.is_some() {
             return Err(Error::State);
         }
@@ -600,6 +649,20 @@ impl<'a> Broker<'a> {
         event: ModToHost,
         now: Instant,
     ) -> Option<ModToHost> {
+        if let ModToHost::CancelOwnRequest { lease } = event {
+            let in_flight = self.owner.as_ref().is_some_and(|owner| {
+                owner.epoch == lease
+                    && owner.matches(id, worker)
+                    && matches!(owner.phase, Phase::Live | Phase::CaptureRequested)
+            });
+            if in_flight {
+                // Rotate before the rest of this drained batch is considered. A
+                // failed revoke write still leaves the owner releasing, so the
+                // batch stays stale; poll then expires or reaps it.
+                let _ = self.invalidate_capture(id, worker, lease, now);
+                return Some(event);
+            }
+        }
         let lease = self.owned(id, worker).ok()?;
         if let Phase::Releasing { reason, deadline } = lease.phase {
             let received = worker.observed_ack(lease.epoch).unwrap_or(now);
@@ -771,13 +834,25 @@ impl<'a> Broker<'a> {
         let tick = worker.tick_with(now, |event| events.push(event));
         // Deliver in wire order before resuming or applying expiry. The receipt record
         // also covers an ack not yet delivered by the bounded event queue.
-        let intents = events
-            .into_iter()
-            .filter_map(|event| self.event(&id, worker, event, now))
-            .collect();
+        let intents = self.deliver_batch(&id, worker, events, now);
         self.poll(&id, worker, now)?;
         tick.map_err(|error| Error::Worker(error.worker_cause()))?;
         Ok(intents)
+    }
+
+    /// Deliver one already-drained wire batch in order. Every decision that a
+    /// batch makes for an epoch is visible to the rest of that same batch.
+    fn deliver_batch(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        events: Vec<ModToHost>,
+        now: Instant,
+    ) -> Vec<ModToHost> {
+        events
+            .into_iter()
+            .filter_map(|event| self.event(id, worker, event, now))
+            .collect()
     }
 }
 
@@ -796,6 +871,7 @@ mod tests {
         messages: Vec<HostToMod>,
         during_revoke: Option<fn(&mut LeaseGate, Instant)>,
         receipt_time: Option<Instant>,
+        fail_revoke: bool,
         filter: LeaseGate,
     }
     #[rustfmt::skip]
@@ -809,6 +885,9 @@ mod tests {
         fn audio(&self) -> bool { self.audio }
         fn set_filter(&mut self, filter: LeaseGate) { self.filter = filter; }
         fn send(&mut self, msg: HostToMod) -> Result<(), LaunchError> {
+            if self.fail_revoke && matches!(msg, HostToMod::LeaseRevoked { .. }) {
+                return Err(LaunchError::Closed);
+            }
             if let HostToMod::LeaseRevoked { lease, .. } = msg {
                 self.filter = LeaseGate::None;
                 if let Some(reader) = self.during_revoke.take() { reader(&mut self.filter, self.receipt_time.unwrap()); }
@@ -845,6 +924,18 @@ mod tests {
     fn released(lease: u64) -> ModToHost { ModToHost::LeaseReleased { lease } }
     #[rustfmt::skip]
     fn turn(lease: u64) -> ModToHost { ModToHost::RequestTurn { lease } }
+    #[rustfmt::skip]
+    fn wake(lease: u64, ts_ms: u64) -> ModToHost { ModToHost::WakeDetected { lease, engine: "fixture".into(), score: 0.5, ts_ms } }
+    #[rustfmt::skip]
+    fn transcript(lease: u64) -> ModToHost { ModToHost::ProposeTranscript { lease, text: "late".into(), confidence: 0.5 } }
+    #[rustfmt::skip]
+    fn cancel(lease: u64) -> ModToHost { ModToHost::CancelOwnRequest { lease } }
+    fn granted(w: &Worker) -> usize {
+        w.messages
+            .iter()
+            .filter(|message| matches!(message, HostToMod::LeaseGranted { .. }))
+            .count()
+    }
 
     #[test]
     fn leases_are_exclusive_and_epoch_is_global() {
@@ -1280,6 +1371,33 @@ mod tests {
     }
 
     #[test]
+    fn a_user_pause_is_idempotent_and_holds_the_slot_without_a_lease() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        // No lease yet: pausing records the user's choice so arbitration skips it.
+        b.pause("a", &mut w).unwrap();
+        assert_eq!(b.state(Some("a")), AudioState::Paused);
+        assert_eq!(b.arbitrate(&[Candidate { id: "a", eligible: true }]), None);
+        assert!(w.messages.is_empty(), "no lease was open");
+        // The user's own resume clears the preference; arbitration may then grant.
+        b.resume("a", &mut w).unwrap();
+        assert!(w.messages.is_empty(), "no lease was open to resume");
+        assert_eq!(b.state(Some("a")), AudioState::Idle);
+        assert_eq!(b.arbitrate(&[Candidate { id: "a", eligible: true }]), Some("a"));
+        // Pausing an owned lease twice sends exactly one Pause command.
+        assert_eq!(b.acquire_v0("a", &mut w, now), Ok(1));
+        b.pause("a", &mut w).unwrap();
+        b.pause("a", &mut w).unwrap();
+        assert_eq!(
+            w.messages
+                .iter()
+                .filter(|message| matches!(message, HostToMod::Pause {}))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn a_restarted_generation_never_proves_the_old_lease_was_reaped() {
         let (mut b, mut w) = (new(), Worker::ready());
         let now = Instant::now();
@@ -1345,6 +1463,128 @@ mod tests {
             observe_inbound(&mut gate, &mut w.filter, Decode::Known(turn(2)), now),
             Decision::Accept(turn(2))
         );
+    }
+
+    #[test]
+    fn a_cancelled_epoch_drops_the_rest_of_its_drained_batch_and_still_grants_the_next() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(b.acquire_v0("a", &mut w, now), Ok(1));
+        b.event("a", &mut w, listening(), now);
+        b.capture("a", &mut w).unwrap();
+        let batch = vec![cancel(1), transcript(1), wake(1, 2), transcript(1)];
+        let forwarded = b.deliver_batch("a", &mut w, batch, now);
+        assert_eq!(forwarded, [cancel(1)], "only the cancellation may leave the batch");
+        assert_eq!(
+            w.messages.last(),
+            Some(&HostToMod::LeaseRevoked {
+                lease: 1,
+                reason: RevokeReason::Stt
+            })
+        );
+        assert_eq!(
+            w.messages
+                .iter()
+                .filter(|message| matches!(message, HostToMod::Capture {}))
+                .count(),
+            1,
+            "the cancelled epoch opened another capture"
+        );
+        // The old owner keeps the slot until its ack; the deferred resume grants at once.
+        assert_eq!(b.event("a", &mut w, released(1), now), None);
+        b.poll("a", &mut w, now).unwrap();
+        assert!(matches!(
+            w.messages.last(),
+            Some(HostToMod::LeaseGranted { lease: 2, .. })
+        ));
+        let next = b.deliver_batch("a", &mut w, vec![wake(2, 3), transcript(2)], now);
+        assert_eq!(next, [wake(2, 3), transcript(2)], "a later granted epoch is normal");
+    }
+
+    #[test]
+    fn a_failed_revoke_write_still_fences_the_cancelled_batch() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(b.acquire_v0("a", &mut w, now), Ok(1));
+        b.event("a", &mut w, listening(), now);
+        b.capture("a", &mut w).unwrap();
+        w.fail_revoke = true;
+        let forwarded =
+            b.deliver_batch("a", &mut w, vec![cancel(1), wake(1, 2), transcript(1)], now);
+        assert_eq!(forwarded, [cancel(1)], "the stale batch escaped after a failed write");
+        assert_eq!(
+            w.messages
+                .iter()
+                .filter(|message| matches!(message, HostToMod::Capture {}))
+                .count(),
+            1
+        );
+        assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Err(Error::Busy));
+        assert_eq!(b.poll("a", &mut w, now), Err(Error::Worker(LaunchError::Cleanup)));
+        assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Err(Error::Busy));
+        w.reaped = true;
+        b.poll("a", &mut w, now).unwrap();
+        assert_eq!(b.state(Some("a")), AudioState::Stopped);
+        assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Ok(2));
+    }
+
+    #[test]
+    fn a_user_pause_during_a_voice_revoke_survives_its_clear() {
+        for reason in [RevokeReason::Tts, RevokeReason::Stt] {
+            for acknowledged in [false, true] {
+                let (mut b, mut w) = (new(), Worker::ready());
+                let now = Instant::now();
+                assert_eq!(b.acquire_v0("a", &mut w, now), Ok(1));
+                b.revoke("a", &mut w, reason, now).unwrap();
+                if reason == RevokeReason::Stt {
+                    // invalidate_capture asks for its deferred resume as soon as it rotates.
+                    assert_eq!(b.resume_after("a", &mut w, reason, now), Ok(None));
+                }
+                if acknowledged {
+                    b.event("a", &mut w, released(1), now);
+                }
+                assert_eq!(
+                    b.pause("a", &mut w),
+                    Ok(()),
+                    "{reason:?} acknowledged={acknowledged}"
+                );
+                if acknowledged {
+                    assert_eq!(b.state(Some("a")), AudioState::Paused);
+                }
+                if !acknowledged {
+                    b.event("a", &mut w, released(1), now);
+                }
+                assert_eq!(
+                    b.acquire_v0("other", &mut Worker::ready(), now),
+                    Err(Error::Busy),
+                    "{reason:?} acknowledged={acknowledged}: the suspended slot was released"
+                );
+                match reason {
+                    RevokeReason::Tts => b.sync_tts("a", &mut w, false, now).unwrap(),
+                    RevokeReason::Stt => b.poll("a", &mut w, now).unwrap(),
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    b.state(Some("a")),
+                    AudioState::Paused,
+                    "{reason:?} acknowledged={acknowledged}: the clear undid the user's pause: {:?}",
+                    w.messages
+                );
+                assert_eq!(
+                    granted(&w),
+                    1,
+                    "{reason:?} acknowledged={acknowledged}: the clear granted a new epoch"
+                );
+                assert_eq!(
+                    b.acquire_v0("a", &mut w, now),
+                    Err(Error::State),
+                    "{reason:?} acknowledged={acknowledged}: a paused user was granted without resume"
+                );
+                b.resume("a", &mut w).unwrap();
+                assert_eq!(b.acquire_v0("a", &mut w, now), Ok(2));
+                assert_eq!(granted(&w), 2);
+            }
+        }
     }
 
     #[test]
