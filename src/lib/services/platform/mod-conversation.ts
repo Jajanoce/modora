@@ -20,6 +20,12 @@ function isIntent(value: unknown): value is { id: string; text: string } {
 		&& typeof confidence === 'number' && confidence >= 0 && confidence <= 1;
 }
 
+const RETRY_DELAYS_MS = [50, 100, 200, 400, 800];
+
+function sameFlags(previous: ConversationFlags | undefined, next: ConversationFlags) {
+	return previous?.speaking === next.speaking && previous.confirmationPending === next.confirmationPending;
+}
+
 export function connectModConversation({ enabled, listen, report, canSubmit, submit }: ConversationTransport) {
 	if (!enabled) return { update: (_flags: ConversationFlags) => {}, dispose: () => {} };
 
@@ -36,32 +42,66 @@ export function connectModConversation({ enabled, listen, report, canSubmit, sub
 		else unlisten = stop;
 	}).catch(() => {});
 
-	let pending: ConversationFlags | undefined;
-	let sent: ConversationFlags | undefined;
+	let desired: ConversationFlags | undefined;
+	let acknowledged: ConversationFlags | undefined;
 	let reporting = false;
+	let retryIndex = 0;
+	let retryTimer: ReturnType<typeof setTimeout> | undefined;
+	let exhausted = false;
+
+	function cancelRetry() {
+		if (retryTimer === undefined) return;
+		clearTimeout(retryTimer);
+		retryTimer = undefined;
+	}
+
+	function scheduleReport() {
+		if (disposed || reporting || retryTimer !== undefined || exhausted || !desired || sameFlags(acknowledged, desired)) return;
+		reporting = true;
+		queueMicrotask(() => void flush());
+	}
+
 	async function flush() {
-		while (!disposed && pending) {
-			const flags = pending;
-			pending = undefined;
-			if (sent?.speaking === flags.speaking && sent.confirmationPending === flags.confirmationPending) continue;
-			sent = flags;
-			try { await report(flags); } catch { /* Desktop IPC is optional. */ }
+		const flags = desired;
+		try {
+			if (disposed || !flags || sameFlags(acknowledged, flags)) return;
+			await report(flags);
+			acknowledged = flags;
+			retryIndex = 0;
+		} catch {
+			// The host might have applied the request before the reply failed.
+			acknowledged = undefined;
+			if (disposed || desired !== flags) return;
+			const delay = RETRY_DELAYS_MS[retryIndex++];
+			if (delay === undefined) {
+				exhausted = true;
+				return;
+			}
+			retryTimer = setTimeout(() => {
+				retryTimer = undefined;
+				scheduleReport();
+			}, delay);
+		} finally {
+			reporting = false;
+			scheduleReport();
 		}
-		reporting = false;
 	}
 
 	return {
 		update(flags: ConversationFlags) {
 			if (disposed) return;
-			pending = { ...flags };
-			if (!reporting) {
-				reporting = true;
-				queueMicrotask(() => void flush());
+			if (exhausted || !sameFlags(desired, flags)) {
+				desired = { ...flags };
+				retryIndex = 0;
+				exhausted = false;
+				cancelRetry();
 			}
+			scheduleReport();
 		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;
+			cancelRetry();
 			unlisten?.();
 		}
 	};
