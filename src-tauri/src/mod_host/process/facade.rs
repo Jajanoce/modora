@@ -290,7 +290,8 @@ impl<S: ConversationSink> Facade<S> {
         now: std::time::Instant,
     ) -> Result<(), super::broker::Error> {
         let id = worker.broker_id().to_owned();
-        // The broker gates the actual regrant; the voice state is always current.
+        // Publish confirmation before syncing voice or admitting revoke acks.
+        broker.hold_resume(self.flags.confirmation_pending);
         broker.sync_tts(&id, worker, self.flags.speaking, now)?;
         if let Some(lease) = self.take_capture_invalidation_for(&id) {
             // The guard or cancellation killed the capture: rotate the epoch so a
@@ -600,8 +601,8 @@ mod tests {
             supervisor::{Supervisor, Timing},
         };
         use std::time::{Duration, Instant};
-        // The guard case acknowledges on the next Ping so the new epoch cannot be
-        // granted before the guard clears; the cancellation case acknowledges at once.
+        // Acknowledge the STT revoke while the guard is still active. The
+        // cancellation case acknowledges at once without a guard.
         for (mode, guard) in [
             ("conversation-cancel", false),
             ("conversation-guard", true),
@@ -641,8 +642,22 @@ mod tests {
                 facade
                     .drive(&mut broker, &mut worker, Instant::now())
                     .unwrap();
-                facade.set_flags(ConversationFlags::default());
                 worker.send(HostToMod::Ping { nonce: 1 }).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while broker.state(None) == AudioState::Capturing {
+                    assert!(Instant::now() < deadline, "the guard revoke was not acknowledged");
+                    facade
+                        .drive(&mut broker, &mut worker, Instant::now())
+                        .unwrap();
+                    std::thread::yield_now();
+                }
+                assert_eq!(broker.state(None), AudioState::Idle);
+                assert!(facade.sink.accepted.is_empty());
+                assert!(
+                    !broker.invalidate_capture(&id, &mut worker, 2, Instant::now()).unwrap(),
+                    "the broker granted epoch 2 before the guard cleared"
+                );
+                facade.set_flags(ConversationFlags::default());
             }
             let deadline = Instant::now() + Duration::from_secs(3);
             while facade.sink.accepted.is_empty() {
