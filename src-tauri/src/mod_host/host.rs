@@ -188,6 +188,8 @@ pub(super) struct LaunchInput {
     pub(super) manifest: ProcessManifest,
     pub(super) package_dir: PathBuf,
     pub(super) data_dir: PathBuf,
+    /// The exact installed digest the executable bytes were verified against.
+    pub(super) digest: String,
 }
 
 /// Single-writer lifecycle owner over committed host storage.
@@ -322,6 +324,36 @@ impl Host {
         self.snapshot()
     }
 
+    /// Per-tick gate for one started worker: the committed registry record and
+    /// that worker's immutable launch identity only. The approved digest was
+    /// verified when the executable was prepared, so a tick reads no package
+    /// bytes under the lock, and a newer install or approval makes the old
+    /// generation ineligible. Readiness is not authorization and stays separate.
+    pub(super) fn launch_eligible(
+        &self,
+        id: &str,
+        version: &str,
+        capabilities: &[String],
+        digest: &str,
+    ) -> bool {
+        let Some(installed) = self.state.mods.get(id) else {
+            return false;
+        };
+        installed.kind == ModKind::Process
+            && installed.version == version
+            && installed.capabilities == capabilities
+            && installed.digest == digest
+            && !self.safe_mode
+            && self.claimed_active(id, installed)
+            && installed
+                .capabilities
+                .iter()
+                .any(|capability| capability == "audio.frames")
+            && self
+                .check_grant(id, &installed.digest, installed.provenance.approval)
+                .is_ok()
+    }
+
     /// Read-only launch gate. Every failure that makes the installed process
     /// unusable as approved is `E_NOT_ACTIVE`; only an unknown id is
     /// `E_NOT_FOUND`. The caller must hold the serialized host access that owns
@@ -363,6 +395,7 @@ impl Host {
             manifest: process,
             package_dir: self.store.package_dir(id, &installed.version),
             data_dir: self.store.data_dir(id),
+            digest: installed.digest.clone(),
         })
     }
 

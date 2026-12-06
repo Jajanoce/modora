@@ -187,6 +187,9 @@ enum Launch<'a> {
 // One owner drives tick after start. No fleet lock is needed or held across I/O.
 pub(super) struct Supervisor<'a> {
     launch: Launch<'a>,
+    /// The exact installed digest the host verified when it prepared this
+    /// launch. Every restart takes a fresh gate; a factory never replaces it.
+    digest: Option<String>,
     timing: Timing,
     safe_mode: bool,
     state: State,
@@ -246,10 +249,11 @@ impl<'a> Supervisor<'a> {
         manifest: ProcessManifest,
         package: PathBuf,
         data: PathBuf,
+        digest: String,
         safe_mode: bool,
         timing: Timing,
     ) -> Self {
-        Self::with_launch(
+        let mut supervisor = Self::with_launch(
             Launch::Owned {
                 manifest,
                 package,
@@ -257,12 +261,15 @@ impl<'a> Supervisor<'a> {
             },
             safe_mode,
             timing,
-        )
+        );
+        supervisor.digest = Some(digest);
+        supervisor
     }
 
     fn with_launch(launch: Launch<'a>, safe_mode: bool, timing: Timing) -> Self {
         Self {
             launch,
+            digest: None,
             timing,
             safe_mode,
             state: State::Installed,
@@ -287,18 +294,21 @@ impl<'a> Supervisor<'a> {
     }
 
     /// Refreshes the owned launch data from the host gate right before a
-    /// restart. The supervisor id never changes for one runtime entry.
+    /// restart. The supervisor id never changes for one runtime entry, and the
+    /// digest is the one the fresh gate verified for this attempt.
     pub(super) fn set_launch(
         &mut self,
         manifest: ProcessManifest,
         package: PathBuf,
         data: PathBuf,
+        digest: String,
     ) {
         self.launch = Launch::Owned {
             manifest,
             package,
             data,
         };
+        self.digest = Some(digest);
     }
 
     /// Generation numbers continue after the previous owner of the same id, so a
@@ -338,10 +348,22 @@ impl<'a> Supervisor<'a> {
     }
 
     pub(super) fn broker_id(&self) -> &str {
+        self.launch_manifest().id.as_str()
+    }
+
+    /// The immutable launch identity this supervisor runs, so the owner can
+    /// fail closed when the registry no longer matches it.
+    pub(super) fn launch_manifest(&self) -> &ProcessManifest {
         match &self.launch {
-            Launch::Borrowed { manifest, .. } => &manifest.id,
-            Launch::Owned { manifest, .. } => &manifest.id,
+            Launch::Borrowed { manifest, .. } => manifest,
+            Launch::Owned { manifest, .. } => manifest,
         }
+    }
+
+    /// The exact installed digest this launch was prepared and verified with.
+    /// It stays bound to the owned supervisor for the whole generation.
+    pub(super) fn launch_digest(&self) -> Option<&str> {
+        self.digest.as_deref()
     }
 
     pub(super) fn state(&self) -> State {
@@ -360,6 +382,15 @@ impl<'a> Supervisor<'a> {
 
     pub(super) fn last_error_code(&self) -> Option<&'static str> {
         self.last_error
+    }
+
+    /// A running write failure is a closed lastError, not a launch failure.
+    pub(super) fn record_transport(&mut self, cause: LaunchError) {
+        if self.cleanup_failed {
+            return;
+        }
+        self.last_error = Some(cause.code());
+        self.observe();
     }
 
     pub(super) fn on_state(&mut self, sink: impl FnMut(State) + Send + 'a) {

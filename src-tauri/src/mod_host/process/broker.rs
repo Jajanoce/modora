@@ -266,10 +266,18 @@ impl<'a> Broker<'a> {
             .map(|candidate| candidate.id)
     }
 
-    /// The current owner, whose launch identity the runtime re-validates every
-    /// tick against the committed registry.
+    /// The live, releasing or suspended holder of the one microphone, whose
+    /// launch identity the runtime re-validates against the committed registry
+    /// before every regrant-capable entry.
     pub(super) fn owner_id(&self) -> Option<&str> {
-        self.owner.as_ref().map(|lease| lease.id.as_str())
+        self.owner
+            .as_ref()
+            .map(|lease| lease.id.as_str())
+            .or_else(|| {
+                self.suspended
+                    .as_ref()
+                    .map(|(lease, _)| lease.id.as_str())
+            })
     }
 
     pub(super) fn capture_diagnostics(&self) -> CaptureDiagnostics {

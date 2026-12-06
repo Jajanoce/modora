@@ -1104,6 +1104,44 @@ pub(in crate::mod_host::process) mod tests {
             }
             return;
         }
+        if mode == "microphone" || mode == "microphone-closed" {
+            // Only `audio.frames` is negotiated here, so the grant is recorded on
+            // disk instead of publishing a status this worker may not send.
+            if mode == "microphone-closed" {
+                while let Some(payload) = read_frame(&mut input).unwrap() {
+                    if matches!(
+                        HostToMod::decode(&payload),
+                        Decode::Known(HostToMod::LeaseGranted { .. })
+                    ) {
+                        fs::write("granted", b"granted").unwrap();
+                        break;
+                    }
+                }
+                // Close only the read end; stdout stays open for the diagnostic.
+                // SAFETY: fd 0 is this fixture's own protocol stdin; it is not reused.
+                unsafe { libc::close(0) };
+                fs::write("input-closed", b"closed").unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                return;
+            }
+            let mut emit =
+                |message: ModToHost| write_frame(&mut out, &message.encode().unwrap()).unwrap();
+            while let Some(payload) = read_frame(&mut input).unwrap() {
+                let Decode::Known(command) = HostToMod::decode(&payload) else {
+                    panic!("fixture command")
+                };
+                match command {
+                    HostToMod::LeaseGranted { .. } => fs::write("granted", b"granted").unwrap(),
+                    HostToMod::LeaseRevoked { lease, .. } => {
+                        emit(ModToHost::LeaseReleased { lease })
+                    }
+                    HostToMod::Ping { nonce } => emit(ModToHost::Pong { nonce }),
+                    HostToMod::Quit {} => return,
+                    _ => {}
+                }
+            }
+            return;
+        }
         if mode.starts_with("conversation") {
             let mut epoch = 0;
             let mut released = None;
@@ -1148,11 +1186,24 @@ pub(in crate::mod_host::process) mod tests {
                             });
                         }
                     }
+                    HostToMod::Pause {} => emit(ModToHost::Status {
+                        state: Status::Paused,
+                    }),
+                    HostToMod::Resume {} => emit(ModToHost::Status {
+                        state: Status::Listening,
+                    }),
                     HostToMod::LeaseRevoked { lease, reason } => {
+                        fs::write("lease-revoked", lease.to_string()).unwrap();
                         if mode == "conversation" {
                             assert_eq!(reason, RevokeReason::Tts);
                             released = Some(lease);
                             emit(ModToHost::RequestTurn { lease }); // Revoked work is stale.
+                            // A late transcript of the revoked epoch is fenced too.
+                            emit(ModToHost::ProposeTranscript {
+                                lease,
+                                text: "stale tts transcript".into(),
+                                confidence: 0.1,
+                            });
                         } else {
                             // Invalidation rotates the epoch with STT. This late
                             // transcript is written after the host's revoke barrier.
@@ -1171,6 +1222,7 @@ pub(in crate::mod_host::process) mod tests {
                     }
                     HostToMod::Ping { nonce } => {
                         if let Some(lease) = released.take() {
+                            fs::write("lease-ack", lease.to_string()).unwrap();
                             emit(ModToHost::LeaseReleased { lease });
                         }
                         emit(ModToHost::Pong { nonce });

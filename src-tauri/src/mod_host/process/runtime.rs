@@ -43,7 +43,8 @@ pub(crate) use imp::TestWorker;
 #[cfg(target_os = "linux")]
 mod imp {
     use super::super::{
-        broker::{Broker, RELEASE_TIMEOUT},
+        broker::{AudioState, Broker, Candidate, Error as BrokerError, RELEASE_TIMEOUT},
+        facade::{ConversationFlags, Facade, Intent, IntentBuffer},
         launcher::{LaunchError, RunningWorker, StartupError},
         supervisor::{State, Supervisor, SupervisorError, Timing},
     };
@@ -57,8 +58,21 @@ mod imp {
         time::{Duration, Instant},
     };
 
+    /// The command refusal for a pause or resume on a process that is not running.
+    const NOT_RUNNING: &str = "E_NOT_RUNNING";
+
     #[cfg(test)]
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+
+    /// Test-owned record of the host-verified launch selection, captured before
+    /// the synthetic factory replaces the installed executable.
+    #[cfg(test)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct LaunchSelection {
+        pub(crate) version: String,
+        pub(crate) package_dir: std::path::PathBuf,
+        pub(crate) digest: String,
+    }
 
     #[derive(Clone, PartialEq, Eq)]
     struct Base {
@@ -74,6 +88,7 @@ mod imp {
         generation: u64,
         failures: u32,
         last_error: Option<&'static str>,
+        mic: &'static str,
     ) -> Base {
         let state = match state {
             State::Installed | State::Stopped => "stopped",
@@ -85,9 +100,7 @@ mod imp {
         };
         Base {
             state,
-            // The next I6b-2 cut owns the shared broker drive; until then a running process
-            // reports the broker's default idle state.
-            mic: if state == "running" { "idle" } else { "stopped" },
+            mic,
             generation,
             failures,
             last_error,
@@ -113,14 +126,20 @@ mod imp {
         sequence: BTreeMap<String, u64>,
         pending: Vec<(String, ProcessView)>,
         safe_mode: bool,
+        /// The private activation gate: a production construction is dormant
+        /// until the registered runtime attaches its conversation mailbox.
+        enabled: bool,
         /// Latches an unconfirmed shutdown reap so no later call can claim a
         /// clean run after the owned workers map is already empty.
         shutdown_unconfirmed: bool,
-        /// The one shared microphone owner; the next I6b-2 cut drives it.
-        #[allow(dead_code)]
+        /// One drive and at most one automatic grant per tick.
         broker: Broker<'static>,
+        /// The one conversation facade: intents are buffered and published by the outbox.
+        facade: Facade<IntentBuffer>,
         #[cfg(test)]
         factory: Option<Factory>,
+        #[cfg(test)]
+        selections: Option<Arc<Mutex<Vec<LaunchSelection>>>>,
     }
 
     #[cfg(test)]
@@ -136,16 +155,27 @@ mod imp {
                 sequence: BTreeMap::new(),
                 pending: Vec::new(),
                 safe_mode,
+                enabled: false,
                 shutdown_unconfirmed: false,
                 broker: Broker::new(safe_mode, RELEASE_TIMEOUT),
+                facade: Facade::new(IntentBuffer::default()),
                 #[cfg(test)]
                 factory: None,
+                #[cfg(test)]
+                selections: None,
             }
+        }
+
+        /// Enables the one broker and facade owner after the registered runtime
+        /// attached its seeded conversation mailbox. A dormant owner keeps only
+        /// supervision and restart, so no grant can precede the attachment.
+        pub(in crate::mod_host) fn enable(&mut self) {
+            self.enabled = true;
         }
 
         fn base(&self, id: &str) -> Base {
             let Some(worker) = self.workers.get(id) else {
-                return base(State::Stopped, 0, 0, None);
+                return base(State::Stopped, 0, 0, None, "stopped");
             };
             // An unconfirmed reap is terminal and reported through the view
             // only: the public state is disabled, the closed cleanup code
@@ -159,12 +189,29 @@ mod imp {
                     last_error: Some("E_WORKER_CLEANUP"),
                 };
             }
+            let state = worker.state();
             base(
-                worker.state(),
+                state,
                 worker.generation,
                 worker.failures(),
                 worker.last_error_code(),
+                self.mic(id, state),
             )
+        }
+
+        /// The one broker's live microphone projection.
+        fn mic(&self, id: &str, state: State) -> &'static str {
+            if !matches!(state, State::Ready | State::Active) {
+                return "stopped";
+            }
+            match self.broker.state(Some(id)) {
+                AudioState::Idle => "idle",
+                AudioState::Listening => "listening",
+                AudioState::Capturing => "capturing",
+                AudioState::TtsSuspended => "tts-suspended",
+                AudioState::Paused => "paused",
+                AudioState::Stopped => "stopped",
+            }
         }
 
         pub(in crate::mod_host) fn view(&self, id: &str) -> ProcessView {
@@ -212,10 +259,14 @@ mod imp {
                         observation.generation,
                         observation.failures,
                         observation.last_error,
+                        self.mic(id, observation.state),
                     )
                 };
                 self.emit(id, base);
             }
+            // A microphone transition can settle without a supervisor phase change.
+            let settled = self.base(id);
+            self.emit(id, settled);
         }
 
         pub(in crate::mod_host) fn start(
@@ -238,15 +289,29 @@ mod imp {
             // The host gate and the prelaunch settings write happen inside the
             // same locked transaction, immediately before the spawn.
             let input = host.prepare_launch(id)?;
+            #[cfg(test)]
+            if let Some(selections) = &self.selections {
+                selections.lock().unwrap().push(LaunchSelection {
+                    version: input.manifest.version.to_string(),
+                    package_dir: input.package_dir.clone(),
+                    digest: input.digest.clone(),
+                });
+            }
             match self.workers.get_mut(id) {
                 Some(worker) => {
-                    worker.set_launch(input.manifest, input.package_dir, input.data_dir)
+                    worker.set_launch(
+                        input.manifest,
+                        input.package_dir,
+                        input.data_dir,
+                        input.digest,
+                    )
                 }
                 None => {
                     let mut worker = Supervisor::owned(
                         input.manifest,
                         input.package_dir,
                         input.data_dir,
+                        input.digest,
                         self.safe_mode,
                         Timing::default(),
                     );
@@ -313,11 +378,84 @@ mod imp {
             }
         }
 
+        /// A pause is valid only while running and is idempotent.
+        pub(in crate::mod_host) fn pause(
+            &mut self,
+            host: &Host,
+            id: &str,
+        ) -> Result<ProcessView, &'static str> {
+            self.running(host, id)?;
+            let Some(worker) = self.workers.get_mut(id) else {
+                return Err(NOT_RUNNING);
+            };
+            let result = self.broker.pause(id, worker);
+            self.settle(id, result);
+            self.observe(id);
+            Ok(self.view(id))
+        }
+
+        /// The explicit resume never auto-resumes a pause or a voice suspension.
+        pub(in crate::mod_host) fn resume(
+            &mut self,
+            host: &Host,
+            id: &str,
+        ) -> Result<ProcessView, &'static str> {
+            self.running(host, id)?;
+            // A resume can put the microphone back on a stale generation, so the
+            // registry gate runs before the broker is asked to resume anything.
+            self.fence(Some(host));
+            if self.broker.state(Some(id)) != AudioState::Paused {
+                return Ok(self.view(id));
+            }
+            let Some(worker) = self.workers.get_mut(id) else {
+                return Err(NOT_RUNNING);
+            };
+            let result = self.broker.resume(id, worker);
+            self.settle(id, result);
+            self.observe(id);
+            Ok(self.view(id))
+        }
+
+        /// A closed cause stays in the view without a streak or a false phase.
+        fn settle(&mut self, id: &str, result: Result<(), BrokerError>) {
+            if let Err(BrokerError::Worker(cause)) = result {
+                if let Some(worker) = self.workers.get_mut(id) {
+                    worker.record_transport(cause);
+                }
+            }
+        }
+
+        /// The pause/resume precondition: an installed process whose owned worker
+        /// is live. An unconfirmed reap is never running.
+        fn running(&self, host: &Host, id: &str) -> Result<(), &'static str> {
+            if host.installed_kind(id)? != ModKind::Process {
+                return Err("E_NOT_PROCESS");
+            }
+            match self.workers.get(id) {
+                Some(worker)
+                    if !worker.cleanup_failed
+                        && matches!(worker.state(), State::Ready | State::Active) =>
+                {
+                    Ok(())
+                }
+                _ => Err(NOT_RUNNING),
+            }
+        }
+
         fn stop_worker(&mut self, id: &str) -> Result<(), &'static str> {
             let result = match self.workers.get_mut(id) {
                 Some(worker) => worker.stop().map(|_| ()).map_err(|error| error.code()),
                 None => Ok(()),
             };
+            // Only a confirmed reap releases the one microphone; an unconfirmed
+            // cleanup keeps the slot until the app restarts. A dormant owner
+            // never held the slot, so it does not drive the broker at all.
+            if self.enabled {
+                let Self { workers, broker, .. } = self;
+                if let Some(worker) = workers.get_mut(id) {
+                    let _ = broker.poll(id, worker, Instant::now());
+                }
+            }
             self.observe(id);
             result
         }
@@ -369,16 +507,21 @@ mod imp {
             now: Instant,
         ) -> Vec<(String, ProcessView)> {
             let ids: Vec<String> = self.workers.keys().cloned().collect();
-            for id in ids {
-                if self.workers.get(&id).is_some_and(|worker| worker.restart_due(now)) {
-                    match host.prepare_launch(&id) {
+            for id in &ids {
+                if self.workers.get(id).is_some_and(|worker| worker.restart_due(now)) {
+                    match host.prepare_launch(id) {
                         Ok(input) => {
-                            if let Some(worker) = self.workers.get_mut(&id) {
-                                worker.set_launch(input.manifest, input.package_dir, input.data_dir);
+                            if let Some(worker) = self.workers.get_mut(id) {
+                                worker.set_launch(
+                                    input.manifest,
+                                    input.package_dir,
+                                    input.data_dir,
+                                    input.digest,
+                                );
                             }
                         }
                         Err(code) => {
-                            if let Some(worker) = self.workers.get_mut(&id) {
+                            if let Some(worker) = self.workers.get_mut(id) {
                                 if code == "E_STORAGE" {
                                     worker.fail_launch(LaunchError::Data, now);
                                 } else {
@@ -389,12 +532,157 @@ mod imp {
                         }
                     }
                 }
-                if let Some(worker) = self.workers.get_mut(&id) {
-                    let _ = worker.tick(now);
+            }
+            // The private activation gate keeps the pre-activation owner: no
+            // broker arbitration, no facade drive and no grant until enabled.
+            if !self.enabled {
+                for id in &ids {
+                    if let Some(worker) = self.workers.get_mut(id) {
+                        let _ = worker.tick(now);
+                    }
+                    self.observe(id);
                 }
-                self.observe(&id);
+                return self.take_pending();
+            }
+            // The registry gate precedes arbitration and every drive: a stale
+            // holder is stopped through the bounded existing reap, and a stale
+            // candidate is never granted.
+            self.fence(Some(host));
+            // A speaking or confirmation-pending policy refuses a new capture in
+            // the same tick that would revoke it again.
+            if !self.facade.blocks_intents() {
+                self.arbitrate(host, now);
+            }
+            self.broker.hold_resume(self.facade.blocks_intents());
+            for id in &ids {
+                self.drive(id, now);
+                self.observe(id);
             }
             self.take_pending()
+        }
+
+        /// The one automatic grant: the smallest eligible running mod; nothing is
+        /// preempted, a user's pause is skipped, and only a confirmed reap frees it.
+        fn arbitrate(&mut self, host: &Host, now: Instant) {
+            let ids: Vec<String> = self.workers.keys().cloned().collect();
+            let eligible: Vec<bool> = ids.iter().map(|id| self.eligible(host, id)).collect();
+            let candidates: Vec<Candidate<'_>> = ids
+                .iter()
+                .zip(&eligible)
+                .map(|(id, &eligible)| Candidate { id, eligible })
+                .collect();
+            let Some(next) = self.broker.arbitrate(&candidates).map(str::to_owned) else {
+                return;
+            };
+            let Self { workers, broker, .. } = self;
+            if let Some(worker) = workers.get_mut(&next) {
+                let _ = broker.acquire_v0(&next, worker, now);
+            }
+        }
+
+        /// A holder is authorized only while its immutable launch identity still
+        /// matches the committed registry record and the approval for that exact
+        /// digest. Readiness is a separate arbitration requirement, never proof
+        /// that a failed cleanup was reaped.
+        fn authorized(&self, host: &Host, id: &str) -> bool {
+            let Some(worker) = self.workers.get(id) else {
+                return false;
+            };
+            if worker.cleanup_failed {
+                return false;
+            }
+            let Some(digest) = worker.launch_digest() else {
+                return false;
+            };
+            let manifest = worker.launch_manifest();
+            if manifest.id != id {
+                return false;
+            }
+            host.launch_eligible(
+                id,
+                &manifest.version.to_string(),
+                &manifest.capabilities,
+                digest,
+            )
+        }
+
+        /// Fail closed for arbitration: authorized, live and audio-ready.
+        fn eligible(&self, host: &Host, id: &str) -> bool {
+            self.authorized(host, id)
+                && self
+                    .workers
+                    .get(id)
+                    .is_some_and(|worker| worker.lease_ready())
+        }
+
+        /// One stale-holder fence for every regrant-capable entry. The bounded
+        /// existing stop confirms the reap; an unconfirmed cleanup stays latched
+        /// and the broker keeps its reserved slot, so a failed stop is never
+        /// re-armed and no other target receives the microphone.
+        fn fence(&mut self, host: Option<&Host>) {
+            let Some(id) = self.broker.owner_id().map(str::to_owned) else {
+                return;
+            };
+            if host.is_some_and(|host| self.authorized(host, &id)) {
+                return;
+            }
+            match self.workers.get(&id) {
+                Some(worker)
+                    if !worker.cleanup_failed
+                        && !matches!(
+                            worker.state(),
+                            State::Installed | State::Stopped | State::Disabled
+                        ) => {}
+                _ => return,
+            }
+            let _ = self.stop_worker(&id);
+        }
+
+        /// Exactly one broker drive per owned supervisor per tick.
+        fn drive(&mut self, id: &str, now: Instant) {
+            let Self {
+                workers,
+                broker,
+                facade,
+                ..
+            } = self;
+            if let Some(worker) = workers.get_mut(id) {
+                let _ = facade.drive(broker, worker, now);
+            }
+        }
+
+        /// Applies one ordered flag change before the drive: a transient speaking
+        /// edge and a guard cleared before the tick still take effect.
+        pub(in crate::mod_host) fn apply_flags(
+            &mut self,
+            host: Option<&Host>,
+            flags: ConversationFlags,
+            now: Instant,
+        ) {
+            // The registry gate precedes the flag change that could regrant.
+            self.fence(host);
+            self.facade.set_flags(flags);
+            self.broker.hold_resume(flags.blocks_intents());
+            let Some(id) = self.broker.owner_id().map(str::to_owned) else {
+                return;
+            };
+            // A holder the gate refused never receives the regrant a clear can
+            // issue; the fence stopped it or latched its failed cleanup.
+            if !host.is_some_and(|host| self.authorized(host, &id)) {
+                return;
+            }
+            let Some(worker) = self.workers.get_mut(&id) else {
+                return;
+            };
+            // The clear is deferred while a guard still blocks the microphone.
+            if flags.speaking || !flags.blocks_intents() {
+                let result = self.broker.sync_tts(&id, worker, flags.speaking, now);
+                self.settle(&id, result);
+            }
+        }
+
+        pub(in crate::mod_host) fn take_intents(&mut self) -> Vec<Intent> {
+            self.facade.take_intents()
         }
 
         /// A reinstall must not accept a queued event or generation from the old
@@ -427,12 +715,37 @@ mod imp {
         }
 
         #[cfg(test)]
+        pub(in crate::mod_host) fn ping(&mut self, id: &str, nonce: u64) {
+            use super::super::broker::Port;
+            if let Some(worker) = self.workers.get_mut(id) {
+                let _ = Port::send(worker, super::super::protocol::HostToMod::Ping { nonce });
+            }
+        }
+
+        #[cfg(test)]
         pub(in crate::mod_host) fn inject_fixture(
             &mut self,
             mode: impl Fn(u64) -> &'static str + Send + Sync + 'static,
         ) -> std::sync::Arc<TestWorker> {
-            let fixture = std::sync::Arc::new(super::super::launcher::tests::Fixture::new());
+            self.inject_fixture_with(mode, &[])
+        }
+
+        /// Same fixture, with the handshake capabilities the host manifest must
+        /// also approve: the fixture refuses to negotiate beyond them.
+        #[cfg(test)]
+        pub(in crate::mod_host) fn inject_fixture_with(
+            &mut self,
+            mode: impl Fn(u64) -> &'static str + Send + Sync + 'static,
+            capabilities: &[&str],
+        ) -> std::sync::Arc<TestWorker> {
+            let mut installer = super::super::launcher::tests::Fixture::new();
+            for capability in capabilities {
+                installer.manifest.capabilities.push((*capability).to_owned());
+            }
+            let fixture = std::sync::Arc::new(installer);
             let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let selections = Arc::new(Mutex::new(Vec::new()));
+            self.selections = Some(Arc::clone(&selections));
             let launch = std::sync::Arc::clone(&fixture);
             let counter = std::sync::Arc::clone(&starts);
             let mode = std::sync::Arc::new(mode);
@@ -441,7 +754,7 @@ mod imp {
                 counter.fetch_add(1, Ordering::SeqCst);
                 launch.start_generation(mode(generation), generation, timeout)
             }));
-            std::sync::Arc::new(TestWorker { fixture, starts })
+            std::sync::Arc::new(TestWorker { fixture, starts, selections })
         }
     }
 
@@ -449,6 +762,7 @@ mod imp {
     pub(crate) struct TestWorker {
         fixture: std::sync::Arc<super::super::launcher::tests::Fixture>,
         starts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        selections: Arc<Mutex<Vec<LaunchSelection>>>,
     }
 
     #[cfg(test)]
@@ -462,6 +776,10 @@ mod imp {
             self.starts.load(Ordering::SeqCst)
         }
 
+        pub(crate) fn selections(&self) -> Vec<LaunchSelection> {
+            self.selections.lock().unwrap().clone()
+        }
+
         pub(crate) fn assert_reaped(&self) {
             self.fixture.assert_reaped();
         }
@@ -470,6 +788,7 @@ mod imp {
 
 #[cfg(not(target_os = "linux"))]
 mod imp {
+    use super::super::facade::{ConversationFlags, Intent};
     use super::{ProcessStatus, ProcessView};
     use crate::mod_host::host::{Host, Snapshot};
     use std::time::Instant;
@@ -479,13 +798,18 @@ mod imp {
     #[rustfmt::skip] // The unsupported platform refuses every operation.
     impl ProcessRuntime {
         pub(in crate::mod_host) fn new(_: bool) -> Self { Self }
+        pub(in crate::mod_host) fn enable(&mut self) {}
         pub(in crate::mod_host) fn view(&self, _: &str) -> ProcessView { ProcessView { state: "stopped", mic: "stopped", generation: 0, sequence: 0, failures: 0, last_error: Some("E_UNSUPPORTED") } }
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
+        pub(in crate::mod_host) fn pause(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
+        pub(in crate::mod_host) fn resume(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop_for_registry(&mut self, _: &str) -> Result<(), &'static str> { Ok(()) }
         pub(in crate::mod_host) fn status(&self, _: &Host) -> ProcessStatus { ProcessStatus { processes: Vec::new() } }
         pub(in crate::mod_host) fn attach(&self, _: &mut Snapshot) {}
         pub(in crate::mod_host) fn tick(&mut self, _: &Host, _: Instant) -> Vec<(String, ProcessView)> { Vec::new() }
+        pub(in crate::mod_host) fn apply_flags(&mut self, _: Option<&Host>, _: ConversationFlags, _: Instant) {}
+        pub(in crate::mod_host) fn take_intents(&mut self) -> Vec<Intent> { Vec::new() }
         pub(in crate::mod_host) fn remove(&mut self, _: &str) {}
         pub(in crate::mod_host) fn shutdown(&mut self) -> bool { true }
         pub(in crate::mod_host) fn take_pending(&mut self) -> Vec<(String, ProcessView)> { Vec::new() }
@@ -495,7 +819,7 @@ mod imp {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{ProcessRuntime, ProcessView, TestWorker};
-    use crate::mod_host::{host::Host, import::sha256};
+    use crate::mod_host::{host::Host, import::sha256, process::facade::ConversationFlags};
     use serde_json::json;
     use std::{
         fs,
@@ -505,6 +829,10 @@ mod tests {
     };
 
     fn host(directory: &Path) -> Host {
+        host_with(directory, &["audio.frames"])
+    }
+
+    fn host_with(directory: &Path, capabilities: &[&str]) -> Host {
         let source = directory.join("process");
         fs::create_dir_all(source.join("bin")).unwrap();
         let entry = source.join("bin/worker");
@@ -517,7 +845,7 @@ mod tests {
             "entry": "bin/worker",
             "platforms": [{"os": "linux", "arch": std::env::consts::ARCH,
                 "digest": sha256(b"fixture worker")}],
-            "capabilities": ["audio.frames"], "settings": {},
+            "capabilities": capabilities, "settings": {},
         }))
         .unwrap();
         fs::write(&path, bytes).unwrap();
@@ -556,6 +884,160 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let host = host(temp.path());
         (temp, host, ProcessRuntime::new(false))
+    }
+
+    #[test]
+    fn the_dormant_owner_keeps_supervision_and_never_grants_the_microphone() {
+        let (_temp, host, mut runtime) = setup();
+        let worker = runtime.inject_fixture(|_| "microphone");
+        let running = runtime.start(&host, "fixture.worker").unwrap();
+        assert_eq!((running.state, running.mic), ("running", "idle"));
+        for _ in 0..8 {
+            runtime.tick(&host, Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The fixture records a grant on the wire; a dormant owner never writes one.
+        assert!(!worker.data().join("granted").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert_eq!(runtime.view("fixture.worker").mic, "idle");
+        // The old supervision and stop path still run without the microphone.
+        let stopped = runtime.stop(&host, "fixture.worker").unwrap();
+        assert_eq!((stopped.state, stopped.mic), ("stopped", "stopped"));
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn the_enabled_owner_grants_after_start_and_fences_a_stale_launch() {
+        let (_temp, mut host, mut runtime) = setup();
+        runtime.enable();
+        let worker = runtime.inject_fixture(|_| "microphone");
+        let running = runtime.start(&host, "fixture.worker").unwrap();
+        assert_eq!((running.state, running.mic), ("running", "idle"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.data().join("granted").exists() {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the enabled owner never granted");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A fixture that negotiates only `audio.frames` publishes no status, so
+        // the wire grant is the observable while the projection stays idle.
+        let granted = runtime.view("fixture.worker");
+        assert_eq!((granted.state, granted.mic), ("running", "idle"));
+        // A registry record that no longer matches the launch identity fences the
+        // holder through the bounded existing stop and a confirmed reap.
+        let revision = host.get_snapshot().revision;
+        host.deactivate("fixture.worker", revision).unwrap();
+        runtime.tick(&host, Instant::now());
+        let stopped = runtime.view("fixture.worker");
+        assert_eq!((stopped.state, stopped.mic), ("stopped", "stopped"));
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+        for _ in 0..4 {
+            runtime.tick(&host, Instant::now());
+        }
+        assert_eq!(runtime.view("fixture.worker").mic, "stopped");
+        assert_eq!(worker.starts(), 1, "a refused holder is never regranted");
+        assert_eq!(runtime.start(&host, "fixture.worker").err(), Some("E_NOT_ACTIVE"));
+    }
+
+    #[test]
+    fn the_enabled_owner_fences_an_acknowledged_suspended_holder() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut host = host_with(
+            temp.path(),
+            &["audio.frames", "status.publish", "conversation.intent"],
+        );
+        let mut runtime = ProcessRuntime::new(false);
+        runtime.enable();
+        let worker = runtime.inject_fixture_with(
+            |_| "conversation",
+            &["status.publish", "conversation.intent"],
+        );
+        runtime.start(&host, "fixture.worker").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while runtime.view("fixture.worker").mic != "listening" {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the owner never acquired the microphone");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The facade drives the same owner and admits exactly one intent.
+        let mut intents = runtime.take_intents();
+        while intents.is_empty() {
+            runtime.tick(&host, Instant::now());
+            intents = runtime.take_intents();
+            assert!(Instant::now() < deadline, "the facade never accepted an intent");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!((intents.len(), intents[0].lease), (1, 1));
+        // TTS revokes the epoch; the fixture withholds its ack until the ping.
+        runtime.apply_flags(
+            Some(&host),
+            ConversationFlags { speaking: true, confirmation_pending: false },
+            Instant::now(),
+        );
+        while !worker.data().join("lease-revoked").exists() {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the revoke never reached the fixture");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        runtime.ping("fixture.worker", 1);
+        while runtime.view("fixture.worker").mic != "tts-suspended" {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the acknowledged suspension never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // An acknowledged suspended holder still owns the slot: a stale registry
+        // fences it and the confirmed reap releases the microphone.
+        let revision = host.get_snapshot().revision;
+        host.deactivate("fixture.worker", revision).unwrap();
+        runtime.tick(&host, Instant::now());
+        let stopped = runtime.view("fixture.worker");
+        assert_eq!((stopped.state, stopped.mic), ("stopped", "stopped"));
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+        for _ in 0..4 {
+            runtime.tick(&host, Instant::now());
+        }
+        assert_eq!(runtime.view("fixture.worker").mic, "stopped");
+    }
+
+    #[test]
+    fn an_enabled_owner_reports_a_closed_pause_write_without_a_false_pause() {
+        let (_temp, host, mut runtime) = setup();
+        runtime.enable();
+        let worker = runtime.inject_fixture(|_| "microphone-closed");
+        let running = runtime.start(&host, "fixture.worker").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.data().join("input-closed").exists() {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the fixture never closed its input");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let paused = runtime.pause(&host, "fixture.worker").unwrap();
+        assert_eq!(
+            (paused.state, paused.mic, paused.last_error, paused.failures),
+            ("running", "idle", Some("E_WORKER_CLOSED"), running.failures)
+        );
+        runtime.stop(&host, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn a_launch_selection_records_the_host_verified_digest_before_the_fixture() {
+        let (temp, host, mut runtime) = setup();
+        let worker = runtime.inject_fixture(|_| "supervisor-clean");
+        runtime.start(&host, "fixture.worker").unwrap();
+        let selections = worker.selections();
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0].version, "1.0.0");
+        // The recorded digest is the installed package the host verified, not the
+        // synthetic ELF the injected factory actually executed.
+        let manifest = fs::read(temp.path().join("process/mod.json")).unwrap();
+        assert_eq!(selections[0].digest, sha256(&manifest));
+        assert!(selections[0].package_dir.ends_with("packages/fixture.worker/1.0.0"));
+        runtime.stop(&host, "fixture.worker").unwrap();
+        worker.assert_reaped();
     }
 
     #[test]
