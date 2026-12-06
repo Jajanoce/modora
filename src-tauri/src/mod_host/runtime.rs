@@ -236,13 +236,17 @@ struct Slot {
     events: Outbox,
 }
 
-/// Ordered observations awaiting the one elected drainer. Appending and
-/// electing happen under the same slot lock, so no ticker tick can overtake a
-/// command that already queued its higher per-mod sequence.
+/// Ordered notifications awaiting the one elected drainer. Appending and
+/// electing happen under the slot lock to preserve commit and observation order.
 #[derive(Default)]
 struct Outbox {
-    pending: Vec<(String, ProcessView)>,
+    pending: Vec<Notification>,
     draining: bool,
+}
+
+enum Notification {
+    Revision(u64),
+    Process(String, ProcessView),
 }
 
 /// Tick cadence for automatic restarts and health. Tests advance the same path
@@ -380,11 +384,8 @@ impl ModHostState {
         // A failed post-rename durability sync still leaves the new revision
         // visible, so it must be published even when the command reports an error.
         let after = host.get_snapshot().revision;
-        let elected = enqueue(events, process.take_pending());
+        let elected = enqueue(events, (after > before).then_some(after), process.take_pending());
         drop(guard);
-        if after > before {
-            self.sink.publish(after);
-        }
         if elected {
             self.flush();
         }
@@ -400,7 +401,7 @@ impl ModHostState {
         let Slot { host, process, events, .. } = &mut *guard;
         let host = host.as_ref().ok_or(startup_error)?;
         let result = operation(host, process);
-        let elected = enqueue(events, process.take_pending());
+        let elected = enqueue(events, None, process.take_pending());
         drop(guard);
         if elected {
             self.flush();
@@ -682,7 +683,7 @@ fn tick(inner: &Mutex<Slot>, sink: &dyn InvalidationSink, now: Instant) {
                 Some(host) => process.tick(host, now),
                 None => Vec::new(),
             };
-            enqueue(events, queued)
+            enqueue(events, None, queued)
         }
         Err(_) => return,
     };
@@ -693,9 +694,10 @@ fn tick(inner: &Mutex<Slot>, sink: &dyn InvalidationSink, now: Instant) {
 
 /// Appends observations and elects the caller as the only drainer. The caller
 /// must hold the slot lock: a producer that finds an active drainer only queues,
-/// so publishing order stays exactly the per-mod sequence order.
-fn enqueue(events: &mut Outbox, queued: Vec<(String, ProcessView)>) -> bool {
-    events.pending.extend(queued);
+/// so both revisions and per-mod sequences keep their order.
+fn enqueue(events: &mut Outbox, revision: Option<u64>, queued: Vec<(String, ProcessView)>) -> bool {
+    events.pending.extend(revision.map(Notification::Revision));
+    events.pending.extend(queued.into_iter().map(|(id, view)| Notification::Process(id, view)));
     if events.draining {
         return false;
     }
@@ -718,8 +720,11 @@ fn drain(inner: &Mutex<Slot>, sink: &dyn InvalidationSink) {
             }
             Err(_) => return,
         };
-        for (id, view) in batch {
-            sink.process(&id, view);
+        for event in batch {
+            match event {
+                Notification::Revision(revision) => sink.publish(revision),
+                Notification::Process(id, view) => sink.process(&id, view),
+            }
         }
     }
 }
@@ -1053,6 +1058,7 @@ mod tests {
         /// Pauses the first process publish until the test releases it, proving
         /// that no slot lock is held while a sink runs.
         pause: std::sync::atomic::AtomicBool,
+        pause_revision: std::sync::atomic::AtomicBool,
         entered: Barrier,
         release: Barrier,
     }
@@ -1063,6 +1069,7 @@ mod tests {
                 revisions: std::sync::Mutex::new(Vec::new()),
                 process: std::sync::Mutex::new(Vec::new()),
                 pause: std::sync::atomic::AtomicBool::new(false),
+                pause_revision: std::sync::atomic::AtomicBool::new(false),
                 entered: Barrier::new(2),
                 release: Barrier::new(2),
             }
@@ -1092,6 +1099,10 @@ mod tests {
 
     impl InvalidationSink for RecordingSink {
         fn publish(&self, revision: u64) {
+            if self.pause_revision.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.entered.wait();
+                self.release.wait();
+            }
             self.revisions.lock().unwrap().push(revision);
         }
 
@@ -2441,6 +2452,29 @@ mod tests {
         assert!(marker.exists());
         state.shutdown();
         assert!(marker.exists());
+    }
+
+    #[test]
+    fn concurrent_v1_mutations_publish_revisions_in_commit_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&temp.path().join("host"));
+        let bytes = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(temp.path(), "mod.json", &bytes);
+        let digest = sha256(&bytes);
+        sink.pause_revision.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| state.approve_import(&main_caller(),
+                path.to_str().unwrap(), 0, &digest));
+            sink.entered.wait();
+            let before = state.snapshot(&main_caller()).map(|view| view.revision);
+            let installed = state.install(&main_caller(), path.to_str().unwrap(), 1, &digest);
+            sink.release.wait();
+            assert_eq!(first.join().unwrap().unwrap().revision, 1);
+            assert_eq!(before, Ok(1));
+            assert_eq!(installed.unwrap().revision, 2);
+        });
+        assert_eq!(sink.revisions(), [1, 2]);
+        assert!(sink.phases().is_empty());
     }
 
     #[test]
