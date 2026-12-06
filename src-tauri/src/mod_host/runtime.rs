@@ -16,7 +16,7 @@ use super::{
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
     thread::{self, JoinHandle},
@@ -178,13 +178,17 @@ pub(crate) struct Invalidation {
 }
 
 pub(crate) use super::process::facade::ConversationState;
-use super::process::facade::{ConversationFlags, ConversationSink, Intent, TurnRequested};
+use super::process::facade::{
+    ConversationBridge, ConversationFlags, ConversationSink, Intent, TurnRequested,
+};
 
 pub(crate) trait InvalidationSink: Send + Sync {
     fn publish(&self, revision: u64);
     /// Runtime projections never bump the registry revision; they are a separate
     /// main-window event.
     fn process(&self, _: &str, _: ProcessView) {}
+    /// One accepted conversation intent. It never bumps the registry revision.
+    fn intent(&self, _: Intent) {}
 }
 
 pub(crate) struct AppEvents {
@@ -217,15 +221,55 @@ impl InvalidationSink for AppEvents {
             },
         );
     }
+
+    // Reached from the slot's outbox after the lock is released.
+    fn intent(&self, intent: Intent) {
+        let _ = self.app.emit_to("main", "mod-host-intent", intent);
+    }
 }
 
 impl ConversationSink for AppEvents {
     fn accepted(&mut self, intent: Intent) {
-        let _ = self.app.emit_to("main", "mod-host-intent", intent);
+        // One payload definition; the runtime path reaches it through the outbox.
+        self.intent(intent);
     }
 
     fn turn_requested(&mut self, _: TurnRequested) {
         // The STT hand-off is defined but not executed in v0.
+    }
+}
+
+/// Ordered, non-blocking hand-off of conversation flags into the runtime owner.
+#[derive(Default)]
+pub(crate) struct ConversationMailbox(Mutex<VecDeque<ConversationFlags>>);
+
+impl ConversationMailbox {
+    /// Every change in call order, including a guard already cleared again.
+    fn drain(&self) -> Vec<ConversationFlags> {
+        match self.0.lock() {
+            Ok(mut pending) => pending.drain(..).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+impl ConversationBridge for Arc<ConversationMailbox> {
+    fn flags_changed(&self, flags: ConversationFlags) {
+        if let Ok(mut pending) = self.0.lock() {
+            pending.push_back(flags);
+        }
+    }
+}
+
+/// Connects the Tauri-managed conversation state to the runtime owner. The
+/// current flags are seeded into the ordered mailbox before the single enable,
+/// so no tick can grant before the first flags are visible. The bridge callback
+/// only enqueues and never locks the slot.
+pub(crate) fn attach_conversation(state: &ModHostState, conversation: &ConversationState) {
+    conversation.attach(Box::new(Arc::clone(&state.conversation)));
+    // A poisoned slot stays dormant: without the enable no worker is granted.
+    if let Ok(mut slot) = state.inner.lock() {
+        slot.process.enable();
     }
 }
 
@@ -248,6 +292,7 @@ struct Outbox {
 enum Notification {
     Revision(u64),
     Process(String, ProcessView),
+    Intent(Intent),
 }
 
 /// Tick cadence for automatic restarts and health. Tests advance the same path
@@ -268,6 +313,8 @@ pub(crate) struct ModHostState {
     inner: Arc<Mutex<Slot>>,
     policy: OriginPolicy,
     sink: Arc<dyn InvalidationSink>,
+    /// Ordered flag changes waiting for the owner's next tick.
+    conversation: Arc<ConversationMailbox>,
     ticker: Mutex<Option<Ticker>>,
 }
 
@@ -297,6 +344,7 @@ impl ModHostState {
             })),
             policy,
             sink,
+            conversation: Arc::new(ConversationMailbox::default()),
             ticker: Mutex::new(None),
         }
         .started()
@@ -317,6 +365,7 @@ impl ModHostState {
             })),
             policy,
             sink,
+            conversation: Arc::new(ConversationMailbox::default()),
             ticker: Mutex::new(None),
         }
         .started()
@@ -326,11 +375,12 @@ impl ModHostState {
         let (cancel, signal) = mpsc::channel();
         let inner = Arc::clone(&self.inner);
         let sink = Arc::clone(&self.sink);
+        let conversation = Arc::clone(&self.conversation);
         let handle = thread::spawn(move || loop {
             if signal.recv_timeout(TICK_INTERVAL).is_ok() {
                 break;
             }
-            tick(&inner, sink.as_ref(), Instant::now());
+            tick(&inner, sink.as_ref(), &conversation, Instant::now());
         });
         if let Ok(mut ticker) = self.ticker.lock() {
             *ticker = Some(Ticker { cancel, handle });
@@ -345,7 +395,7 @@ impl ModHostState {
 
     #[cfg(test)]
     pub(crate) fn advance_process(&self, now: Instant) {
-        tick(&self.inner, self.sink.as_ref(), now);
+        tick(&self.inner, self.sink.as_ref(), &self.conversation, now);
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -387,7 +437,14 @@ impl ModHostState {
         // A failed post-rename durability sync still leaves the new revision
         // visible, so it must be published even when the command reports an error.
         let after = host.get_snapshot().revision;
-        let elected = enqueue(events, (after > before).then_some(after), process.take_pending());
+        let queued = process.take_pending();
+        let intents = process.take_intents();
+        let elected = enqueue(
+            events,
+            (after > before).then_some(after),
+            queued,
+            intents,
+        );
         drop(guard);
         if elected {
             self.flush();
@@ -404,7 +461,9 @@ impl ModHostState {
         let Slot { host, process, events, shutting_down, .. } = &mut *guard;
         let host = host.as_ref().ok_or(startup_error)?;
         let result = operation(host, process, *shutting_down);
-        let elected = enqueue(events, None, process.take_pending());
+        let queued = process.take_pending();
+        let intents = process.take_intents();
+        let elected = enqueue(events, None, queued, intents);
         drop(guard);
         if elected {
             self.flush();
@@ -456,6 +515,20 @@ impl ModHostState {
     pub(crate) fn process_status(&self, caller: &Caller) -> Result<ProcessStatus, &'static str> {
         caller.require_main()?;
         self.read(|host, process| Ok(process.status(host)))
+    }
+
+    pub(crate) fn process_pause(&self, caller: &Caller, id: &str) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process, shutting_down| {
+            (!shutting_down).ok_or("E_BUSY").and_then(|_| process.pause(host, id))
+        })
+    }
+
+    pub(crate) fn process_resume(&self, caller: &Caller, id: &str) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process, shutting_down| {
+            (!shutting_down).ok_or("E_BUSY").and_then(|_| process.resume(host, id))
+        })
     }
 
     pub(crate) fn projection(&self, _caller: &Caller) -> Result<BubbleProjection, &'static str> {
@@ -688,15 +761,26 @@ impl Drop for ModHostState {
 
 /// Runs one bounded tick, queues its observations under the slot lock and
 /// publishes them only if this caller was elected as the drainer.
-fn tick(inner: &Mutex<Slot>, sink: &dyn InvalidationSink, now: Instant) {
+fn tick(
+    inner: &Mutex<Slot>,
+    sink: &dyn InvalidationSink,
+    conversation: &ConversationMailbox,
+    now: Instant,
+) {
     let elected = match inner.lock() {
         Ok(mut slot) if !slot.shutting_down => {
             let Slot { host, process, events, .. } = &mut *slot;
+            // Every flag change is applied in call order before the drive, and
+            // its authorisation fence reads the same committed registry state.
+            for flags in conversation.drain() {
+                process.apply_flags(host.as_ref(), flags, now);
+            }
             let queued = match host.as_ref() {
                 Some(host) => process.tick(host, now),
                 None => Vec::new(),
             };
-            enqueue(events, None, queued)
+            let intents = process.take_intents();
+            enqueue(events, None, queued, intents)
         }
         _ => return,
     };
@@ -708,9 +792,15 @@ fn tick(inner: &Mutex<Slot>, sink: &dyn InvalidationSink, now: Instant) {
 /// Appends observations and elects the caller as the only drainer. The caller
 /// must hold the slot lock: a producer that finds an active drainer only queues,
 /// so both revisions and per-mod sequences keep their order.
-fn enqueue(events: &mut Outbox, revision: Option<u64>, queued: Vec<(String, ProcessView)>) -> bool {
+fn enqueue(
+    events: &mut Outbox,
+    revision: Option<u64>,
+    queued: Vec<(String, ProcessView)>,
+    intents: Vec<Intent>,
+) -> bool {
     events.pending.extend(revision.map(Notification::Revision));
     events.pending.extend(queued.into_iter().map(|(id, view)| Notification::Process(id, view)));
+    events.pending.extend(intents.into_iter().map(Notification::Intent));
     if events.draining {
         return false;
     }
@@ -737,6 +827,7 @@ fn drain(inner: &Mutex<Slot>, sink: &dyn InvalidationSink) {
             match event {
                 Notification::Revision(revision) => sink.publish(revision),
                 Notification::Process(id, view) => sink.process(&id, view),
+                Notification::Intent(intent) => sink.intent(intent),
             }
         }
     }
@@ -1025,6 +1116,30 @@ pub(crate) fn mod_host_process_stop(
         .map_err(|error| error.to_owned())
 }
 
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_pause(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_pause(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_resume(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_resume(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
 // The projection needs no I/O, but Slot can be held by a handshake or reap.
 // Dispatch away from the main window's thread, like start and stop.
 #[tauri::command(async)]
@@ -1070,6 +1185,7 @@ mod tests {
     struct RecordingSink {
         revisions: std::sync::Mutex<Vec<u64>>,
         process: std::sync::Mutex<Vec<(String, ProcessView)>>,
+        intents: std::sync::Mutex<Vec<Intent>>,
         /// Pauses the first process publish until the test releases it, proving
         /// that no slot lock is held while a sink runs.
         pause: std::sync::atomic::AtomicBool,
@@ -1083,6 +1199,7 @@ mod tests {
             Self {
                 revisions: std::sync::Mutex::new(Vec::new()),
                 process: std::sync::Mutex::new(Vec::new()),
+                intents: std::sync::Mutex::new(Vec::new()),
                 pause: std::sync::atomic::AtomicBool::new(false),
                 pause_revision: std::sync::atomic::AtomicBool::new(false),
                 entered: Barrier::new(2),
@@ -1106,9 +1223,15 @@ mod tests {
                 .collect()
         }
 
+        /// The accepted intents in publish order.
+        fn intents(&self) -> Vec<Intent> {
+            self.intents.lock().unwrap().clone()
+        }
+
         fn clear(&self) {
             self.revisions.lock().unwrap().clear();
             self.process.lock().unwrap().clear();
+            self.intents.lock().unwrap().clear();
         }
     }
 
@@ -1127,6 +1250,10 @@ mod tests {
                 self.release.wait();
             }
             self.process.lock().unwrap().push((id.to_owned(), view));
+        }
+
+        fn intent(&self, intent: Intent) {
+            self.intents.lock().unwrap().push(intent);
         }
     }
 
@@ -2207,6 +2334,534 @@ mod tests {
             .unwrap();
         let worker = state.with_process(|runtime| runtime.inject_fixture(move |_| mode));
         (process, state, sink, worker)
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn the_broker_grants_the_one_microphone_to_the_running_owner() {
+        let (_process, state, sink, worker) = running_fixture("microphone");
+        // The registered attachment is the only enable; this fixture needs no
+        // conversation flags, but it goes through the same gate.
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state
+            .process_start(&main_caller(), "fixture.worker")
+            .unwrap();
+        assert_eq!((running.state, running.mic), ("running", "idle"));
+        // The bare fixture only negotiates `audio.frames`, so the grant itself is
+        // the observable: it records the lease it received.
+        let granted = worker.data().join("granted");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !granted.exists() {
+            state.advance_process(Instant::now());
+            assert!(Instant::now() < deadline, "the broker never granted the microphone");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(sink.revisions().is_empty());
+        assert_eq!(worker.starts(), 1);
+        // A newer approved install no longer matches the running generation, so
+        // the stale capture is revoked instead of silently continuing.
+        let newer = Process::new("1.1.0", &["audio.frames"]);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        let path = path_string(&newer.path);
+        let digest = state.inspect_import(&main_caller(), &path).unwrap().digest;
+        let approved = state.approve_import(&main_caller(), &path, revision, &digest).unwrap();
+        state.update(&main_caller(), &path, approved.revision, &digest, true).unwrap();
+        let released = tick_until(&state, &sink, |view, _| view.state == "stopped");
+        assert_eq!((released.state, released.mic), ("stopped", "stopped"));
+        assert_eq!(worker.starts(), 1, "the stale generation is not respawned");
+        worker.assert_reaped();
+        state
+            .process_stop(&main_caller(), "fixture.worker")
+            .unwrap();
+        worker.assert_reaped();
+    }
+
+    /// A conversation-capable fixture: the fixture approves exactly the host's
+    /// installed capabilities, so a wider handshake would be refused.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn conversation_fixture(
+        mode: &'static str,
+    ) -> (Process, Arc<ModHostState>, Arc<RecordingSink>, Arc<TestWorker>) {
+        let process = Process::new("1.0.0", &["audio.frames", "status.publish", "conversation.intent"]);
+        let (state, sink) = start(&process.root);
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        state.activate(&main_caller(), "fixture.worker", installed).unwrap();
+        let worker = state.with_process(|runtime| {
+            runtime.inject_fixture_with(move |_| mode, &["status.publish", "conversation.intent"])
+        });
+        (process, state, sink, worker)
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn tick_until(
+        state: &ModHostState,
+        sink: &RecordingSink,
+        mut ready: impl FnMut(&ProcessView, &RecordingSink) -> bool,
+    ) -> ProcessView {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            state.advance_process(Instant::now());
+            let view = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            if ready(&view, sink) {
+                return view;
+            }
+            assert!(Instant::now() < deadline, "projection never reached it: {view:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[derive(Clone, Copy, Debug)]
+    enum LeasePhase {
+        Active,
+        PendingRevoke,
+        Suspended,
+    }
+
+    /// Drives the fixture to a live, releasing or acked lease boundary. The
+    /// fixture writes `lease-revoked` on the wire revoke and `lease-ack` only
+    /// when its held acknowledgement is released by Ping.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn reach_lease_phase(
+        state: &ModHostState,
+        sink: &RecordingSink,
+        worker: &TestWorker,
+        conversation: &ConversationState,
+        phase: LeasePhase,
+    ) -> ProcessView {
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let active = tick_until(state, sink, |view, _| view.mic == "listening");
+        if matches!(phase, LeasePhase::Active) {
+            return active;
+        }
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        let revoked = worker.data().join("lease-revoked");
+        tick_until(state, sink, |_, _| revoked.exists());
+        if matches!(phase, LeasePhase::PendingRevoke) {
+            assert!(!worker.data().join("lease-ack").exists());
+            return active;
+        }
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        let ack = worker.data().join("lease-ack");
+        tick_until(state, sink, |_, _| ack.exists());
+        tick_until(state, sink, |view, _| view.mic == "tts-suspended")
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_reaps_the_old_owner_in_every_lease_phase() {
+        for phase in [LeasePhase::Active, LeasePhase::PendingRevoke, LeasePhase::Suspended] {
+            let (mut process, state, sink, worker) = conversation_fixture("conversation");
+            let conversation = ConversationState::default();
+            attach_conversation(&state, &conversation);
+            sink.clear();
+            let running = reach_lease_phase(&state, &sink, &worker, &conversation, phase);
+            let before_intents = sink.intents().len();
+            process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+            let digest = sha256(&process.bytes);
+            let revision = state.snapshot(&main_caller()).unwrap().revision;
+            let approved = state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+            let updated = state.update(&main_caller(), path_string(&process.path), approved.revision, &digest, false).unwrap();
+            assert_eq!(updated.revision, approved.revision + 1, "phase {phase:?}");
+            assert_eq!(updated.mods[0].version, "1.1.0", "phase {phase:?}");
+            let stopped = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((stopped.state, stopped.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(stopped.generation, running.generation, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            conversation.report(ConversationFlags::default());
+            for _ in 0..3 {
+                state.advance_process(Instant::now());
+            }
+            let settled = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((settled.state, settled.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(sink.intents().len(), before_intents, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            let started = state.process_start(&main_caller(), "fixture.worker").unwrap();
+            assert_eq!(started.state, "running", "phase {phase:?}");
+            assert_eq!(worker.starts(), 2, "phase {phase:?}");
+            let selections = worker.selections();
+            assert_eq!(selections.len(), 2, "phase {phase:?}");
+            assert_eq!(selections[1].version, "1.1.0", "phase {phase:?}");
+            assert_eq!(selections[1].digest, digest, "phase {phase:?}");
+            assert_eq!(selections[1].package_dir, process.root.join("packages/fixture.worker/1.1.0"), "phase {phase:?}");
+            state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            worker.assert_reaped();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_rollback_reaps_the_old_owner_in_every_lease_phase() {
+        for phase in [LeasePhase::Active, LeasePhase::PendingRevoke, LeasePhase::Suspended] {
+            let (mut process, state, sink, worker) = conversation_fixture("conversation");
+            let conversation = ConversationState::default();
+            attach_conversation(&state, &conversation);
+            let first = process.bytes.clone();
+            process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+            let digest = sha256(&process.bytes);
+            let revision = state.snapshot(&main_caller()).unwrap().revision;
+            let approved = state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+            let updated = state.update(&main_caller(), path_string(&process.path), approved.revision, &digest, false).unwrap();
+            sink.clear();
+            let running = reach_lease_phase(&state, &sink, &worker, &conversation, phase);
+            let before_intents = sink.intents().len();
+            // Approve the prior bytes only after the current 1.1.0 worker started;
+            // reapproving before Start would make the current digest E_NOT_ACTIVE.
+            fs::write(&process.path, &first).unwrap();
+            let prior_digest = sha256(&first);
+            let grant = state.approve_import(&main_caller(), path_string(&process.path), updated.revision, &prior_digest).unwrap();
+            let rolled = state.rollback(&main_caller(), "fixture.worker", grant.revision).unwrap();
+            assert_eq!(rolled.revision, grant.revision + 1, "phase {phase:?}");
+            assert_eq!(rolled.mods[0].version, "1.0.0", "phase {phase:?}");
+            let stopped = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((stopped.state, stopped.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(stopped.generation, running.generation, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            conversation.report(ConversationFlags::default());
+            for _ in 0..3 {
+                state.advance_process(Instant::now());
+            }
+            let settled = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((settled.state, settled.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(sink.intents().len(), before_intents, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            let started = state.process_start(&main_caller(), "fixture.worker").unwrap();
+            assert_eq!(started.state, "running", "phase {phase:?}");
+            assert_eq!(worker.starts(), 2, "phase {phase:?}");
+            let selections = worker.selections();
+            assert_eq!(selections.len(), 2, "phase {phase:?}");
+            assert_eq!(selections[1].version, "1.0.0", "phase {phase:?}");
+            assert_eq!(selections[1].digest, prior_digest, "phase {phase:?}");
+            assert_eq!(selections[1].package_dir, process.root.join("packages/fixture.worker/1.0.0"), "phase {phase:?}");
+            state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            worker.assert_reaped();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn pause_and_resume_are_main_only_idempotent_and_publish_the_microphone() {
+        let (process, state, sink, worker) = conversation_fixture("conversation");
+        let id = "fixture.worker";
+        // Attaching the default conversation state enables the same owner the
+        // real setup enables; no flag change is needed for this test.
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        // An installed non-process mod and an unknown id keep their exact meanings.
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(process.temp.path(), "data.json", &data);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        install_fixture(&state, &path, &data, revision);
+        assert_eq!(state.process_pause(&main_caller(), "fixture.data").err(), Some("E_NOT_PROCESS"));
+        assert_eq!(state.process_resume(&main_caller(), "fixture.missing").err(), Some("E_NOT_FOUND"));
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        sink.clear();
+        // Valid only while running, and never from another window.
+        assert_eq!(state.process_pause(&main_caller(), id).err(), Some("E_NOT_RUNNING"));
+        assert_eq!(state.process_resume(&main_caller(), id).err(), Some("E_NOT_RUNNING"));
+        for label in ["overlay", "popup"] {
+            assert_eq!(state.process_pause(&caller(label), id).err(), Some("E_UNAUTHORIZED"));
+            assert_eq!(state.process_resume(&caller(label), id).err(), Some("E_UNAUTHORIZED"));
+        }
+        assert_eq!(worker.starts(), 0);
+        let running = state.process_start(&main_caller(), id).unwrap();
+        assert_eq!((running.state, running.mic), ("running", "idle"));
+        let listening = tick_until(&state, &sink, |view, _| view.mic == "listening");
+        assert!(listening.sequence > running.sequence);
+        // A repeated pause writes one command; the projection moves on the ack.
+        let paused_command = state.process_pause(&main_caller(), id).unwrap();
+        assert_eq!(paused_command.mic, "listening");
+        assert_eq!(state.process_pause(&main_caller(), id).unwrap(), paused_command);
+        let paused = tick_until(&state, &sink, |view, _| view.mic == "paused");
+        assert_eq!((paused.state, paused.generation), ("running", running.generation));
+        // Resuming is idempotent and never rotates the generation.
+        let resumed_command = state.process_resume(&main_caller(), id).unwrap();
+        assert_eq!(resumed_command.mic, "idle");
+        assert_eq!(state.process_resume(&main_caller(), id).unwrap(), resumed_command);
+        assert_eq!(tick_until(&state, &sink, |view, _| view.mic == "listening").generation, running.generation);
+        // Runtime projections never move the registry revision.
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+        assert_eq!(state.process_stop(&main_caller(), id).unwrap().mic, "stopped");
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn tts_suspends_the_microphone_and_never_admits_the_revoked_epoch() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let first = tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        let suspended = tick_until(&state, &sink, |view, _| view.mic.starts_with("tts"));
+        assert_eq!((suspended.state, suspended.mic), ("running", "tts-suspended"));
+        // The fixture emitted a stale request turn from the revoked epoch; it
+        // must not become an intent, and the launch generation must not move.
+        assert_eq!((suspended.generation, sink.intents().len()), (first.generation, 1));
+        // A confirmation guard still blocks: the clear does not regrant yet.
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        for _ in 0..2 {
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((held.mic, sink.intents().len()), ("tts-suspended", 1));
+        // Clearing TTS grants a new epoch; only its capture may be admitted.
+        conversation.report(ConversationFlags::default());
+        let resumed = tick_until(&state, &sink, |view, _| view.mic == "listening" && view.sequence > suspended.sequence);
+        assert_eq!((resumed.generation, worker.starts()), (suspended.generation, 1));
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 2);
+        assert_eq!(sink.intents().iter().map(|intent| intent.lease).collect::<Vec<_>>(), [1, 2]);
+        assert!(sink.revisions().is_empty());
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_guard_that_clears_before_the_tick_still_invalidates_the_capture() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation-guard");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "capturing");
+        // The guard is reported and cleared again before any tick applies it.
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        // The fixture acknowledges on the next ping, after the stale transcript.
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        tick_until(&state, &sink, |_, sink| !sink.intents().is_empty());
+        let intents = sink.intents();
+        assert_eq!(intents.len(), 1, "the stale transcript is never delivered");
+        assert_eq!((intents[0].lease, intents[0].text.as_str()), (2, "  synthetic transcript  "));
+        assert!(sink.revisions().is_empty());
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_speaking_edge_that_clears_before_the_tick_still_fences_the_old_epoch() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        // Both edges arrive before the one drive.
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 2);
+        let intents = sink.intents();
+        // The stale transcript of the revoked epoch is never an intent.
+        assert_eq!(intents.iter().map(|intent| intent.lease).collect::<Vec<_>>(), [1, 2]);
+        assert!(intents.iter().all(|intent| intent.text == "  synthetic transcript  "));
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_failed_pause_write_is_a_closed_diagnostic_without_a_false_pause() {
+        let (_process, state, sink, worker) = running_fixture("microphone-closed");
+        // The grant and the closed write require the registered activation gate.
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.data().join("input-closed").exists() {
+            state.advance_process(Instant::now());
+            assert!(Instant::now() < deadline, "the fixture never closed its input");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let paused = state.process_pause(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            (paused.state, paused.mic, paused.last_error, paused.failures),
+            ("running", "idle", Some("E_WORKER_CLOSED"), running.failures)
+        );
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn pause_and_resume_settle_expected_broker_state_without_leaking_private_codes() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "listening");
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        tick_until(&state, &sink, |view, _| view.mic == "tts-suspended");
+        // A pause during the voice suspension is retained; resume reports the
+        // settled view instead of leaking E_LEASE_STATE as a command error.
+        assert_eq!(state.process_pause(&main_caller(), "fixture.worker").unwrap().mic, "paused");
+        let settled = state.process_resume(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((settled.mic, settled.failures), ("paused", running.failures));
+        // Clearing voice never auto-resumes the user's pause.
+        conversation.report(ConversationFlags::default());
+        for _ in 0..2 {
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((held.mic, held.generation), ("paused", running.generation));
+        // Only the explicit resume regrants, with a new epoch.
+        state.process_resume(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "listening");
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_sustained_confirmation_holds_the_stt_regrant_until_it_clears() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation-guard");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "capturing");
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        state.advance_process(Instant::now());
+        for nonce in 1..=4 {
+            state.advance_process(Instant::now());
+            state.with_process(|runtime| runtime.ping("fixture.worker", nonce));
+            std::thread::sleep(Duration::from_millis(25));
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert!(sink.intents().is_empty());
+        assert!(!matches!(held.mic, "listening" | "capturing"));
+        assert_eq!((held.state, held.generation), ("running", running.generation));
+        assert_eq!(worker.starts(), 1);
+        conversation.report(ConversationFlags::default());
+        let resumed = tick_until(&state, &sink, |view, _| {
+            view.mic == "listening" && view.sequence > held.sequence
+        });
+        assert_eq!(resumed.generation, running.generation);
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        assert_eq!(sink.intents()[0].lease, 2);
+        assert_eq!(sink.intents()[0].text, "  synthetic transcript  ");
+        assert!(sink.revisions().is_empty());
+        for _ in 0..2 {
+            state.advance_process(Instant::now());
+        }
+        assert_eq!(sink.intents().len(), 1, "one legitimate next epoch");
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn approval_change_during_a_pending_tts_revoke_never_regrants_the_old_worker() {
+        let (mut process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let first = tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        state.advance_process(Instant::now());
+        let pending = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((pending.state, pending.generation), ("running", first.generation));
+        // The TTS revoke is written; the fixture withholds its ack until Ping.
+        process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+        // Clear while the old owner is still releasing, then let the held ack land.
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        std::thread::sleep(Duration::from_millis(25));
+        state.advance_process(Instant::now());
+        let after = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((after.state, after.mic), ("stopped", "stopped"));
+        assert_eq!(after.generation, first.generation);
+        assert_eq!(sink.intents().iter().map(|intent| intent.lease).collect::<Vec<_>>(), [1]);
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn approval_change_while_an_stt_ack_is_held_never_regrants_the_old_worker() {
+        let (mut process, state, sink, worker) = conversation_fixture("conversation-guard");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "capturing");
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        state.advance_process(Instant::now());
+        // The fixture withholds the STT ack until Ping; the guard keeps the slot.
+        for nonce in 1..=4 {
+            state.advance_process(Instant::now());
+            state.with_process(|runtime| runtime.ping("fixture.worker", nonce));
+            std::thread::sleep(Duration::from_millis(25));
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert!(!matches!(held.mic, "listening" | "capturing"));
+        assert_eq!((held.state, held.generation), ("running", running.generation));
+        assert!(sink.intents().is_empty());
+        process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+        // Clearing the guard must not grant the now-ineligible suspended holder.
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        let after = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((after.state, after.mic), ("stopped", "stopped"));
+        assert_eq!(after.generation, running.generation);
+        assert!(sink.intents().is_empty());
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn accepted_intent_ids_stay_unique_when_the_owner_is_recreated() {
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let (process, state, sink, worker) = conversation_fixture("conversation");
+            let conversation = ConversationState::default();
+            attach_conversation(&state, &conversation);
+            sink.clear();
+            state.process_start(&main_caller(), "fixture.worker").unwrap();
+            tick_until(&state, &sink, |_, sink| !sink.intents().is_empty());
+            let intent = &sink.intents()[0];
+            assert_eq!((intent.mod_id.as_str(), intent.text.as_str()), ("fixture.worker", "  synthetic transcript  "));
+            // One accepted intent per capture, and no registry revision.
+            assert_eq!((sink.intents().len(), sink.revisions().len()), (1, 0));
+            ids.push(intent.id.clone());
+            state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            worker.assert_reaped();
+            drop((process, state));
+        }
+        assert_ne!(ids[0], ids[1], "a recreated owner must not reuse an id");
+        assert!(ids.iter().all(|id| id.parse::<u64>().is_ok_and(|id| id > 0)));
     }
 
     /// Reaps the fixture child outside the supervisor, leaving its reap

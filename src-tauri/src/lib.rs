@@ -100,8 +100,12 @@ pub fn run() {
                 // A missing app-data directory must not prevent Core from starting.
                 Err(_) => ModHostState::unavailable("E_STORAGE", policy, events),
             };
+            // Seed the ordered mailbox with the current flags before any command
+            // can report a transition, then manage both halves.
+            let conversation = ConversationState::default();
+            mod_host::runtime::attach_conversation(&state, &conversation);
             app.manage(state);
-            app.manage(ConversationState::default());
+            app.manage(conversation);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -152,6 +156,8 @@ pub fn run() {
             mod_host::runtime::mod_host_revoke,
             mod_host::runtime::mod_host_process_start,
             mod_host::runtime::mod_host_process_stop,
+            mod_host::runtime::mod_host_process_pause,
+            mod_host::runtime::mod_host_process_resume,
             mod_host::runtime::mod_host_process_status,
             mod_host::runtime::mod_host_conversation_state
         ])
