@@ -678,6 +678,7 @@ impl Host {
             expected_revision,
             None,
             capability_consent,
+            |_| Ok(()),
         )
     }
 
@@ -691,6 +692,7 @@ impl Host {
         expected_revision: u64,
         expected_digest: Option<&str>,
         capability_consent: bool,
+        stop_process: impl FnOnce(&str) -> Result<(), &'static str>,
     ) -> Result<Snapshot, &'static str> {
         self.guard(expected_revision)?;
         let candidate = Candidate::read(input)?;
@@ -733,6 +735,10 @@ impl Host {
             capability_consent,
         )?;
         let settings = sanitize(candidate.manifest.settings(), &installed.settings);
+        // Do not replace a process package while its old worker still runs.
+        if kind == ModKind::Process {
+            stop_process(&id)?;
+        }
         self.place(&candidate)?;
         let previous = Prior::capture(&installed);
         let mut next = self.state.clone();
@@ -851,12 +857,22 @@ impl Host {
         self.commit(next)
     }
 
-    /// Restores the retained prior version only when its settings schema matches
-    /// the current one; otherwise it fails closed without touching the data.
+    #[cfg(test)]
     pub(super) fn rollback(
         &mut self,
         id: &str,
         expected_revision: u64,
+    ) -> Result<Snapshot, &'static str> {
+        self.rollback_checked(id, expected_revision, || Ok(()))
+    }
+
+    /// Restores the retained prior version only when its settings schema matches
+    /// the current one and any process worker has stopped.
+    pub(super) fn rollback_checked(
+        &mut self,
+        id: &str,
+        expected_revision: u64,
+        stop_process: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<Snapshot, &'static str> {
         self.guard(expected_revision)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
@@ -896,6 +912,9 @@ impl Host {
             return Err(CONFLICT);
         }
         let settings = sanitize(&prior.schema, &prior.settings);
+        if installed.kind == ModKind::Process {
+            stop_process()?;
+        }
         let replaced = Prior::capture(&installed);
         let mut next = self.state.clone();
         next.mods.insert(

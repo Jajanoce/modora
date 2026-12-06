@@ -543,13 +543,14 @@ impl ModHostState {
         capability_consent: bool,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host, _| {
+        self.mutate(|host, process| {
             host.update_checked(
                 Path::new(path),
                 now(),
                 expected_revision,
                 Some(expected_digest),
                 capability_consent,
+                |id| process.stop_for_registry(id),
             )
         })
     }
@@ -583,7 +584,9 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host, _| host.rollback(id, expected_revision))
+        self.mutate(|host, process| {
+            host.rollback_checked(id, expected_revision, || process.stop_for_registry(id))
+        })
     }
 
     pub(crate) fn uninstall(
@@ -2438,6 +2441,194 @@ mod tests {
             ("disabled", Some("E_WORKER_CLEANUP"))
         );
         assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_stops_the_worker_before_commit_and_never_autostarts() {
+        let (mut process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        let launch = process.root.join("data/fixture.worker/launch-settings.json");
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let revision = set_enabled(&state, &caller, false, revision).revision;
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        sink.clear();
+        let updated = state.update(&caller, path_string(&process.path), approved.revision, &digest, false).unwrap();
+        assert_eq!(updated.revision, approved.revision + 1);
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert_eq!(sink.revisions(), [updated.revision]);
+        assert_eq!(sink.phases(), [("stopping", 3), ("stopped", 4)]);
+        let view = updated.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("stopped", 4));
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+        // No automatic relaunch: only an explicit Start uses the new target.
+        let running = state.process_start(&caller, "fixture.worker").unwrap();
+        assert_eq!((running.state, running.generation), ("running", 2));
+        assert_eq!(worker.starts(), 2);
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false}}"#);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_rollback_stops_the_worker_before_commit_and_never_autostarts() {
+        let (mut process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        let first = process.bytes.clone();
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        let updated = state.update(&caller, path_string(&process.path), approved.revision, &digest, false).unwrap();
+        let tuned = set_enabled(&state, &caller, false, updated.revision);
+        state.process_start(&caller, "fixture.worker").unwrap();
+        fs::write(&process.path, &first).unwrap();
+        let prior_digest = sha256(&first);
+        let grant = state.approve_import(&caller, path_string(&process.path), tuned.revision, &prior_digest).unwrap();
+        let launch = process.root.join("data/fixture.worker/launch-settings.json");
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false}}"#);
+        sink.clear();
+        let rolled = state.rollback(&caller, "fixture.worker", grant.revision).unwrap();
+        assert_eq!(rolled.revision, grant.revision + 1);
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(rolled.mods[0].active);
+        assert_eq!(sink.revisions(), [rolled.revision]);
+        assert_eq!(sink.phases(), [("stopping", 3), ("stopped", 4)]);
+        let view = rolled.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("stopped", 4));
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+        // No automatic relaunch: the explicit Start uses the restored target.
+        let running = state.process_start(&caller, "fixture.worker").unwrap();
+        assert_eq!((running.state, running.generation), ("running", 2));
+        assert_eq!(worker.starts(), 2);
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn an_unconfirmed_reap_blocks_process_update_without_registry_change() {
+        let (mut process, state, sink, worker) = running_fixture("exit-after-ready-0");
+        let caller = main_caller();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        reap_externally(&worker);
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        sink.clear();
+        let attempt = state.update(&caller, path_string(&process.path), approved.revision, &digest, false);
+        assert_eq!(attempt.err(), Some("E_BUSY"));
+        let after = state.snapshot(&caller).unwrap();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.mods[0].version, before.mods[0].version);
+        assert_eq!(serde_json::to_value(&after.mods[0].provenance).unwrap(), serde_json::to_value(&before.mods[0].provenance).unwrap());
+        assert_eq!(after.mods[0].settings, before.mods[0].settings);
+        assert_eq!(after.mods[0].capabilities, before.mods[0].capabilities);
+        assert!(after.mods[0].active);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(sink.phases(), [("stopping", 3), ("disabled", 4)]);
+        let view = after.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.last_error), ("disabled", Some("E_WORKER_CLEANUP")));
+        assert_eq!(state.process_start(&caller, "fixture.worker").err(), Some("E_DISABLED"));
+        assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn an_unconfirmed_reap_blocks_process_rollback_without_registry_change() {
+        let (mut process, state, sink, worker) = running_fixture("exit-after-ready-0");
+        let caller = main_caller();
+        let first = process.bytes.clone();
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        let updated = state.update(&caller, path_string(&process.path), approved.revision, &digest, false).unwrap();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        fs::write(&process.path, &first).unwrap();
+        let prior_digest = sha256(&first);
+        let grant = state.approve_import(&caller, path_string(&process.path), updated.revision, &prior_digest).unwrap();
+        reap_externally(&worker);
+        let before = state.snapshot(&caller).unwrap();
+        sink.clear();
+        let attempt = state.rollback(&caller, "fixture.worker", grant.revision);
+        assert_eq!(attempt.err(), Some("E_BUSY"));
+        let after = state.snapshot(&caller).unwrap();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.mods[0].version, "1.1.0");
+        assert_eq!(serde_json::to_value(&after.mods[0].provenance).unwrap(), serde_json::to_value(&before.mods[0].provenance).unwrap());
+        assert!(after.mods[0].active);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(sink.phases(), [("stopping", 3), ("disabled", 4)]);
+        let view = after.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.last_error), ("disabled", Some("E_WORKER_CLEANUP")));
+        assert_eq!(state.process_start(&caller, "fixture.worker").err(), Some("E_DISABLED"));
+        assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_and_rollback_validate_before_stopping_the_worker() {
+        let (mut process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let revision = before.revision;
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        sink.clear();
+        for (blocked, code) in [
+            (state.update(&caller, path_string(&process.path), revision - 1, &digest, false), "E_CONFLICT"),
+            (state.update(&caller, path_string(&process.path), revision, "00", false), "E_DIGEST"),
+            (state.rollback(&caller, "fixture.worker", revision - 1), "E_CONFLICT"),
+            (state.rollback(&caller, "fixture.worker", revision), "E_ROLLBACK_UNAVAILABLE"),
+        ] {
+            assert_eq!(blocked.err(), Some(code));
+        }
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+        assert!(sink.phases().is_empty());
+        let view = before.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("running", 2));
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_v1_update_never_stops_an_unrelated_running_process_worker() {
+        let (process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(process.temp.path(), "data.json", &data);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let installed = install_fixture(&state, &data_path, &data, revision);
+        state.process_start(&caller, "fixture.worker").unwrap();
+        let next = data_manifest("fixture.data", "1.1.0", &[], json!({}));
+        fs::write(&data_path, &next).unwrap();
+        let digest = sha256(&next);
+        let approved = state.approve_import(&caller, path_string(&data_path), installed, &digest).unwrap();
+        sink.clear();
+        let updated = state.update(&caller, path_string(&data_path), approved.revision, &digest, false).unwrap();
+        assert_eq!(updated.revision, approved.revision + 1);
+        assert_eq!(sink.revisions(), [updated.revision]);
+        assert!(sink.phases().is_empty());
+        let worker_view = updated.mods.iter().find(|view| view.id == "fixture.worker").unwrap();
+        assert_eq!(worker_view.process.as_ref().unwrap().state, "running");
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
     }
 
     #[test]
