@@ -207,7 +207,12 @@ pub(super) struct Broker<'a> {
     paused_owners: BTreeMap<String, Lease>,
     voice_paused_after_reap: BTreeSet<String>,
     suspended: Option<(Lease, RevokeReason)>,
+    /// Pending intent to grant the suspended owner a new epoch; permission is separate.
     deferred_resume: bool,
+    /// Guard (voice or confirmation) still forbids an actual grant.
+    guard_blocked: bool,
+    /// Current voice state: no pending regrant runs while a playback is active.
+    speaking: bool,
     states: BTreeMap<String, AudioState>,
     status: AudioState,
     capture_diagnostics: CaptureDiagnostics,
@@ -225,6 +230,8 @@ impl<'a> Broker<'a> {
             voice_paused_after_reap: BTreeSet::new(),
             suspended: None,
             deferred_resume: false,
+            guard_blocked: false,
+            speaking: false,
             states: BTreeMap::new(),
             status: AudioState::Idle,
             capture_diagnostics: CaptureDiagnostics::default(),
@@ -436,6 +443,12 @@ impl<'a> Broker<'a> {
         Ok(true)
     }
 
+    /// Sets whether a pending deferred regrant may actually run. This is
+    /// permission only: the pending intent is retained for the clear.
+    pub(super) fn hold_resume(&mut self, blocked: bool) {
+        self.guard_blocked = blocked;
+    }
+
     pub(super) fn sync_tts(
         &mut self,
         id: &str,
@@ -443,12 +456,21 @@ impl<'a> Broker<'a> {
         speaking: bool,
         now: Instant,
     ) -> Result<(), Error> {
+        // One voice state: a second playback never writes another revoke, and a
+        // pending regrant never runs while it is active.
+        self.speaking = speaking;
         let owner = self
             .owner
             .as_ref()
             .filter(|lease| lease.matches(id, worker));
-        if speaking && owner.is_some_and(|lease| !matches!(lease.phase, Phase::Releasing { .. })) {
-            return self.revoke(id, worker, RevokeReason::Tts, now);
+        if speaking {
+            if owner.is_some_and(|lease| matches!(lease.phase, Phase::Releasing { .. })) {
+                return Ok(());
+            }
+            if owner.is_some() {
+                return self.revoke(id, worker, RevokeReason::Tts, now);
+            }
+            return Ok(());
         }
         let releasing = owner.is_some_and(|lease| {
             matches!(
@@ -463,10 +485,7 @@ impl<'a> Broker<'a> {
             .suspended
             .as_ref()
             .is_some_and(|(lease, reason)| lease.id == id && *reason == RevokeReason::Tts);
-        if speaking && releasing {
-            // A second playback started before the outstanding revoke was acknowledged.
-            self.deferred_resume = false;
-        } else if !speaking && (releasing || suspended) {
+        if releasing || suspended {
             match self.resume_after(id, worker, RevokeReason::Tts, now) {
                 Ok(_) | Err(Error::State) => {}
                 Err(error) => return Err(error),
@@ -500,6 +519,13 @@ impl<'a> Broker<'a> {
                 return Ok(());
             }
         }
+        // Another worker's lease is never touched by this mod's local pause.
+        if self.owner.as_ref().is_some_and(|lease| !lease.matches(id, worker)) {
+            if self.state(Some(id)) != AudioState::Paused {
+                self.transition(id, AudioState::Paused);
+            }
+            return Ok(());
+        }
         if self.owner.is_none() {
             if self.state(Some(id)) != AudioState::Paused {
                 self.transition(id, AudioState::Paused);
@@ -527,8 +553,16 @@ impl<'a> Broker<'a> {
             // Nothing was paused for this mod: a repeated resume is a no-op.
             return Ok(());
         }
-        if self.suspended.is_some() {
+        if self.suspended.as_ref().is_some_and(|(lease, _)| lease.id == id) {
+            // The voice/guard suspension still holds this microphone.
             return Err(Error::State);
+        }
+        if self.owner.as_ref().is_some_and(|lease| !lease.matches(id, worker)) {
+            // Another worker owns the microphone; only this mod's pause clears.
+            if self.state(Some(id)) == AudioState::Paused {
+                self.transition(id, AudioState::Idle);
+            }
+            return Ok(());
         }
         if let Some(owner) = self.paused_owners.get_mut(id) {
             if self.owner.is_some()
@@ -610,12 +644,23 @@ impl<'a> Broker<'a> {
         if !worker.audio() {
             return Err(Error::Capability);
         }
-        let (lease, _) = self.suspended.take().unwrap();
-        self.deferred_resume = false;
-        if lease.paused_before_revoke {
+        if self
+            .suspended
+            .as_ref()
+            .is_some_and(|(lease, _)| lease.paused_before_revoke)
+        {
+            self.suspended = None;
+            self.deferred_resume = false;
             self.transition(id, AudioState::Paused);
             return Err(Error::State);
         }
+        if self.guard_blocked || self.speaking {
+            // Keep the intent and the suspended lease; only permission is missing.
+            self.deferred_resume = true;
+            return Ok(None);
+        }
+        let (lease, _) = self.suspended.take().unwrap();
+        self.deferred_resume = false;
         self.grant(id, worker, &lease.device, lease.rate, now)
             .map(Some)
     }
@@ -782,6 +827,17 @@ impl<'a> Broker<'a> {
                 self.deferred_resume = false;
             }
             self.report_reaped(id, user_paused);
+        }
+        // A confirmed reap frees a suspended slot even while a guard blocks the
+        // actual regrant; the intent is dropped because no live owner remains.
+        let suspended_reaped = self.suspended.as_ref().is_some_and(|(lease, _)| {
+            lease.id == id && worker.matches_id(id) && worker.reaped(lease.generation)
+        });
+        if suspended_reaped {
+            let (lease, _) = self.suspended.take().unwrap();
+            self.deferred_resume = false;
+            self.paused_owners.remove(id);
+            self.report_reaped(id, lease.paused_before_revoke);
         }
         if self.deferred_resume {
             if let Some((lease, reason)) = &self.suspended {
@@ -1395,6 +1451,143 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_non_owner_pause_is_local_and_never_disturbs_the_owner() {
+        let (mut b, mut owner, mut other) = (new(), Worker::ready(), Worker::ready());
+        assert_eq!(acquire(&mut b, "a.owner", &mut owner), Ok(1));
+        assert_eq!(b.pause("b.other", &mut other), Ok(()));
+        assert_eq!(b.state(Some("b.other")), AudioState::Paused);
+        assert_eq!(b.owner_id(), Some("a.owner"));
+        assert_eq!(b.state(Some("a.owner")), AudioState::Idle);
+        assert!(other.messages.is_empty(), "a non-owner pause writes nothing");
+        assert_eq!(b.resume("b.other", &mut other), Ok(()));
+        assert_eq!(b.state(Some("b.other")), AudioState::Idle);
+        assert_eq!(b.owner_id(), Some("a.owner"));
+        assert_eq!(owner.messages.len(), 1, "the owner's grant is untouched");
+    }
+
+    #[test]
+    fn a_blocked_guard_holds_the_same_drive_ack_and_resumes_once_on_clear() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.event("a", &mut w, listening(), now);
+        assert_eq!(b.capture("a", &mut w), Ok(()));
+        b.hold_resume(true);
+        assert_eq!(b.invalidate_capture("a", &mut w, 1, now), Ok(true));
+        let mut gate = audio_gate();
+        let at = now + Duration::from_millis(1);
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at),
+            Decision::Accept(released(1))
+        );
+        b.poll("a", &mut w, at).unwrap();
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 1, "the guard blocks the same-drive ack");
+        b.hold_resume(false);
+        b.poll("a", &mut w, at).unwrap();
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 2, "one legitimate next epoch on clear");
+    }
+
+    #[test]
+    fn a_blocked_guard_frees_a_reaped_suspended_owner_without_a_grant() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.event("a", &mut w, listening(), now);
+        assert_eq!(b.capture("a", &mut w), Ok(()));
+        b.hold_resume(true);
+        assert_eq!(b.invalidate_capture("a", &mut w, 1, now), Ok(true));
+        let mut gate = audio_gate();
+        let at = now + Duration::from_millis(1);
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at),
+            Decision::Accept(released(1))
+        );
+        b.poll("a", &mut w, at).unwrap();
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 1);
+        w.reaped = true;
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 1, "a confirmed reap frees the slot, never a grant");
+        assert_eq!(b.state(Some("a")), AudioState::Stopped);
+        assert_eq!(
+            b.arbitrate(&[Candidate { id: "b", eligible: true }]),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn a_blocked_guard_gates_the_tts_clear_until_release() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.hold_resume(true);
+        assert_eq!(b.sync_tts("a", &mut w, true, now), Ok(()));
+        let mut gate = audio_gate();
+        let at = now + Duration::from_millis(1);
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at),
+            Decision::Accept(released(1))
+        );
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 1);
+        assert_eq!(b.sync_tts("a", &mut w, false, at), Ok(()));
+        assert_eq!(granted(&w), 1, "the clear waits for the guard");
+        b.hold_resume(false);
+        assert_eq!(b.sync_tts("a", &mut w, false, at), Ok(()));
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 2, "one grant after the release");
+    }
+
+    #[test]
+    fn speaking_holds_a_pending_stt_regrant_until_the_clear() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.event("a", &mut w, listening(), now);
+        assert_eq!(b.capture("a", &mut w), Ok(()));
+        assert_eq!(b.invalidate_capture("a", &mut w, 1, now), Ok(true));
+        assert_eq!(b.sync_tts("a", &mut w, true, now), Ok(()));
+        let mut gate = audio_gate();
+        let at = now + Duration::from_millis(1);
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at),
+            Decision::Accept(released(1))
+        );
+        b.poll("a", &mut w, at).unwrap();
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 1, "speaking must not be regranted");
+        assert_eq!(b.sync_tts("a", &mut w, false, at), Ok(()));
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!(granted(&w), 2, "the pending STT regrant survives the voice edge");
+    }
+
+    #[test]
+    fn a_blocked_guard_keeps_a_manual_pause_and_never_grants() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.pause("a", &mut w).unwrap();
+        b.event("a", &mut w, status(Status::Paused), now);
+        b.hold_resume(true);
+        b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
+        let mut gate = audio_gate();
+        let at = now + Duration::from_millis(1);
+        assert_eq!(
+            observe_inbound(&mut gate, &mut w.filter, Decode::Known(released(1)), at),
+            Decision::Accept(released(1))
+        );
+        b.poll("a", &mut w, at).unwrap();
+        b.hold_resume(false);
+        b.sync_tts("a", &mut w, false, at).unwrap();
+        b.poll("a", &mut w, at).unwrap();
+        assert_eq!((b.state(Some("a")), granted(&w)), (AudioState::Paused, 1));
+        b.resume("a", &mut w).unwrap();
+        assert_eq!(granted(&w), 1, "only an explicit resume is written");
     }
 
     #[test]

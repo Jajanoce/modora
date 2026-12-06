@@ -71,7 +71,7 @@ pub(in crate::mod_host) struct ConversationFlags {
 }
 
 impl ConversationFlags {
-    fn blocks_intents(self) -> bool {
+    pub(in crate::mod_host) fn blocks_intents(self) -> bool {
         self.speaking || self.confirmation_pending
     }
 }
@@ -290,6 +290,7 @@ impl<S: ConversationSink> Facade<S> {
         now: std::time::Instant,
     ) -> Result<(), super::broker::Error> {
         let id = worker.broker_id().to_owned();
+        // The broker gates the actual regrant; the voice state is always current.
         broker.sync_tts(&id, worker, self.flags.speaking, now)?;
         if let Some(lease) = self.take_capture_invalidation_for(&id) {
             // The guard or cancellation killed the capture: rotate the epoch so a
