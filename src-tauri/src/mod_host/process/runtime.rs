@@ -404,9 +404,8 @@ mod imp {
             // A resume can put the microphone back on a stale generation, so the
             // registry gate runs before the broker is asked to resume anything.
             self.fence(Some(host));
-            if self.broker.state(Some(id)) != AudioState::Paused {
-                return Ok(self.view(id));
-            }
+            // The broker alone decides, including a Pause it wrote but the
+            // microphone has not confirmed: it no-ops when nothing was paused.
             let Some(worker) = self.workers.get_mut(id) else {
                 return Err(NOT_RUNNING);
             };
@@ -1019,6 +1018,60 @@ mod tests {
             (paused.state, paused.mic, paused.last_error, paused.failures),
             ("running", "idle", Some("E_WORKER_CLOSED"), running.failures)
         );
+        runtime.stop(&host, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn a_pause_then_resume_without_a_tick_keeps_the_microphone_listening() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_with(
+            temp.path(),
+            &["audio.frames", "status.publish", "conversation.intent"],
+        );
+        let mut runtime = ProcessRuntime::new(false);
+        runtime.enable();
+        let worker = runtime.inject_fixture_with(
+            |_| "conversation",
+            &["status.publish", "conversation.intent"],
+        );
+        runtime.start(&host, "fixture.worker").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while runtime.view("fixture.worker").mic != "listening" {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the owner never listened");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The confirmed path still pauses and resumes the one live lease.
+        runtime.pause(&host, "fixture.worker").unwrap();
+        while runtime.view("fixture.worker").mic != "paused" {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the pause never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(runtime.resume(&host, "fixture.worker").unwrap().mic, "idle");
+        while runtime.view("fixture.worker").mic != "listening" {
+            runtime.tick(&host, Instant::now());
+            assert!(Instant::now() < deadline, "the resume never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        runtime.take_pending();
+        // No tick between the two commands: the Pause is on the wire and no
+        // status confirms it, so the view is still listening when Resume arrives.
+        let paused = runtime.pause(&host, "fixture.worker").unwrap();
+        assert_eq!((paused.state, paused.mic), ("running", "listening"));
+        let resumed = runtime.resume(&host, "fixture.worker").unwrap();
+        assert_eq!((resumed.state, resumed.mic), ("running", "listening"));
+        // The queued Pause ack is stale and never lands: the microphone keeps
+        // listening instead of reporting the cancelled pause.
+        let mut mics = Vec::new();
+        for _ in 0..16 {
+            runtime.tick(&host, Instant::now());
+            mics.extend(runtime.take_pending().into_iter().map(|(_, view)| view.mic));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(runtime.view("fixture.worker").mic, "listening");
+        assert!(!mics.contains(&"paused"), "the pause landed: {mics:?}");
         runtime.stop(&host, "fixture.worker").unwrap();
         worker.assert_reaped();
     }

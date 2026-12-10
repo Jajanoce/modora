@@ -596,6 +596,23 @@ impl<'a> Broker<'a> {
             return Ok(());
         }
         let lease = self.owned(id, worker)?;
+        if lease.phase == Phase::Pausing {
+            // The Pause is written but the microphone has not confirmed it yet.
+            // The explicit intent replaces it before it lands: no revoke happened,
+            // so the same epoch continues and nothing is regranted. The view keeps
+            // its current state; only `Resuming` filters the stale Pause ack.
+            if !worker.available() {
+                return Err(Error::State);
+            }
+            let epoch = lease.epoch;
+            worker.set_filter(LeaseGate::Resuming(epoch));
+            if let Err(cause) = worker.send(HostToMod::Resume {}) {
+                worker.set_filter(LeaseGate::None);
+                return Err(cause.into());
+            }
+            lease.phase = Phase::Resuming;
+            return Ok(());
+        }
         if lease.phase != Phase::Paused || !worker.available() {
             return Err(Error::State);
         }
@@ -1116,6 +1133,48 @@ mod tests {
         assert_eq!(b.state(None), AudioState::Idle);
         b.event("a", &mut w, listening(), now);
         assert_eq!(b.state(None), AudioState::Listening);
+    }
+
+    #[test]
+    fn an_explicit_resume_cancels_a_pause_the_microphone_has_not_confirmed() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        acquire(&mut b, "a", &mut w).unwrap();
+        b.event("a", &mut w, listening(), now);
+        b.pause("a", &mut w).unwrap();
+        // The Pause is written but unconfirmed: the view still reports listening.
+        assert_eq!(w.messages.last(), Some(&HostToMod::Pause {}));
+        assert_eq!(b.state(Some("a")), AudioState::Listening);
+        // The explicit intent replaces it before it lands: same epoch, no grant.
+        assert_eq!(b.resume("a", &mut w), Ok(()));
+        assert_eq!(w.messages.last(), Some(&HostToMod::Resume {}));
+        assert!(matches!(w.filter, LeaseGate::Resuming(1)));
+        assert_eq!(granted(&w), 1);
+        assert_eq!(b.state(Some("a")), AudioState::Listening);
+        // The already queued Pause ack is stale and never settles a pause.
+        assert_eq!(b.event("a", &mut w, status(Status::Paused), now), None);
+        assert_eq!(b.state(Some("a")), AudioState::Listening);
+        // Stale intents stay closed until the microphone confirms the resume.
+        assert_eq!(b.event("a", &mut w, turn(1), now), None);
+        assert_eq!(b.event("a", &mut w, listening(), now), None);
+        assert!(matches!(w.filter, LeaseGate::Active(1)));
+        assert_eq!(b.event("a", &mut w, turn(1), now), Some(turn(1)));
+    }
+
+    #[test]
+    fn a_resume_with_a_voice_suspension_pending_writes_nothing() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        acquire(&mut b, "a", &mut w).unwrap();
+        b.event("a", &mut w, listening(), now);
+        b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
+        b.event("a", &mut w, released(1), now);
+        assert_eq!(b.state(Some("a")), AudioState::TtsSuspended);
+        let written = w.messages.len();
+        assert_eq!(b.resume("a", &mut w), Err(Error::State));
+        assert_eq!(w.messages.len(), written, "a held suspension is silent");
+        assert_eq!(b.owner_id(), Some("a"));
+        assert_eq!(granted(&w), 1);
     }
 
     #[test]
