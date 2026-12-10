@@ -528,10 +528,11 @@ impl<'a> Supervisor<'a> {
                         Err(SupervisorError::Launch(LaunchError::Exit(exit)))
                     }
                     Some(ExitOutcome::Stopped) => {
-                        self.last_error = None;
-                        self.health = None;
-                        self.transition(State::Stopped);
-                        Ok(())
+                        // Exit 0 before Ready is not a clean shutdown: the
+                        // handshake failed, so the host launch-failure pathway
+                        // keeps its cause, its streak and its retry.
+                        self.record_failure(cause, Instant::now(), false);
+                        Err(SupervisorError::Launch(cause))
                     }
                     None => {
                         self.record_failure(cause, Instant::now(), false);
@@ -1217,6 +1218,79 @@ mod tests {
             );
             f.assert_reaped();
         }
+    }
+
+    #[test]
+    fn a_zero_exit_before_ready_is_a_launch_failure_and_recovers() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |generation| {
+            if generation == 1 {
+                "exit-before-ready-0"
+            } else {
+                "supervisor-clean"
+            }
+        });
+        let observed = (
+            s.start().err(),
+            s.state,
+            s.failures,
+            s.last_error_code(),
+            s.backoff.retry_at.is_some(),
+            s.last_failure,
+        );
+        assert_eq!(
+            observed,
+            (
+                Some(SupervisorError::Launch(LaunchError::Closed)),
+                State::Crashed,
+                1,
+                Some("E_WORKER_CLOSED"),
+                true,
+                Some(LaunchError::Closed),
+            )
+        );
+        f.assert_reaped();
+        // The existing failure policy still provides recovery, not a silent stop.
+        s.tick(s.backoff.retry_at.unwrap()).unwrap();
+        assert_eq!((s.state, s.generation, s.failures), (State::Ready, 2, 1));
+        assert_eq!(s.stop(), Ok(Some(StopVia::Quit)));
+        f.assert_reaped();
+    }
+
+    #[test]
+    fn repeated_zero_exits_before_ready_disable_through_the_failure_streak() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "exit-before-ready-0");
+        assert_eq!(s.start(), Err(SupervisorError::Launch(LaunchError::Closed)));
+        s.tick(s.backoff.retry_at.unwrap()).unwrap_err();
+        assert_eq!((s.state, s.failures, s.generation), (State::Crashed, 2, 2));
+        s.tick(s.backoff.retry_at.unwrap()).unwrap_err();
+        assert_eq!((s.state, s.failures, s.generation), (State::Disabled, 3, 3));
+        assert_eq!(
+            (s.last_error_code(), s.backoff.retry_at),
+            (Some("E_WORKER_CLOSED"), None)
+        );
+        f.assert_reaped();
+        assert_eq!(s.start(), Err(SupervisorError::Disabled));
+        s.tick(Instant::now() + Duration::from_secs(3600)).unwrap();
+        assert_eq!((s.state, s.generation), (State::Disabled, 3));
+    }
+
+    #[test]
+    fn a_zero_exit_after_ready_stays_a_normal_stop() {
+        let f = fixture();
+        let mut s = supervisor(&f, false, |_| "exit-after-ready-0");
+        s.start().unwrap();
+        wait_for_exit(&mut s);
+        assert_eq!(
+            (s.state, s.failures, s.last_error_code(), s.backoff.retry_at),
+            (State::Stopped, 0, None, None)
+        );
+        assert_eq!(s.reaped_generation, Some(1));
+        let generation = s.generation;
+        s.tick(Instant::now() + Duration::from_secs(3600)).unwrap();
+        assert_eq!((s.state, s.generation), (State::Stopped, generation));
+        f.assert_reaped();
     }
 
     #[test]

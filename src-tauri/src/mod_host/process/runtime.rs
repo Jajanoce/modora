@@ -1108,6 +1108,71 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_exit_before_ready_is_a_crashed_view_with_its_cause() {
+        let (_temp, host, mut runtime) = setup();
+        let worker = runtime.inject_fixture(|generation| {
+            if generation == 1 {
+                "exit-before-ready-0"
+            } else {
+                "supervisor-clean"
+            }
+        });
+        let failed = runtime.start(&host, "fixture.worker").unwrap();
+        assert_eq!(
+            (
+                failed.state,
+                failed.generation,
+                failed.failures,
+                failed.last_error,
+            ),
+            ("crashed", 1, 1, Some("E_WORKER_CLOSED"))
+        );
+        assert_eq!(
+            phases(runtime.take_pending()),
+            [("starting", 1), ("crashed", 2)]
+        );
+        assert_eq!(runtime.view("fixture.worker"), failed);
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+        // The existing failure policy still provides the one automatic retry.
+        let recovered = runtime.tick(&host, Instant::now() + Duration::from_secs(30));
+        assert_eq!(phases(recovered), [("starting", 3), ("running", 4)]);
+        let running = runtime.view("fixture.worker");
+        assert_eq!((running.state, running.failures), ("running", 1));
+        runtime.stop(&host, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn a_zero_exit_after_ready_stays_a_stopped_view_without_a_retry() {
+        let (_temp, host, mut runtime) = setup();
+        let worker = runtime.inject_fixture(|_| "exit-after-ready-0");
+        let running = runtime.start(&host, "fixture.worker").unwrap();
+        assert_eq!(running.state, "running");
+        let mut events = runtime.take_pending();
+        for _ in 0..256 {
+            if runtime.view("fixture.worker").state == "stopped" {
+                break;
+            }
+            events.extend(runtime.tick(&host, Instant::now()));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let stopped = runtime.view("fixture.worker");
+        assert_eq!(
+            (stopped.state, stopped.failures, stopped.last_error),
+            ("stopped", 0, None)
+        );
+        assert_eq!(
+            phases(events),
+            [("starting", 1), ("running", 2), ("stopped", 3)]
+        );
+        runtime.tick(&host, Instant::now() + Duration::from_secs(3600));
+        assert_eq!(runtime.view("fixture.worker").state, "stopped");
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
     fn an_unconfirmed_reap_is_a_disabled_view_and_blocks_registry_and_start() {
         let (_temp, host, mut runtime) = setup();
         let worker = runtime.inject_fixture(|_| "exit-after-ready-0");
