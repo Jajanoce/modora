@@ -414,7 +414,7 @@ mod linux {
             self.readers.push(
                 thread::Builder::new()
                     .spawn(move || {
-                        let last_read = Cell::new((LeaseGate::None, Instant::now()));
+                        let last_read = Cell::new(ReadStamp::default());
                         let result = read_events(
                             Pipe(stdout, stop, 0, Some((&filter, &last_read))),
                             Gate::new(generation, echo, approved),
@@ -649,8 +649,63 @@ mod linux {
     }
 
     // Poll gives cleanup a bounded cancellation point even if a descendant holds the pipe.
-    type ReadStamp = Cell<(LeaseGate, Instant)>;
-    type ReadObserver<'a> = (&'a Mutex<LeaseGate>, &'a ReadStamp);
+    #[derive(Clone, Copy, Debug)]
+    struct ReadMark {
+        filter: LeaseGate,
+        at: Instant,
+    }
+
+    /// One frame is assembled from several reads: the origin is the first read
+    /// that returned bytes and `changed` records a later fragment read under a
+    /// different filter. The stamp is reset before every frame, so the final
+    /// fragment can never stand in for the origin of a frame that started
+    /// before a revoke fence.
+    #[derive(Clone, Copy, Default)]
+    struct ReadStamp {
+        origin: Option<ReadMark>,
+        last: Option<ReadMark>,
+        changed: bool,
+    }
+
+    impl ReadStamp {
+        fn record(&mut self, filter: LeaseGate, at: Instant) {
+            match self.origin {
+                None => self.origin = Some(ReadMark { filter, at }),
+                Some(origin) if !same_filter(origin.filter, filter) => self.changed = true,
+                Some(_) => {}
+            }
+            self.last = Some(ReadMark { filter, at });
+        }
+
+        /// Admission sees the origin filter and the completion time only while
+        /// every fragment shared one filter; otherwise the frame reports
+        /// `LeaseGate::None`, which fails closed for an acknowledgement.
+        fn admitted(self) -> (LeaseGate, Instant) {
+            let (Some(origin), Some(last)) = (self.origin, self.last) else {
+                return (LeaseGate::None, Instant::now());
+            };
+            if self.changed || !same_filter(origin.filter, last.filter) {
+                return (LeaseGate::None, last.at);
+            }
+            (origin.filter, last.at)
+        }
+    }
+
+    // `LeaseGate` belongs to the broker and has no `PartialEq`: variant and
+    // epoch are what admission can distinguish; the ack instant it carries is
+    // not part of the filter state.
+    fn same_filter(a: LeaseGate, b: LeaseGate) -> bool {
+        match (a, b) {
+            (LeaseGate::None, LeaseGate::None) => true,
+            (LeaseGate::Active(x), LeaseGate::Active(y))
+            | (LeaseGate::Pending(x), LeaseGate::Pending(y))
+            | (LeaseGate::Resuming(x), LeaseGate::Resuming(y))
+            | (LeaseGate::Acked(x, _), LeaseGate::Acked(y, _)) => x == y,
+            _ => false,
+        }
+    }
+
+    type ReadObserver<'a> = (&'a Mutex<LeaseGate>, &'a Cell<ReadStamp>);
     struct Pipe<'a, T>(T, Arc<AtomicBool>, usize, Option<ReadObserver<'a>>);
     impl<T: Read + AsRawFd> Read for Pipe<'_, T> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -692,7 +747,9 @@ mod linux {
                         match self.0.read(buf) {
                             Ok(n) => {
                                 if n != 0 {
-                                    stamp.set((*filter, Instant::now()));
+                                    let mut frame = stamp.get();
+                                    frame.record(*filter, Instant::now());
+                                    stamp.set(frame);
                                 }
                                 return Ok(n);
                             }
@@ -726,9 +783,10 @@ mod linux {
         id: &str,
         tx: &mpsc::SyncSender<ModToHost>,
         filter: &Mutex<LeaseGate>,
-        last_read: &ReadStamp,
+        last_read: &Cell<ReadStamp>,
     ) -> LaunchError {
         loop {
+            last_read.set(ReadStamp::default());
             let payload = match read_frame(&mut source) {
                 Ok(Some(payload)) => payload,
                 Ok(None) => return LaunchError::Closed,
@@ -740,7 +798,7 @@ mod linux {
                     &mut gate,
                     &mut filter,
                     ModToHost::decode(&payload),
-                    last_read.get(),
+                    last_read.get().admitted(),
                 )
             };
             match decision {
@@ -795,6 +853,107 @@ mod linux {
     }
 
     #[test]
+    fn an_ack_split_across_the_revoke_fence_cannot_borrow_the_final_fragment() {
+        use std::os::unix::net::UnixStream;
+
+        // The script advances only after the reader consumed the previous chunk.
+        fn consumed(fd: std::os::fd::RawFd) {
+            let mut poll = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                // SAFETY: one initialized pollfd for this test's own socket.
+                match unsafe { libc::poll(&mut poll, 1, 0) } {
+                    0 => return,
+                    ready if ready > 0 => assert!(
+                        Instant::now() < deadline,
+                        "the reader did not consume the scripted chunk"
+                    ),
+                    _ => panic!("poll failed"),
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn wire(message: &ModToHost) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, &message.encode().unwrap()).unwrap();
+            bytes
+        }
+
+        let (mut script, source) = UnixStream::pair().unwrap();
+        source.set_nonblocking(true).unwrap();
+        let fd = source.as_raw_fd();
+        let filter = Arc::new(Mutex::new(LeaseGate::Active(1)));
+        let (tx, events) = mpsc::sync_channel(4);
+        let reader = {
+            let filter = Arc::clone(&filter);
+            thread::spawn(move || {
+                let stamp = Cell::new(ReadStamp::default());
+                read_events(
+                    Pipe(source, Arc::default(), 0, Some((&filter, &stamp))),
+                    Gate::new(7, "0".repeat(32), vec![Capability::AudioFrames]),
+                    "fixture.worker",
+                    &tx,
+                    &filter,
+                    &stamp,
+                )
+            })
+        };
+
+        let ready = ModToHost::Ready {
+            protocol: 1,
+            mod_id: "fixture.worker".into(),
+            generation: 7,
+            session_token: "0".repeat(32),
+            capabilities: vec![Capability::AudioFrames],
+        };
+        script.write_all(&wire(&ready)).unwrap();
+        consumed(fd);
+
+        // The ack starts before the revoke fence: only its first byte is read
+        // while the filter still describes the previous lease state.
+        let stale = wire(&ModToHost::LeaseReleased { lease: 1 });
+        script.write_all(&stale[..1]).unwrap();
+        consumed(fd);
+        *filter.lock().unwrap() = LeaseGate::Pending(1);
+        let fence = Instant::now();
+        script.write_all(&stale[1..]).unwrap();
+
+        // A wrong epoch is stale too, and unrelated inbound still flows.
+        script
+            .write_all(&wire(&ModToHost::LeaseReleased { lease: 2 }))
+            .unwrap();
+        script
+            .write_all(&wire(&ModToHost::Pong { nonce: 9 }))
+            .unwrap();
+        // A fully post-fence acknowledgement of the pending epoch is fresh.
+        script
+            .write_all(&wire(&ModToHost::LeaseReleased { lease: 1 }))
+            .unwrap();
+        drop(script);
+
+        assert_eq!(reader.join().unwrap(), LaunchError::Closed);
+        assert_eq!(
+            events.into_iter().collect::<Vec<_>>(),
+            vec![
+                ready,
+                ModToHost::Pong { nonce: 9 },
+                ModToHost::LeaseReleased { lease: 1 },
+            ]
+        );
+        let ack = filter
+            .lock()
+            .unwrap()
+            .ack_time(1)
+            .expect("a fully post-fence acknowledgement must be confirmed");
+        assert!(ack >= fence);
+    }
+
+    #[test]
     fn a_full_queue_preserves_the_ready_then_event_order() {
         let (tx, rx) = mpsc::sync_channel(1);
         let ready = ModToHost::Ready {
@@ -823,7 +982,7 @@ mod linux {
                 "fixture.worker",
                 &tx,
                 &Mutex::default(),
-                &Cell::new((LeaseGate::None, Instant::now())),
+                &Cell::new(ReadStamp::default()),
             );
             finished.send(cause).unwrap();
         });
