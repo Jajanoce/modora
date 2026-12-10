@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { micLabel, processActions, processLabel } from '$lib/services/mod-host/process';
+	import { micLabel, processActions, processErrorMessageKey, processLabel } from '$lib/services/mod-host/process';
 	import type { ProcessView } from '$lib/services/mod-host/types';
+	import * as m from '$lib/paraglide/messages';
 
 	interface Props {
 		process: ProcessView;
@@ -16,6 +17,8 @@
 	let { process, active, blocked, pending, error, start, stop, pause, resume }: Props = $props();
 	const actions = $derived(processActions(process));
 	const locked = $derived(blocked || pending);
+	const lastErrorKey = $derived(processErrorMessageKey(process.lastError));
+	const lastErrorMessage = $derived(lastErrorKey === null ? null : m[lastErrorKey]());
 </script>
 
 <section aria-label="Process">
@@ -23,7 +26,7 @@
 	<p><span aria-live="polite">{processLabel(process)}</span></p>
 	<p>Microphone: {micLabel(process.mic)}</p>
 	{#if process.failures > 0}<p>Consecutive failures: {process.failures}</p>{/if}
-	{#if process.lastError}<p>Last error: <code>{process.lastError}</code></p>{/if}
+	{#if lastErrorMessage}<p>Last error: {lastErrorMessage}</p>{/if}
 	{#if process.state === 'disabled'}
 		<p class="hint">The Mod Host disabled this process. Check the last error, then start it again to reset it.</p>
 	{/if}

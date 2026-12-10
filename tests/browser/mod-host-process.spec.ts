@@ -127,12 +127,36 @@ test('start, pause, resume and stop send revision-free commands and show the hos
 	]);
 });
 
-test('a crash event shows the failure streak and the closed last error', async ({ page }) => {
+test('a crash event shows the failure streak and the localized last error', async ({ page }) => {
 	const worker = await openMods(page);
 	await emit(page, view(10, { state: 'crashed', mic: 'stopped', failures: 2, lastError: 'E_TIMEOUT' }));
 	await expect(worker.getByText('Crashed', { exact: true })).toBeVisible();
 	await expect(worker.getByText('Consecutive failures: 2', { exact: true })).toBeVisible();
-	await expect(worker.getByText('Last error: E_TIMEOUT', { exact: true })).toBeVisible();
+	await expect(worker.getByText('Last error: The process did not start in time. Start it again.', { exact: true })).toBeVisible();
+	await expect(worker.getByText('E_TIMEOUT', { exact: false })).toHaveCount(0);
+});
+
+test('an unknown last error renders the generic message without echoing its content', async ({ page }) => {
+	const worker = await openMods(page, { state: 'crashed', failures: 1, lastError: 'E_NOT_A_CODE:free text' });
+	await expect(worker.getByText('Last error: The process reported an error this app does not recognize. Start it again.', { exact: true })).toBeVisible();
+	await expect(worker.getByText('E_NOT_A_CODE', { exact: false })).toHaveCount(0);
+	await expect(worker.getByText('free text', { exact: false })).toHaveCount(0);
+});
+
+test('an empty last error shows the generic message instead of hiding the failure', async ({ page }) => {
+	const worker = await openMods(page, { state: 'crashed', failures: 1, lastError: '' });
+	await expect(worker.getByText('Last error: The process reported an error this app does not recognize. Start it again.', { exact: true })).toBeVisible();
+});
+
+test('an actionable worker setup code explains how to recover', async ({ page }) => {
+	const worker = await openMods(page, { state: 'disabled', failures: 0, lastError: 'E_WORKER_HANDSHAKE' });
+	await expect(worker.getByText('Last error: The process could not complete its startup handshake. Check the mod installation and settings, then start it again.', { exact: true })).toBeVisible();
+	await expect(worker.getByText('E_WORKER_HANDSHAKE', { exact: false })).toHaveCount(0);
+});
+
+test('a null last error shows no error line', async ({ page }) => {
+	const worker = await openMods(page, { lastError: null });
+	await expect(worker.getByText('Last error:', { exact: false })).toHaveCount(0);
 });
 
 test('a stale event never overwrites a newer view', async ({ page }) => {
