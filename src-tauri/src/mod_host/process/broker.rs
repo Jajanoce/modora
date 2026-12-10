@@ -1675,6 +1675,59 @@ mod tests {
         assert_eq!(acquire(&mut b, "b", &mut Worker::ready()), Ok(2));
     }
 
+    /// R4-001: a second confirmed reap of a newer generation must not erase the
+    /// proof the suspended lease's generation still needs, or the one slot stays
+    /// held forever. Only a real confirmed reap, never an unconfirmed one, frees it.
+    #[test]
+    fn a_second_confirmed_reap_never_strands_the_suspended_generation() {
+        use super::super::{
+            launcher::tests::Fixture,
+            supervisor::{Supervisor, Timing},
+        };
+        let f = Fixture::new();
+        let fixture = &f;
+        let mut s = Supervisor::new(&f.manifest, &f.package, &f.data, false, Timing::default());
+        s.launcher = Some(Box::new(move |generation, timeout| {
+            fixture.start_generation("supervisor-clean", generation, timeout)
+        }));
+        let id = s.broker_id().to_owned();
+        let (mut b, now) = (new(), Instant::now());
+        s.start().unwrap();
+        assert_eq!(b.acquire(&id, &mut s, "default", 16_000, now), Ok(1));
+        b.revoke(&id, &mut s, RevokeReason::Tts, now).unwrap();
+        b.event(&id, &mut s, released(1), now);
+        assert_eq!(b.state(Some(id.as_str())), AudioState::TtsSuspended);
+        // Two confirmed reaps of two generations, both before the hold ends.
+        s.stop().unwrap();
+        s.start().unwrap();
+        s.stop().unwrap();
+        assert!(Port::reaped(&s, 2), "the second reap is confirmed");
+        // The hold ends: the suspended lease frees the slot instead of stranding it.
+        b.sync_tts(&id, &mut s, false, now).unwrap();
+        assert_eq!(
+            b.arbitrate(&[Candidate {
+                id: "other.mod",
+                eligible: true
+            }]),
+            Some("other.mod")
+        );
+        assert!(
+            Port::reaped(&s, 1),
+            "the first confirmed reap is still proven"
+        );
+        s.start().unwrap();
+        assert_eq!(b.acquire_v0(&id, &mut s, now), Ok(2));
+        // An unconfirmed reap stays fail-closed: it proves nothing and frees nothing.
+        let pid = f.report()["pid"].as_i64().unwrap() as libc::pid_t;
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        assert_eq!(
+            s.stop().err().map(|error| error.code()),
+            Some("E_WORKER_CLEANUP")
+        );
+        assert!(Port::reaped(&s, 1) && !Port::reaped(&s, 3));
+    }
+
     #[test]
     fn capture_invalidation_rotates_the_epoch_and_rejects_the_old_epoch_at_the_gate() {
         let (mut b, mut w) = (new(), Worker::ready());

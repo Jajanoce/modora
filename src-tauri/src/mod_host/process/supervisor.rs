@@ -198,6 +198,9 @@ pub(super) struct Supervisor<'a> {
     backoff: Backoff,
     worker: Option<RunningWorker>,
     reaped_generation: Option<u64>,
+    /// The highest generation a previous owner of this id may have run. A reap
+    /// observed here never proves it or an earlier generation.
+    inherited: u64,
     /// An unconfirmed reap is terminal: stop, start or a registry action must
     /// never turn it into a success or reuse its id.
     pub(super) cleanup_failed: bool,
@@ -278,6 +281,7 @@ impl<'a> Supervisor<'a> {
             backoff: Backoff::default(),
             worker: None,
             reaped_generation: None,
+            inherited: 0,
             cleanup_failed: false,
             health: None,
             eof_since: None,
@@ -315,6 +319,7 @@ impl<'a> Supervisor<'a> {
     /// stale lease or reap can never match a reinstalled worker.
     pub(super) fn seed(&mut self, generation: u64) {
         self.generation = generation;
+        self.inherited = generation;
     }
 
     /// A prelaunch delivery failure is a failed launch, not a spawn.
@@ -838,7 +843,17 @@ impl Port for Supervisor<'_> {
     fn observed_ack(&self, epoch: u64) -> Option<Instant> {
         self.worker.as_ref()?.observed_ack(epoch)
     }
-    fn reaped(&self, generation: u64) -> bool { self.reaped_generation == Some(generation) }
+    // A later confirmed reap also proves an earlier generation: k+1 is only
+    // admitted after k's process was reaped, an unconfirmed reap never advances
+    // the generation, and proof stops at the generation inherited from a
+    // previous owner of this id. Without that, a second reap strands a suspended
+    // lease whose exact generation is no longer the newest one.
+    fn reaped(&self, generation: u64) -> bool {
+        generation > self.inherited
+            && self
+                .reaped_generation
+                .is_some_and(|confirmed| confirmed >= generation)
+    }
 }
 
 #[cfg(test)]
