@@ -249,12 +249,21 @@ impl<'a> Broker<'a> {
         })
     }
 
+    /// An active production hold: TTS playback (`speaking`) or the confirmation
+    /// guard. It belongs to the broker, not to a worker record: a confirmed reap
+    /// frees the suspended lease but never admits a new owner while the host
+    /// still holds the microphone. v0 has no separate Core STT hold signal.
+    fn held(&self) -> bool {
+        self.speaking || self.guard_blocked
+    }
+
     /// The automatic acquisition target for one tick: the smallest eligible mod
     /// id, independent of the caller's iteration order. Safe mode, a held slot
-    /// (a current or suspended owner, or a reap not yet confirmed) and a user's
-    /// pause all refuse. Nothing is preempted and a pause is never reverted.
+    /// (a current or suspended owner, or a reap not yet confirmed), an active
+    /// voice or confirmation hold and a user's pause all refuse. Nothing is
+    /// preempted and a pause is never reverted.
     pub(super) fn arbitrate<'c>(&self, candidates: &[Candidate<'c>]) -> Option<&'c str> {
-        if self.safe_mode || self.owner.is_some() || self.suspended.is_some() {
+        if self.safe_mode || self.owner.is_some() || self.suspended.is_some() || self.held() {
             return None;
         }
         candidates
@@ -311,7 +320,7 @@ impl<'a> Broker<'a> {
         if self.safe_mode {
             return Err(Error::SafeMode);
         }
-        if self.owner.is_some() || self.suspended.is_some() {
+        if self.owner.is_some() || self.suspended.is_some() || self.held() {
             return Err(Error::Busy);
         }
         if self.state(Some(id)) == AudioState::Paused {
@@ -679,7 +688,7 @@ impl<'a> Broker<'a> {
             self.transition(id, AudioState::Paused);
             return Err(Error::State);
         }
-        if self.guard_blocked || self.speaking {
+        if self.held() {
             // Keep the intent and the suspended lease; only permission is missing.
             self.deferred_resume = true;
             return Ok(None);
@@ -1581,6 +1590,9 @@ mod tests {
         b.poll("a", &mut w, at).unwrap();
         assert_eq!(granted(&w), 1, "a confirmed reap frees the slot, never a grant");
         assert_eq!(b.state(Some("a")), AudioState::Stopped);
+        // The record is freed, but the guard still holds the microphone.
+        assert_eq!(b.arbitrate(&[Candidate { id: "b", eligible: true }]), None);
+        b.hold_resume(false);
         assert_eq!(
             b.arbitrate(&[Candidate { id: "b", eligible: true }]),
             Some("b")
@@ -1631,6 +1643,72 @@ mod tests {
         assert_eq!(b.sync_tts("a", &mut w, false, at), Ok(()));
         b.poll("a", &mut w, at).unwrap();
         assert_eq!(granted(&w), 2, "the pending STT regrant survives the voice edge");
+    }
+
+    /// R1-001: the broker-owned hold (TTS `speaking` or the confirmation guard)
+    /// is independent of the worker-specific suspension. A confirmed reap clears
+    /// that record but never admits a substitute owner until the host signals the
+    /// existing release. The `Stt` arm is a transient revoke under that same
+    /// confirmation guard, not a separately signaled Core STT interval: the seam
+    /// defines that handoff but it is not the main v0 path.
+    #[test]
+    fn a_confirmed_reap_never_admits_a_substitute_owner_during_a_voice_hold() {
+        for reason in [RevokeReason::Tts, RevokeReason::Stt] {
+            let (mut b, mut a, mut other) = (new(), Worker::ready(), Worker::ready());
+            let now = Instant::now();
+            assert_eq!(acquire(&mut b, "a", &mut a), Ok(1));
+            b.event("a", &mut a, listening(), now);
+            match reason {
+                RevokeReason::Tts => b.sync_tts("a", &mut a, true, now).unwrap(),
+                RevokeReason::Stt => {
+                    b.hold_resume(true);
+                    assert_eq!(b.invalidate_capture("a", &mut a, 1, now), Ok(true));
+                }
+                _ => unreachable!(),
+            }
+            let mut gate = audio_gate();
+            let at = now + Duration::from_millis(1);
+            assert_eq!(
+                observe_inbound(&mut gate, &mut a.filter, Decode::Known(released(1)), at),
+                Decision::Accept(released(1))
+            );
+            b.poll("a", &mut a, at).unwrap();
+            b.poll("a", &mut a, at).unwrap();
+            assert_eq!(granted(&a), 1, "{reason:?}: the held owner got a regrant");
+            a.reaped = true;
+            b.poll("a", &mut a, at).unwrap();
+            // Proven reap clears the worker record; it never ends the hold.
+            assert_eq!(b.owner_id(), None, "{reason:?}: the reap kept the owner");
+            assert_eq!(b.state(Some("a")), AudioState::Stopped, "{reason:?}");
+            // (i) no substitute admission while the hold is still in force.
+            assert_eq!(
+                b.arbitrate(&[Candidate { id: "b", eligible: true }]),
+                None,
+                "{reason:?}: a substitute acquired during the voice hold"
+            );
+            assert_eq!(b.acquire_v0("b", &mut other, at), Err(Error::Busy));
+            assert!(
+                other.messages.is_empty(),
+                "{reason:?}: a refused owner was written to"
+            );
+            // (iii) no unrelated fallback and no false confirmation.
+            assert_eq!(b.state(Some("b")), AudioState::Idle, "{reason:?}");
+            assert_eq!(b.owner_id(), None, "{reason:?}: a phantom owner appeared");
+            assert_eq!(granted(&other), 0, "{reason:?}");
+            // (ii) the host's existing release ends the hold; ownership reopens.
+            match reason {
+                RevokeReason::Tts => b.sync_tts("a", &mut a, false, at).unwrap(),
+                RevokeReason::Stt => b.hold_resume(false),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                b.arbitrate(&[Candidate { id: "b", eligible: true }]),
+                Some("b"),
+                "{reason:?}: the release never reopened the slot"
+            );
+            assert_eq!(b.acquire_v0("b", &mut other, at), Ok(2));
+            assert_eq!(granted(&other), 1, "{reason:?}");
+        }
     }
 
     #[test]
