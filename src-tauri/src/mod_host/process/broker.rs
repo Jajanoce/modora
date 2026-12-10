@@ -326,12 +326,13 @@ impl<'a> Broker<'a> {
         if self.state(Some(id)) == AudioState::Paused {
             return Err(Error::State);
         }
-        // A resumed record supplies parameters, not a reservation on the slot.
+        // A resumed record supplies only the device, not a reservation on the
+        // slot; the explicit reacquire's rate is what the new grant honors.
         if let Some(owner) = self.paused_owners.get(id) {
             if !owner.matches(id, worker) || owner.phase != Phase::Resuming {
                 return Err(Error::State);
             }
-            let (device, rate) = (owner.device.clone(), owner.rate);
+            let device = owner.device.clone();
             let epoch = self.grant(id, worker, &device, rate, now)?;
             self.paused_owners.remove(id);
             return Ok(epoch);
@@ -1396,16 +1397,110 @@ mod tests {
             assert_eq!(w.messages.last(), Some(&HostToMod::Resume {})); // No silent Idle shortcut.
             assert_eq!(b.state(None), AudioState::Idle);
             assert_eq!(b.resume("a", &mut w), Err(Error::State));
+            // The new grant keeps the retained device but takes the supplied
+            // rate; the previous 48_000 expectation codified the substitution.
             assert_eq!(acquire(&mut b, "a", &mut w), Ok(2));
             assert_eq!(
                 w.messages.last(),
                 Some(&HostToMod::LeaseGranted {
                     lease: 2,
                     device: "chosen-device".into(),
-                    sample_rate: 48_000,
+                    sample_rate: 16_000,
                 })
             );
         }
+    }
+
+    #[test]
+    fn explicit_reacquire_after_resume_honors_the_supplied_valid_sample_rate() {
+        let now = Instant::now();
+        for supplied in [8_000, 16_000, 44_100] {
+            let (mut b, mut w) = (new(), Worker::ready());
+            // The stored profile differs from the rate the new grant requests.
+            assert_eq!(b.acquire("a", &mut w, "default", 48_000, now), Ok(1));
+            b.pause("a", &mut w).unwrap();
+            b.event("a", &mut w, status(Status::Paused), now);
+            b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
+            b.event("a", &mut w, released(1), now);
+            // The user's pause is retained across the voice suspension.
+            assert_eq!(
+                b.resume_after("a", &mut w, RevokeReason::Tts, now),
+                Err(Error::State)
+            );
+            assert_eq!(b.state(None), AudioState::Paused);
+            assert_eq!(b.resume("a", &mut w), Ok(()));
+            assert_eq!(w.messages.last(), Some(&HostToMod::Resume {}));
+            // The fresh grant keeps the existing device selection and epoch
+            // progression, but honors the supplied rate instead of the store.
+            assert_eq!(b.acquire("a", &mut w, "default", supplied, now), Ok(2));
+            assert_eq!(
+                w.messages.last(),
+                Some(&HostToMod::LeaseGranted {
+                    lease: 2,
+                    device: "default".into(),
+                    sample_rate: supplied,
+                })
+            );
+            assert_eq!(b.state(Some("a")), AudioState::Idle);
+            assert!(matches!(w.filter, LeaseGate::Active(2)));
+            assert_eq!(granted(&w), 2, "one fresh grant for the new epoch");
+        }
+    }
+
+    #[test]
+    fn an_invalid_rate_after_resume_is_rejected_without_reusing_the_stored_rate() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(b.acquire("a", &mut w, "default", 48_000, now), Ok(1));
+        b.pause("a", &mut w).unwrap();
+        b.event("a", &mut w, status(Status::Paused), now);
+        b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
+        b.event("a", &mut w, released(1), now);
+        assert_eq!(
+            b.resume_after("a", &mut w, RevokeReason::Tts, now),
+            Err(Error::State)
+        );
+        b.resume("a", &mut w).unwrap();
+        let written = w.messages.len();
+        // The stored 48_000 is never a silent fallback for an invalid request.
+        assert_eq!(
+            b.acquire("a", &mut w, "default", 7_999, now),
+            Err(Error::Protocol)
+        );
+        assert_eq!(w.messages.len(), written);
+        assert_eq!(granted(&w), 1);
+        // The Resuming record survives, so a corrected explicit reacquire grants.
+        assert_eq!(b.acquire("a", &mut w, "default", 16_000, now), Ok(2));
+        assert_eq!(
+            w.messages.last(),
+            Some(&HostToMod::LeaseGranted {
+                lease: 2,
+                device: "default".into(),
+                sample_rate: 16_000,
+            })
+        );
+    }
+
+    #[test]
+    fn automatic_regrant_after_a_voice_suspension_keeps_the_stored_rate() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(b.acquire("a", &mut w, "default", 48_000, now), Ok(1));
+        b.revoke("a", &mut w, RevokeReason::Tts, now).unwrap();
+        assert_eq!(
+            b.resume_after("a", &mut w, RevokeReason::Tts, now),
+            Ok(None)
+        );
+        b.event("a", &mut w, released(1), now);
+        b.poll("a", &mut w, now).unwrap();
+        assert_eq!(
+            w.messages.last(),
+            Some(&HostToMod::LeaseGranted {
+                lease: 2,
+                device: "default".into(),
+                sample_rate: 48_000,
+            })
+        );
     }
 
     #[test]
