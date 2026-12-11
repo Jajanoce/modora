@@ -7,12 +7,29 @@ type ProcessStub = {
 	requests: [string, Record<string, unknown> | undefined][];
 	failNext?: string;
 	hangNext?: boolean;
+	deferNext: boolean;
 	removed: boolean;
+	held: boolean;
+	holdNextStatus: boolean;
 	set: (id: string, patch: Partial<ProcessView>) => void;
 	emit: (id: string, process: ProcessView) => void;
+	releaseStatus: () => void;
+	deferredCount: () => number;
+	settle: (index: number, outcome: { error?: string; view?: ProcessView }) => void;
+	reinstall: (patch?: Partial<ProcessView>) => void;
 };
 
-async function stubProcessHost(page: Page, options: { active?: boolean; state?: ProcessState; failures?: number; lastError?: string | null; driftAfterList?: boolean } = {}) {
+type StubOptions = {
+	active?: boolean;
+	state?: ProcessState;
+	failures?: number;
+	lastError?: string | null;
+	driftAfterList?: boolean;
+	failListen?: boolean;
+	statusFailures?: number;
+};
+
+async function stubProcessHost(page: Page, options: StubOptions = {}) {
 	await page.addInitScript((options) => {
 		const callbacks = new Map<number, (event: unknown) => void>();
 		let nextCallback = 0;
@@ -20,12 +37,30 @@ async function stubProcessHost(page: Page, options: { active?: boolean; state?: 
 		const views: Record<string, ProcessView> = {
 			'local.worker': { state: options.state ?? 'stopped', mic: 'stopped', generation: 1, sequence: 3, failures: options.failures ?? 0, lastError: options.lastError ?? null },
 		};
+		const deferred: { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[] = [];
+		let statusFailures = options.statusFailures ?? 0;
+		let releaseHeld: (() => void) | undefined;
 		const stub: ProcessStub = {
 			requests: [],
+			deferNext: false,
 			removed: false,
+			held: false,
+			holdNextStatus: false,
 			set(id, patch) { views[id] = { ...views[id], ...patch, sequence: views[id].sequence + 1 }; },
 			emit(id, process) {
 				if (handler !== undefined) callbacks.get(handler)?.({ event: 'mod-host-process', id: 1, payload: { id, process } });
+			},
+			reinstall(patch = {}) {
+				stub.removed = false;
+				views['local.worker'] = { state: 'stopped', mic: 'stopped', generation: 1, sequence: 1, failures: 0, lastError: null, ...patch };
+			},
+			releaseStatus() { const release = releaseHeld; releaseHeld = undefined; release?.(); },
+			deferredCount() { return deferred.length; },
+			settle(index, outcome) {
+				const request = deferred[index];
+				if (!request) throw new Error(`No deferred request ${index}.`);
+				if (outcome.error !== undefined) request.reject(outcome.error);
+				else request.resolve(outcome.view);
 			},
 		};
 		const mod = (id: string, kind: string, active: boolean) => ({
@@ -40,6 +75,7 @@ async function stubProcessHost(page: Page, options: { active?: boolean; state?: 
 				transformCallback: (fn: (event: unknown) => void) => { callbacks.set(++nextCallback, fn); return nextCallback; },
 				async invoke(command: string, args?: Record<string, unknown>) {
 					if (command === 'plugin:event|listen') {
+						if (options.failListen) throw 'E_INTERNAL';
 						if (args?.event === 'mod-host-process') handler = Number(args.handler);
 						return 1;
 					}
@@ -58,9 +94,22 @@ async function stubProcessHost(page: Page, options: { active?: boolean; state?: 
 						return { revision: 5, mods: [mod('local.plain', 'contribution', true)] };
 					}
 					if (command === 'mod_host_process_status') {
-						return { processes: Object.entries(views).map(([id, view]): ProcessStatusEntry => ({ id, ...structuredClone(view) })) };
+						const payload = { processes: Object.entries(views).map(([id, view]): ProcessStatusEntry => ({ id, ...structuredClone(view) })) };
+						if (statusFailures > 0) { statusFailures--; throw 'E_INTERNAL'; }
+						if (stub.holdNextStatus) {
+							stub.holdNextStatus = false;
+							stub.held = true;
+							return new Promise((resolve) => {
+								releaseHeld = () => { stub.held = false; resolve(payload); };
+							});
+						}
+						return payload;
 					}
 					if (stub.hangNext) { stub.hangNext = false; return new Promise(() => {}); }
+					if (stub.deferNext && command.startsWith('mod_host_process_')) {
+						stub.deferNext = false;
+						return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
+					}
 					const id = String(args?.id);
 					const view = views[id];
 					if (command === 'mod_host_process_start') {
@@ -236,4 +285,78 @@ test('a reinstalled mod starts without the previous error or pending flag', asyn
 	const again = page.getByRole('region', { name: 'local.worker', exact: true });
 	await expect(again.getByRole('button', { name: 'Stop process', exact: true })).toBeEnabled();
 	await expect(again.getByRole('alert')).toHaveCount(0);
+});
+
+const stubState = (page: Page) => page.evaluate(() => {
+	const stub = (window as unknown as { processStub: ProcessStub }).processStub;
+	return {
+		held: stub.held,
+		deferred: stub.deferredCount(),
+		statuses: stub.requests.filter(([name]) => name === 'mod_host_process_status').length,
+	};
+});
+
+test('a stale status response and event for an uninstalled mod cannot overwrite the reinstall', async ({ page }) => {
+	const worker = await openMods(page);
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.set('local.worker', { state: 'running', mic: 'idle' }));
+	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.holdNextStatus = true; });
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect.poll(async () => (await stubState(page)).held).toBe(true);
+	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.releaseStatus());
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+	await emit(page, view(12, {}));
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.reinstall({ state: 'stopped' }));
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const again = page.getByRole('region', { name: 'local.worker', exact: true });
+	await expect(again.getByText('Stopped', { exact: true })).toBeVisible();
+	await expect(again.getByRole('button', { name: 'Start process', exact: true })).toBeEnabled();
+	await expect(again.getByText('Running', { exact: true })).toHaveCount(0);
+});
+
+test('a late action from a previous installation cannot touch the reinstall', async ({ page }) => {
+	const worker = await openMods(page);
+	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.deferNext = true; });
+	await worker.getByRole('button', { name: 'Start process', exact: true }).click();
+	await expect.poll(async () => (await stubState(page)).deferred).toBe(1);
+	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.reinstall({ state: 'stopped' }));
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const again = page.getByRole('region', { name: 'local.worker', exact: true });
+	await expect(again.getByRole('button', { name: 'Start process', exact: true })).toBeEnabled();
+	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.deferNext = true; });
+	await again.getByRole('button', { name: 'Start process', exact: true }).click();
+	await expect.poll(async () => (await stubState(page)).deferred).toBe(2);
+	const settle = (index: number, outcome: { error?: string; view?: ProcessView }) =>
+		page.evaluate(({ index, outcome }) => {
+			(window as unknown as { processStub: ProcessStub }).processStub.settle(index, outcome);
+		}, { index, outcome });
+	await settle(0, { error: 'E_NOT_RUNNING' });
+	await expect(again.getByRole('alert')).toHaveCount(0);
+	await expect(again.getByRole('button', { name: 'Start process', exact: true })).toBeDisabled();
+	await settle(1, { view: { state: 'running', mic: 'idle', generation: 2, sequence: 2, failures: 0, lastError: null } });
+	await expect(again.getByText('Running', { exact: true })).toBeVisible();
+	await expect(again.getByRole('button', { name: 'Stop process', exact: true })).toBeEnabled();
+});
+
+test('a failed event subscription still reconciles the process status', async ({ page }) => {
+	const worker = await openMods(page, { failListen: true, driftAfterList: true, state: 'crashed', failures: 1, lastError: 'E_TIMEOUT' });
+	await expect(worker.getByText('Running', { exact: true })).toBeVisible();
+	expect((await stubState(page)).statuses).toBeGreaterThan(0);
+});
+
+test('a failed catch-up status read is retried', async ({ page }) => {
+	const worker = await openMods(page, { driftAfterList: true, statusFailures: 1, state: 'crashed', failures: 1, lastError: 'E_TIMEOUT' });
+	await expect(worker.getByText('Running', { exact: true })).toBeVisible();
+	expect((await stubState(page)).statuses).toBe(2);
+});
+
+test('a repeatedly failing catch-up status read stops after three attempts', async ({ page }) => {
+	const worker = await openMods(page, { driftAfterList: true, statusFailures: 99, state: 'crashed', failures: 1, lastError: 'E_TIMEOUT' });
+	await page.waitForTimeout(3000);
+	expect((await stubState(page)).statuses).toBe(3);
+	await worker.getByRole('button', { name: 'Stop process', exact: true }).click();
+	await expect(worker.getByText('Stopped', { exact: true })).toBeVisible();
 });
