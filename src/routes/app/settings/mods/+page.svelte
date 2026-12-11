@@ -25,7 +25,15 @@
 	let processes = $state.raw<Record<string, ProcessView>>({});
 	let pendingProcess = $state.raw<Record<string, boolean>>({});
 	let processErrors = $state.raw<Record<string, string>>({});
-	let listening = $state(false);
+	let subscriptionSettled = $state(false);
+	let requestSeq = 0;
+	let installationSeq = 0;
+	let catchUpSeq = 0;
+	// Non-reactive identity bookkeeping: an installation token per installed id and the in-flight
+	// process action per mod. A token persists while its id stays installed and is dropped when it
+	// leaves the snapshot or `allowed` becomes false; an active request is cleared when it completes.
+	const installations: Record<string, number> = {};
+	const activeRequest: Record<string, number> = {};
 	const hasProcessMod = $derived(!!snapshot?.mods.some((mod) => mod.kind === 'process'));
 	const allowed = $derived(mainWindow && modsDeveloperMode.enabled);
 
@@ -85,6 +93,9 @@
 			function keep<T>(record: Record<string, T>) {
 				return Object.fromEntries(Object.entries(record).filter(([id]) => ids.has(id)));
 			}
+			for (const id of Object.keys(installations)) if (!ids.has(id)) delete installations[id];
+			for (const id of Object.keys(activeRequest)) if (!ids.has(id)) delete activeRequest[id];
+			for (const mod of mods) installations[mod.id] ??= ++installationSeq;
 			let next = keep(processes);
 			for (const mod of mods) if (mod.kind === 'process' && isProcessView(mod.process)) next = mergeProcessView(next, mod.id, mod.process);
 			processes = next;
@@ -93,43 +104,73 @@
 		});
 	});
 
+	/** Merges only views for a process mod that is still installed in the current snapshot. */
+	function ingestProcess(id: string, view: ProcessView) {
+		if (!snapshot?.mods.some((mod) => mod.id === id && mod.kind === 'process')) return;
+		processes = mergeProcessView(processes, id, view);
+	}
+
 	$effect(() => {
 		if (!allowed) {
 			epoch++;
 			processes = {};
 			pendingProcess = {};
 			processErrors = {};
+			for (const id of Object.keys(installations)) delete installations[id];
+			for (const id of Object.keys(activeRequest)) delete activeRequest[id];
 			return;
 		}
 		let stopped = false;
 		let stop: (() => void) | undefined;
 		const onFocus = () => { if (hasProcessMod) void syncProcesses(); };
 		window.addEventListener('focus', onFocus);
-		void subscribeModHostProcess((id, view) => { if (!stopped) processes = mergeProcessView(processes, id, view); })
-			.then((unlisten) => { if (stopped) unlisten(); else { stop = unlisten; listening = true; } })
-			.catch(() => { /* Command results and status reads still update the view. */ });
+		void subscribeModHostProcess((id, view) => { if (!stopped) ingestProcess(id, view); })
+			.then((unlisten) => { if (stopped) unlisten(); else { stop = unlisten; subscriptionSettled = true; } })
+			.catch(() => { if (!stopped) subscriptionSettled = true; /* Events stay best-effort; the catch-up read recovers drift. */ });
 		return () => {
 			stopped = true;
-			listening = false;
+			subscriptionSettled = false;
+			epoch++;
 			window.removeEventListener('focus', onFocus);
 			stop?.();
 		};
 	});
 
 	$effect(() => {
-		// A change between the snapshot and the subscription emits no event, so read the status once both exist.
-		if (listening && hasProcessMod) untrack(() => { void syncProcesses(); });
+		// A change between the snapshot and the subscription emits no event. Read the status even when
+		// subscribing failed, and retry so a transient host error cannot hide the drift.
+		if (subscriptionSettled && hasProcessMod) {
+			const ticket = ++catchUpSeq;
+			untrack(() => { void catchUp(ticket); });
+		}
 	});
+
+	const CATCH_UP_BACKOFF_MS = [250, 750];
+
+	function wait(ms: number) {
+		return new Promise((resolve) => setTimeout(resolve, ms));
+	}
+
+	async function catchUp(ticket: number) {
+		const session = epoch;
+		for (let attempt = 0; attempt <= CATCH_UP_BACKOFF_MS.length; attempt++) {
+			if (attempt > 0) await wait(CATCH_UP_BACKOFF_MS[attempt - 1] ?? 0);
+			if (ticket !== catchUpSeq || session !== epoch || !allowed) return;
+			if (await syncProcesses()) return;
+			if (ticket !== catchUpSeq || session !== epoch || !allowed) return;
+		}
+	}
 
 	async function syncProcesses() {
 		const ticket = epoch;
+		const tokens = { ...installations };
 		const result = await client.processStatus();
-		if (ticket !== epoch || !allowed || result.status !== 'ok' || !Array.isArray(result.value?.processes)) return;
-		let next = processes;
+		if (ticket !== epoch || !allowed || result.status !== 'ok' || !Array.isArray(result.value?.processes)) return false;
 		for (const entry of result.value.processes) {
-			if (typeof entry?.id === 'string' && isProcessView(entry)) next = mergeProcessView(next, entry.id, entry);
+			// The read may predate a reinstall, so its result belongs only to the installations it saw.
+			if (typeof entry?.id === 'string' && installations[entry.id] === tokens[entry.id] && isProcessView(entry)) ingestProcess(entry.id, entry);
 		}
-		processes = next;
+		return true;
 	}
 
 	async function refresh() {
@@ -140,20 +181,28 @@
 	async function processAction(id: string, command: (id: string) => Promise<ModHostResult<ProcessView>>) {
 		if (!allowed || pendingProcess[id]) return;
 		const ticket = epoch;
+		const installation = installations[id];
+		const request = ++requestSeq;
+		activeRequest[id] = request;
 		pendingProcess = { ...pendingProcess, [id]: true };
 		processErrors = { ...processErrors, [id]: '' };
 		try {
 			const result = await command(id);
-			if (ticket !== epoch || !allowed || !snapshot?.mods.some((mod) => mod.id === id)) return;
+			// A reinstall owns a new token, so this result belongs to an installation that is gone.
+			if (ticket !== epoch || !allowed || installations[id] !== installation) return;
 			if (result.status === 'ok' && isProcessView(result.value)) {
-				processes = mergeProcessView(processes, id, result.value);
+				ingestProcess(id, result.value);
 				return;
 			}
 			processErrors = { ...processErrors, [id]: result.status === 'error'
 				? m[modHostErrorMessageKey(result.code)]() : 'The Mod Host is unavailable.' };
 			if (!(result.status === 'error' && result.code === 'E_UNAUTHORIZED')) await syncProcesses();
 		} finally {
-			if (ticket === epoch) pendingProcess = { ...pendingProcess, [id]: false };
+			// Only the newest request may clear pending, so a late previous-installation result cannot unlock it.
+			if (activeRequest[id] === request) {
+				delete activeRequest[id];
+				pendingProcess = { ...pendingProcess, [id]: false };
+			}
 		}
 	}
 
