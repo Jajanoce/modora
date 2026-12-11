@@ -177,10 +177,43 @@ enum Launch<'a> {
         data: &'a Path,
     },
     Owned {
-        manifest: ProcessManifest,
+        manifest: Arc<ProcessManifest>,
         package: PathBuf,
         data: PathBuf,
     },
+}
+
+/// The owned inputs of one reserved launch: it leaves the slot lock so the
+/// spawn and the handshake run with no host access, and its generation is the
+/// fence a later adoption is checked against.
+pub(super) struct LaunchTicket {
+    manifest: Arc<ProcessManifest>,
+    package: PathBuf,
+    data: PathBuf,
+    generation: u64,
+    timeout: Duration,
+    #[cfg(test)]
+    injected: Option<InjectedLauncher>,
+}
+
+impl LaunchTicket {
+    /// Spawns with no slot lock held, handing back the reserved generation with
+    /// the child it produced or the failure that closed it.
+    pub(super) fn launch(self) -> (u64, Result<RunningWorker, StartupError>) {
+        let generation = self.generation;
+        #[cfg(test)]
+        if let Some(launch) = &self.injected {
+            return (generation, launch(generation, self.timeout));
+        }
+        let launched = launch_with_timeout(
+            &self.manifest,
+            &self.package,
+            &self.data,
+            generation,
+            self.timeout,
+        );
+        (generation, launched)
+    }
 }
 
 /// `broker_id` borrows from the owned launch data for the supervisor's lifetime.
@@ -204,6 +237,10 @@ pub(super) struct Supervisor<'a> {
     /// An unconfirmed reap is terminal: stop, start or a registry action must
     /// never turn it into a success or reuse its id.
     pub(super) cleanup_failed: bool,
+    /// The generation of a launch that left the slot lock and has not returned.
+    in_flight: Option<u64>,
+    /// A stop cancelled that launch: its child is discarded and reaped first.
+    cancelled: bool,
     health: Option<Health>,
     /// Set when stdout reached EOF before the worker exit was visible.
     eof_since: Option<Instant>,
@@ -258,7 +295,7 @@ impl<'a> Supervisor<'a> {
     ) -> Self {
         let mut supervisor = Self::with_launch(
             Launch::Owned {
-                manifest,
+                manifest: Arc::new(manifest),
                 package,
                 data,
             },
@@ -283,6 +320,8 @@ impl<'a> Supervisor<'a> {
             reaped_generation: None,
             inherited: 0,
             cleanup_failed: false,
+            in_flight: None,
+            cancelled: false,
             health: None,
             eof_since: None,
             last_error: None,
@@ -308,7 +347,7 @@ impl<'a> Supervisor<'a> {
         digest: String,
     ) {
         self.launch = Launch::Owned {
-            manifest,
+            manifest: Arc::new(manifest),
             package,
             data,
         };
@@ -361,7 +400,7 @@ impl<'a> Supervisor<'a> {
     pub(super) fn launch_manifest(&self) -> &ProcessManifest {
         match &self.launch {
             Launch::Borrowed { manifest, .. } => manifest,
-            Launch::Owned { manifest, .. } => manifest,
+            Launch::Owned { manifest, .. } => manifest.as_ref(),
         }
     }
 
@@ -449,6 +488,81 @@ impl<'a> Supervisor<'a> {
         self.start()
     }
 
+    /// Phase one of an explicit start: the same validation as `start`, a fresh
+    /// generation and the `starting` phase, all under the caller's slot lock.
+    /// The explicit user action clears the failure streak first.
+    pub(super) fn start_reserved(&mut self) -> Result<LaunchTicket, SupervisorError> {
+        if self.safe_mode {
+            return Err(SupervisorError::SafeMode);
+        }
+        match self.state {
+            State::Disabled => self.failures = 0,
+            State::Installed | State::Stopped => {}
+            _ => return Err(SupervisorError::Busy),
+        }
+        let Launch::Owned {
+            manifest,
+            package,
+            data,
+        } = &self.launch
+        else {
+            // The runtime owner always prepares an owned launch; a borrowed test
+            // supervisor owns its whole slot and never reserves one.
+            return Err(SupervisorError::Launch(LaunchError::Spawn));
+        };
+        let (manifest, package, data) = (Arc::clone(manifest), package.clone(), data.clone());
+        let generation = self.begin_launch()?;
+        self.in_flight = Some(generation);
+        Ok(LaunchTicket {
+            manifest,
+            package,
+            data,
+            generation,
+            timeout: self.timing.handshake,
+            #[cfg(test)]
+            injected: self.injected.clone(),
+        })
+    }
+
+    /// Current only while nothing cancelled it and the phase still belongs to it.
+    pub(super) fn reserved(&self, generation: u64) -> bool {
+        !self.cancelled
+            && self.in_flight == Some(generation)
+            && self.generation == generation
+            && self.state == State::Starting
+    }
+
+    /// Phase three: adopt only a current reservation, else hand the child back.
+    pub(super) fn adopt(
+        &mut self,
+        generation: u64,
+        worker: RunningWorker,
+    ) -> Option<RunningWorker> {
+        if !self.reserved(generation) {
+            return Some(worker);
+        }
+        self.in_flight = None;
+        let _ = self.settle(worker);
+        None
+    }
+
+    /// Terminal phase of a cancelled launch: only a confirmed reap stops it.
+    pub(super) fn discarded(&mut self, reaped: bool) {
+        self.in_flight = None;
+        self.cancelled = false;
+        self.eof_since = None;
+        self.health = None;
+        if !reaped || self.cleanup_failed {
+            self.cleanup_failed = true;
+            self.record_failure(LaunchError::Cleanup, Instant::now(), true);
+            return;
+        }
+        self.backoff.retry_at = None;
+        // A confirmed reap proves this generation, as after a stop.
+        self.reaped_generation = Some(self.generation);
+        self.transition(State::Stopped);
+    }
+
     fn spawn(&mut self) -> Result<RunningWorker, StartupError> {
         #[cfg(test)]
         if let Some(launch) = &self.injected {
@@ -468,7 +582,7 @@ impl<'a> Supervisor<'a> {
                 manifest,
                 package,
                 data,
-            } => (manifest, package.as_path(), data.as_path()),
+            } => (manifest.as_ref(), package.as_path(), data.as_path()),
         };
         launch_with_timeout(
             manifest,
@@ -479,7 +593,7 @@ impl<'a> Supervisor<'a> {
         )
     }
 
-    fn launch_next(&mut self) -> Result<(), SupervisorError> {
+    fn begin_launch(&mut self) -> Result<u64, SupervisorError> {
         if self.cleanup_failed {
             return Err(SupervisorError::Launch(LaunchError::Cleanup));
         }
@@ -490,14 +604,14 @@ impl<'a> Supervisor<'a> {
             .checked_add(1)
             .ok_or(SupervisorError::Disabled)?;
         self.transition(State::Starting);
+        Ok(self.generation)
+    }
+
+    /// The single-lock launch used by the tick and by the wrappers above.
+    fn launch_next(&mut self) -> Result<(), SupervisorError> {
+        self.begin_launch()?;
         match self.spawn() {
-            Ok(worker) => {
-                self.worker = Some(worker);
-                self.startup_error = None;
-                self.health = Some(Health::new(Instant::now(), &self.timing));
-                self.transition(State::Ready);
-                Ok(())
-            }
+            Ok(worker) => self.settle(worker),
             Err(failure) => {
                 let cause = failure.cause;
                 let cleanup = failure.cleanup;
@@ -541,6 +655,15 @@ impl<'a> Supervisor<'a> {
                 }
             }
         }
+    }
+
+    /// The ready phase of a child that its reservation still owns.
+    fn settle(&mut self, worker: RunningWorker) -> Result<(), SupervisorError> {
+        self.worker = Some(worker);
+        self.startup_error = None;
+        self.health = Some(Health::new(Instant::now(), &self.timing));
+        self.transition(State::Ready);
+        Ok(())
     }
 
     fn reset_streak_if_healthy(&mut self, now: Instant) {
@@ -744,6 +867,13 @@ impl<'a> Supervisor<'a> {
         self.backoff.retry_at = None;
         self.eof_since = None;
         let Some(mut worker) = self.worker.take() else {
+            if self.in_flight.is_some() {
+                // A launch that left the slot lock owns its child: keep the fence.
+                self.cancelled = true;
+                self.health = None;
+                self.transition(State::Stopping);
+                return Ok(None);
+            }
             if self.state != State::Disabled {
                 self.transition(State::Stopped);
             }
@@ -892,6 +1022,38 @@ mod tests {
             f.start_generation(mode(generation), generation, timeout)
         }));
         s
+    }
+
+    /// A valid owned manifest: the injected launcher owns the real spawn.
+    fn owned_manifest() -> ProcessManifest {
+        let raw = format!(
+            r#"{{"schemaVersion":2,"kind":"process","id":"fixture.worker","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"entry":"worker","platforms":[{{"os":"linux","arch":"{}","digest":"{}"}}],"capabilities":["audio.frames"],"settings":{{}}}}"#,
+            std::env::consts::ARCH,
+            "0".repeat(64)
+        );
+        ProcessManifest::parse(raw.as_bytes()).unwrap()
+    }
+
+    /// An owned supervisor as the runtime owner prepares it, with the fixture
+    /// wired through the injected launcher the ticket carries.
+    fn owned(f: &Arc<Fixture>, mode: &'static str) -> Supervisor<'static> {
+        let fixture = Arc::clone(f);
+        let mut s = Supervisor::owned(
+            owned_manifest(),
+            f.package.clone(),
+            f.data.clone(),
+            "digest".into(),
+            false,
+            timing(),
+        );
+        s.injected = Some(Arc::new(move |generation, timeout| {
+            fixture.start_generation(mode, generation, timeout)
+        }));
+        s
+    }
+
+    fn spawned(launch: Result<RunningWorker, StartupError>) -> RunningWorker {
+        launch.expect("the fixture launch produces a worker")
     }
 
     fn drive(s: &mut Supervisor<'_>, target: State) {
@@ -1475,6 +1637,55 @@ mod tests {
         s.stop().unwrap();
         assert!(Port::reaped(&s, 5));
         assert!(!Port::reaped(&s, 4));
+    }
+
+    #[test]
+    fn s4_u1a_a_reservation_holds_the_generation_and_fences_a_second_start() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        let _ticket = s.start_reserved().unwrap();
+        assert_eq!(s.state(), State::Starting);
+        assert_eq!(s.generation, 1);
+        assert!(s.reserved(1));
+        let observed = s.take_observations();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(
+            (observed[0].state, observed[0].generation),
+            (State::Starting, 1)
+        );
+        assert_eq!((observed[0].failures, observed[0].last_error), (0, None));
+        // Neither entry point may take a second reservation or a generation.
+        assert_eq!(s.start_reserved().err(), Some(SupervisorError::Busy));
+        assert_eq!(s.start(), Err(SupervisorError::Busy));
+        assert!(!s.reserved(2));
+        assert_eq!((s.state(), s.generation), (State::Starting, 1));
+        assert!(s.take_observations().is_empty());
+    }
+
+    #[test]
+    fn s4_u1a_stop_during_an_in_flight_launch_waits_for_the_reap() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        let (generation, launch) = s.start_reserved().unwrap().launch();
+        let worker = spawned(launch);
+        assert!(f.data.join("report.json").exists(), "no child to fence");
+        assert_eq!(s.stop(), Ok(None));
+        assert_eq!(s.state(), State::Stopping);
+        assert_eq!(s.generation, 1);
+        assert!(!s.reserved(generation));
+        // No terminal phase is claimed while the child is still alive.
+        assert_eq!(s.start_reserved().err(), Some(SupervisorError::Busy));
+        // A late adoption is refused, so `ready` is never published for it.
+        let mut worker = s.adopt(generation, worker).expect("never adopts");
+        assert_eq!((s.state(), s.generation), (State::Stopping, 1));
+        s.discarded(worker.kill_and_reap().is_ok());
+        assert_eq!((s.state(), s.reaped_generation), (State::Stopped, Some(1)));
+        let observed: Vec<State> = s.take_observations().iter().map(|o| o.state).collect();
+        assert_eq!(observed, [State::Starting, State::Stopping, State::Stopped]);
+        f.assert_reaped();
+        // The generation is claimed again only after the confirmed reap.
+        let _ticket = s.start_reserved().unwrap();
+        assert_eq!((s.state(), s.generation), (State::Starting, 2));
     }
 
     #[test]
