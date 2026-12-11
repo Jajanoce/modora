@@ -514,7 +514,7 @@ impl ModHostState {
         // reads and the stop path keep answering for that whole window.
         let (generation, launched) = super::process::runtime::launch_ticket(ticket);
         let settled = self.process_mutate(|host, process, shutting_down| {
-            Ok(process.settle_start(host, id, generation, launched, shutting_down))
+            Ok(process.settle_start(Some(host), id, generation, launched, shutting_down))
         })?;
         match settled {
             Settled::Done(result) => result,
@@ -796,14 +796,17 @@ impl Drop for ModHostState {
 }
 
 /// Runs one bounded tick, queues its observations under the slot lock and
-/// publishes them only if this caller was elected as the drainer.
+/// publishes them only if this caller was elected as the drainer. Every restart
+/// is reserved under that hold and settles through the same locked adoption as
+/// an explicit start, after a handshake that holds no slot lock.
 fn tick(
     inner: &Mutex<Slot>,
     sink: &dyn InvalidationSink,
     conversation: &ConversationMailbox,
     now: Instant,
 ) {
-    let elected = match inner.lock() {
+    // Phase one: the reservation, published as `starting` and left to this caller.
+    let (elected, restarts) = match inner.lock() {
         Ok(mut slot) if !slot.shutting_down => {
             let Slot { host, process, events, .. } = &mut *slot;
             // Every flag change is applied in call order before the drive, and
@@ -811,18 +814,53 @@ fn tick(
             for flags in conversation.drain() {
                 process.apply_flags(host.as_ref(), flags, now);
             }
-            let queued = match host.as_ref() {
-                Some(host) => process.tick(host, now),
-                None => Vec::new(),
-            };
+            if let Some(host) = host.as_ref() {
+                process.tick_reserved(host, now);
+            }
+            let restarts = process.take_restarts();
+            let queued = process.take_pending();
             let intents = process.take_intents();
-            enqueue(events, None, queued, intents)
+            (enqueue(events, None, queued, intents), restarts)
         }
         _ => return,
     };
     if elected {
         drain(inner, sink);
     }
+    // Phases two and three: the spawn and the handshake run with no slot lock
+    // held, so reads and the stop path keep answering for that whole window.
+    for (id, ticket) in restarts {
+        let (generation, launched) = super::process::runtime::launch_ticket(ticket);
+        let settled = mutate_process(inner, sink, |host, process, shutting_down| {
+            process.settle_start(host, &id, generation, launched, shutting_down)
+        });
+        if let Some(Settled::Discard(reap)) = settled {
+            // A cancelled child is killed and confirmed reaped with no lock.
+            let reaped = reap.map_or(true, |reap| reap());
+            mutate_process(inner, sink, |_, process, _| process.discarded(&id, reaped));
+        }
+    }
+}
+
+/// One process operation under the slot lock, published only after the lock is
+/// released. The caller must not already hold it.
+fn mutate_process<R>(
+    inner: &Mutex<Slot>,
+    sink: &dyn InvalidationSink,
+    operation: impl FnOnce(Option<&Host>, &mut ProcessRuntime, bool) -> R,
+) -> Option<R> {
+    let mut guard = inner.lock().ok()?;
+    let Slot { host, process, events, shutting_down, .. } = &mut *guard;
+    let shutting_down = *shutting_down;
+    let result = operation(host.as_ref(), process, shutting_down);
+    let queued = process.take_pending();
+    let intents = process.take_intents();
+    let elected = enqueue(events, None, queued, intents);
+    drop(guard);
+    if elected {
+        drain(inner, sink);
+    }
+    Some(result)
 }
 
 /// Appends observations and elects the caller as the only drainer. The caller
@@ -3484,6 +3522,17 @@ mod tests {
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     impl Parked {
         fn new() -> Self {
+            Self::mode(|_| true)
+        }
+
+        /// The first launch crashes before ready; its automatic restart parks in
+        /// the handshake, so a test can observe the slot during an automatic
+        /// relaunch.
+        fn restarting() -> Self {
+            Self::mode(|generation| generation > 1)
+        }
+
+        fn mode(parks: impl Fn(u64) -> bool + Send + Sync + 'static) -> Self {
             let process = Process::new("1.0.0", &["audio.frames"]);
             let (state, sink) = start(&process.root);
             let installed = install_fixture(&state, &process.path, &process.bytes, 0);
@@ -3493,7 +3542,10 @@ mod tests {
             let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
             let launch = Arc::clone(&gate);
             let worker = state.with_process(|runtime| {
-                runtime.inject_fixture(move |_| {
+                runtime.inject_fixture(move |generation| {
+                    if !parks(generation) {
+                        return "exit-before-ready-0";
+                    }
                     let (lock, wake) = &*launch;
                     let mut gate = lock.lock().unwrap();
                     gate.parked = true;
@@ -3710,6 +3762,77 @@ mod tests {
             assert_eq!(parked.worker.starts(), 1);
             parked.worker.assert_reaped();
         });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u3_an_automatic_restart_handshake_does_not_hold_the_slot_lock() {
+        let parked = Parked::restarting();
+        std::thread::scope(|scope| {
+            let ticker = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || {
+                    let crashed = state.process_start(&main_caller(), "fixture.worker").unwrap();
+                    // The retry deadline passes inside this tick: the restart is
+                    // reserved under the slot lock and its handshake parks.
+                    state.advance_process(Instant::now() + Duration::from_secs(30));
+                    crashed
+                })
+            };
+            parked.wait_parked();
+            // The same read a user makes answers while the automatic handshake
+            // is parked, and it reports the phase the reservation published.
+            let read = parked.while_parked(|| {
+                parked.state.process_status(&main_caller()).unwrap().processes[0]
+                    .process
+                    .clone()
+            });
+            let crashed = ticker.join().unwrap();
+            assert_eq!((crashed.state, crashed.generation), ("crashed", 1));
+            let starting = read.expect("a read blocked on the parked restart");
+            assert_eq!((starting.state, starting.generation), ("starting", 2));
+            // Released: the handshake settles the one reservation that owns it.
+            let running = parked
+                .state
+                .process_status(&main_caller())
+                .unwrap()
+                .processes[0]
+                .process
+                .clone();
+            assert_eq!((running.state, running.generation), ("running", 2));
+            assert_eq!(
+                parked.sink.phases(),
+                [("starting", 1), ("crashed", 2), ("starting", 3), ("running", 4)]
+            );
+            assert_eq!(parked.worker.starts(), 2);
+            parked.state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u3_a_user_stop_cancels_the_pending_automatic_restart() {
+        let (_process, state, sink, worker) = conversation_fixture("exit-before-ready-0");
+        let crashed = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((crashed.state, crashed.failures), ("crashed", 1));
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(stopped.state, "stopped");
+        // The stop cleared the scheduled retry: the deadline it held never
+        // relaunches, so no `starting` is published again and no id is reused.
+        state.advance_process(Instant::now() + Duration::from_secs(30));
+        let idle = state
+            .process_status(&main_caller())
+            .unwrap()
+            .processes[0]
+            .process
+            .clone();
+        assert_eq!((idle.state, idle.generation), ("stopped", 1));
+        assert_eq!(worker.starts(), 1);
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("crashed", 2), ("stopped", 3)]
+        );
     }
 
 }

@@ -72,7 +72,7 @@ mod imp {
         broker::{AudioState, Broker, Candidate, Error as BrokerError, RELEASE_TIMEOUT},
         facade::{ConversationFlags, Facade, Intent, IntentBuffer},
         launcher::{LaunchError, RunningWorker, StartupError},
-        supervisor::{State, Supervisor, SupervisorError, Timing},
+        supervisor::{LaunchTicket, State, Supervisor, SupervisorError, Timing},
     };
     use super::{Launched, ProcessStatus, ProcessStatusEntry, ProcessView, Reserved, Settled};
     use crate::mod_host::{
@@ -161,6 +161,9 @@ mod imp {
         /// Launches that left the slot lock and have not recorded their outcome
         /// yet: shutdown waits for these to settle before it sweeps.
         in_flight: usize,
+        /// Automatic restarts this tick reserved and the caller still has to run
+        /// with no slot lock held.
+        restarts: Vec<(String, LaunchTicket)>,
         /// One drive and at most one automatic grant per tick.
         broker: Broker<'static>,
         /// The one conversation facade: intents are buffered and published by the outbox.
@@ -187,6 +190,7 @@ mod imp {
                 enabled: false,
                 shutdown_unconfirmed: false,
                 in_flight: 0,
+                restarts: Vec::new(),
                 broker: Broker::new(safe_mode, RELEASE_TIMEOUT),
                 facade: Facade::new(IntentBuffer::default()),
                 #[cfg(test)]
@@ -381,15 +385,15 @@ mod imp {
         /// Phase three: adopt the child only while its reservation still matches.
         pub(in crate::mod_host) fn settle_start(
             &mut self,
-            host: &Host,
+            host: Option<&Host>,
             id: &str,
             generation: u64,
             launched: Launched,
             shutting_down: bool,
         ) -> Settled {
             let current = !shutting_down
-                && self.workers.get(id).is_some_and(|worker| worker.reserved(generation))
-                && self.authorized(host, id);
+                && host.is_some_and(|host| self.authorized(host, id))
+                && self.workers.get(id).is_some_and(|worker| worker.reserved(generation));
             let child = match (self.workers.get_mut(id), launched.0) {
                 (Some(worker), Ok(child)) if current => worker.adopt(generation, child),
                 (_, Ok(child)) => Some(child),
@@ -448,7 +452,7 @@ mod imp {
                 Reserved::Launch(ticket) => ticket,
             };
             let (generation, launched) = ticket.launch();
-            match self.settle_start(host, id, generation, Launched(launched), false) {
+            match self.settle_start(Some(host), id, generation, Launched(launched), false) {
                 Settled::Done(result) => result,
                 Settled::Discard(reap) => {
                     let reaped = reap.map_or(true, |reap| reap());
@@ -606,13 +610,30 @@ mod imp {
             }
         }
 
-        /// One bounded tick over the owned workers. A restart needs a fresh gate
-        /// and a current `launch-settings.json` write before its spawn.
+        /// One whole-slot tick: a caller that owns the slot settles its restarts
+        /// in place, because no read or stop can interleave with it.
+        #[cfg(test)]
         pub(in crate::mod_host) fn tick(
             &mut self,
             host: &Host,
             now: Instant,
         ) -> Vec<(String, ProcessView)> {
+            self.tick_reserved(host, now);
+            for (id, ticket) in self.take_restarts() {
+                let (generation, launched) = super::launch_ticket(ticket);
+                let settled = self.settle_start(Some(host), &id, generation, launched, false);
+                if let Settled::Discard(reap) = settled {
+                    let reaped = reap.map_or(true, |reap| reap());
+                    let _ = self.discarded(&id, reaped);
+                }
+            }
+            self.take_pending()
+        }
+
+        /// One bounded tick over the owned workers. A restart needs a fresh gate
+        /// and a current `launch-settings.json` write before its spawn, and its
+        /// reservation leaves the slot lock through `take_restarts`.
+        pub(in crate::mod_host) fn tick_reserved(&mut self, host: &Host, now: Instant) {
             let ids: Vec<String> = self.workers.keys().cloned().collect();
             for id in &ids {
                 if self.workers.get(id).is_some_and(|worker| worker.restart_due(now)) {
@@ -644,12 +665,13 @@ mod imp {
             // broker arbitration, no facade drive and no grant until enabled.
             if !self.enabled {
                 for id in &ids {
+                    self.reserve_restart(id, now);
                     if let Some(worker) = self.workers.get_mut(id) {
                         let _ = worker.tick(now);
                     }
                     self.observe(id);
                 }
-                return self.take_pending();
+                return;
             }
             // The registry gate precedes arbitration and every drive: a stale
             // holder is stopped through the bounded existing reap, and a stale
@@ -662,10 +684,29 @@ mod imp {
             }
             self.broker.hold_resume(self.facade.blocks_intents());
             for id in &ids {
+                self.reserve_restart(id, now);
                 self.drive(id, now);
                 self.observe(id);
             }
-            self.take_pending()
+        }
+
+        /// Reserves the restart this tick would have launched under its own lock;
+        /// the handshake runs once the caller holds no slot lock.
+        fn reserve_restart(&mut self, id: &str, now: Instant) {
+            let reserved = self
+                .workers
+                .get_mut(id)
+                .filter(|worker| worker.restart_due(now))
+                .map(|worker| worker.reserve());
+            if let Some(Ok(ticket)) = reserved {
+                self.in_flight = self.in_flight.saturating_add(1);
+                self.restarts.push((id.to_owned(), ticket));
+            }
+        }
+
+        /// Hands the reserved restarts to the caller that owns the slot lock.
+        pub(in crate::mod_host) fn take_restarts(&mut self) -> Vec<(String, LaunchTicket)> {
+            std::mem::take(&mut self.restarts)
         }
 
         /// The one automatic grant: the smallest eligible running mod; nothing is
@@ -923,11 +964,12 @@ mod imp {
         pub(in crate::mod_host) fn resume(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop_for_registry(&mut self, _: &str) -> Result<(), &'static str> { Ok(()) }
         pub(in crate::mod_host) fn reserve_start(&mut self, _: &Host, _: &str) -> Result<Reserved, &'static str> { Err("E_UNSUPPORTED") }
-        pub(in crate::mod_host) fn settle_start(&mut self, _: &Host, _: &str, _: u64, _: Launched, _: bool) -> Settled { Settled::Done(Err("E_UNSUPPORTED")) }
+        pub(in crate::mod_host) fn settle_start(&mut self, _: Option<&Host>, _: &str, _: u64, _: Launched, _: bool) -> Settled { Settled::Done(Err("E_UNSUPPORTED")) }
         pub(in crate::mod_host) fn discarded(&mut self, _: &str, _: bool) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn status(&self, _: &Host) -> ProcessStatus { ProcessStatus { processes: Vec::new() } }
         pub(in crate::mod_host) fn attach(&self, _: &mut Snapshot) {}
-        pub(in crate::mod_host) fn tick(&mut self, _: &Host, _: Instant) -> Vec<(String, ProcessView)> { Vec::new() }
+        pub(in crate::mod_host) fn tick_reserved(&mut self, _: &Host, _: Instant) {}
+        pub(in crate::mod_host) fn take_restarts(&mut self) -> Vec<(String, super::LaunchTicket)> { Vec::new() }
         pub(in crate::mod_host) fn apply_flags(&mut self, _: Option<&Host>, _: ConversationFlags, _: Instant) {}
         pub(in crate::mod_host) fn take_intents(&mut self) -> Vec<Intent> { Vec::new() }
         pub(in crate::mod_host) fn remove(&mut self, _: &str) {}

@@ -503,6 +503,13 @@ impl<'a> Supervisor<'a> {
             State::Installed | State::Stopped => {}
             _ => return Err(SupervisorError::Busy),
         }
+        self.reserve()
+    }
+
+    /// The owned reservation both starts share: a fresh generation, the
+    /// `starting` phase and the ticket that leaves the caller's slot lock. Only
+    /// the explicit start clears the failure streak; a restart keeps counting.
+    pub(super) fn reserve(&mut self) -> Result<LaunchTicket, SupervisorError> {
         let Launch::Owned {
             manifest,
             package,
@@ -811,6 +818,12 @@ impl<'a> Supervisor<'a> {
         mut tap: impl FnMut(ModToHost),
     ) -> Result<(), SupervisorError> {
         if self.state == State::Crashed && self.backoff.retry_at.is_some_and(|at| now >= at) {
+            // The runtime owner reserves this restart under the slot lock and runs
+            // its handshake outside it; a borrowed test supervisor owns its whole
+            // slot and keeps the synchronous launch.
+            if matches!(&self.launch, Launch::Owned { .. }) {
+                return Ok(());
+            }
             return self.launch_next();
         }
         if !matches!(self.state, State::Ready | State::Active) {
