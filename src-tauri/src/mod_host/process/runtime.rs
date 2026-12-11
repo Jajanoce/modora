@@ -561,6 +561,16 @@ mod imp {
             &mut self,
             id: &str,
         ) -> Result<(), &'static str> {
+            // A launch that left the slot lock has no settled child to stop:
+            // the registry transition waits for it and reuses the existing
+            // E_BUSY instead of queueing a retry.
+            if self
+                .workers
+                .get(id)
+                .is_some_and(|worker| worker.in_flight().is_some())
+            {
+                return Err("E_BUSY");
+            }
             match self.stop_worker(id) {
                 // A registry transition cannot proceed while the old worker's
                 // reap is unconfirmed. E_BUSY is deliberately reused so the

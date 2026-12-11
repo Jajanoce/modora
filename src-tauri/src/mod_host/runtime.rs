@@ -3669,4 +3669,47 @@ mod tests {
         });
     }
 
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u2_a_registry_mutation_during_a_start_in_flight_is_busy_until_the_reap() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            let before = parked.state.snapshot(&main_caller()).unwrap();
+            // The mutation reaches the registry gate while the launch is parked:
+            // the existing E_BUSY refuses it and nothing is committed.
+            let busy = parked.while_parked(|| {
+                let result =
+                    parked.state.deactivate(&main_caller(), "fixture.worker", before.revision);
+                (result, parked.state.snapshot(&main_caller()).unwrap())
+            });
+            let started = starter.join().unwrap().unwrap();
+            let (busy, unchanged) = busy.expect("the mutation blocked on the parked launch");
+            assert_eq!(busy.err(), Some("E_BUSY"));
+            assert_eq!(unchanged, before, "a busy mutation changed the registry");
+            assert!(unchanged.mods[0].active);
+            assert_eq!(
+                unchanged.mods[0].process.as_ref().map(|view| view.state),
+                Some("starting")
+            );
+            // The same call commits once the launch settled; its own stop then
+            // reaps that running child before the registry commit.
+            assert_eq!(started.state, "running");
+            let committed = parked
+                .state
+                .deactivate(&main_caller(), "fixture.worker", before.revision)
+                .unwrap();
+            assert_eq!(committed.revision, before.revision + 1);
+            assert!(!committed.mods[0].active);
+            let stopped = committed.mods[0].process.as_ref().expect("process projection");
+            assert_eq!((stopped.state, stopped.generation), ("stopped", 1));
+            assert_eq!(parked.worker.starts(), 1);
+            parked.worker.assert_reaped();
+        });
+    }
+
 }
