@@ -304,6 +304,10 @@ const TICK_INTERVAL: Duration = Duration::from_secs(3_600);
 #[cfg(not(test))]
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
 
+/// A launch that left the slot lock settles inside the 5 s supervisor
+/// handshake plus its kill and reap; shutdown waits at most this long.
+const LAUNCH_SETTLE_BOUND: Duration = Duration::from_secs(10);
+
 struct Ticker {
     cancel: mpsc::Sender<()>,
     handle: JoinHandle<()>,
@@ -734,7 +738,9 @@ impl ModHostState {
     }
 
     /// Fence launches before cancelling the ticker or waiting for reaps. A
-    /// start already holding Slot finishes first and is included in the sweep.
+    /// start already holding Slot finishes first and is included in the sweep,
+    /// and one that left the lock settles under the fence: its confirmed reap
+    /// is part of a clean close, as at base.
     pub(crate) fn shutdown(&self) {
         if let Ok(mut slot) = self.inner.lock() {
             slot.shutting_down = true;
@@ -745,12 +751,23 @@ impl ModHostState {
                 let _ = ticker.handle.join();
             }
         }
+        // Settling such a launch needs the slot lock, so the wait holds none:
+        // a launch that never settles inside the bound keeps the marker.
+        let deadline = Instant::now() + LAUNCH_SETTLE_BOUND;
+        while self.launching() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         if let Ok(mut guard) = self.inner.lock() {
             let confirmed = guard.process.shutdown();
             if let Some(host) = guard.host.as_ref() {
                 host.finish(confirmed);
             }
         }
+    }
+
+    /// Launches still out of the slot lock. Reads the lock and releases it.
+    fn launching(&self) -> usize {
+        self.inner.lock().map_or(0, |slot| slot.process.in_flight())
     }
 
     #[cfg(test)]
@@ -3457,7 +3474,7 @@ mod tests {
 
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     struct Parked {
-        _process: Process,
+        process: Process,
         state: Arc<ModHostState>,
         sink: Arc<RecordingSink>,
         worker: Arc<TestWorker>,
@@ -3488,7 +3505,7 @@ mod tests {
                 })
             });
             sink.clear();
-            Self { _process: process, state, sink, worker, gate }
+            Self { process, state, sink, worker, gate }
         }
 
         /// Waits until the launch left the slot lock.
@@ -3561,6 +3578,32 @@ mod tests {
             assert_eq!(parked.worker.starts(), 1);
             parked.state.process_stop(&main_caller(), "fixture.worker").unwrap();
             parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_shutdown_waits_for_the_in_flight_launch_and_a_confirmed_reap_is_a_clean_close() {
+        let parked = Parked::new();
+        let marker = parked.process.root.join("run.marker");
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            assert!(marker.exists());
+            // Shutdown fences the launch and then waits for it: a launched child
+            // is killed and confirmed reaped by its own caller first, so the
+            // close is clean and no Ready is published late.
+            let halted = parked.while_parked(|| parked.state.shutdown());
+            assert_eq!(halted, None, "shutdown returned before the launch settled");
+            let late = starter.join().unwrap().expect("the late start reports the reap");
+            assert_eq!(late.state, "stopped");
+            assert_eq!(parked.sink.phases(), [("starting", 1), ("stopped", 2)]);
+            assert_eq!(parked.worker.starts(), 1);
+            parked.worker.assert_reaped();
+            assert!(!marker.exists(), "a confirmed reap is a clean close");
         });
     }
 

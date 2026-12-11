@@ -158,6 +158,9 @@ mod imp {
         /// Latches an unconfirmed shutdown reap so no later call can claim a
         /// clean run after the owned workers map is already empty.
         shutdown_unconfirmed: bool,
+        /// Launches that left the slot lock and have not recorded their outcome
+        /// yet: shutdown waits for these to settle before it sweeps.
+        in_flight: usize,
         /// One drive and at most one automatic grant per tick.
         broker: Broker<'static>,
         /// The one conversation facade: intents are buffered and published by the outbox.
@@ -183,6 +186,7 @@ mod imp {
                 safe_mode,
                 enabled: false,
                 shutdown_unconfirmed: false,
+                in_flight: 0,
                 broker: Broker::new(safe_mode, RELEASE_TIMEOUT),
                 facade: Facade::new(IntentBuffer::default()),
                 #[cfg(test)]
@@ -362,7 +366,10 @@ mod imp {
                 .start_reserved();
             self.observe(id);
             match result {
-                Ok(ticket) => Ok(Reserved::Launch(ticket)),
+                Ok(ticket) => {
+                    self.in_flight = self.in_flight.saturating_add(1);
+                    Ok(Reserved::Launch(ticket))
+                }
                 Err(SupervisorError::SafeMode) => Err("E_SAFE_MODE"),
                 Err(SupervisorError::Busy) => Err("E_BUSY"),
                 // A reservation that cannot begin is the existing disabled
@@ -393,7 +400,7 @@ mod imp {
                 (None, Err(_)) => None,
             };
             self.observe(id);
-            match (child, self.workers.get(id).map(|worker| worker.state())) {
+            let settled = match (child, self.workers.get(id).map(|worker| worker.state())) {
                 (Some(mut child), _) => {
                     Settled::Discard(Some(Box::new(move || child.kill_and_reap().is_ok())))
                 }
@@ -402,7 +409,13 @@ mod imp {
                 (None, None) => Settled::Done(Err("E_BUSY")),
                 (None, Some(State::Disabled)) => Settled::Done(Err("E_DISABLED")),
                 (None, Some(_)) => Settled::Done(Ok(self.view(id))),
+            };
+            // Only the handed-back child still needs its out-of-lock reap, and
+            // `discarded` ends that launch once the reap is confirmed.
+            if !matches!(settled, Settled::Discard(_)) {
+                self.in_flight = self.in_flight.saturating_sub(1);
             }
+            settled
         }
 
         /// Finalizes a cancelled launch after its child, if any, was reaped.
@@ -411,6 +424,9 @@ mod imp {
             id: &str,
             reaped: bool,
         ) -> Result<ProcessView, &'static str> {
+            // That launch recorded its outcome here, confirmed or not, unless
+            // shutdown already swept its entry away.
+            self.in_flight = self.in_flight.saturating_sub(1);
             let Some(worker) = self.workers.get_mut(id) else {
                 // Only shutdown empties the entry while a launch is out.
                 return Err("E_BUSY");
@@ -784,8 +800,8 @@ mod imp {
         /// Stops and reaps every owned worker. The boolean reports whether
         /// every reap was confirmed, so shutdown can keep the unclean marker.
         pub(in crate::mod_host) fn shutdown(&mut self) -> bool {
-            // A reservation that left the slot lock has no reaped child yet.
-            if self.workers.values().any(|worker| worker.in_flight().is_some()) {
+            // A launch that left the slot lock had no reaped child at the sweep.
+            if self.in_flight > 0 {
                 self.shutdown_unconfirmed = true;
             }
             let mut workers: Vec<_> = std::mem::take(&mut self.workers).into_values().collect();
@@ -797,6 +813,11 @@ mod imp {
 
         pub(in crate::mod_host) fn take_pending(&mut self) -> Vec<(String, ProcessView)> {
             std::mem::take(&mut self.pending)
+        }
+
+        /// Launches that left the slot lock and have not recorded their outcome.
+        pub(in crate::mod_host) fn in_flight(&self) -> usize {
+            self.in_flight
         }
 
         #[cfg(test)]
@@ -883,6 +904,7 @@ mod imp {
     #[rustfmt::skip] // The unsupported platform refuses every operation.
     impl ProcessRuntime {
         pub(in crate::mod_host) fn new(_: bool) -> Self { Self }
+        pub(in crate::mod_host) fn in_flight(&self) -> usize { 0 }
         pub(in crate::mod_host) fn enable(&mut self) {}
         pub(in crate::mod_host) fn view(&self, _: &str) -> ProcessView { ProcessView { state: "stopped", mic: "stopped", generation: 0, sequence: 0, failures: 0, last_error: Some("E_UNSUPPORTED") } }
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
