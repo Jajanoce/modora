@@ -10,7 +10,9 @@ use super::{
     host::{BubbleView, Host, Snapshot},
     import::Candidate,
     manifest::{ModKind, Setting},
-    process::runtime::{ProcessRuntime, ProcessStatus, ProcessView, PROCESS_EVENT},
+    process::runtime::{
+        ProcessRuntime, ProcessStatus, ProcessView, Reserved, Settled, PROCESS_EVENT,
+    },
     trust,
 };
 use serde::Serialize;
@@ -302,6 +304,10 @@ const TICK_INTERVAL: Duration = Duration::from_secs(3_600);
 #[cfg(not(test))]
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
 
+/// A launch that left the slot lock settles inside the 5 s supervisor
+/// handshake plus its kill and reap; shutdown waits at most this long.
+const LAUNCH_SETTLE_BOUND: Duration = Duration::from_secs(10);
+
 struct Ticker {
     cancel: mpsc::Sender<()>,
     handle: JoinHandle<()>,
@@ -495,12 +501,29 @@ impl ModHostState {
         id: &str,
     ) -> Result<ProcessView, &'static str> {
         caller.require_main()?;
-        self.process_mutate(|host, process, shutting_down| {
-            if shutting_down {
-                return Err("E_BUSY");
+        // Phase one: the gate, the settings write and the reservation, one hold.
+        let planned = self.process_mutate(|host, process, shutting_down| {
+            (!shutting_down).ok_or("E_BUSY")?;
+            process.reserve_start(host, id)
+        })?;
+        let ticket = match planned {
+            Reserved::Current(view) => return Ok(view),
+            Reserved::Launch(ticket) => ticket,
+        };
+        // Phase two: the spawn and the handshake run with no slot lock held, so
+        // reads and the stop path keep answering for that whole window.
+        let (generation, launched) = super::process::runtime::launch_ticket(ticket);
+        let settled = self.process_mutate(|host, process, shutting_down| {
+            Ok(process.settle_start(Some(host), id, generation, launched, shutting_down))
+        })?;
+        match settled {
+            Settled::Done(result) => result,
+            Settled::Discard(reap) => {
+                // A cancelled child is killed and confirmed reaped with no lock.
+                let reaped = reap.map_or(true, |reap| reap());
+                self.process_mutate(|_, process, _| process.discarded(id, reaped))
             }
-            process.start(host, id)
-        })
+        }
     }
 
     pub(crate) fn process_stop(
@@ -715,7 +738,9 @@ impl ModHostState {
     }
 
     /// Fence launches before cancelling the ticker or waiting for reaps. A
-    /// start already holding Slot finishes first and is included in the sweep.
+    /// start already holding Slot finishes first and is included in the sweep,
+    /// and one that left the lock settles under the fence: its confirmed reap
+    /// is part of a clean close, as at base.
     pub(crate) fn shutdown(&self) {
         if let Ok(mut slot) = self.inner.lock() {
             slot.shutting_down = true;
@@ -726,12 +751,23 @@ impl ModHostState {
                 let _ = ticker.handle.join();
             }
         }
+        // Settling such a launch needs the slot lock, so the wait holds none:
+        // a launch that never settles inside the bound keeps the marker.
+        let deadline = Instant::now() + LAUNCH_SETTLE_BOUND;
+        while self.launching() > 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         if let Ok(mut guard) = self.inner.lock() {
             let confirmed = guard.process.shutdown();
             if let Some(host) = guard.host.as_ref() {
                 host.finish(confirmed);
             }
         }
+    }
+
+    /// Launches still out of the slot lock. Reads the lock and releases it.
+    fn launching(&self) -> usize {
+        self.inner.lock().map_or(0, |slot| slot.process.in_flight())
     }
 
     #[cfg(test)]
@@ -760,14 +796,17 @@ impl Drop for ModHostState {
 }
 
 /// Runs one bounded tick, queues its observations under the slot lock and
-/// publishes them only if this caller was elected as the drainer.
+/// publishes them only if this caller was elected as the drainer. Every restart
+/// is reserved under that hold and settles through the same locked adoption as
+/// an explicit start, after a handshake that holds no slot lock.
 fn tick(
     inner: &Mutex<Slot>,
     sink: &dyn InvalidationSink,
     conversation: &ConversationMailbox,
     now: Instant,
 ) {
-    let elected = match inner.lock() {
+    // Phase one: the reservation, published as `starting` and left to this caller.
+    let (elected, restarts) = match inner.lock() {
         Ok(mut slot) if !slot.shutting_down => {
             let Slot { host, process, events, .. } = &mut *slot;
             // Every flag change is applied in call order before the drive, and
@@ -775,18 +814,65 @@ fn tick(
             for flags in conversation.drain() {
                 process.apply_flags(host.as_ref(), flags, now);
             }
-            let queued = match host.as_ref() {
-                Some(host) => process.tick(host, now),
-                None => Vec::new(),
-            };
+            if let Some(host) = host.as_ref() {
+                process.tick_reserved(host, now);
+            }
+            let restarts = process.take_restarts();
+            let queued = process.take_pending();
             let intents = process.take_intents();
-            enqueue(events, None, queued, intents)
+            (enqueue(events, None, queued, intents), restarts)
         }
         _ => return,
     };
     if elected {
         drain(inner, sink);
     }
+    // Phases two and three: the spawn and the handshake run with no slot lock
+    // held, so reads and the stop path keep answering for that whole window.
+    for (id, ticket) in restarts {
+        // A ticket can wait here behind another handshake, and a stop cancels it
+        // in the meantime: relaunch only a reservation that is still current.
+        let generation = ticket.generation();
+        let current = mutate_process(inner, sink, |_, process, shutting_down| {
+            !shutting_down && process.still_reserved(&id, generation)
+        });
+        if current != Some(true) {
+            // The stop published the cancellation and left no child to reap, so
+            // dropping the ticket balances the launch and the supervisor once.
+            mutate_process(inner, sink, |_, process, _| process.discarded(&id, true));
+            continue;
+        }
+        let (generation, launched) = super::process::runtime::launch_ticket(ticket);
+        let settled = mutate_process(inner, sink, |host, process, shutting_down| {
+            process.settle_start(host, &id, generation, launched, shutting_down)
+        });
+        if let Some(Settled::Discard(reap)) = settled {
+            // A cancelled child is killed and confirmed reaped with no lock.
+            let reaped = reap.map_or(true, |reap| reap());
+            mutate_process(inner, sink, |_, process, _| process.discarded(&id, reaped));
+        }
+    }
+}
+
+/// One process operation under the slot lock, published only after the lock is
+/// released. The caller must not already hold it.
+fn mutate_process<R>(
+    inner: &Mutex<Slot>,
+    sink: &dyn InvalidationSink,
+    operation: impl FnOnce(Option<&Host>, &mut ProcessRuntime, bool) -> R,
+) -> Option<R> {
+    let mut guard = inner.lock().ok()?;
+    let Slot { host, process, events, shutting_down, .. } = &mut *guard;
+    let shutting_down = *shutting_down;
+    let result = operation(host.as_ref(), process, shutting_down);
+    let queued = process.take_pending();
+    let intents = process.take_intents();
+    let elected = enqueue(events, None, queued, intents);
+    drop(guard);
+    if elected {
+        drain(inner, sink);
+    }
+    Some(result)
 }
 
 /// Appends observations and elects the caller as the only drainer. The caller
@@ -1162,7 +1248,7 @@ mod tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        sync::{Arc, Barrier},
+        sync::{Arc, Barrier, Condvar},
     };
     use tauri::Url;
 
@@ -1186,9 +1272,11 @@ mod tests {
         revisions: std::sync::Mutex<Vec<u64>>,
         process: std::sync::Mutex<Vec<(String, ProcessView)>>,
         intents: std::sync::Mutex<Vec<Intent>>,
-        /// Pauses the first process publish until the test releases it, proving
-        /// that no slot lock is held while a sink runs.
+        /// Pauses the next process publish until the test releases it, proving
+        /// that no slot lock is held while a sink runs. `skip_next` lets one
+        /// publish through first, so a test can park on a later event.
         pause: std::sync::atomic::AtomicBool,
+        skip_next: std::sync::atomic::AtomicBool,
         pause_revision: std::sync::atomic::AtomicBool,
         entered: Barrier,
         release: Barrier,
@@ -1201,6 +1289,7 @@ mod tests {
                 process: std::sync::Mutex::new(Vec::new()),
                 intents: std::sync::Mutex::new(Vec::new()),
                 pause: std::sync::atomic::AtomicBool::new(false),
+                skip_next: std::sync::atomic::AtomicBool::new(false),
                 pause_revision: std::sync::atomic::AtomicBool::new(false),
                 entered: Barrier::new(2),
                 release: Barrier::new(2),
@@ -1245,7 +1334,10 @@ mod tests {
         }
 
         fn process(&self, id: &str, view: ProcessView) {
-            if self.pause.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let skipped = self
+                .skip_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            if !skipped && self.pause.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 self.entered.wait();
                 self.release.wait();
             }
@@ -3372,6 +3464,8 @@ mod tests {
     fn a_paused_publish_blocks_no_snapshot_and_keeps_the_exact_sequence() {
         let process = Process::new("1.0.0", &["audio.frames"]);
         let sink = Arc::new(RecordingSink::default());
+        sink.skip_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         sink.pause
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let state = Arc::new(ModHostState::start(
@@ -3418,4 +3512,416 @@ mod tests {
         assert_eq!(worker.starts(), 1);
         worker.assert_reaped();
     }
+
+    /// The injected launch parks between the reservation and the adoption, so a
+    /// test can observe the slot while the spawn is still in flight.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[derive(Default)]
+    struct Gate {
+        parked: bool,
+        released: bool,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    struct Parked {
+        process: Process,
+        state: Arc<ModHostState>,
+        sink: Arc<RecordingSink>,
+        worker: Arc<TestWorker>,
+        gate: Arc<(Mutex<Gate>, Condvar)>,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl Parked {
+        fn new() -> Self {
+            Self::mode(|_| true)
+        }
+
+        /// The first launch crashes before ready; its automatic restart parks in
+        /// the handshake, so a test can observe the slot during an automatic
+        /// relaunch.
+        fn restarting() -> Self {
+            Self::mode(|generation| generation > 1)
+        }
+
+        fn mode(parks: impl Fn(u64) -> bool + Send + Sync + 'static) -> Self {
+            let process = Process::new("1.0.0", &["audio.frames"]);
+            let (state, sink) = start(&process.root);
+            let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+            state
+                .activate(&main_caller(), "fixture.worker", installed)
+                .unwrap();
+            let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
+            let launch = Arc::clone(&gate);
+            let worker = state.with_process(|runtime| {
+                runtime.inject_fixture(move |generation| {
+                    if !parks(generation) {
+                        return "exit-before-ready-0";
+                    }
+                    let (lock, wake) = &*launch;
+                    let mut gate = lock.lock().unwrap();
+                    gate.parked = true;
+                    wake.notify_all();
+                    while !gate.released {
+                        gate = wake.wait(gate).unwrap();
+                    }
+                    "supervisor-clean"
+                })
+            });
+            sink.clear();
+            Self { process, state, sink, worker, gate }
+        }
+
+        /// Waits until the launch left the slot lock.
+        fn wait_parked(&self) {
+            let (lock, wake) = &*self.gate;
+            let mut gate = lock.lock().unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while !gate.parked {
+                let left = until.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "the launch never parked");
+                gate = wake.wait_timeout(gate, left).unwrap().0;
+            }
+        }
+
+        /// Runs one command while the launch is parked. The launch is released
+        /// either way, so a blocking command fails on the missing result instead
+        /// of hanging the suite.
+        fn while_parked<T: Send>(&self, command: impl FnOnce() -> T + Send) -> Option<T> {
+            std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let handle = scope.spawn(move || {
+                    let _ = tx.send(command());
+                });
+                let early = rx.recv_timeout(Duration::from_secs(3)).ok();
+                let (lock, wake) = &*self.gate;
+                lock.lock().unwrap().released = true;
+                wake.notify_all();
+                handle.join().unwrap();
+                early
+            })
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl Parked {
+        /// A second installed process, so one tick can owe two restarts.
+        fn with_second(self) -> (Self, Process) {
+            let mut other = Process::new("1.0.0", &["audio.frames"]);
+            let mut manifest: serde_json::Value = serde_json::from_slice(&other.bytes).unwrap();
+            manifest["id"] = json!("fixture.other");
+            other.bytes = serde_json::to_vec(&manifest).unwrap();
+            fs::write(&other.path, &other.bytes).unwrap();
+            let revision = self.state.snapshot(&main_caller()).unwrap().revision;
+            let installed = install_fixture(&self.state, &other.path, &other.bytes, revision);
+            self.state.activate(&main_caller(), "fixture.other", installed).unwrap();
+            (self, other)
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_parked_start_keeps_reads_answering_and_reports_starting() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            // The reservation is projected and the slot is free: a snapshot, a
+            // status read, a list and a duplicate start all answer while the
+            // handshake waits, and the duplicate never launches a second child.
+            let read = parked.while_parked(|| {
+                let snapshot = parked.state.snapshot(&main_caller()).unwrap();
+                let status = parked.state.process_status(&main_caller()).unwrap();
+                let listed = parked.state.list(&main_caller()).unwrap();
+                let repeated = parked.state.process_start(&main_caller(), "fixture.worker");
+                (
+                    snapshot.mods[0].process.clone(),
+                    status.processes[0].process.clone(),
+                    listed.mods[0].process.clone(),
+                    repeated,
+                )
+            });
+            let running = starter.join().unwrap().unwrap();
+            let (snapshot, status, listed, repeated) =
+                read.expect("a read blocked on the parked launch");
+            for view in [snapshot, Some(status), listed] {
+                let view = view.expect("the reservation is projected");
+                assert_eq!((view.state, view.generation), ("starting", 1));
+            }
+            assert_eq!(repeated.unwrap().state, "starting");
+            // The launch is adopted once and the ordered drain keeps its phases.
+            assert_eq!((running.state, running.generation), ("running", 1));
+            assert_eq!(parked.sink.phases(), [("starting", 1), ("running", 2)]);
+            assert_eq!(parked.worker.starts(), 1);
+            parked.state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_stop_during_the_flight_is_stopping_until_the_confirmed_reap() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            let stopped =
+                parked.while_parked(|| parked.state.process_stop(&main_caller(), "fixture.worker"));
+            let started = starter.join().unwrap().unwrap();
+            let stopped = stopped.expect("stop blocked on the parked launch").unwrap();
+            // The stop is the fence: no `stopped` before the in-flight child is
+            // reaped, and no late `running` ever lands.
+            assert_eq!(stopped.state, "stopping", "stopped before the confirmed reap");
+            assert_eq!(started.state, "stopped");
+            let phases = [("starting", 1), ("stopping", 2), ("stopped", 3)];
+            assert_eq!(parked.sink.phases(), phases);
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_a_settle_after_stop_is_never_adopted_as_ready() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            parked
+                .while_parked(|| parked.state.process_stop(&main_caller(), "fixture.worker"));
+            let started = starter.join().unwrap().unwrap();
+            // The child existed, was never published as ready and was reaped:
+            // a cancelled launch is not a failure and grants no new generation.
+            assert_eq!(parked.worker.starts(), 1);
+            assert!(parked
+                .sink
+                .phases()
+                .iter()
+                .all(|(state, _)| *state != "running"));
+            assert_eq!((started.generation, started.failures), (1, 0));
+            assert_eq!((started.state, started.last_error), ("stopped", None));
+            parked.worker.assert_reaped();
+            // Only the confirmed reap lets the id and its generation advance.
+            let restarted = parked
+                .state
+                .process_start(&main_caller(), "fixture.worker")
+                .unwrap();
+            assert_eq!((restarted.state, restarted.generation), ("running", 2));
+            parked
+                .state
+                .process_stop(&main_caller(), "fixture.worker")
+                .unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_shutdown_waits_for_the_in_flight_launch_and_a_confirmed_reap_is_a_clean_close() {
+        let parked = Parked::new();
+        let marker = parked.process.root.join("run.marker");
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            assert!(marker.exists());
+            // Shutdown fences the launch and then waits for it: a launched child
+            // is killed and confirmed reaped by its own caller first, so the
+            // close is clean and no Ready is published late.
+            let halted = parked.while_parked(|| parked.state.shutdown());
+            assert_eq!(halted, None, "shutdown returned before the launch settled");
+            let late = starter.join().unwrap().expect("the late start reports the reap");
+            assert_eq!(late.state, "stopped");
+            assert_eq!(parked.sink.phases(), [("starting", 1), ("stopped", 2)]);
+            assert_eq!(parked.worker.starts(), 1);
+            parked.worker.assert_reaped();
+            assert!(!marker.exists(), "a confirmed reap is a clean close");
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u2_a_registry_mutation_during_a_start_in_flight_is_busy_until_the_reap() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            let before = parked.state.snapshot(&main_caller()).unwrap();
+            // The mutation reaches the registry gate while the launch is parked:
+            // the existing E_BUSY refuses it and nothing is committed.
+            let busy = parked.while_parked(|| {
+                let result =
+                    parked.state.deactivate(&main_caller(), "fixture.worker", before.revision);
+                (result, parked.state.snapshot(&main_caller()).unwrap())
+            });
+            let started = starter.join().unwrap().unwrap();
+            let (busy, unchanged) = busy.expect("the mutation blocked on the parked launch");
+            assert_eq!(busy.err(), Some("E_BUSY"));
+            assert_eq!(unchanged, before, "a busy mutation changed the registry");
+            assert!(unchanged.mods[0].active);
+            assert_eq!(
+                unchanged.mods[0].process.as_ref().map(|view| view.state),
+                Some("starting")
+            );
+            // The same call commits once the launch settled; its own stop then
+            // reaps that running child before the registry commit.
+            assert_eq!(started.state, "running");
+            let committed = parked
+                .state
+                .deactivate(&main_caller(), "fixture.worker", before.revision)
+                .unwrap();
+            assert_eq!(committed.revision, before.revision + 1);
+            assert!(!committed.mods[0].active);
+            let stopped = committed.mods[0].process.as_ref().expect("process projection");
+            assert_eq!((stopped.state, stopped.generation), ("stopped", 1));
+            assert_eq!(parked.worker.starts(), 1);
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u3_an_automatic_restart_handshake_does_not_hold_the_slot_lock() {
+        let parked = Parked::restarting();
+        std::thread::scope(|scope| {
+            let ticker = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || {
+                    let crashed = state.process_start(&main_caller(), "fixture.worker").unwrap();
+                    // The retry deadline passes inside this tick: the restart is
+                    // reserved under the slot lock and its handshake parks.
+                    state.advance_process(Instant::now() + Duration::from_secs(30));
+                    crashed
+                })
+            };
+            parked.wait_parked();
+            // The same read a user makes answers while the automatic handshake
+            // is parked, and it reports the phase the reservation published.
+            let read = parked.while_parked(|| {
+                parked.state.process_status(&main_caller()).unwrap().processes[0]
+                    .process
+                    .clone()
+            });
+            let crashed = ticker.join().unwrap();
+            assert_eq!((crashed.state, crashed.generation), ("crashed", 1));
+            let starting = read.expect("a read blocked on the parked restart");
+            assert_eq!((starting.state, starting.generation), ("starting", 2));
+            // Released: the handshake settles the one reservation that owns it.
+            let running = parked
+                .state
+                .process_status(&main_caller())
+                .unwrap()
+                .processes[0]
+                .process
+                .clone();
+            assert_eq!((running.state, running.generation), ("running", 2));
+            assert_eq!(
+                parked.sink.phases(),
+                [("starting", 1), ("crashed", 2), ("starting", 3), ("running", 4)]
+            );
+            assert_eq!(parked.worker.starts(), 2);
+            parked.state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u3_a_stop_while_a_restart_is_queued_never_spawns_it() {
+        let (parked, _second) = Parked::restarting().with_second();
+        // Both first launches crash before ready, so both retries are due.
+        for id in ["fixture.other", "fixture.worker"] {
+            assert_eq!(parked.state.process_start(&main_caller(), id).unwrap().state, "crashed");
+        }
+        std::thread::scope(|scope| {
+            let ticker = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || {
+                    // `fixture.other` takes the first handshake and parks, so the
+                    // `fixture.worker` ticket is still queued when the user stops it.
+                    state.advance_process(Instant::now() + Duration::from_secs(30));
+                })
+            };
+            parked.wait_parked();
+            let stopped = parked
+                .while_parked(|| parked.state.process_stop(&main_caller(), "fixture.worker"))
+                .expect("the stop blocked on the parked handshake")
+                .unwrap();
+            assert_eq!((stopped.state, stopped.generation), ("stopping", 2));
+            ticker.join().unwrap();
+            // The queued ticket was cancelled while it waited: it never spawns, so
+            // only the first restart launched a child and this stop is terminal.
+            let queued = parked
+                .state
+                .process_status(&main_caller())
+                .unwrap()
+                .processes
+                .into_iter()
+                .find(|entry| entry.id == "fixture.worker")
+                .unwrap()
+                .process;
+            assert_eq!((queued.state, queued.generation), ("stopped", 2));
+            assert_eq!(parked.worker.starts(), 3, "the cancelled ticket was spawned");
+            let phases: Vec<_> = parked
+                .sink
+                .process
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(id, _)| id == "fixture.worker")
+                .map(|(_, view)| (view.state, view.sequence))
+                .collect();
+            assert_eq!(
+                phases,
+                [
+                    ("starting", 1),
+                    ("crashed", 2),
+                    ("starting", 3),
+                    ("stopping", 4),
+                    ("stopped", 5)
+                ]
+            );
+            parked.state.process_stop(&main_caller(), "fixture.other").unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u3_a_user_stop_cancels_the_pending_automatic_restart() {
+        let (_process, state, sink, worker) = conversation_fixture("exit-before-ready-0");
+        let crashed = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((crashed.state, crashed.failures), ("crashed", 1));
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(stopped.state, "stopped");
+        // The stop cleared the scheduled retry: the deadline it held never
+        // relaunches, so no `starting` is published again and no id is reused.
+        state.advance_process(Instant::now() + Duration::from_secs(30));
+        let idle = state
+            .process_status(&main_caller())
+            .unwrap()
+            .processes[0]
+            .process
+            .clone();
+        assert_eq!((idle.state, idle.generation), ("stopped", 1));
+        assert_eq!(worker.starts(), 1);
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("crashed", 2), ("stopped", 3)]
+        );
+    }
+
 }

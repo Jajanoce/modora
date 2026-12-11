@@ -1,9 +1,9 @@
 //! Serialized runtime owner for installed process mods.
 //!
 //! The owner lives beside the host so one slot mutex serializes the registry
-//! gate, `launch-settings.json` delivery, the spawn and the registry commit that
-//! stops a process. It only owns supervisors, the idle microphone broker and the
-//! per-mod view sequence; callers drain ordered events outside the lock.
+//! gate, `launch-settings.json` delivery, the reservation and the registry
+//! commit that stops a process; spawn, handshake and reap run outside the lock,
+//! so the reservation and its generation are the fence instead.
 
 use serde::Serialize;
 
@@ -35,6 +35,32 @@ pub(crate) struct ProcessStatusEntry {
     pub(crate) process: ProcessView,
 }
 
+use super::launcher::{RunningWorker, StartupError};
+use super::supervisor::LaunchTicket;
+
+/// Phase-one outcome of an explicit start: the reservation leaves the lock.
+pub(in crate::mod_host) enum Reserved {
+    Current(ProcessView),
+    Launch(LaunchTicket),
+}
+
+/// The spawn outcome of one reservation, opaque outside the process module.
+pub(in crate::mod_host) struct Launched(Result<RunningWorker, StartupError>);
+
+/// Runs a reserved launch with no slot lock held, keeping its child private.
+pub(in crate::mod_host) fn launch_ticket(ticket: LaunchTicket) -> (u64, Launched) {
+    let (generation, launched) = ticket.launch();
+    (generation, Launched(launched))
+}
+
+/// Phase-three outcome of an explicit start.
+pub(in crate::mod_host) enum Settled {
+    /// The reservation was current: the launch outcome is already recorded.
+    Done(Result<ProcessView, &'static str>),
+    /// Cancelled: kill and reap the child outside the lock, then `discarded`.
+    Discard(Option<Box<dyn FnOnce() -> bool + Send>>),
+}
+
 #[cfg(target_os = "linux")]
 pub(in crate::mod_host) use imp::ProcessRuntime;
 #[cfg(all(test, target_os = "linux"))]
@@ -46,9 +72,9 @@ mod imp {
         broker::{AudioState, Broker, Candidate, Error as BrokerError, RELEASE_TIMEOUT},
         facade::{ConversationFlags, Facade, Intent, IntentBuffer},
         launcher::{LaunchError, RunningWorker, StartupError},
-        supervisor::{State, Supervisor, SupervisorError, Timing},
+        supervisor::{LaunchTicket, State, Supervisor, SupervisorError, Timing},
     };
-    use super::{ProcessStatus, ProcessStatusEntry, ProcessView};
+    use super::{Launched, ProcessStatus, ProcessStatusEntry, ProcessView, Reserved, Settled};
     use crate::mod_host::{
         host::{Host, Snapshot},
         manifest::ModKind,
@@ -132,6 +158,12 @@ mod imp {
         /// Latches an unconfirmed shutdown reap so no later call can claim a
         /// clean run after the owned workers map is already empty.
         shutdown_unconfirmed: bool,
+        /// Launches that left the slot lock and have not recorded their outcome
+        /// yet: shutdown waits for these to settle before it sweeps.
+        in_flight: usize,
+        /// Automatic restarts this tick reserved and the caller still has to run
+        /// with no slot lock held.
+        restarts: Vec<(String, LaunchTicket)>,
         /// One drive and at most one automatic grant per tick.
         broker: Broker<'static>,
         /// The one conversation facade: intents are buffered and published by the outbox.
@@ -157,6 +189,8 @@ mod imp {
                 safe_mode,
                 enabled: false,
                 shutdown_unconfirmed: false,
+                in_flight: 0,
+                restarts: Vec::new(),
                 broker: Broker::new(safe_mode, RELEASE_TIMEOUT),
                 facade: Facade::new(IntentBuffer::default()),
                 #[cfg(test)]
@@ -269,18 +303,19 @@ mod imp {
             self.emit(id, settled);
         }
 
-        pub(in crate::mod_host) fn start(
+        /// Phase one under the caller's lock: the gate, the settings and the reservation.
+        pub(in crate::mod_host) fn reserve_start(
             &mut self,
             host: &Host,
             id: &str,
-        ) -> Result<ProcessView, &'static str> {
+        ) -> Result<Reserved, &'static str> {
             if let Some(worker) = self.workers.get(id) {
                 if worker.cleanup_failed {
                     return Err("E_DISABLED");
                 }
                 match worker.state() {
                     State::Starting | State::Ready | State::Active | State::Crashed => {
-                        return Ok(self.view(id));
+                        return Ok(Reserved::Current(self.view(id)));
                     }
                     State::Stopping => return Err("E_BUSY"),
                     State::Installed | State::Stopped | State::Disabled => {}
@@ -332,29 +367,96 @@ mod imp {
                 .workers
                 .get_mut(id)
                 .expect("worker was just created")
-                .start_explicit();
+                .start_reserved();
             self.observe(id);
             match result {
-                Ok(()) => Ok(self.view(id)),
-                Err(SupervisorError::SafeMode) => Err("E_SAFE_MODE"),
-                Err(SupervisorError::Disabled) => Err("E_DISABLED"),
-                Err(SupervisorError::Busy) => Err("E_BUSY"),
-                Err(SupervisorError::Launch(cause)) if cause == LaunchError::Cleanup => {
-                    // A failed cleanup leaves the attempt disabled, so start
-                    // refuses with the existing E_DISABLED and the cause stays
-                    // readable from the process view.
-                    Err("E_DISABLED")
+                Ok(ticket) => {
+                    self.in_flight = self.in_flight.saturating_add(1);
+                    Ok(Reserved::Launch(ticket))
                 }
-                Err(SupervisorError::Launch(_)) => {
-                    if self
-                        .workers
-                        .get(id)
-                        .is_some_and(|worker| worker.state() == State::Disabled)
-                    {
-                        Err("E_DISABLED")
-                    } else {
-                        Ok(self.view(id))
-                    }
+                Err(SupervisorError::SafeMode) => Err("E_SAFE_MODE"),
+                Err(SupervisorError::Busy) => Err("E_BUSY"),
+                // A reservation that cannot begin is the existing disabled
+                // refusal; the cause stays readable from the process view.
+                Err(_) => Err("E_DISABLED"),
+            }
+        }
+
+        /// Phase three: adopt the child only while its reservation still matches.
+        pub(in crate::mod_host) fn settle_start(
+            &mut self,
+            host: Option<&Host>,
+            id: &str,
+            generation: u64,
+            launched: Launched,
+            shutting_down: bool,
+        ) -> Settled {
+            let current = !shutting_down
+                && host.is_some_and(|host| self.authorized(host, id))
+                && self.workers.get(id).is_some_and(|worker| worker.reserved(generation));
+            let child = match (self.workers.get_mut(id), launched.0) {
+                (Some(worker), Ok(child)) if current => worker.adopt(generation, child),
+                (_, Ok(child)) => Some(child),
+                (Some(worker), Err(failure)) => {
+                    worker.failed(generation, failure);
+                    None
+                }
+                (None, Err(_)) => None,
+            };
+            self.observe(id);
+            let settled = match (child, self.workers.get(id).map(|worker| worker.state())) {
+                (Some(mut child), _) => {
+                    Settled::Discard(Some(Box::new(move || child.kill_and_reap().is_ok())))
+                }
+                // A failed attempt returns its view unless it left the mod
+                // disabled again; only shutdown empties the entry.
+                (None, None) => Settled::Done(Err("E_BUSY")),
+                (None, Some(State::Disabled)) => Settled::Done(Err("E_DISABLED")),
+                (None, Some(_)) => Settled::Done(Ok(self.view(id))),
+            };
+            // Only the handed-back child still needs its out-of-lock reap, and
+            // `discarded` ends that launch once the reap is confirmed.
+            if !matches!(settled, Settled::Discard(_)) {
+                self.in_flight = self.in_flight.saturating_sub(1);
+            }
+            settled
+        }
+
+        /// Finalizes a cancelled launch after its child, if any, was reaped.
+        pub(in crate::mod_host) fn discarded(
+            &mut self,
+            id: &str,
+            reaped: bool,
+        ) -> Result<ProcessView, &'static str> {
+            // That launch recorded its outcome here, confirmed or not, unless
+            // shutdown already swept its entry away.
+            self.in_flight = self.in_flight.saturating_sub(1);
+            let Some(worker) = self.workers.get_mut(id) else {
+                // Only shutdown empties the entry while a launch is out.
+                return Err("E_BUSY");
+            };
+            worker.discarded(reaped);
+            self.observe(id);
+            Ok(self.view(id))
+        }
+
+        /// One explicit start for a caller that already owns the whole slot.
+        #[cfg(test)]
+        pub(in crate::mod_host) fn start(
+            &mut self,
+            host: &Host,
+            id: &str,
+        ) -> Result<ProcessView, &'static str> {
+            let ticket = match self.reserve_start(host, id)? {
+                Reserved::Current(view) => return Ok(view),
+                Reserved::Launch(ticket) => ticket,
+            };
+            let (generation, launched) = ticket.launch();
+            match self.settle_start(Some(host), id, generation, Launched(launched), false) {
+                Settled::Done(result) => result,
+                Settled::Discard(reap) => {
+                    let reaped = reap.map_or(true, |reap| reap());
+                    self.discarded(id, reaped)
                 }
             }
         }
@@ -463,6 +565,16 @@ mod imp {
             &mut self,
             id: &str,
         ) -> Result<(), &'static str> {
+            // A launch that left the slot lock has no settled child to stop:
+            // the registry transition waits for it and reuses the existing
+            // E_BUSY instead of queueing a retry.
+            if self
+                .workers
+                .get(id)
+                .is_some_and(|worker| worker.in_flight().is_some())
+            {
+                return Err("E_BUSY");
+            }
             match self.stop_worker(id) {
                 // A registry transition cannot proceed while the old worker's
                 // reap is unconfirmed. E_BUSY is deliberately reused so the
@@ -498,13 +610,30 @@ mod imp {
             }
         }
 
-        /// One bounded tick over the owned workers. A restart needs a fresh gate
-        /// and a current `launch-settings.json` write before its spawn.
+        /// One whole-slot tick: a caller that owns the slot settles its restarts
+        /// in place, because no read or stop can interleave with it.
+        #[cfg(test)]
         pub(in crate::mod_host) fn tick(
             &mut self,
             host: &Host,
             now: Instant,
         ) -> Vec<(String, ProcessView)> {
+            self.tick_reserved(host, now);
+            for (id, ticket) in self.take_restarts() {
+                let (generation, launched) = super::launch_ticket(ticket);
+                let settled = self.settle_start(Some(host), &id, generation, launched, false);
+                if let Settled::Discard(reap) = settled {
+                    let reaped = reap.map_or(true, |reap| reap());
+                    let _ = self.discarded(&id, reaped);
+                }
+            }
+            self.take_pending()
+        }
+
+        /// One bounded tick over the owned workers. A restart needs a fresh gate
+        /// and a current `launch-settings.json` write before its spawn, and its
+        /// reservation leaves the slot lock through `take_restarts`.
+        pub(in crate::mod_host) fn tick_reserved(&mut self, host: &Host, now: Instant) {
             let ids: Vec<String> = self.workers.keys().cloned().collect();
             for id in &ids {
                 if self.workers.get(id).is_some_and(|worker| worker.restart_due(now)) {
@@ -536,12 +665,13 @@ mod imp {
             // broker arbitration, no facade drive and no grant until enabled.
             if !self.enabled {
                 for id in &ids {
+                    self.reserve_restart(id, now);
                     if let Some(worker) = self.workers.get_mut(id) {
                         let _ = worker.tick(now);
                     }
                     self.observe(id);
                 }
-                return self.take_pending();
+                return;
             }
             // The registry gate precedes arbitration and every drive: a stale
             // holder is stopped through the bounded existing reap, and a stale
@@ -554,10 +684,29 @@ mod imp {
             }
             self.broker.hold_resume(self.facade.blocks_intents());
             for id in &ids {
+                self.reserve_restart(id, now);
                 self.drive(id, now);
                 self.observe(id);
             }
-            self.take_pending()
+        }
+
+        /// Reserves the restart this tick would have launched under its own lock;
+        /// the handshake runs once the caller holds no slot lock.
+        fn reserve_restart(&mut self, id: &str, now: Instant) {
+            let reserved = self
+                .workers
+                .get_mut(id)
+                .filter(|worker| worker.restart_due(now))
+                .map(|worker| worker.reserve());
+            if let Some(Ok(ticket)) = reserved {
+                self.in_flight = self.in_flight.saturating_add(1);
+                self.restarts.push((id.to_owned(), ticket));
+            }
+        }
+
+        /// Hands the reserved restarts to the caller that owns the slot lock.
+        pub(in crate::mod_host) fn take_restarts(&mut self) -> Vec<(String, LaunchTicket)> {
+            std::mem::take(&mut self.restarts)
         }
 
         /// The one automatic grant: the smallest eligible running mod; nothing is
@@ -702,6 +851,10 @@ mod imp {
         /// Stops and reaps every owned worker. The boolean reports whether
         /// every reap was confirmed, so shutdown can keep the unclean marker.
         pub(in crate::mod_host) fn shutdown(&mut self) -> bool {
+            // A launch that left the slot lock had no reaped child at the sweep.
+            if self.in_flight > 0 {
+                self.shutdown_unconfirmed = true;
+            }
             let mut workers: Vec<_> = std::mem::take(&mut self.workers).into_values().collect();
             if Supervisor::stop_all(&mut workers).is_err() {
                 self.shutdown_unconfirmed = true;
@@ -711,6 +864,19 @@ mod imp {
 
         pub(in crate::mod_host) fn take_pending(&mut self) -> Vec<(String, ProcessView)> {
             std::mem::take(&mut self.pending)
+        }
+
+        /// Launches that left the slot lock and have not recorded their outcome.
+        pub(in crate::mod_host) fn in_flight(&self) -> usize {
+            self.in_flight
+        }
+
+        /// A queued restart launches only while its own reservation is current:
+        /// a stop in the meantime cancelled it and owns the terminal state.
+        pub(in crate::mod_host) fn still_reserved(&self, id: &str, generation: u64) -> bool {
+            self.workers
+                .get(id)
+                .is_some_and(|worker| worker.reserved(generation))
         }
 
         #[cfg(test)]
@@ -788,7 +954,7 @@ mod imp {
 #[cfg(not(target_os = "linux"))]
 mod imp {
     use super::super::facade::{ConversationFlags, Intent};
-    use super::{ProcessStatus, ProcessView};
+    use super::{Launched, ProcessStatus, ProcessView, Reserved, Settled};
     use crate::mod_host::host::{Host, Snapshot};
     use std::time::Instant;
 
@@ -797,6 +963,8 @@ mod imp {
     #[rustfmt::skip] // The unsupported platform refuses every operation.
     impl ProcessRuntime {
         pub(in crate::mod_host) fn new(_: bool) -> Self { Self }
+        pub(in crate::mod_host) fn in_flight(&self) -> usize { 0 }
+        pub(in crate::mod_host) fn still_reserved(&self, _: &str, _: u64) -> bool { false }
         pub(in crate::mod_host) fn enable(&mut self) {}
         pub(in crate::mod_host) fn view(&self, _: &str) -> ProcessView { ProcessView { state: "stopped", mic: "stopped", generation: 0, sequence: 0, failures: 0, last_error: Some("E_UNSUPPORTED") } }
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
@@ -804,9 +972,13 @@ mod imp {
         pub(in crate::mod_host) fn pause(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn resume(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop_for_registry(&mut self, _: &str) -> Result<(), &'static str> { Ok(()) }
+        pub(in crate::mod_host) fn reserve_start(&mut self, _: &Host, _: &str) -> Result<Reserved, &'static str> { Err("E_UNSUPPORTED") }
+        pub(in crate::mod_host) fn settle_start(&mut self, _: Option<&Host>, _: &str, _: u64, _: Launched, _: bool) -> Settled { Settled::Done(Err("E_UNSUPPORTED")) }
+        pub(in crate::mod_host) fn discarded(&mut self, _: &str, _: bool) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn status(&self, _: &Host) -> ProcessStatus { ProcessStatus { processes: Vec::new() } }
         pub(in crate::mod_host) fn attach(&self, _: &mut Snapshot) {}
-        pub(in crate::mod_host) fn tick(&mut self, _: &Host, _: Instant) -> Vec<(String, ProcessView)> { Vec::new() }
+        pub(in crate::mod_host) fn tick_reserved(&mut self, _: &Host, _: Instant) {}
+        pub(in crate::mod_host) fn take_restarts(&mut self) -> Vec<(String, super::LaunchTicket)> { Vec::new() }
         pub(in crate::mod_host) fn apply_flags(&mut self, _: Option<&Host>, _: ConversationFlags, _: Instant) {}
         pub(in crate::mod_host) fn take_intents(&mut self) -> Vec<Intent> { Vec::new() }
         pub(in crate::mod_host) fn remove(&mut self, _: &str) {}

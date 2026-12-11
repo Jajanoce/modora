@@ -177,10 +177,49 @@ enum Launch<'a> {
         data: &'a Path,
     },
     Owned {
-        manifest: ProcessManifest,
+        manifest: Arc<ProcessManifest>,
         package: PathBuf,
         data: PathBuf,
     },
+}
+
+/// The owned inputs of one reserved launch: it leaves the slot lock so the
+/// spawn and the handshake run with no host access, and its generation is the
+/// fence a later adoption is checked against.
+pub(in crate::mod_host) struct LaunchTicket {
+    manifest: Arc<ProcessManifest>,
+    package: PathBuf,
+    data: PathBuf,
+    generation: u64,
+    timeout: Duration,
+    #[cfg(test)]
+    injected: Option<InjectedLauncher>,
+}
+
+impl LaunchTicket {
+    /// The generation this reservation owns, read before the spawn so a ticket
+    /// that waited can be revalidated against its own supervisor.
+    pub(in crate::mod_host) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Spawns with no slot lock held, handing back the reserved generation with
+    /// the child it produced or the failure that closed it.
+    pub(super) fn launch(self) -> (u64, Result<RunningWorker, StartupError>) {
+        let generation = self.generation;
+        #[cfg(test)]
+        if let Some(launch) = &self.injected {
+            return (generation, launch(generation, self.timeout));
+        }
+        let launched = launch_with_timeout(
+            &self.manifest,
+            &self.package,
+            &self.data,
+            generation,
+            self.timeout,
+        );
+        (generation, launched)
+    }
 }
 
 /// `broker_id` borrows from the owned launch data for the supervisor's lifetime.
@@ -204,6 +243,10 @@ pub(super) struct Supervisor<'a> {
     /// An unconfirmed reap is terminal: stop, start or a registry action must
     /// never turn it into a success or reuse its id.
     pub(super) cleanup_failed: bool,
+    /// The generation of a launch that left the slot lock and has not returned.
+    in_flight: Option<u64>,
+    /// A stop cancelled that launch: its child is discarded and reaped first.
+    cancelled: bool,
     health: Option<Health>,
     /// Set when stdout reached EOF before the worker exit was visible.
     eof_since: Option<Instant>,
@@ -258,7 +301,7 @@ impl<'a> Supervisor<'a> {
     ) -> Self {
         let mut supervisor = Self::with_launch(
             Launch::Owned {
-                manifest,
+                manifest: Arc::new(manifest),
                 package,
                 data,
             },
@@ -283,6 +326,8 @@ impl<'a> Supervisor<'a> {
             reaped_generation: None,
             inherited: 0,
             cleanup_failed: false,
+            in_flight: None,
+            cancelled: false,
             health: None,
             eof_since: None,
             last_error: None,
@@ -308,7 +353,7 @@ impl<'a> Supervisor<'a> {
         digest: String,
     ) {
         self.launch = Launch::Owned {
-            manifest,
+            manifest: Arc::new(manifest),
             package,
             data,
         };
@@ -361,7 +406,7 @@ impl<'a> Supervisor<'a> {
     pub(super) fn launch_manifest(&self) -> &ProcessManifest {
         match &self.launch {
             Launch::Borrowed { manifest, .. } => manifest,
-            Launch::Owned { manifest, .. } => manifest,
+            Launch::Owned { manifest, .. } => manifest.as_ref(),
         }
     }
 
@@ -425,6 +470,7 @@ impl<'a> Supervisor<'a> {
         std::mem::take(&mut self.observations)
     }
 
+    #[cfg(test)]
     pub(super) fn start(&mut self) -> Result<(), SupervisorError> {
         if self.safe_mode {
             return Err(SupervisorError::SafeMode);
@@ -438,6 +484,8 @@ impl<'a> Supervisor<'a> {
 
     /// Explicit user start of a disabled process: clears the failure streak
     /// before one launch attempt. `E_DISABLED` only if it stays disabled.
+    /// The slot-owning caller of the runtime owner uses `start_reserved`.
+    #[cfg(test)]
     pub(super) fn start_explicit(&mut self) -> Result<(), SupervisorError> {
         if self.safe_mode {
             return Err(SupervisorError::SafeMode);
@@ -447,6 +495,104 @@ impl<'a> Supervisor<'a> {
             return self.launch_next();
         }
         self.start()
+    }
+
+    /// Phase one of an explicit start: the same validation as `start`, a fresh
+    /// generation and the `starting` phase, all under the caller's slot lock.
+    /// The explicit user action clears the failure streak first.
+    pub(super) fn start_reserved(&mut self) -> Result<LaunchTicket, SupervisorError> {
+        if self.safe_mode {
+            return Err(SupervisorError::SafeMode);
+        }
+        match self.state {
+            State::Disabled => self.failures = 0,
+            State::Installed | State::Stopped => {}
+            _ => return Err(SupervisorError::Busy),
+        }
+        self.reserve()
+    }
+
+    /// The owned reservation both starts share: a fresh generation, the
+    /// `starting` phase and the ticket that leaves the caller's slot lock. Only
+    /// the explicit start clears the failure streak; a restart keeps counting.
+    pub(super) fn reserve(&mut self) -> Result<LaunchTicket, SupervisorError> {
+        let Launch::Owned {
+            manifest,
+            package,
+            data,
+        } = &self.launch
+        else {
+            // The runtime owner always prepares an owned launch; a borrowed test
+            // supervisor owns its whole slot and never reserves one.
+            return Err(SupervisorError::Launch(LaunchError::Spawn));
+        };
+        let (manifest, package, data) = (Arc::clone(manifest), package.clone(), data.clone());
+        let generation = self.begin_launch()?;
+        self.in_flight = Some(generation);
+        Ok(LaunchTicket {
+            manifest,
+            package,
+            data,
+            generation,
+            timeout: self.timing.handshake,
+            #[cfg(test)]
+            injected: self.injected.clone(),
+        })
+    }
+
+    pub(super) fn in_flight(&self) -> Option<u64> {
+        self.in_flight
+    }
+
+    /// Current only while nothing cancelled it and the phase still belongs to it.
+    pub(super) fn reserved(&self, generation: u64) -> bool {
+        !self.cancelled
+            && self.in_flight == Some(generation)
+            && self.generation == generation
+            && self.state == State::Starting
+    }
+
+    /// Phase three: adopt only a current reservation, else hand the child back.
+    pub(super) fn adopt(
+        &mut self,
+        generation: u64,
+        worker: RunningWorker,
+    ) -> Option<RunningWorker> {
+        if !self.reserved(generation) {
+            return Some(worker);
+        }
+        self.in_flight = None;
+        let _ = self.settle(worker);
+        None
+    }
+
+    /// Phase three of a failed launch: the failure of a live reservation takes
+    /// the same accounting as a synchronous one, so it never strands `starting`;
+    /// a cancelled reservation has no child left to adopt.
+    pub(super) fn failed(&mut self, generation: u64, failure: StartupError) {
+        if self.reserved(generation) {
+            self.in_flight = None;
+            let _ = self.launch_failed(failure);
+        } else if self.in_flight == Some(generation) {
+            self.discarded(failure.cleanup.is_none());
+        }
+    }
+
+    /// Terminal phase of a cancelled launch: only a confirmed reap stops it.
+    pub(super) fn discarded(&mut self, reaped: bool) {
+        self.in_flight = None;
+        self.cancelled = false;
+        self.eof_since = None;
+        self.health = None;
+        if !reaped || self.cleanup_failed {
+            self.cleanup_failed = true;
+            self.record_failure(LaunchError::Cleanup, Instant::now(), true);
+            return;
+        }
+        self.backoff.retry_at = None;
+        // A confirmed reap proves this generation, as after a stop.
+        self.reaped_generation = Some(self.generation);
+        self.transition(State::Stopped);
     }
 
     fn spawn(&mut self) -> Result<RunningWorker, StartupError> {
@@ -468,7 +614,7 @@ impl<'a> Supervisor<'a> {
                 manifest,
                 package,
                 data,
-            } => (manifest, package.as_path(), data.as_path()),
+            } => (manifest.as_ref(), package.as_path(), data.as_path()),
         };
         launch_with_timeout(
             manifest,
@@ -479,7 +625,7 @@ impl<'a> Supervisor<'a> {
         )
     }
 
-    fn launch_next(&mut self) -> Result<(), SupervisorError> {
+    fn begin_launch(&mut self) -> Result<u64, SupervisorError> {
         if self.cleanup_failed {
             return Err(SupervisorError::Launch(LaunchError::Cleanup));
         }
@@ -490,57 +636,64 @@ impl<'a> Supervisor<'a> {
             .checked_add(1)
             .ok_or(SupervisorError::Disabled)?;
         self.transition(State::Starting);
+        Ok(self.generation)
+    }
+
+    /// The single-lock launch used by the tick and by the wrappers above.
+    fn launch_next(&mut self) -> Result<(), SupervisorError> {
+        self.begin_launch()?;
         match self.spawn() {
-            Ok(worker) => {
-                self.worker = Some(worker);
-                self.startup_error = None;
-                self.health = Some(Health::new(Instant::now(), &self.timing));
-                self.transition(State::Ready);
-                Ok(())
+            Ok(worker) => self.settle(worker),
+            Err(failure) => self.launch_failed(failure),
+        }
+    }
+
+    /// The closed outcome of one failed launch attempt.
+    fn launch_failed(&mut self, failure: StartupError) -> Result<(), SupervisorError> {
+        let cause = failure.cause;
+        let cleanup = failure.cleanup;
+        let exit = failure.exit.filter(|_| cause == LaunchError::Closed);
+        self.startup_error = Some(failure);
+        // No exit status is authoritative until cleanup confirms the reap.
+        if let Some(cleanup) = cleanup {
+            self.cleanup_failed = true;
+            self.record_failure(cleanup, Instant::now(), true);
+            return Err(SupervisorError::Launch(cleanup));
+        }
+        match exit.map(exit_outcome) {
+            Some(ExitOutcome::Setup(code)) => {
+                self.retain_exit(exit.expect("known natural exit"), code);
+                self.health = None;
+                self.backoff.retry_at = None;
+                self.transition(State::Disabled);
+                Err(SupervisorError::Disabled)
             }
-            Err(failure) => {
-                let cause = failure.cause;
-                let cleanup = failure.cleanup;
-                let exit = failure.exit.filter(|_| cause == LaunchError::Closed);
-                self.startup_error = Some(failure);
-                // No exit status is authoritative until cleanup confirms the reap.
-                if let Some(cleanup) = cleanup {
-                    self.cleanup_failed = true;
-                    self.record_failure(cleanup, Instant::now(), true);
-                    return Err(SupervisorError::Launch(cleanup));
-                }
-                match exit.map(exit_outcome) {
-                    Some(ExitOutcome::Setup(code)) => {
-                        self.retain_exit(exit.expect("known natural exit"), code);
-                        self.health = None;
-                        self.backoff.retry_at = None;
-                        self.transition(State::Disabled);
-                        Err(SupervisorError::Disabled)
-                    }
-                    Some(ExitOutcome::Streak(code)) => {
-                        let exit = exit.expect("known natural exit");
-                        self.record_failure_with(
-                            LaunchError::Exit(exit),
-                            code,
-                            Instant::now(),
-                            false,
-                        );
-                        Err(SupervisorError::Launch(LaunchError::Exit(exit)))
-                    }
-                    Some(ExitOutcome::Stopped) => {
-                        // Exit 0 before Ready is not a clean shutdown: the
-                        // handshake failed, so the host launch-failure pathway
-                        // keeps its cause, its streak and its retry.
-                        self.record_failure(cause, Instant::now(), false);
-                        Err(SupervisorError::Launch(cause))
-                    }
-                    None => {
-                        self.record_failure(cause, Instant::now(), false);
-                        Err(SupervisorError::Launch(cause))
-                    }
-                }
+            Some(ExitOutcome::Streak(code)) => {
+                let exit = exit.expect("known natural exit");
+                self.record_failure_with(LaunchError::Exit(exit), code, Instant::now(), false);
+                Err(SupervisorError::Launch(LaunchError::Exit(exit)))
+            }
+            Some(ExitOutcome::Stopped) => {
+                // Exit 0 before Ready is not a clean shutdown: the handshake
+                // failed, so the host launch-failure pathway keeps its cause,
+                // its streak and its retry.
+                self.record_failure(cause, Instant::now(), false);
+                Err(SupervisorError::Launch(cause))
+            }
+            None => {
+                self.record_failure(cause, Instant::now(), false);
+                Err(SupervisorError::Launch(cause))
             }
         }
+    }
+
+    /// The ready phase of a child that its reservation still owns.
+    fn settle(&mut self, worker: RunningWorker) -> Result<(), SupervisorError> {
+        self.worker = Some(worker);
+        self.startup_error = None;
+        self.health = Some(Health::new(Instant::now(), &self.timing));
+        self.transition(State::Ready);
+        Ok(())
     }
 
     fn reset_streak_if_healthy(&mut self, now: Instant) {
@@ -671,6 +824,12 @@ impl<'a> Supervisor<'a> {
         mut tap: impl FnMut(ModToHost),
     ) -> Result<(), SupervisorError> {
         if self.state == State::Crashed && self.backoff.retry_at.is_some_and(|at| now >= at) {
+            // The runtime owner reserves this restart under the slot lock and runs
+            // its handshake outside it; a borrowed test supervisor owns its whole
+            // slot and keeps the synchronous launch.
+            if matches!(&self.launch, Launch::Owned { .. }) {
+                return Ok(());
+            }
             return self.launch_next();
         }
         if !matches!(self.state, State::Ready | State::Active) {
@@ -744,6 +903,13 @@ impl<'a> Supervisor<'a> {
         self.backoff.retry_at = None;
         self.eof_since = None;
         let Some(mut worker) = self.worker.take() else {
+            if self.in_flight.is_some() {
+                // A launch that left the slot lock owns its child: keep the fence.
+                self.cancelled = true;
+                self.health = None;
+                self.transition(State::Stopping);
+                return Ok(None);
+            }
             if self.state != State::Disabled {
                 self.transition(State::Stopped);
             }
@@ -892,6 +1058,38 @@ mod tests {
             f.start_generation(mode(generation), generation, timeout)
         }));
         s
+    }
+
+    /// A valid owned manifest: the injected launcher owns the real spawn.
+    fn owned_manifest() -> ProcessManifest {
+        let raw = format!(
+            r#"{{"schemaVersion":2,"kind":"process","id":"fixture.worker","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"entry":"worker","platforms":[{{"os":"linux","arch":"{}","digest":"{}"}}],"capabilities":["audio.frames"],"settings":{{}}}}"#,
+            std::env::consts::ARCH,
+            "0".repeat(64)
+        );
+        ProcessManifest::parse(raw.as_bytes()).unwrap()
+    }
+
+    /// An owned supervisor as the runtime owner prepares it, with the fixture
+    /// wired through the injected launcher the ticket carries.
+    fn owned(f: &Arc<Fixture>, mode: &'static str) -> Supervisor<'static> {
+        let fixture = Arc::clone(f);
+        let mut s = Supervisor::owned(
+            owned_manifest(),
+            f.package.clone(),
+            f.data.clone(),
+            "digest".into(),
+            false,
+            timing(),
+        );
+        s.injected = Some(Arc::new(move |generation, timeout| {
+            fixture.start_generation(mode, generation, timeout)
+        }));
+        s
+    }
+
+    fn spawned(launch: Result<RunningWorker, StartupError>) -> RunningWorker {
+        launch.expect("the fixture launch produces a worker")
     }
 
     fn drive(s: &mut Supervisor<'_>, target: State) {
@@ -1478,6 +1676,55 @@ mod tests {
     }
 
     #[test]
+    fn s4_u1a_a_reservation_holds_the_generation_and_fences_a_second_start() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        let _ticket = s.start_reserved().unwrap();
+        assert_eq!(s.state(), State::Starting);
+        assert_eq!(s.generation, 1);
+        assert!(s.reserved(1));
+        let observed = s.take_observations();
+        assert_eq!(observed.len(), 1);
+        assert_eq!(
+            (observed[0].state, observed[0].generation),
+            (State::Starting, 1)
+        );
+        assert_eq!((observed[0].failures, observed[0].last_error), (0, None));
+        // Neither entry point may take a second reservation or a generation.
+        assert_eq!(s.start_reserved().err(), Some(SupervisorError::Busy));
+        assert_eq!(s.start(), Err(SupervisorError::Busy));
+        assert!(!s.reserved(2));
+        assert_eq!((s.state(), s.generation), (State::Starting, 1));
+        assert!(s.take_observations().is_empty());
+    }
+
+    #[test]
+    fn s4_u1a_stop_during_an_in_flight_launch_waits_for_the_reap() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        let (generation, launch) = s.start_reserved().unwrap().launch();
+        let worker = spawned(launch);
+        assert!(f.data.join("report.json").exists(), "no child to fence");
+        assert_eq!(s.stop(), Ok(None));
+        assert_eq!(s.state(), State::Stopping);
+        assert_eq!(s.generation, 1);
+        assert!(!s.reserved(generation));
+        // No terminal phase is claimed while the child is still alive.
+        assert_eq!(s.start_reserved().err(), Some(SupervisorError::Busy));
+        // A late adoption is refused, so `ready` is never published for it.
+        let mut worker = s.adopt(generation, worker).expect("never adopts");
+        assert_eq!((s.state(), s.generation), (State::Stopping, 1));
+        s.discarded(worker.kill_and_reap().is_ok());
+        assert_eq!((s.state(), s.reaped_generation), (State::Stopped, Some(1)));
+        let observed: Vec<State> = s.take_observations().iter().map(|o| o.state).collect();
+        assert_eq!(observed, [State::Starting, State::Stopping, State::Stopped]);
+        f.assert_reaped();
+        // The generation is claimed again only after the confirmed reap.
+        let _ticket = s.start_reserved().unwrap();
+        assert_eq!((s.state(), s.generation), (State::Starting, 2));
+    }
+
+    #[test]
     fn lease_readiness_requires_a_live_audio_worker() {
         let f = fixture();
         let mut s = supervisor(&f, false, |_| "supervisor-clean");
@@ -1494,5 +1741,88 @@ mod tests {
         assert!(!s.lease_ready(), "audio.frames was not negotiated");
         s.stop().unwrap();
         f.assert_reaped();
+    }
+
+    #[test]
+    fn s4_u1a_adoption_settles_ready_and_a_failed_reservation_keeps_the_policy() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        let (generation, launch) = s.start_reserved().unwrap().launch();
+        assert!(s.adopt(generation, spawned(launch)).is_none());
+        assert_eq!(
+            (s.state(), s.generation, s.lease_ready()),
+            (State::Ready, 1, true)
+        );
+        assert_eq!(s.stop(), Ok(Some(StopVia::Quit)));
+        assert_eq!((s.state(), s.reaped_generation), (State::Stopped, Some(1)));
+        f.assert_reaped();
+        // A setup refusal settles exactly as the single-lock launch did.
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "exit-before-ready-3");
+        let (generation, launch) = s.start_reserved().unwrap().launch();
+        let Err(failure) = launch else {
+            panic!("a setup refusal cannot spawn")
+        };
+        s.failed(generation, failure);
+        assert_eq!(
+            (s.state(), s.failures, s.last_error_code()),
+            (State::Disabled, 0, Some("E_WORKER_HANDSHAKE"))
+        );
+        assert!(s.backoff.retry_at.is_none());
+        assert!(!s.reserved(generation));
+        f.assert_reaped();
+        // A host failure keeps its code and the streak, including the tick
+        // restart that still launches through the same policy.
+        let f = fixture();
+        let mut s = Supervisor::new(&f.manifest, &f.package, &f.data, false, timing());
+        s.launcher = Some(Box::new(|_, _| Err(LaunchError::Entry.into())));
+        assert_eq!(
+            s.start_explicit().err(),
+            Some(SupervisorError::Launch(LaunchError::Entry))
+        );
+        assert_eq!(
+            (s.state(), s.failures, s.last_error_code()),
+            (State::Crashed, 1, Some("E_ENTRY"))
+        );
+        s.tick(s.backoff.retry_at.unwrap()).unwrap_err();
+        assert_eq!(s.failures, 2);
+        assert_eq!(s.state(), State::Crashed);
+        s.tick(s.backoff.retry_at.unwrap()).unwrap_err();
+        assert_eq!(s.failures, 3);
+        assert_eq!((s.state(), s.generation), (State::Disabled, 3));
+        assert_eq!(s.last_error_code(), Some("E_ENTRY"));
+        assert_eq!(s.backoff.retry_at, None);
+    }
+
+    #[test]
+    fn s4_u1a_a_discarded_launch_with_a_failed_reap_latches_cleanup() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        drop(s.start_reserved().unwrap());
+        assert_eq!(s.stop(), Ok(None));
+        s.discarded(false);
+        assert!(s.cleanup_failed);
+        assert_eq!(
+            (s.state(), s.generation, s.last_error_code()),
+            (State::Disabled, 1, Some("E_WORKER_CLEANUP"))
+        );
+        assert!(s.backoff.retry_at.is_none());
+        let observed: Vec<State> = s.take_observations().iter().map(|o| o.state).collect();
+        assert_eq!(
+            observed,
+            [
+                State::Starting,
+                State::Stopping,
+                State::Crashed,
+                State::Disabled,
+                State::Disabled
+            ]
+        );
+        // The existing stop failure path is exactly what an unconfirmed reap has.
+        assert_eq!(
+            s.stop().err().map(|error| error.code()),
+            Some("E_WORKER_CLEANUP")
+        );
+        assert_eq!(s.start(), Err(SupervisorError::Disabled));
     }
 }
