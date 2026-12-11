@@ -3,7 +3,7 @@ use tauri::Manager;
 
 mod mod_host;
 mod window_policy;
-use mod_host::runtime::{mods_dir, AppEvents, ModHostState, OriginPolicy};
+use mod_host::runtime::{mods_dir, AppEvents, ConversationState, ModHostState, OriginPolicy};
 use window_policy::{close_action, CloseAction, WindowEventKind};
 
 // Preserve the Core startup prefix from 6b3f184, restored by 6574ceb.
@@ -100,7 +100,12 @@ pub fn run() {
                 // A missing app-data directory must not prevent Core from starting.
                 Err(_) => ModHostState::unavailable("E_STORAGE", policy, events),
             };
+            // Seed the ordered mailbox with the current flags before any command
+            // can report a transition, then manage both halves.
+            let conversation = ConversationState::default();
+            mod_host::runtime::attach_conversation(&state, &conversation);
             app.manage(state);
+            app.manage(conversation);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -148,7 +153,13 @@ pub fn run() {
             mod_host::runtime::mod_host_uninstall,
             mod_host::runtime::mod_host_set_settings,
             mod_host::runtime::mod_host_purge,
-            mod_host::runtime::mod_host_revoke
+            mod_host::runtime::mod_host_revoke,
+            mod_host::runtime::mod_host_process_start,
+            mod_host::runtime::mod_host_process_stop,
+            mod_host::runtime::mod_host_process_pause,
+            mod_host::runtime::mod_host_process_resume,
+            mod_host::runtime::mod_host_process_status,
+            mod_host::runtime::mod_host_conversation_state
         ])
         .build(tauri::generate_context!())
         .expect(TAURI_STARTUP_ERROR);

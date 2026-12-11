@@ -1,6 +1,7 @@
 mod host;
 mod import;
 mod manifest;
+mod process;
 pub(crate) mod runtime;
 mod store;
 mod strict_json;

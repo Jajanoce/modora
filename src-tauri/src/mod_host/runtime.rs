@@ -9,16 +9,18 @@
 use super::{
     host::{BubbleView, Host, Snapshot},
     import::Candidate,
-    manifest::Setting,
+    manifest::{ModKind, Setting},
+    process::runtime::{ProcessRuntime, ProcessStatus, ProcessView, PROCESS_EVENT},
     trust,
 };
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{mpsc, Arc, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Url};
 
@@ -160,6 +162,8 @@ pub(crate) struct CandidateView {
     pub(crate) id: String,
     pub(crate) version: String,
     pub(crate) digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<ModKind>,
     pub(crate) capabilities: Vec<String>,
     pub(crate) exclusive: bool,
     pub(crate) requires_consent: bool,
@@ -173,8 +177,18 @@ pub(crate) struct Invalidation {
     pub(crate) revision: u64,
 }
 
+pub(crate) use super::process::facade::ConversationState;
+use super::process::facade::{
+    ConversationBridge, ConversationFlags, ConversationSink, Intent, TurnRequested,
+};
+
 pub(crate) trait InvalidationSink: Send + Sync {
     fn publish(&self, revision: u64);
+    /// Runtime projections never bump the registry revision; they are a separate
+    /// main-window event.
+    fn process(&self, _: &str, _: ProcessView) {}
+    /// One accepted conversation intent. It never bumps the registry revision.
+    fn intent(&self, _: Intent) {}
 }
 
 pub(crate) struct AppEvents {
@@ -191,19 +205,117 @@ impl InvalidationSink for AppEvents {
     fn publish(&self, revision: u64) {
         let _ = self.app.emit(REVISION_EVENT, Invalidation { revision });
     }
+
+    fn process(&self, id: &str, process: ProcessView) {
+        #[derive(Clone, Serialize)]
+        struct Payload<'a> {
+            id: &'a str,
+            process: ProcessView,
+        }
+        let _ = self.app.emit_to(
+            "main",
+            PROCESS_EVENT,
+            Payload {
+                id,
+                process,
+            },
+        );
+    }
+
+    // Reached from the slot's outbox after the lock is released.
+    fn intent(&self, intent: Intent) {
+        let _ = self.app.emit_to("main", "mod-host-intent", intent);
+    }
+}
+
+impl ConversationSink for AppEvents {
+    fn accepted(&mut self, intent: Intent) {
+        // One payload definition; the runtime path reaches it through the outbox.
+        self.intent(intent);
+    }
+
+    fn turn_requested(&mut self, _: TurnRequested) {
+        // The STT hand-off is defined but not executed in v0.
+    }
+}
+
+/// Ordered, non-blocking hand-off of conversation flags into the runtime owner.
+#[derive(Default)]
+pub(crate) struct ConversationMailbox(Mutex<VecDeque<ConversationFlags>>);
+
+impl ConversationMailbox {
+    /// Every change in call order, including a guard already cleared again.
+    fn drain(&self) -> Vec<ConversationFlags> {
+        match self.0.lock() {
+            Ok(mut pending) => pending.drain(..).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+}
+
+impl ConversationBridge for Arc<ConversationMailbox> {
+    fn flags_changed(&self, flags: ConversationFlags) {
+        if let Ok(mut pending) = self.0.lock() {
+            pending.push_back(flags);
+        }
+    }
+}
+
+/// Connects the Tauri-managed conversation state to the runtime owner. The
+/// current flags are seeded into the ordered mailbox before the single enable,
+/// so no tick can grant before the first flags are visible. The bridge callback
+/// only enqueues and never locks the slot.
+pub(crate) fn attach_conversation(state: &ModHostState, conversation: &ConversationState) {
+    conversation.attach(Box::new(Arc::clone(&state.conversation)));
+    // A poisoned slot stays dormant: without the enable no worker is granted.
+    if let Ok(mut slot) = state.inner.lock() {
+        slot.process.enable();
+    }
 }
 
 struct Slot {
     host: Option<Host>,
+    process: ProcessRuntime,
     startup_error: Option<&'static str>,
+    events: Outbox,
+    shutting_down: bool,
+}
+
+/// Ordered notifications awaiting the one elected drainer. Appending and
+/// electing happen under the slot lock to preserve commit and observation order.
+#[derive(Default)]
+struct Outbox {
+    pending: Vec<Notification>,
+    draining: bool,
+}
+
+enum Notification {
+    Revision(u64),
+    Process(String, ProcessView),
+    Intent(Intent),
+}
+
+/// Tick cadence for automatic restarts and health. Tests advance the same path
+/// explicitly instead of depending on wall-clock scheduling.
+#[cfg(test)]
+const TICK_INTERVAL: Duration = Duration::from_secs(3_600);
+#[cfg(not(test))]
+const TICK_INTERVAL: Duration = Duration::from_millis(100);
+
+struct Ticker {
+    cancel: mpsc::Sender<()>,
+    handle: JoinHandle<()>,
 }
 
 /// Tauri-managed runtime state. A host that cannot open leaves Core usable and
 /// reports the startup error from every host command instead of failing setup.
 pub(crate) struct ModHostState {
-    inner: Mutex<Slot>,
+    inner: Arc<Mutex<Slot>>,
     policy: OriginPolicy,
     sink: Arc<dyn InvalidationSink>,
+    /// Ordered flag changes waiting for the owner's next tick.
+    conversation: Arc<ConversationMailbox>,
+    ticker: Mutex<Option<Ticker>>,
 }
 
 impl ModHostState {
@@ -223,13 +335,19 @@ impl ModHostState {
             Err(error) => (None, Some(error)),
         };
         Self {
-            inner: Mutex::new(Slot {
+            inner: Arc::new(Mutex::new(Slot {
                 host,
+                process: ProcessRuntime::new(safe_mode),
                 startup_error,
-            }),
+                events: Outbox::default(),
+                shutting_down: false,
+            })),
             policy,
             sink,
+            conversation: Arc::new(ConversationMailbox::default()),
+            ticker: Mutex::new(None),
         }
+        .started()
     }
 
     pub(crate) fn unavailable(
@@ -238,13 +356,55 @@ impl ModHostState {
         sink: Arc<dyn InvalidationSink>,
     ) -> Self {
         Self {
-            inner: Mutex::new(Slot {
+            inner: Arc::new(Mutex::new(Slot {
                 host: None,
+                process: ProcessRuntime::new(false),
                 startup_error: Some(error),
-            }),
+                events: Outbox::default(),
+                shutting_down: false,
+            })),
             policy,
             sink,
+            conversation: Arc::new(ConversationMailbox::default()),
+            ticker: Mutex::new(None),
         }
+        .started()
+    }
+
+    fn started(self) -> Self {
+        let (cancel, signal) = mpsc::channel();
+        let inner = Arc::clone(&self.inner);
+        let sink = Arc::clone(&self.sink);
+        let conversation = Arc::clone(&self.conversation);
+        let handle = thread::spawn(move || loop {
+            if signal.recv_timeout(TICK_INTERVAL).is_ok() {
+                break;
+            }
+            tick(&inner, sink.as_ref(), &conversation, Instant::now());
+        });
+        if let Ok(mut ticker) = self.ticker.lock() {
+            *ticker = Some(Ticker { cancel, handle });
+        }
+        self
+    }
+
+    /// Publishes every queued observation if this caller owns the drain duty.
+    fn flush(&self) {
+        drain(&self.inner, self.sink.as_ref());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_process(&self, now: Instant) {
+        tick(&self.inner, self.sink.as_ref(), &self.conversation, now);
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::mod_host) fn with_process<R>(
+        &self,
+        operation: impl FnOnce(&mut ProcessRuntime) -> R,
+    ) -> R {
+        let mut slot = self.inner.lock().expect("runtime slot");
+        operation(&mut slot.process)
     }
 
     pub(crate) fn policy(&self) -> &OriginPolicy {
@@ -253,44 +413,126 @@ impl ModHostState {
 
     fn read<R>(
         &self,
-        operation: impl FnOnce(&Host) -> Result<R, &'static str>,
+        operation: impl FnOnce(&Host, &ProcessRuntime) -> Result<R, &'static str>,
     ) -> Result<R, &'static str> {
         let guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
         let host = guard.host.as_ref().ok_or(startup_error)?;
-        operation(host)
+        operation(host, &guard.process)
     }
 
-    fn mutate<R>(
+    fn mutate(
         &self,
-        operation: impl FnOnce(&mut Host) -> Result<R, &'static str>,
-    ) -> Result<R, &'static str> {
+        operation: impl FnOnce(&mut Host, &mut ProcessRuntime) -> Result<Snapshot, &'static str>,
+    ) -> Result<Snapshot, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let host = guard.host.as_mut().ok_or(startup_error)?;
+        let Slot { host, process, events, .. } = &mut *guard;
+        let host = host.as_mut().ok_or(startup_error)?;
         let before = host.get_snapshot().revision;
-        let result = operation(host);
+        let mut result = operation(host, process);
+        if let Ok(snapshot) = &mut result {
+            process.attach(snapshot);
+        }
         // A failed post-rename durability sync still leaves the new revision
         // visible, so it must be published even when the command reports an error.
         let after = host.get_snapshot().revision;
-        if after > before {
-            self.sink.publish(after);
+        let queued = process.take_pending();
+        let intents = process.take_intents();
+        let elected = enqueue(
+            events,
+            (after > before).then_some(after),
+            queued,
+            intents,
+        );
+        drop(guard);
+        if elected {
+            self.flush();
+        }
+        result
+    }
+
+    fn process_mutate<R>(
+        &self,
+        operation: impl FnOnce(&Host, &mut ProcessRuntime, bool) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
+        let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
+        let startup_error = guard.startup_error.unwrap_or(STORAGE);
+        let Slot { host, process, events, shutting_down, .. } = &mut *guard;
+        let host = host.as_ref().ok_or(startup_error)?;
+        let result = operation(host, process, *shutting_down);
+        let queued = process.take_pending();
+        let intents = process.take_intents();
+        let elected = enqueue(events, None, queued, intents);
+        drop(guard);
+        if elected {
+            self.flush();
         }
         result
     }
 
     pub(crate) fn snapshot(&self, caller: &Caller) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.read(|host| Ok(host.get_snapshot()))
+        self.read(|host, process| {
+            let mut snapshot = host.get_snapshot();
+            process.attach(&mut snapshot);
+            Ok(snapshot)
+        })
     }
 
     pub(crate) fn list(&self, caller: &Caller) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.read(|host| Ok(host.list()))
+        self.read(|host, process| {
+            let mut snapshot = host.list();
+            process.attach(&mut snapshot);
+            Ok(snapshot)
+        })
+    }
+
+    pub(crate) fn process_start(
+        &self,
+        caller: &Caller,
+        id: &str,
+    ) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process, shutting_down| {
+            if shutting_down {
+                return Err("E_BUSY");
+            }
+            process.start(host, id)
+        })
+    }
+
+    pub(crate) fn process_stop(
+        &self,
+        caller: &Caller,
+        id: &str,
+    ) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process, _| process.stop(host, id))
+    }
+
+    pub(crate) fn process_status(&self, caller: &Caller) -> Result<ProcessStatus, &'static str> {
+        caller.require_main()?;
+        self.read(|host, process| Ok(process.status(host)))
+    }
+
+    pub(crate) fn process_pause(&self, caller: &Caller, id: &str) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process, shutting_down| {
+            (!shutting_down).ok_or("E_BUSY").and_then(|_| process.pause(host, id))
+        })
+    }
+
+    pub(crate) fn process_resume(&self, caller: &Caller, id: &str) -> Result<ProcessView, &'static str> {
+        caller.require_main()?;
+        self.process_mutate(|host, process, shutting_down| {
+            (!shutting_down).ok_or("E_BUSY").and_then(|_| process.resume(host, id))
+        })
     }
 
     pub(crate) fn projection(&self, _caller: &Caller) -> Result<BubbleProjection, &'static str> {
-        self.read(|host| {
+        self.read(|host, _| {
             let snapshot = host.get_snapshot();
             Ok(BubbleProjection {
                 revision: snapshot.revision,
@@ -305,22 +547,26 @@ impl ModHostState {
         path: &str,
     ) -> Result<CandidateView, &'static str> {
         caller.require_main()?;
-        self.read(|host| {
+        self.read(|host, _| {
             let candidate = Candidate::read(Path::new(path))?;
             let requires_consent = host
-                .current_capabilities(&candidate.manifest.id)
+                .current_capabilities(candidate.manifest.id())
                 .as_ref()
                 .is_some_and(|prior| {
-                    trust::capabilities_changed(prior, &candidate.manifest.capabilities)
+                    trust::capabilities_changed(prior, candidate.manifest.capabilities())
                 });
             Ok(CandidateView {
-                id: candidate.manifest.id.clone(),
-                version: candidate.manifest.version.to_string(),
+                id: candidate.manifest.id().to_owned(),
+                version: candidate.manifest.version().to_string(),
                 digest: candidate.digest.clone(),
-                capabilities: candidate.manifest.capabilities.clone(),
-                exclusive: !candidate.manifest.exclusive.is_empty(),
+                kind: candidate.manifest.process().map(|_| ModKind::Process),
+                capabilities: candidate.manifest.capabilities().to_vec(),
+                exclusive: candidate
+                    .manifest
+                    .contribution()
+                    .is_some_and(|manifest| !manifest.exclusive.is_empty()),
                 requires_consent,
-                settings_schema: candidate.manifest.settings,
+                settings_schema: candidate.manifest.settings().clone(),
             })
         })
     }
@@ -333,7 +579,7 @@ impl ModHostState {
         expected_digest: &str,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| {
+        self.mutate(|host, _| {
             host.approve_import_checked(
                 Path::new(path),
                 now(),
@@ -351,7 +597,7 @@ impl ModHostState {
         expected_digest: &str,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| {
+        self.mutate(|host, _| {
             host.install_checked(
                 Path::new(path),
                 now(),
@@ -370,13 +616,14 @@ impl ModHostState {
         capability_consent: bool,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| {
+        self.mutate(|host, process| {
             host.update_checked(
                 Path::new(path),
                 now(),
                 expected_revision,
                 Some(expected_digest),
                 capability_consent,
+                |id| process.stop_for_registry(id),
             )
         })
     }
@@ -388,7 +635,7 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.activate(id, expected_revision))
+        self.mutate(|host, _| host.activate(id, expected_revision))
     }
 
     pub(crate) fn deactivate(
@@ -398,7 +645,9 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.deactivate(id, expected_revision))
+        self.mutate(|host, process| {
+            host.deactivate_checked(id, expected_revision, || process.stop_for_registry(id))
+        })
     }
 
     pub(crate) fn rollback(
@@ -408,7 +657,9 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.rollback(id, expected_revision))
+        self.mutate(|host, process| {
+            host.rollback_checked(id, expected_revision, || process.stop_for_registry(id))
+        })
     }
 
     pub(crate) fn uninstall(
@@ -418,7 +669,15 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.uninstall(id, expected_revision))
+        self.mutate(|host, process| {
+            let result = host.uninstall_checked(id, expected_revision, || {
+                process.stop_for_registry(id)
+            });
+            if host.installed_kind(id).is_err() {
+                process.remove(id);
+            }
+            result
+        })
     }
 
     pub(crate) fn set_settings(
@@ -429,7 +688,7 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.set_settings(id, settings, expected_revision))
+        self.mutate(|host, _| host.set_settings(id, settings, expected_revision))
     }
 
     pub(crate) fn purge(
@@ -440,7 +699,7 @@ impl ModHostState {
         confirmed: bool,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.purge(id, expected_revision, confirmed))
+        self.mutate(|host, _| host.purge(id, expected_revision, confirmed))
     }
 
     pub(crate) fn revoke(
@@ -450,14 +709,27 @@ impl ModHostState {
         expected_revision: u64,
     ) -> Result<Snapshot, &'static str> {
         caller.require_main()?;
-        self.mutate(|host| host.revoke(id, expected_revision))
+        self.mutate(|host, process| {
+            host.revoke_checked(id, expected_revision, || process.stop_for_registry(id))
+        })
     }
 
-    /// Clean-shutdown hook for the Tauri integration. Failure is nonfatal to Core.
+    /// Fence launches before cancelling the ticker or waiting for reaps. A
+    /// start already holding Slot finishes first and is included in the sweep.
     pub(crate) fn shutdown(&self) {
+        if let Ok(mut slot) = self.inner.lock() {
+            slot.shutting_down = true;
+        }
+        if let Ok(mut ticker) = self.ticker.lock() {
+            if let Some(ticker) = ticker.take() {
+                let _ = ticker.cancel.send(());
+                let _ = ticker.handle.join();
+            }
+        }
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(host) = guard.host.as_mut() {
-                let _ = host.mark_clean();
+            let confirmed = guard.process.shutdown();
+            if let Some(host) = guard.host.as_ref() {
+                host.finish(confirmed);
             }
         }
     }
@@ -481,6 +753,86 @@ impl ModHostState {
     }
 }
 
+impl Drop for ModHostState {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Runs one bounded tick, queues its observations under the slot lock and
+/// publishes them only if this caller was elected as the drainer.
+fn tick(
+    inner: &Mutex<Slot>,
+    sink: &dyn InvalidationSink,
+    conversation: &ConversationMailbox,
+    now: Instant,
+) {
+    let elected = match inner.lock() {
+        Ok(mut slot) if !slot.shutting_down => {
+            let Slot { host, process, events, .. } = &mut *slot;
+            // Every flag change is applied in call order before the drive, and
+            // its authorisation fence reads the same committed registry state.
+            for flags in conversation.drain() {
+                process.apply_flags(host.as_ref(), flags, now);
+            }
+            let queued = match host.as_ref() {
+                Some(host) => process.tick(host, now),
+                None => Vec::new(),
+            };
+            let intents = process.take_intents();
+            enqueue(events, None, queued, intents)
+        }
+        _ => return,
+    };
+    if elected {
+        drain(inner, sink);
+    }
+}
+
+/// Appends observations and elects the caller as the only drainer. The caller
+/// must hold the slot lock: a producer that finds an active drainer only queues,
+/// so both revisions and per-mod sequences keep their order.
+fn enqueue(
+    events: &mut Outbox,
+    revision: Option<u64>,
+    queued: Vec<(String, ProcessView)>,
+    intents: Vec<Intent>,
+) -> bool {
+    events.pending.extend(revision.map(Notification::Revision));
+    events.pending.extend(queued.into_iter().map(|(id, view)| Notification::Process(id, view)));
+    events.pending.extend(intents.into_iter().map(Notification::Intent));
+    if events.draining {
+        return false;
+    }
+    events.draining = true;
+    true
+}
+
+/// Publishes queued observations after releasing the slot lock, then releases
+/// the duty in the same lock acquisition that observes the outbox empty, so a
+/// producer that queues next cannot be left behind.
+fn drain(inner: &Mutex<Slot>, sink: &dyn InvalidationSink) {
+    loop {
+        let batch = match inner.lock() {
+            Ok(mut slot) => {
+                if slot.events.pending.is_empty() {
+                    slot.events.draining = false;
+                    return;
+                }
+                std::mem::take(&mut slot.events.pending)
+            }
+            Err(_) => return,
+        };
+        for event in batch {
+            match event {
+                Notification::Revision(revision) => sink.publish(revision),
+                Notification::Process(id, view) => sink.process(&id, view),
+                Notification::Intent(intent) => sink.intent(intent),
+            }
+        }
+    }
+}
+
 /// Host storage root under the per-user app data directory.
 pub(crate) fn mods_dir(app_data: &Path) -> PathBuf {
     app_data.join("mods").join("v1")
@@ -495,6 +847,68 @@ fn now() -> u64 {
 
 fn caller_for(window: &tauri::WebviewWindow, state: &ModHostState) -> Result<Caller, String> {
     Caller::authenticate(window, state.policy()).map_err(|error| error.to_owned())
+}
+
+fn report_conversation_state(
+    caller: Caller,
+    state: &ConversationState,
+    flags: ConversationFlags,
+) -> Result<(), &'static str> {
+    caller.require_main()?;
+    state.report(flags);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_conversation_state(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    conversation: tauri::State<'_, ConversationState>,
+    speaking: bool,
+    confirmation_pending: bool,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    report_conversation_state(
+        caller,
+        &conversation,
+        ConversationFlags {
+            speaking,
+            confirmation_pending,
+        },
+    )
+    .map_err(str::to_owned)
+}
+
+#[cfg(test)]
+mod conversation_access_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_authenticated_main_can_report_conversation_flags() {
+        let policy = OriginPolicy::for_tests(&["tauri://localhost"]);
+        let local = Url::parse("tauri://localhost/app").unwrap();
+        let external = Url::parse("https://example.invalid/app").unwrap();
+        let flags = ConversationFlags {
+            speaking: true,
+            confirmation_pending: true,
+        };
+        let state = ConversationState::default();
+        for label in ["overlay", "other"] {
+            let caller = Caller::from_parts(label, &local, &policy).unwrap();
+            assert_eq!(
+                report_conversation_state(caller, &state, flags),
+                Err("E_UNAUTHORIZED")
+            );
+            assert_eq!(state.flags(), ConversationFlags::default());
+        }
+        assert_eq!(
+            Caller::from_parts("main", &external, &policy).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        let main = Caller::from_parts("main", &local, &policy).unwrap();
+        assert_eq!(report_conversation_state(main, &state, flags), Ok(()));
+        assert_eq!(state.flags(), flags);
+    }
 }
 
 #[tauri::command]
@@ -678,6 +1092,67 @@ pub(crate) fn mod_host_revoke(
         .map_err(|error| error.to_owned())
 }
 
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_start(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_start(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_stop(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_stop(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_pause(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_pause(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_resume(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+) -> Result<ProcessView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_resume(&caller, &id)
+        .map_err(|error| error.to_owned())
+}
+
+// The projection needs no I/O, but Slot can be held by a handshake or reap.
+// Dispatch away from the main window's thread, like start and stop.
+#[tauri::command(async)]
+pub(crate) fn mod_host_process_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+) -> Result<ProcessStatus, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .process_status(&caller)
+        .map_err(|error| error.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::host::LOCAL_SOURCE;
@@ -707,9 +1182,30 @@ mod tests {
         caller("main")
     }
 
-    #[derive(Default)]
     struct RecordingSink {
         revisions: std::sync::Mutex<Vec<u64>>,
+        process: std::sync::Mutex<Vec<(String, ProcessView)>>,
+        intents: std::sync::Mutex<Vec<Intent>>,
+        /// Pauses the first process publish until the test releases it, proving
+        /// that no slot lock is held while a sink runs.
+        pause: std::sync::atomic::AtomicBool,
+        pause_revision: std::sync::atomic::AtomicBool,
+        entered: Barrier,
+        release: Barrier,
+    }
+
+    impl Default for RecordingSink {
+        fn default() -> Self {
+            Self {
+                revisions: std::sync::Mutex::new(Vec::new()),
+                process: std::sync::Mutex::new(Vec::new()),
+                intents: std::sync::Mutex::new(Vec::new()),
+                pause: std::sync::atomic::AtomicBool::new(false),
+                pause_revision: std::sync::atomic::AtomicBool::new(false),
+                entered: Barrier::new(2),
+                release: Barrier::new(2),
+            }
+        }
     }
 
     impl RecordingSink {
@@ -717,14 +1213,47 @@ mod tests {
             self.revisions.lock().unwrap().clone()
         }
 
+        /// The observable process stream in publish order.
+        fn phases(&self) -> Vec<(&'static str, u64)> {
+            self.process
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, view)| (view.state, view.sequence))
+                .collect()
+        }
+
+        /// The accepted intents in publish order.
+        fn intents(&self) -> Vec<Intent> {
+            self.intents.lock().unwrap().clone()
+        }
+
         fn clear(&self) {
             self.revisions.lock().unwrap().clear();
+            self.process.lock().unwrap().clear();
+            self.intents.lock().unwrap().clear();
         }
     }
 
     impl InvalidationSink for RecordingSink {
         fn publish(&self, revision: u64) {
+            if self.pause_revision.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.entered.wait();
+                self.release.wait();
+            }
             self.revisions.lock().unwrap().push(revision);
+        }
+
+        fn process(&self, id: &str, view: ProcessView) {
+            if self.pause.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.entered.wait();
+                self.release.wait();
+            }
+            self.process.lock().unwrap().push((id.to_owned(), view));
+        }
+
+        fn intent(&self, intent: Intent) {
+            self.intents.lock().unwrap().push(intent);
         }
     }
 
@@ -965,6 +1494,406 @@ mod tests {
         assert!(sink.revisions().is_empty());
     }
 
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_import_fixture(arch: &str) -> Value {
+        json!({
+            "schemaVersion": 2, "kind": "process", "id": "fixture.worker", "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"}, "entry": "bin/worker",
+            "platforms": [{"os": "linux", "arch": arch, "digest": sha256(b"fixture worker")}],
+            "capabilities": ["audio.frames", "conversation.intent", "status.publish"],
+            "settings": {"enabled": {"type": "boolean", "default": true}},
+        })
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_manifest_for(version: &str, capabilities: &[&str], digest: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2, "kind": "process", "id": "fixture.worker", "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"}, "entry": "bin/worker",
+            "platforms": [{"os": "linux", "arch": std::env::consts::ARCH, "digest": digest}],
+            "capabilities": capabilities,
+            "settings": {"enabled": {"type": "boolean", "default": true}},
+        }))
+        .unwrap()
+    }
+
+    /// A source tree with one verified entry, its `mod.json` bytes and a host root.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    struct Process {
+        temp: tempfile::TempDir,
+        root: PathBuf,
+        path: PathBuf,
+        digest: String,
+        bytes: Vec<u8>,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl Process {
+        fn new(version: &str, capabilities: &[&str]) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source");
+            fs::create_dir_all(source.join("bin")).unwrap();
+            let entry = input(&source.join("bin"), "worker", b"fixture worker");
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+            let digest = sha256(b"fixture worker");
+            let root = temp.path().join("host");
+            let path = source.join("mod.json");
+            let mut process = Self { temp, root, path, digest, bytes: Vec::new() };
+            process.publish(version, capabilities);
+            process
+        }
+
+        /// Rewrites `mod.json`; the verified entry bytes stay unchanged.
+        fn publish(&mut self, version: &str, capabilities: &[&str]) {
+            self.bytes = process_manifest_for(version, capabilities, &self.digest);
+            fs::write(&self.path, &self.bytes).unwrap();
+        }
+    }
+
+    /// Sets the fixture's only setting through the public settings command.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn set_enabled(state: &ModHostState, caller: &Caller, value: bool, rev: u64) -> Snapshot {
+        let settings = BTreeMap::from([("enabled".to_owned(), json!(value))]);
+        state.set_settings(caller, "fixture.worker", settings, rev).unwrap()
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_preview_and_digest_bound_approval_defer_installation() {
+        use std::os::unix::fs::PermissionsExt;
+        let source = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&source.path().join("host"));
+        let caller = main_caller();
+        let manifest = process_import_fixture(std::env::consts::ARCH);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let path = input(source.path(), "mod.json", &bytes);
+        let bin = source.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let entry = input(&bin, "worker", b"fixture worker");
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let digest = sha256(&bytes);
+
+        assert_eq!(
+            serde_json::to_value(state.inspect_import(&caller, path_string(&path)).unwrap()).unwrap(),
+            json!({"id": "fixture.worker", "version": "1.0.0", "digest": digest,
+                "kind": "process", "capabilities": manifest["capabilities"], "exclusive": false,
+                "requiresConsent": false, "settingsSchema": manifest["settings"]})
+        );
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(
+            state.approve_import(&caller, path_string(&path), 0, "wrong").err(), Some("E_DIGEST")
+        );
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        let approved = state.approve_import(&caller, path_string(&path), 0, &digest).unwrap();
+        assert_eq!(approved.revision, 1);
+        assert!(approved.mods.is_empty());
+        let installed = state.install(&caller, path_string(&path), 1, &digest).unwrap();
+        assert_eq!(installed.revision, 2);
+        assert_eq!(installed.mods.len(), 1);
+        assert!(!installed.mods[0].active);
+        assert_eq!(sink.revisions(), [1, 2]);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_preview_and_approval_verify_the_entry_and_current_platform() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let source = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&source.path().join("host"));
+        let caller = main_caller();
+        let before = state.snapshot(&caller).unwrap();
+        let arch = std::env::consts::ARCH;
+        let other_arch = if arch == "x86_64" { "aarch64" } else { "x86_64" };
+        let bytes = serde_json::to_vec(&process_import_fixture(arch)).unwrap();
+        let path = input(source.path(), "mod.json", &bytes);
+        let verify = |code, digest: &str| {
+            assert_eq!(state.inspect_import(&caller, path_string(&path)).err(), Some(code));
+            assert_eq!(state.approve_import(&caller, path_string(&path), 0, digest).err(), Some(code));
+            assert_eq!(state.snapshot(&caller).unwrap(), before);
+            assert!(sink.revisions().is_empty());
+        };
+        let digest = sha256(&bytes);
+        verify("E_ENTRY", &digest);
+        let bin = source.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let entry = input(&bin, "worker", b"unexpected worker");
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
+        verify("E_ENTRY", &digest);
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+        verify("E_DIGEST", &digest);
+        fs::write(&entry, b"fixture worker").unwrap();
+        fs::rename(&entry, bin.join("target")).unwrap();
+        symlink(bin.join("target"), &entry).unwrap();
+        verify("E_ENTRY", &digest);
+        fs::remove_file(&entry).unwrap();
+        fs::rename(bin.join("target"), &entry).unwrap();
+        let real_bin = source.path().join("real-bin");
+        fs::rename(&bin, &real_bin).unwrap();
+        symlink(&real_bin, &bin).unwrap();
+        verify("E_ENTRY", &digest);
+        let other = serde_json::to_vec(&process_import_fixture(other_arch)).unwrap();
+        fs::write(&path, &other).unwrap();
+        verify("E_PLATFORM", &sha256(&other));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_install_places_only_the_verified_files_and_activation_does_not_run_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let caps = ["audio.frames", "conversation.intent", "status.publish"];
+        let mut process = Process::new("1.0.0", &caps);
+        let source = process.temp.path().join("source");
+        let marker = process.temp.path().join("worker-ran");
+        let worker = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+        let entry = source.join("bin/worker");
+        fs::write(&entry, &worker).unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o751)).unwrap();
+        input(&source, "extra-model.bin", b"not part of the package");
+        process.digest = sha256(worker.as_bytes());
+        process.publish("1.0.0", &caps);
+        let (state, sink) = start(&process.root);
+        let caller = main_caller();
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        assert_eq!(installed, 2);
+        let published = process.root.join("packages/fixture.worker");
+        let package = published.join("1.0.0");
+        let names = |dir: &Path| {
+            let mut values: Vec<_> = fs::read_dir(dir).unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            values.sort();
+            values
+        };
+        assert_eq!(names(&package), ["bin", "mod.json"]);
+        assert_eq!(names(&package.join("bin")), ["worker"]);
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), process.bytes);
+        let stored = package.join("bin/worker");
+        assert_eq!(fs::read(&stored).unwrap(), worker.as_bytes());
+        for path in [&published, &package, &package.join("bin"), &stored] {
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let installed_view = state.snapshot(&caller).unwrap();
+        assert_eq!(serde_json::to_value(&installed_view.mods[0]).unwrap()["kind"], "process");
+        assert!(!installed_view.mods[0].active);
+        assert_eq!(installed_view.mods[0].settings["enabled"], true);
+        let active = state.activate(&caller, "fixture.worker", installed).unwrap();
+        assert_eq!(active.revision, 3);
+        assert!(active.mods[0].active);
+        assert_eq!(active.bubble, installed_view.bubble);
+        assert!(!marker.exists());
+        assert_eq!(sink.revisions(), [1, 2, 3]);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_rejects_a_colliding_or_oversized_entry_without_mutation() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&temp.path().join("host"));
+        let caller = main_caller();
+        let before = state.snapshot(&caller).unwrap();
+        let path = temp.path().join("mod.json");
+        for entry in ["mod.json", "mod.json/bin/worker"] {
+            let mut manifest = process_import_fixture(std::env::consts::ARCH);
+            manifest["entry"] = json!(entry);
+            let bytes = serde_json::to_vec(&manifest).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            let inspected = state.inspect_import(&caller, path_string(&path));
+            let approved = state.approve_import(&caller, path_string(&path), 0, &sha256(&bytes));
+            assert_eq!(inspected.err(), Some("E_ENTRY"), "{entry}");
+            assert_eq!(approved.err(), Some("E_ENTRY"), "{entry}");
+        }
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+
+        // An entry that grew past the limit after approval is refused on install.
+        let process = Process::new("1.0.0", &["status.publish"]);
+        let (state, sink) = start(&process.root);
+        let digest = sha256(&process.bytes);
+        let path = path_string(&process.path).to_owned();
+        let approved = state.approve_import(&caller, &path, 0, &digest).unwrap();
+        let entry = process.temp.path().join("source/bin/worker");
+        let file = fs::OpenOptions::new().write(true).open(&entry).unwrap();
+        file.set_len(256 * 1024 * 1024 + 1).unwrap();
+        assert_eq!(state.inspect_import(&caller, &path).err(), Some("E_ENTRY"));
+        let install = state.install(&caller, &path, approved.revision, &digest);
+        assert_eq!(install.err(), Some("E_ENTRY"));
+        assert_eq!(state.snapshot(&caller).unwrap(), approved);
+        assert_eq!(sink.revisions(), [1]);
+        assert!(!process.root.join("packages/fixture.worker/1.0.0").exists());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn update_rejects_a_kind_change_in_both_directions_without_placing_a_version() {
+        // Both directions for one id; the mismatch is decided before placement.
+        let caller = main_caller();
+        for process_first in [true, false] {
+            let process = Process::new("1.0.0", &["status.publish"]);
+            let data = |version| data_manifest("fixture.worker", version, &[], json!({}));
+            let (first, second) = if process_first {
+                (process.bytes.clone(), data("2.0.0"))
+            } else {
+                let next = process_manifest_for("2.0.0", &["status.publish"], &process.digest);
+                (data("1.0.0"), next)
+            };
+            let path = input(&process.temp.path().join("source"), "mod.json", &first);
+            let (state, sink) = start(&process.root);
+            let installed = install_fixture(&state, &path, &first, 0);
+            let before = state.snapshot(&caller).unwrap();
+            fs::write(&path, &second).unwrap();
+            let digest = sha256(&second);
+            let attempt = state.update(&caller, path_string(&path), installed, &digest, true);
+            assert_eq!(attempt.err(), Some("E_SCHEMA"));
+            assert_eq!(state.snapshot(&caller).unwrap(), before);
+            assert_eq!(sink.revisions(), [1, 2]);
+            assert!(!process.root.join("packages/fixture.worker/2.0.0").exists());
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_binds_consent_keeps_settings_and_rollback_restores_activation() {
+        let mut process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        let caller = main_caller();
+        let path = path_string(&process.path).to_owned();
+        let first = process.bytes.clone();
+        let installed = install_fixture(&state, &process.path, &first, 0);
+        let active = state.activate(&caller, "fixture.worker", installed).unwrap();
+        assert_eq!(active.bubble.owner, None);
+        let tuned = set_enabled(&state, &caller, false, active.revision);
+        assert_eq!(tuned.mods[0].settings["enabled"], false);
+
+        // A widened capability set needs a consent bound to exactly these bytes.
+        process.publish("1.1.0", &["audio.frames", "status.publish"]);
+        let preview = state.inspect_import(&caller, &path).unwrap();
+        assert!(preview.requires_consent);
+        let digest = preview.digest.clone();
+        let approved = state.approve_import(&caller, &path, tuned.revision, &digest).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let denied = state.update(&caller, &path, approved.revision, &digest, false);
+        assert_eq!(denied.err(), Some("E_CAPABILITY"));
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert_eq!(sink.revisions(), [1, 2, 3, 4, 5]);
+        assert!(!process.root.join("packages/fixture.worker/1.1.0").exists());
+
+        let updated = state.update(&caller, &path, approved.revision, &digest, true).unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(updated.mods[0].active);
+        assert_eq!(updated.mods[0].settings["enabled"], false);
+        assert_eq!(updated.mods[0].capabilities, ["audio.frames", "status.publish"]);
+        assert_eq!(updated.bubble.owner, None);
+        let changed = set_enabled(&state, &caller, true, updated.revision);
+        assert_eq!(changed.mods[0].settings["enabled"], true);
+
+        // Rollback keeps activation only for a granted digest; re-approve the
+        // exact prior bytes before restoring them.
+        fs::write(&path, &first).unwrap();
+        let grant = state.approve_import(&caller, &path, changed.revision, &sha256(&first));
+        let rolled = state.rollback(&caller, "fixture.worker", grant.unwrap().revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert_eq!(rolled.mods[0].kind, ModKind::Process);
+        assert!(rolled.mods[0].active);
+        assert_eq!(rolled.mods[0].settings["enabled"], false);
+        assert_eq!(rolled.bubble.owner, None);
+        drop(state);
+
+        let (restarted, _) = start(&process.root);
+        let snapshot = restarted.snapshot(&caller).unwrap();
+        assert_eq!(snapshot, rolled);
+        assert_eq!(snapshot.mods[0].disabled, None);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn restart_disables_only_a_process_mod_with_an_invalid_stored_entry() {
+        let process = Process::new("1.0.0", &["status.publish"]);
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(process.temp.path(), "data.json", &data);
+        let (state, _) = start(&process.root);
+        let caller = main_caller();
+        let data_revision = install_fixture(&state, &data_path, &data, 0);
+        let revision = install_fixture(&state, &process.path, &process.bytes, data_revision);
+        let active = state.activate(&caller, "fixture.data", revision).unwrap();
+        fs::remove_file(process.root.join("packages/fixture.worker/1.0.0/bin/worker")).unwrap();
+        drop(state);
+
+        let (state, sink) = start(&process.root);
+        let snapshot = state.snapshot(&caller).unwrap();
+        assert_eq!(snapshot.revision, active.revision);
+        let view = |id: &str| snapshot.mods.iter().find(|item| item.id == id).unwrap();
+        assert!(view("fixture.data").active);
+        assert_eq!(view("fixture.data").disabled, None);
+        assert_eq!(view("fixture.worker").disabled.as_deref(), Some("E_ENTRY"));
+        assert!(!view("fixture.worker").active);
+        let activate = state.activate(&caller, "fixture.worker", snapshot.revision);
+        assert_eq!(activate.err(), Some("E_ENTRY"));
+        assert_eq!(sink.revisions(), Vec::<u64>::new());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_lifecycle_revoke_deactivate_uninstall_and_purge_use_existing_commands() {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, _) = start(&process.root);
+        let caller = main_caller();
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        let active = state.activate(&caller, "fixture.worker", installed).unwrap();
+        let inactive = state.deactivate(&caller, "fixture.worker", active.revision).unwrap();
+        assert!(!inactive.mods[0].active);
+        let reactivated = state.activate(&caller, "fixture.worker", inactive.revision).unwrap();
+        let revoked = state.revoke(&caller, "fixture.worker", reactivated.revision).unwrap();
+        assert!(!revoked.mods[0].active);
+        let activate = state.activate(&caller, "fixture.worker", revoked.revision);
+        assert_eq!(activate.err(), Some("E_TRUST"));
+
+        let removed = state.uninstall(&caller, "fixture.worker", revoked.revision).unwrap();
+        assert!(removed.mods.is_empty());
+        assert!(!process.root.join("packages/fixture.worker").exists());
+        let mirror = process.root.join("data/fixture.worker/settings.json");
+        assert_eq!(fs::read_to_string(&mirror).unwrap(), r#"{"enabled":true}"#);
+        let denied = state.purge(&caller, "fixture.worker", removed.revision, false);
+        assert_eq!(denied.err(), Some("E_UNAUTHORIZED"));
+        let purged = state.purge(&caller, "fixture.worker", removed.revision, true).unwrap();
+        assert_eq!(purged.revision, removed.revision);
+        assert!(!process.root.join("data/fixture.worker").exists());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_package_publication_failure_leaves_no_staging_or_registry_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut process = Process::new("1.0.0", &["status.publish"]);
+        let (state, sink) = start(&process.root);
+        let caller = main_caller();
+        let path = path_string(&process.path).to_owned();
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        process.publish("1.1.0", &["status.publish"]);
+        let digest = state.inspect_import(&caller, &path).unwrap().digest;
+        let approved = state.approve_import(&caller, &path, installed, &digest).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let package = process.root.join("packages/fixture.worker");
+
+        // A read-only package parent fails only the final rename, after the full
+        // version directory was staged.
+        fs::set_permissions(&package, fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = state.update(&caller, &path, approved.revision, &digest, false);
+        fs::set_permissions(&package, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(failed.err(), Some("E_STORAGE"));
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert_eq!(sink.revisions(), [1, 2, 3]);
+        assert!(!package.join("1.1.0").exists());
+        assert_eq!(fs::read_dir(process.root.join("staging")).unwrap().count(), 0);
+
+        let updated = state.update(&caller, &path, approved.revision, &digest, false).unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert!(package.join("1.1.0/bin/worker").is_file());
+    }
+
     #[test]
     fn admin_list_and_snapshot_report_committed_schema_without_changing_registry() {
         let directory = tempfile::tempdir().unwrap();
@@ -987,6 +1916,7 @@ mod tests {
             assert_eq!(document["revision"], revision);
             assert_eq!(document["mods"][0]["settingsSchema"], schema);
             assert_eq!(document["mods"][0]["settings"], json!({"limit": 2}));
+            assert_eq!(document["mods"][0]["kind"], "contribution");
         }
         assert_eq!(
             state.list(&caller("overlay")).err(),
@@ -1379,5 +2309,1113 @@ mod tests {
         let restored = normal.snapshot(&main_caller()).unwrap();
         assert!(restored.mods[0].active);
         assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    use crate::mod_host::process::runtime::TestWorker;
+
+    /// Installs and activates the shared process fixture, then injects the
+    /// launcher fixture. The tuple order keeps the fixture directory alive
+    /// until after the state's shutdown reaps its workers.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn running_fixture(
+        mode: &'static str,
+    ) -> (
+        Process,
+        Arc<ModHostState>,
+        Arc<RecordingSink>,
+        Arc<TestWorker>,
+    ) {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        state
+            .activate(&main_caller(), "fixture.worker", installed)
+            .unwrap();
+        let worker = state.with_process(|runtime| runtime.inject_fixture(move |_| mode));
+        (process, state, sink, worker)
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn the_broker_grants_the_one_microphone_to_the_running_owner() {
+        let (_process, state, sink, worker) = running_fixture("microphone");
+        // The registered attachment is the only enable; this fixture needs no
+        // conversation flags, but it goes through the same gate.
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state
+            .process_start(&main_caller(), "fixture.worker")
+            .unwrap();
+        assert_eq!((running.state, running.mic), ("running", "idle"));
+        // The bare fixture only negotiates `audio.frames`, so the grant itself is
+        // the observable: it records the lease it received.
+        let granted = worker.data().join("granted");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !granted.exists() {
+            state.advance_process(Instant::now());
+            assert!(Instant::now() < deadline, "the broker never granted the microphone");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(sink.revisions().is_empty());
+        assert_eq!(worker.starts(), 1);
+        // A newer approved install no longer matches the running generation, so
+        // the stale capture is revoked instead of silently continuing.
+        let newer = Process::new("1.1.0", &["audio.frames"]);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        let path = path_string(&newer.path);
+        let digest = state.inspect_import(&main_caller(), &path).unwrap().digest;
+        let approved = state.approve_import(&main_caller(), &path, revision, &digest).unwrap();
+        state.update(&main_caller(), &path, approved.revision, &digest, true).unwrap();
+        let released = tick_until(&state, &sink, |view, _| view.state == "stopped");
+        assert_eq!((released.state, released.mic), ("stopped", "stopped"));
+        assert_eq!(worker.starts(), 1, "the stale generation is not respawned");
+        worker.assert_reaped();
+        state
+            .process_stop(&main_caller(), "fixture.worker")
+            .unwrap();
+        worker.assert_reaped();
+    }
+
+    /// A conversation-capable fixture: the fixture approves exactly the host's
+    /// installed capabilities, so a wider handshake would be refused.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn conversation_fixture(
+        mode: &'static str,
+    ) -> (Process, Arc<ModHostState>, Arc<RecordingSink>, Arc<TestWorker>) {
+        let process = Process::new("1.0.0", &["audio.frames", "status.publish", "conversation.intent"]);
+        let (state, sink) = start(&process.root);
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        state.activate(&main_caller(), "fixture.worker", installed).unwrap();
+        let worker = state.with_process(|runtime| {
+            runtime.inject_fixture_with(move |_| mode, &["status.publish", "conversation.intent"])
+        });
+        (process, state, sink, worker)
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn tick_until(
+        state: &ModHostState,
+        sink: &RecordingSink,
+        mut ready: impl FnMut(&ProcessView, &RecordingSink) -> bool,
+    ) -> ProcessView {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            state.advance_process(Instant::now());
+            let view = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            if ready(&view, sink) {
+                return view;
+            }
+            assert!(Instant::now() < deadline, "projection never reached it: {view:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[derive(Clone, Copy, Debug)]
+    enum LeasePhase {
+        Active,
+        PendingRevoke,
+        Suspended,
+    }
+
+    /// Drives the fixture to a live, releasing or acked lease boundary. The
+    /// fixture writes `lease-revoked` on the wire revoke and `lease-ack` only
+    /// when its held acknowledgement is released by Ping.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn reach_lease_phase(
+        state: &ModHostState,
+        sink: &RecordingSink,
+        worker: &TestWorker,
+        conversation: &ConversationState,
+        phase: LeasePhase,
+    ) -> ProcessView {
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let active = tick_until(state, sink, |view, _| view.mic == "listening");
+        if matches!(phase, LeasePhase::Active) {
+            return active;
+        }
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        let revoked = worker.data().join("lease-revoked");
+        tick_until(state, sink, |_, _| revoked.exists());
+        if matches!(phase, LeasePhase::PendingRevoke) {
+            assert!(!worker.data().join("lease-ack").exists());
+            return active;
+        }
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        let ack = worker.data().join("lease-ack");
+        tick_until(state, sink, |_, _| ack.exists());
+        tick_until(state, sink, |view, _| view.mic == "tts-suspended")
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_reaps_the_old_owner_in_every_lease_phase() {
+        for phase in [LeasePhase::Active, LeasePhase::PendingRevoke, LeasePhase::Suspended] {
+            let (mut process, state, sink, worker) = conversation_fixture("conversation");
+            let conversation = ConversationState::default();
+            attach_conversation(&state, &conversation);
+            sink.clear();
+            let running = reach_lease_phase(&state, &sink, &worker, &conversation, phase);
+            let before_intents = sink.intents().len();
+            process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+            let digest = sha256(&process.bytes);
+            let revision = state.snapshot(&main_caller()).unwrap().revision;
+            let approved = state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+            let updated = state.update(&main_caller(), path_string(&process.path), approved.revision, &digest, false).unwrap();
+            assert_eq!(updated.revision, approved.revision + 1, "phase {phase:?}");
+            assert_eq!(updated.mods[0].version, "1.1.0", "phase {phase:?}");
+            let stopped = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((stopped.state, stopped.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(stopped.generation, running.generation, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            conversation.report(ConversationFlags::default());
+            for _ in 0..3 {
+                state.advance_process(Instant::now());
+            }
+            let settled = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((settled.state, settled.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(sink.intents().len(), before_intents, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            let started = state.process_start(&main_caller(), "fixture.worker").unwrap();
+            assert_eq!(started.state, "running", "phase {phase:?}");
+            assert_eq!(worker.starts(), 2, "phase {phase:?}");
+            let selections = worker.selections();
+            assert_eq!(selections.len(), 2, "phase {phase:?}");
+            assert_eq!(selections[1].version, "1.1.0", "phase {phase:?}");
+            assert_eq!(selections[1].digest, digest, "phase {phase:?}");
+            assert_eq!(selections[1].package_dir, process.root.join("packages/fixture.worker/1.1.0"), "phase {phase:?}");
+            state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            worker.assert_reaped();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_rollback_reaps_the_old_owner_in_every_lease_phase() {
+        for phase in [LeasePhase::Active, LeasePhase::PendingRevoke, LeasePhase::Suspended] {
+            let (mut process, state, sink, worker) = conversation_fixture("conversation");
+            let conversation = ConversationState::default();
+            attach_conversation(&state, &conversation);
+            let first = process.bytes.clone();
+            process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+            let digest = sha256(&process.bytes);
+            let revision = state.snapshot(&main_caller()).unwrap().revision;
+            let approved = state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+            let updated = state.update(&main_caller(), path_string(&process.path), approved.revision, &digest, false).unwrap();
+            sink.clear();
+            let running = reach_lease_phase(&state, &sink, &worker, &conversation, phase);
+            let before_intents = sink.intents().len();
+            // Approve the prior bytes only after the current 1.1.0 worker started;
+            // reapproving before Start would make the current digest E_NOT_ACTIVE.
+            fs::write(&process.path, &first).unwrap();
+            let prior_digest = sha256(&first);
+            let grant = state.approve_import(&main_caller(), path_string(&process.path), updated.revision, &prior_digest).unwrap();
+            let rolled = state.rollback(&main_caller(), "fixture.worker", grant.revision).unwrap();
+            assert_eq!(rolled.revision, grant.revision + 1, "phase {phase:?}");
+            assert_eq!(rolled.mods[0].version, "1.0.0", "phase {phase:?}");
+            let stopped = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((stopped.state, stopped.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(stopped.generation, running.generation, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            conversation.report(ConversationFlags::default());
+            for _ in 0..3 {
+                state.advance_process(Instant::now());
+            }
+            let settled = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+            assert_eq!((settled.state, settled.mic), ("stopped", "stopped"), "phase {phase:?}");
+            assert_eq!(sink.intents().len(), before_intents, "phase {phase:?}");
+            assert_eq!(worker.starts(), 1, "phase {phase:?}");
+            worker.assert_reaped();
+            let started = state.process_start(&main_caller(), "fixture.worker").unwrap();
+            assert_eq!(started.state, "running", "phase {phase:?}");
+            assert_eq!(worker.starts(), 2, "phase {phase:?}");
+            let selections = worker.selections();
+            assert_eq!(selections.len(), 2, "phase {phase:?}");
+            assert_eq!(selections[1].version, "1.0.0", "phase {phase:?}");
+            assert_eq!(selections[1].digest, prior_digest, "phase {phase:?}");
+            assert_eq!(selections[1].package_dir, process.root.join("packages/fixture.worker/1.0.0"), "phase {phase:?}");
+            state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            worker.assert_reaped();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn pause_and_resume_are_main_only_idempotent_and_publish_the_microphone() {
+        let (process, state, sink, worker) = conversation_fixture("conversation");
+        let id = "fixture.worker";
+        // Attaching the default conversation state enables the same owner the
+        // real setup enables; no flag change is needed for this test.
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        // An installed non-process mod and an unknown id keep their exact meanings.
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(process.temp.path(), "data.json", &data);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        install_fixture(&state, &path, &data, revision);
+        assert_eq!(state.process_pause(&main_caller(), "fixture.data").err(), Some("E_NOT_PROCESS"));
+        assert_eq!(state.process_resume(&main_caller(), "fixture.missing").err(), Some("E_NOT_FOUND"));
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        sink.clear();
+        // Valid only while running, and never from another window.
+        assert_eq!(state.process_pause(&main_caller(), id).err(), Some("E_NOT_RUNNING"));
+        assert_eq!(state.process_resume(&main_caller(), id).err(), Some("E_NOT_RUNNING"));
+        for label in ["overlay", "popup"] {
+            assert_eq!(state.process_pause(&caller(label), id).err(), Some("E_UNAUTHORIZED"));
+            assert_eq!(state.process_resume(&caller(label), id).err(), Some("E_UNAUTHORIZED"));
+        }
+        assert_eq!(worker.starts(), 0);
+        let running = state.process_start(&main_caller(), id).unwrap();
+        assert_eq!((running.state, running.mic), ("running", "idle"));
+        let listening = tick_until(&state, &sink, |view, _| view.mic == "listening");
+        assert!(listening.sequence > running.sequence);
+        // A repeated pause writes one command; the projection moves on the ack.
+        let paused_command = state.process_pause(&main_caller(), id).unwrap();
+        assert_eq!(paused_command.mic, "listening");
+        assert_eq!(state.process_pause(&main_caller(), id).unwrap(), paused_command);
+        let paused = tick_until(&state, &sink, |view, _| view.mic == "paused");
+        assert_eq!((paused.state, paused.generation), ("running", running.generation));
+        // Resuming is idempotent and never rotates the generation.
+        let resumed_command = state.process_resume(&main_caller(), id).unwrap();
+        assert_eq!(resumed_command.mic, "idle");
+        assert_eq!(state.process_resume(&main_caller(), id).unwrap(), resumed_command);
+        assert_eq!(tick_until(&state, &sink, |view, _| view.mic == "listening").generation, running.generation);
+        // Runtime projections never move the registry revision.
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+        assert_eq!(state.process_stop(&main_caller(), id).unwrap().mic, "stopped");
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn tts_suspends_the_microphone_and_never_admits_the_revoked_epoch() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let first = tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        let suspended = tick_until(&state, &sink, |view, _| view.mic.starts_with("tts"));
+        assert_eq!((suspended.state, suspended.mic), ("running", "tts-suspended"));
+        // The fixture emitted a stale request turn from the revoked epoch; it
+        // must not become an intent, and the launch generation must not move.
+        assert_eq!((suspended.generation, sink.intents().len()), (first.generation, 1));
+        // A confirmation guard still blocks: the clear does not regrant yet.
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        for _ in 0..2 {
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((held.mic, sink.intents().len()), ("tts-suspended", 1));
+        // Clearing TTS grants a new epoch; only its capture may be admitted.
+        conversation.report(ConversationFlags::default());
+        let resumed = tick_until(&state, &sink, |view, _| view.mic == "listening" && view.sequence > suspended.sequence);
+        assert_eq!((resumed.generation, worker.starts()), (suspended.generation, 1));
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 2);
+        assert_eq!(sink.intents().iter().map(|intent| intent.lease).collect::<Vec<_>>(), [1, 2]);
+        assert!(sink.revisions().is_empty());
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_guard_that_clears_before_the_tick_still_invalidates_the_capture() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation-guard");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "capturing");
+        // The guard is reported and cleared again before any tick applies it.
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        // The fixture acknowledges on the next ping, after the stale transcript.
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        tick_until(&state, &sink, |_, sink| !sink.intents().is_empty());
+        let intents = sink.intents();
+        assert_eq!(intents.len(), 1, "the stale transcript is never delivered");
+        assert_eq!((intents[0].lease, intents[0].text.as_str()), (2, "  synthetic transcript  "));
+        assert!(sink.revisions().is_empty());
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_speaking_edge_that_clears_before_the_tick_still_fences_the_old_epoch() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        // Both edges arrive before the one drive.
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 2);
+        let intents = sink.intents();
+        // The stale transcript of the revoked epoch is never an intent.
+        assert_eq!(intents.iter().map(|intent| intent.lease).collect::<Vec<_>>(), [1, 2]);
+        assert!(intents.iter().all(|intent| intent.text == "  synthetic transcript  "));
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_failed_pause_write_is_a_closed_diagnostic_without_a_false_pause() {
+        let (_process, state, sink, worker) = running_fixture("microphone-closed");
+        // The grant and the closed write require the registered activation gate.
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.data().join("input-closed").exists() {
+            state.advance_process(Instant::now());
+            assert!(Instant::now() < deadline, "the fixture never closed its input");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let paused = state.process_pause(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            (paused.state, paused.mic, paused.last_error, paused.failures),
+            ("running", "idle", Some("E_WORKER_CLOSED"), running.failures)
+        );
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn pause_and_resume_settle_expected_broker_state_without_leaking_private_codes() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "listening");
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        tick_until(&state, &sink, |view, _| view.mic == "tts-suspended");
+        // A pause during the voice suspension is retained; resume reports the
+        // settled view instead of leaking E_LEASE_STATE as a command error.
+        assert_eq!(state.process_pause(&main_caller(), "fixture.worker").unwrap().mic, "paused");
+        let settled = state.process_resume(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((settled.mic, settled.failures), ("paused", running.failures));
+        // Clearing voice never auto-resumes the user's pause.
+        conversation.report(ConversationFlags::default());
+        for _ in 0..2 {
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((held.mic, held.generation), ("paused", running.generation));
+        // Only the explicit resume regrants, with a new epoch.
+        state.process_resume(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "listening");
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_sustained_confirmation_holds_the_stt_regrant_until_it_clears() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation-guard");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "capturing");
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        state.advance_process(Instant::now());
+        for nonce in 1..=4 {
+            state.advance_process(Instant::now());
+            state.with_process(|runtime| runtime.ping("fixture.worker", nonce));
+            std::thread::sleep(Duration::from_millis(25));
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert!(sink.intents().is_empty());
+        assert!(!matches!(held.mic, "listening" | "capturing"));
+        assert_eq!((held.state, held.generation), ("running", running.generation));
+        assert_eq!(worker.starts(), 1);
+        conversation.report(ConversationFlags::default());
+        let resumed = tick_until(&state, &sink, |view, _| {
+            view.mic == "listening" && view.sequence > held.sequence
+        });
+        assert_eq!(resumed.generation, running.generation);
+        tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        assert_eq!(sink.intents()[0].lease, 2);
+        assert_eq!(sink.intents()[0].text, "  synthetic transcript  ");
+        assert!(sink.revisions().is_empty());
+        for _ in 0..2 {
+            state.advance_process(Instant::now());
+        }
+        assert_eq!(sink.intents().len(), 1, "one legitimate next epoch");
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn approval_change_during_a_pending_tts_revoke_never_regrants_the_old_worker() {
+        let (mut process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        let first = tick_until(&state, &sink, |_, sink| sink.intents().len() == 1);
+        conversation.report(ConversationFlags { speaking: true, confirmation_pending: false });
+        state.advance_process(Instant::now());
+        let pending = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((pending.state, pending.generation), ("running", first.generation));
+        // The TTS revoke is written; the fixture withholds its ack until Ping.
+        process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+        // Clear while the old owner is still releasing, then let the held ack land.
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        std::thread::sleep(Duration::from_millis(25));
+        state.advance_process(Instant::now());
+        let after = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((after.state, after.mic), ("stopped", "stopped"));
+        assert_eq!(after.generation, first.generation);
+        assert_eq!(sink.intents().iter().map(|intent| intent.lease).collect::<Vec<_>>(), [1]);
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn approval_change_while_an_stt_ack_is_held_never_regrants_the_old_worker() {
+        let (mut process, state, sink, worker) = conversation_fixture("conversation-guard");
+        let conversation = ConversationState::default();
+        attach_conversation(&state, &conversation);
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        tick_until(&state, &sink, |view, _| view.mic == "capturing");
+        conversation.report(ConversationFlags { speaking: false, confirmation_pending: true });
+        state.advance_process(Instant::now());
+        // The fixture withholds the STT ack until Ping; the guard keeps the slot.
+        for nonce in 1..=4 {
+            state.advance_process(Instant::now());
+            state.with_process(|runtime| runtime.ping("fixture.worker", nonce));
+            std::thread::sleep(Duration::from_millis(25));
+            state.advance_process(Instant::now());
+        }
+        let held = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert!(!matches!(held.mic, "listening" | "capturing"));
+        assert_eq!((held.state, held.generation), ("running", running.generation));
+        assert!(sink.intents().is_empty());
+        process.publish("1.1.0", &["audio.frames", "status.publish", "conversation.intent"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        state.approve_import(&main_caller(), path_string(&process.path), revision, &digest).unwrap();
+        // Clearing the guard must not grant the now-ineligible suspended holder.
+        conversation.report(ConversationFlags::default());
+        state.advance_process(Instant::now());
+        let after = state.process_status(&main_caller()).unwrap().processes[0].process.clone();
+        assert_eq!((after.state, after.mic), ("stopped", "stopped"));
+        assert_eq!(after.generation, running.generation);
+        assert!(sink.intents().is_empty());
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn accepted_intent_ids_stay_unique_when_the_owner_is_recreated() {
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let (process, state, sink, worker) = conversation_fixture("conversation");
+            let conversation = ConversationState::default();
+            attach_conversation(&state, &conversation);
+            sink.clear();
+            state.process_start(&main_caller(), "fixture.worker").unwrap();
+            tick_until(&state, &sink, |_, sink| !sink.intents().is_empty());
+            let intent = &sink.intents()[0];
+            assert_eq!((intent.mod_id.as_str(), intent.text.as_str()), ("fixture.worker", "  synthetic transcript  "));
+            // One accepted intent per capture, and no registry revision.
+            assert_eq!((sink.intents().len(), sink.revisions().len()), (1, 0));
+            ids.push(intent.id.clone());
+            state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            worker.assert_reaped();
+            drop((process, state));
+        }
+        assert_ne!(ids[0], ids[1], "a recreated owner must not reuse an id");
+        assert!(ids.iter().all(|id| id.parse::<u64>().is_ok_and(|id| id > 0)));
+    }
+
+    /// Reaps the fixture child outside the supervisor, leaving its reap
+    /// unconfirmed exactly like a crash another owner already collected.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn reap_externally(worker: &TestWorker) {
+        let until = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Ok(report) = fs::read(worker.data().join("report.json")) {
+                let report: Value = serde_json::from_slice(&report).unwrap();
+                break report["pid"].as_i64().unwrap() as libc::pid_t;
+            }
+            assert!(Instant::now() < until, "worker did not report");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_commands_are_main_only_and_never_publish_a_registry_revision() {
+        let (_process, state, sink, worker) = running_fixture("supervisor-clean");
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        sink.clear();
+        for label in ["overlay", "popup"] {
+            assert_eq!(
+                state.process_start(&caller(label), "fixture.worker").err(),
+                Some("E_UNAUTHORIZED")
+            );
+            assert_eq!(
+                state.process_stop(&caller(label), "fixture.worker").err(),
+                Some("E_UNAUTHORIZED")
+            );
+            assert_eq!(
+                state.process_status(&caller(label)).err(),
+                Some("E_UNAUTHORIZED")
+            );
+        }
+        assert_eq!(worker.starts(), 0);
+        assert!(sink.phases().is_empty());
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            (running.state, running.generation, running.sequence),
+            ("running", 1, 2)
+        );
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((stopped.state, stopped.sequence), ("stopped", 4));
+        // A tick that changes nothing publishes nothing and never moves the
+        // registry revision.
+        state.advance_process(Instant::now());
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("running", 2), ("stopping", 3), ("stopped", 4)]
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn status_and_snapshot_expose_stopped_process_mods_without_touching_v1_mods() {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(process.temp.path(), "data.json", &data);
+        install_fixture(&state, &data_path, &data, installed);
+        sink.clear();
+
+        let status = serde_json::to_value(state.process_status(&main_caller()).unwrap()).unwrap();
+        assert_eq!(
+            status,
+            json!({"processes": [{"id": "fixture.worker", "state": "stopped",
+                "mic": "stopped", "generation": 0, "sequence": 0,
+                "failures": 0, "lastError": null}]})
+        );
+        let snapshot = serde_json::to_value(state.snapshot(&main_caller()).unwrap()).unwrap();
+        let mods = snapshot["mods"].as_array().unwrap();
+        let worker = mods.iter().find(|view| view["id"] == "fixture.worker").unwrap();
+        assert_eq!(
+            worker["process"],
+            json!({"state": "stopped", "mic": "stopped", "generation": 0,
+                "sequence": 0, "failures": 0, "lastError": null})
+        );
+        // The v1 contribution keeps its exact shape: no process key at all.
+        let contribution = mods.iter().find(|view| view["id"] == "fixture.data").unwrap();
+        assert!(contribution.get("process").is_none());
+        assert_eq!(
+            contribution
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                "active",
+                "capabilities",
+                "disabled",
+                "id",
+                "kind",
+                "provenance",
+                "settings",
+                "settingsSchema",
+                "version"
+            ]
+        );
+        assert!(sink.revisions().is_empty());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn repeated_process_commands_are_idempotent_and_keep_the_projection_order() {
+        let (_process, state, sink, worker) = running_fixture("supervisor-clean");
+        sink.clear();
+        let running = state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").unwrap(),
+            running
+        );
+        assert_eq!(sink.phases(), [("starting", 1), ("running", 2)]);
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!(
+            state.process_stop(&main_caller(), "fixture.worker").unwrap(),
+            stopped
+        );
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("running", 2), ("stopping", 3), ("stopped", 4)]
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_launch_gate_or_settings_failure_never_spawns_and_keeps_the_stopped_view() {
+        use std::os::unix::fs::PermissionsExt;
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let (state, sink) = start(&process.root);
+        install_fixture(&state, &process.path, &process.bytes, 0);
+        let worker = state.with_process(|runtime| runtime.inject_fixture(|_| "supervisor-clean"));
+        sink.clear();
+        // The launch gate runs before any spawn: an installed but inactive
+        // process is refused and nothing is written or launched.
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").err(),
+            Some("E_NOT_ACTIVE")
+        );
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        state
+            .activate(&main_caller(), "fixture.worker", revision)
+            .unwrap();
+        // A settings delivery failure is E_STORAGE and still leaves no child.
+        let data = process.root.join("data/fixture.worker");
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
+        let blocked = state.process_start(&main_caller(), "fixture.worker");
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(blocked.err(), Some("E_STORAGE"));
+        assert!(!data.join("launch-settings.json").exists());
+        assert_eq!(worker.starts(), 0);
+        assert!(sink.phases().is_empty());
+        let snapshot = state.snapshot(&main_caller()).unwrap();
+        let view = snapshot.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("stopped", 0));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn changed_settings_reach_the_worker_only_on_the_next_spawn() {
+        let (process, state, _sink, worker) = running_fixture("supervisor-clean");
+        let launch = process.root.join("data/fixture.worker/launch-settings.json");
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").unwrap().state,
+            "running"
+        );
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#
+        );
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        set_enabled(&state, &main_caller(), false, revision);
+        // The running worker keeps the settings it was launched with.
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#
+        );
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        // Only the next actual spawn receives the committed values.
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false}}"#
+        );
+        assert_eq!(worker.starts(), 2);
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn an_unconfirmed_reap_blocks_registry_transitions_and_keeps_the_revision() {
+        let (_process, state, sink, worker) = running_fixture("exit-after-ready-0");
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        reap_externally(&worker);
+        sink.clear();
+        let revision = state.snapshot(&main_caller()).unwrap().revision;
+        for blocked in [
+            state.deactivate(&main_caller(), "fixture.worker", revision),
+            state.uninstall(&main_caller(), "fixture.worker", revision),
+            state.revoke(&main_caller(), "fixture.worker", revision),
+        ] {
+            assert_eq!(blocked.err(), Some("E_BUSY"));
+        }
+        // The failed reap is a view update only: the registry keeps its exact
+        // committed revision and the process reports E_WORKER_CLEANUP.
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(sink.phases(), [("stopping", 3), ("disabled", 4)]);
+        assert_eq!(
+            state.process_start(&main_caller(), "fixture.worker").err(),
+            Some("E_DISABLED")
+        );
+        let snapshot = state.snapshot(&main_caller()).unwrap();
+        let view = snapshot.mods[0].process.as_ref().unwrap();
+        assert_eq!(
+            (view.state, view.last_error),
+            ("disabled", Some("E_WORKER_CLEANUP"))
+        );
+        assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_stops_the_worker_before_commit_and_never_autostarts() {
+        let (mut process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        let launch = process.root.join("data/fixture.worker/launch-settings.json");
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let revision = set_enabled(&state, &caller, false, revision).revision;
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        sink.clear();
+        let updated = state.update(&caller, path_string(&process.path), approved.revision, &digest, false).unwrap();
+        assert_eq!(updated.revision, approved.revision + 1);
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        assert_eq!(sink.revisions(), [updated.revision]);
+        assert_eq!(sink.phases(), [("stopping", 3), ("stopped", 4)]);
+        let view = updated.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("stopped", 4));
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+        // No automatic relaunch: only an explicit Start uses the new target.
+        let running = state.process_start(&caller, "fixture.worker").unwrap();
+        assert_eq!((running.state, running.generation), ("running", 2));
+        assert_eq!(worker.starts(), 2);
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false}}"#);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_rollback_stops_the_worker_before_commit_and_never_autostarts() {
+        let (mut process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        let first = process.bytes.clone();
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        let updated = state.update(&caller, path_string(&process.path), approved.revision, &digest, false).unwrap();
+        let tuned = set_enabled(&state, &caller, false, updated.revision);
+        state.process_start(&caller, "fixture.worker").unwrap();
+        fs::write(&process.path, &first).unwrap();
+        let prior_digest = sha256(&first);
+        let grant = state.approve_import(&caller, path_string(&process.path), tuned.revision, &prior_digest).unwrap();
+        let launch = process.root.join("data/fixture.worker/launch-settings.json");
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false}}"#);
+        sink.clear();
+        let rolled = state.rollback(&caller, "fixture.worker", grant.revision).unwrap();
+        assert_eq!(rolled.revision, grant.revision + 1);
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(rolled.mods[0].active);
+        assert_eq!(sink.revisions(), [rolled.revision]);
+        assert_eq!(sink.phases(), [("stopping", 3), ("stopped", 4)]);
+        let view = rolled.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("stopped", 4));
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
+        // No automatic relaunch: the explicit Start uses the restored target.
+        let running = state.process_start(&caller, "fixture.worker").unwrap();
+        assert_eq!((running.state, running.generation), ("running", 2));
+        assert_eq!(worker.starts(), 2);
+        assert_eq!(fs::read(&launch).unwrap(), br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true}}"#);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn an_unconfirmed_reap_blocks_process_update_without_registry_change() {
+        let (mut process, state, sink, worker) = running_fixture("exit-after-ready-0");
+        let caller = main_caller();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        reap_externally(&worker);
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        sink.clear();
+        let attempt = state.update(&caller, path_string(&process.path), approved.revision, &digest, false);
+        assert_eq!(attempt.err(), Some("E_BUSY"));
+        let after = state.snapshot(&caller).unwrap();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.mods[0].version, before.mods[0].version);
+        assert_eq!(serde_json::to_value(&after.mods[0].provenance).unwrap(), serde_json::to_value(&before.mods[0].provenance).unwrap());
+        assert_eq!(after.mods[0].settings, before.mods[0].settings);
+        assert_eq!(after.mods[0].capabilities, before.mods[0].capabilities);
+        assert!(after.mods[0].active);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(sink.phases(), [("stopping", 3), ("disabled", 4)]);
+        let view = after.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.last_error), ("disabled", Some("E_WORKER_CLEANUP")));
+        assert_eq!(state.process_start(&caller, "fixture.worker").err(), Some("E_DISABLED"));
+        assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn an_unconfirmed_reap_blocks_process_rollback_without_registry_change() {
+        let (mut process, state, sink, worker) = running_fixture("exit-after-ready-0");
+        let caller = main_caller();
+        let first = process.bytes.clone();
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let approved = state.approve_import(&caller, path_string(&process.path), revision, &digest).unwrap();
+        let updated = state.update(&caller, path_string(&process.path), approved.revision, &digest, false).unwrap();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        fs::write(&process.path, &first).unwrap();
+        let prior_digest = sha256(&first);
+        let grant = state.approve_import(&caller, path_string(&process.path), updated.revision, &prior_digest).unwrap();
+        reap_externally(&worker);
+        let before = state.snapshot(&caller).unwrap();
+        sink.clear();
+        let attempt = state.rollback(&caller, "fixture.worker", grant.revision);
+        assert_eq!(attempt.err(), Some("E_BUSY"));
+        let after = state.snapshot(&caller).unwrap();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.mods[0].version, "1.1.0");
+        assert_eq!(serde_json::to_value(&after.mods[0].provenance).unwrap(), serde_json::to_value(&before.mods[0].provenance).unwrap());
+        assert!(after.mods[0].active);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(sink.phases(), [("stopping", 3), ("disabled", 4)]);
+        let view = after.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.last_error), ("disabled", Some("E_WORKER_CLEANUP")));
+        assert_eq!(state.process_start(&caller, "fixture.worker").err(), Some("E_DISABLED"));
+        assert_eq!(worker.starts(), 1);
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn process_update_and_rollback_validate_before_stopping_the_worker() {
+        let (mut process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        state.process_start(&caller, "fixture.worker").unwrap();
+        let before = state.snapshot(&caller).unwrap();
+        let revision = before.revision;
+        process.publish("1.1.0", &["audio.frames"]);
+        let digest = sha256(&process.bytes);
+        sink.clear();
+        for (blocked, code) in [
+            (state.update(&caller, path_string(&process.path), revision - 1, &digest, false), "E_CONFLICT"),
+            (state.update(&caller, path_string(&process.path), revision, "00", false), "E_DIGEST"),
+            (state.rollback(&caller, "fixture.worker", revision - 1), "E_CONFLICT"),
+            (state.rollback(&caller, "fixture.worker", revision), "E_ROLLBACK_UNAVAILABLE"),
+        ] {
+            assert_eq!(blocked.err(), Some(code));
+        }
+        assert_eq!(state.snapshot(&caller).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+        assert!(sink.phases().is_empty());
+        let view = before.mods[0].process.as_ref().unwrap();
+        assert_eq!((view.state, view.sequence), ("running", 2));
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_v1_update_never_stops_an_unrelated_running_process_worker() {
+        let (process, state, sink, worker) = running_fixture("supervisor-clean");
+        let caller = main_caller();
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(process.temp.path(), "data.json", &data);
+        let revision = state.snapshot(&caller).unwrap().revision;
+        let installed = install_fixture(&state, &data_path, &data, revision);
+        state.process_start(&caller, "fixture.worker").unwrap();
+        let next = data_manifest("fixture.data", "1.1.0", &[], json!({}));
+        fs::write(&data_path, &next).unwrap();
+        let digest = sha256(&next);
+        let approved = state.approve_import(&caller, path_string(&data_path), installed, &digest).unwrap();
+        sink.clear();
+        let updated = state.update(&caller, path_string(&data_path), approved.revision, &digest, false).unwrap();
+        assert_eq!(updated.revision, approved.revision + 1);
+        assert_eq!(sink.revisions(), [updated.revision]);
+        assert!(sink.phases().is_empty());
+        let worker_view = updated.mods.iter().find(|view| view.id == "fixture.worker").unwrap();
+        assert_eq!(worker_view.process.as_ref().unwrap().state, "running");
+        assert_eq!(worker.starts(), 1);
+        state.process_stop(&caller, "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn shutdown_cancels_the_ticker_reaps_workers_and_keeps_an_unclean_marker() {
+        let (process, state, _sink, worker) = running_fixture("supervisor-clean");
+        let marker = process.root.join("run.marker");
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        assert!(marker.exists());
+        state.shutdown();
+        assert!(!marker.exists());
+        worker.assert_reaped();
+        // The cancelled ticker is joined once; a second exit is harmless.
+        state.shutdown();
+
+        // An unconfirmed reap keeps the unclean marker, even after the owned
+        // worker map is empty and shutdown runs again.
+        let (process, state, _sink, worker) = running_fixture("exit-after-ready-0");
+        let marker = process.root.join("run.marker");
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        reap_externally(&worker);
+        assert!(marker.exists());
+        state.shutdown();
+        assert!(marker.exists());
+        state.shutdown();
+        assert!(marker.exists());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn shutdown_rejects_start_during_ticker_join_and_after_the_sweep() {
+        let (process, state, _sink, worker) = running_fixture("supervisor-clean");
+        let original = state.ticker.lock().unwrap().take().unwrap();
+        original.cancel.send(()).unwrap();
+        original.handle.join().unwrap();
+        let (cancel, signal) = mpsc::channel();
+        let (entered, joining) = mpsc::channel();
+        let (release, allow_exit) = mpsc::channel();
+        *state.ticker.lock().unwrap() = Some(Ticker {
+            cancel,
+            handle: thread::spawn(move || {
+                signal.recv().unwrap();
+                entered.send(()).unwrap();
+                allow_exit.recv().unwrap();
+            }),
+        });
+        let during = thread::scope(|scope| {
+            let shutdown = scope.spawn(|| state.shutdown());
+            joining.recv_timeout(Duration::from_secs(5)).unwrap();
+            let attempt = state.process_start(&main_caller(), "fixture.worker");
+            release.send(()).unwrap();
+            shutdown.join().unwrap();
+            attempt
+        });
+        assert_eq!(during.err(), Some("E_BUSY"));
+        assert_eq!(state.process_start(&main_caller(), "fixture.worker").err(), Some("E_BUSY"));
+        assert_eq!(worker.starts(), 0);
+        assert!(!process.root.join("run.marker").exists());
+    }
+
+    #[test]
+    fn concurrent_v1_mutations_publish_revisions_in_commit_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, sink) = start(&temp.path().join("host"));
+        let bytes = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(temp.path(), "mod.json", &bytes);
+        let digest = sha256(&bytes);
+        sink.pause_revision.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| state.approve_import(&main_caller(),
+                path.to_str().unwrap(), 0, &digest));
+            sink.entered.wait();
+            let before = state.snapshot(&main_caller()).map(|view| view.revision);
+            let installed = state.install(&main_caller(), path.to_str().unwrap(), 1, &digest);
+            sink.release.wait();
+            assert_eq!(first.join().unwrap().unwrap().revision, 1);
+            assert_eq!(before, Ok(1));
+            assert_eq!(installed.unwrap().revision, 2);
+        });
+        assert_eq!(sink.revisions(), [1, 2]);
+        assert!(sink.phases().is_empty());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn a_paused_publish_blocks_no_snapshot_and_keeps_the_exact_sequence() {
+        let process = Process::new("1.0.0", &["audio.frames"]);
+        let sink = Arc::new(RecordingSink::default());
+        sink.pause
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let state = Arc::new(ModHostState::start(
+            &process.root,
+            false,
+            policy(),
+            sink.clone(),
+        ));
+        let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+        let active = state
+            .activate(&main_caller(), "fixture.worker", installed)
+            .unwrap();
+        let worker = state.with_process(|runtime| runtime.inject_fixture(|_| "supervisor-clean"));
+        sink.clear();
+
+        let starter = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+        };
+        sink.entered.wait();
+        // The elected drainer holds no slot lock while the sink runs: a read
+        // succeeds and a command queues the higher sequence without waiting.
+        let snapshot = state.snapshot(&main_caller()).unwrap();
+        assert_eq!(snapshot.revision, active.revision);
+        assert_eq!(
+            snapshot.mods[0]
+                .process
+                .as_ref()
+                .map(|view| (view.state, view.sequence)),
+            Some(("running", 2))
+        );
+        let stopped = state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        assert_eq!((stopped.state, stopped.sequence), ("stopped", 4));
+        sink.release.wait();
+        assert_eq!(starter.join().unwrap().unwrap().sequence, 2);
+
+        // Nothing overtook the paused first event and no view bumped the
+        // registry revision.
+        assert_eq!(
+            sink.phases(),
+            [("starting", 1), ("running", 2), ("stopping", 3), ("stopped", 4)]
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(worker.starts(), 1);
+        worker.assert_reaped();
     }
 }

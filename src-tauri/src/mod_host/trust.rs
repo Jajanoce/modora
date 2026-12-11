@@ -47,9 +47,9 @@ pub(super) fn check(
     prior_capabilities: Option<&[String]>,
     capability_consent: bool,
 ) -> Result<ApprovalKind, &'static str> {
-    let pinned = pins
-        .iter()
-        .find(|pin| pin.id == candidate.manifest.id && pin.version == candidate.manifest.version);
+    let pinned = pins.iter().find(|pin| {
+        pin.id == candidate.manifest.id() && pin.version == *candidate.manifest.version()
+    });
     let (digest, kind) = match (pinned, approval) {
         (Some(pin), _) => (pin.digest.as_str(), ApprovalKind::CuratedPin),
         (None, Some(approval)) => (approval.digest.as_str(), ApprovalKind::LocalApproval),
@@ -77,7 +77,7 @@ pub(super) fn require_trust(
     }
     if !capability_consent
         && prior_capabilities
-            .is_some_and(|prior| capabilities_changed(prior, &candidate.manifest.capabilities))
+            .is_some_and(|prior| capabilities_changed(prior, candidate.manifest.capabilities()))
     {
         return Err("E_CAPABILITY");
     }

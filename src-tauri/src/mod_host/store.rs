@@ -3,11 +3,14 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
-use super::import;
+use super::{
+    import,
+    manifest::{ProcessManifest, Setting},
+};
 
 const STORAGE: &str = "E_STORAGE";
 
@@ -112,6 +115,22 @@ impl Store {
         fs::read(path).map_err(|_| STORAGE)
     }
 
+    /// Re-verifies the stored platform entry without launching it.
+    pub(super) fn verify_process_entry(
+        &self,
+        id: &str,
+        version: &str,
+        process: &ProcessManifest,
+    ) -> Result<(), &'static str> {
+        let manifest = self
+            .root
+            .join("packages")
+            .join(id)
+            .join(version)
+            .join("mod.json");
+        import::verify_process_entry(&manifest, process).map(|_| ())
+    }
+
     /// Writes the exact imported bytes before the registry commit. Repeating the
     /// same version and bytes is idempotent; different bytes are rejected.
     pub(super) fn place_package(
@@ -145,6 +164,114 @@ impl Store {
             sync_dir(parent).map_err(|_| STORAGE)?;
         }
         Ok(())
+    }
+
+    /// Publishes a v2 process package: only `mod.json` and the current-platform
+    /// entry executable are inside. An interpreter, runtime libraries and model
+    /// files the entry loads stay outside the package and are not covered by the
+    /// manifest digest or the entry digest; this host installs only the verified
+    /// bytes and later launches only the entry.
+    ///
+    /// The complete version directory is staged privately on the same filesystem
+    /// and published by one rename, so no partially visible package can exist.
+    pub(super) fn place_process_package(
+        &self,
+        id: &str,
+        version: &str,
+        bytes: &[u8],
+        entry: &import::ProcessEntry,
+    ) -> Result<(), &'static str> {
+        let packages = self.root.join("packages");
+        let package = packages.join(id);
+        let directory = package.join(version);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if !metadata.is_dir() => return Err(STORAGE),
+            Ok(_) => {
+                let manifest = directory.join("mod.json");
+                let metadata = fs::symlink_metadata(&manifest).map_err(|_| STORAGE)?;
+                if !metadata.is_file() || fs::read(&manifest).map_err(|_| STORAGE)? != bytes {
+                    return Err("E_DIGEST");
+                }
+                let verified =
+                    import::verified_entry(&directory, &entry.relative, &entry.digest)?;
+                if verified.size != entry.size {
+                    return Err("E_DIGEST");
+                }
+                sync_package(&directory, &package, &packages, &self.root)?;
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
+        }
+
+        // A top-level "mod.json" component would collide with the manifest file
+        // every package writes itself. No other entry name is restricted.
+        if entry.relative.split('/').next() == Some("mod.json") {
+            return Err("E_ENTRY");
+        }
+        let staging = self.staging_install_dir(id, version)?;
+        let mut staged = StagingDir::new(staging);
+        let root = staged.path.clone();
+        write_private(&root.join("mod.json"), bytes, 0o600)?;
+
+        let parts: Vec<&str> = entry.relative.split('/').collect();
+        let (name, parents) = parts.split_last().ok_or("E_ENTRY")?;
+        let mut parent = root.clone();
+        let mut directories = Vec::new();
+        for component in parents {
+            parent.push(component);
+            match create_private_dir(&parent) {
+                Ok(()) => directories.push(parent.clone()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err("E_ENTRY")
+                }
+                Err(_) => return Err(STORAGE),
+            }
+        }
+        copy_entry(&entry.file, &parent.join(name), entry.size)?;
+        for directory in directories.iter().rev() {
+            sync_dir(directory).map_err(|_| STORAGE)?;
+        }
+        sync_dir(&root).map_err(|_| STORAGE)?;
+
+        // Re-read the staged bytes. A source modified after approval can never
+        // become the published package because the digest and size must match.
+        let verified = import::verified_entry(&root, &entry.relative, &entry.digest)?;
+        if verified.size != entry.size {
+            return Err("E_DIGEST");
+        }
+        drop(verified);
+        ensure_dir(&package)?;
+        // The store lock admits one writer; the destination was absent or was
+        // verified idempotent above, so no existing version is replaced.
+        fs::rename(&root, &directory).map_err(|_| STORAGE)?;
+        staged.disarm();
+        // Persist the source removal too, so a crash cannot resurrect staging.
+        sync_dir(&self.root.join("staging")).map_err(|_| STORAGE)?;
+        sync_package(&directory, &package, &packages, &self.root)
+    }
+
+    fn staging_install_dir(&self, id: &str, version: &str) -> Result<PathBuf, &'static str> {
+        let staging = self.root.join("staging");
+        ensure_dir(&staging)?;
+        let digest = import::sha256(format!("install/{id}/{version}").as_bytes());
+        let stem = format!("install-{}", &digest[..32]);
+        let mut suffix = 0u32;
+        loop {
+            let path = if suffix == 0 {
+                staging.join(&stem)
+            } else {
+                staging.join(format!("{stem}-{suffix}"))
+            };
+            match create_private_dir(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
+                Err(_) => return Err(STORAGE),
+            }
+            if suffix > 1000 {
+                return Err(STORAGE);
+            }
+        }
     }
 
     /// Replaces the preserved settings mirror atomically. The committed
@@ -205,6 +332,45 @@ impl Store {
             .map_err(|_| STORAGE)
             .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|_| STORAGE))
             .map(Some)
+    }
+
+    /// Installed package root for one committed version.
+    pub(super) fn package_dir(&self, id: &str, version: &str) -> PathBuf {
+        self.root.join("packages").join(id).join(version)
+    }
+
+    /// Private per-mod data directory; also the worker's cwd.
+    pub(super) fn data_dir(&self, id: &str) -> PathBuf {
+        self.root.join("data").join(id)
+    }
+
+    /// Publishes the per-launch settings document. The committed registry values
+    /// are authoritative; defaults fill only missing declared keys. A failing
+    /// value, directory or write returns `E_STORAGE` before anything is launched.
+    pub(super) fn write_launch_settings(
+        &self,
+        id: &str,
+        schema: &BTreeMap<String, Setting>,
+        stored: &BTreeMap<String, Value>,
+    ) -> Result<(), &'static str> {
+        let values = schema
+            .iter()
+            .map(|(key, field)| {
+                let value = match stored.get(key) {
+                    Some(value) if field.accepts(value) => value.clone(),
+                    Some(_) => return Err(STORAGE),
+                    None => field.default_value(),
+                };
+                Ok((key.clone(), value))
+            })
+            .collect::<Result<BTreeMap<String, Value>, &'static str>>()?;
+        let bytes = serde_json::to_vec(&LaunchSettings {
+            schema_version: 1,
+            mod_id: id,
+            values,
+        })
+        .map_err(|_| STORAGE)?;
+        write_launch_atomic(&self.private_data_dir(id)?, &bytes)
     }
 
     #[cfg(test)]
@@ -406,6 +572,105 @@ fn ensure_dir(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), &'static str> {
+    let mut options = private_write();
+    options.create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.open(path).map_err(|_| STORAGE)?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| STORAGE)
+}
+
+fn copy_entry(source: &File, path: &Path, size: u64) -> Result<(), &'static str> {
+    let mut output = private_write()
+        .create_new(true)
+        .open(path)
+        .map_err(|_| STORAGE)?;
+    // The entry must be executable but never readable or writable by others.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        output
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .map_err(|_| STORAGE)?;
+    }
+    let mut source = source;
+    let mut copied = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = source.read(&mut buffer).map_err(|_| "E_ENTRY")?;
+        if read == 0 {
+            break;
+        }
+        copied += read as u64;
+        if copied > import::MAX_ENTRY_BYTES {
+            return Err("E_ENTRY");
+        }
+        if copied > size {
+            return Err("E_DIGEST");
+        }
+        output.write_all(&buffer[..read]).map_err(|_| STORAGE)?;
+    }
+    if copied != size {
+        return Err("E_DIGEST");
+    }
+    output.sync_all().map_err(|_| STORAGE)
+}
+
+fn sync_package(
+    directory: &Path,
+    package: &Path,
+    packages: &Path,
+    root: &Path,
+) -> Result<(), &'static str> {
+    for parent in [directory, package, packages, root] {
+        sync_dir(parent).map_err(|_| STORAGE)?;
+    }
+    Ok(())
+}
+
+/// Removes this call's own partial version directory on failure.
+struct StagingDir {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StagingDir {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 /// Removes this call's own staging file on drop; a renamed file no longer exists.
 struct Staging<'a>(&'a Path);
 
@@ -413,6 +678,80 @@ impl Drop for Staging<'_> {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.0);
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchSettings<'a> {
+    schema_version: u32,
+    mod_id: &'a str,
+    values: BTreeMap<String, Value>,
+}
+
+impl Store {
+    /// Creates or validates the real private data directory used as the worker cwd.
+    fn private_data_dir(&self, id: &str) -> Result<PathBuf, &'static str> {
+        if !super::manifest::valid_id(id) {
+            return Err(STORAGE);
+        }
+        let data = self.root.join("data");
+        ensure_dir(&data)?;
+        private_real_dir(&data)?;
+        let directory = data.join(id);
+        match create_private_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(STORAGE),
+        }
+        private_real_dir(&directory)?;
+        Ok(directory)
+    }
+}
+
+fn private_real_dir(path: &Path) -> Result<(), &'static str> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| STORAGE)?;
+    if !metadata.is_dir() {
+        return Err(STORAGE);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if metadata.permissions().mode() & 0o777 != 0o700
+            || metadata.uid() != unsafe { libc::geteuid() }
+        {
+            return Err(STORAGE);
+        }
+    }
+    Ok(())
+}
+
+/// Atomic, private delivery: exclusive temp inside the validated directory,
+/// fsync before rename and a directory sync afterwards.
+fn write_launch_atomic(directory: &Path, bytes: &[u8]) -> Result<(), &'static str> {
+    const NAME: &str = "launch-settings.json";
+    let pending = directory.join(format!("{NAME}.pending"));
+    if fs::symlink_metadata(&pending).is_ok() {
+        fs::rename(&pending, directory.join(format!("{NAME}.interrupted")))
+            .map_err(|_| STORAGE)?;
+    }
+    let mut file = private_write()
+        .create_new(true)
+        .open(&pending)
+        .map_err(|_| STORAGE)?;
+    let _staging = Staging(&pending);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| STORAGE)?;
+    }
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| STORAGE)?;
+    drop(file);
+    sync_dir(directory).map_err(|_| STORAGE)?;
+    fs::rename(&pending, directory.join(NAME)).map_err(|_| STORAGE)?;
+    sync_dir(directory).map_err(|_| STORAGE)
 }
 
 fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
@@ -471,6 +810,55 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    fn names(path: &Path) -> Vec<String> {
+        let mut values: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        values.sort();
+        values
+    }
+
+    #[test]
+    fn process_placement_publishes_only_verified_files_and_never_overwrites_a_version() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let worker_path = dir.path().join("worker");
+        fs::write(&worker_path, b"fixture worker").unwrap();
+        fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o700)).unwrap();
+        let entry = import::ProcessEntry {
+            relative: "bin/worker".into(),
+            digest: import::sha256(b"fixture worker"),
+            size: b"fixture worker".len() as u64,
+            file: std::fs::File::open(&worker_path).unwrap(),
+        };
+        let bytes = br#"{"fixture":true}"#;
+        let place = |bytes: &[u8]| {
+            store.place_process_package("fixture.worker", "1.0.0", bytes, &entry)
+        };
+        place(bytes).unwrap();
+        let package = root.join("packages/fixture.worker/1.0.0");
+        let stored = package.join("bin/worker");
+        assert_eq!(names(&package), ["bin", "mod.json"]);
+        assert_eq!(names(&package.join("bin")), ["worker"]);
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), bytes);
+        assert_eq!(fs::read(&stored).unwrap(), b"fixture worker");
+        assert_eq!(fs::metadata(&stored).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read_dir(root.join("staging")).unwrap().count(), 0);
+
+        // Matching bytes and a still-verified entry are idempotent.
+        place(bytes).unwrap();
+        assert_eq!(place(b"{}"), Err("E_DIGEST"));
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), bytes);
+
+        // A matching manifest with a tampered stored entry is refused.
+        fs::write(&stored, b"changed").unwrap();
+        fs::set_permissions(&stored, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(place(bytes), Err("E_DIGEST"));
+    }
 
     #[test]
     fn package_directory_chain_is_synced_before_registry_commit() {
@@ -659,5 +1047,124 @@ mod tests {
             DIR_SYNCS.with_borrow_mut(|log| log.take().unwrap()).len(),
             0
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_settings_are_exact_private_and_keep_the_mirror() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let schema: BTreeMap<String, Setting> = serde_json::from_value(json!({
+            "enabled": {"type": "boolean", "default": true},
+            "limit": {"type": "integer", "min": 1, "max": 5, "default": 1},
+            "label": {"type": "string", "maxLength": 8, "default": "auto"},
+            "mode": {"type": "enum", "values": ["observe", "show-normal"], "default": "observe"},
+        }))
+        .unwrap();
+        store
+            .write_settings(
+                "fixture.worker",
+                &BTreeMap::from([("mirror".to_owned(), json!(1))]),
+            )
+            .unwrap();
+        let mirror = fs::read(root.join("data/fixture.worker/settings.json")).unwrap();
+        let stored = BTreeMap::from([
+            ("enabled".to_owned(), json!(false)),
+            ("limit".to_owned(), json!(3)),
+            ("label".to_owned(), json!("")),
+            ("undeclared".to_owned(), json!("ignored")),
+        ]);
+        store.write_launch_settings("fixture.worker", &schema, &stored).unwrap();
+
+        let data = root.join("data/fixture.worker");
+        let launch = data.join("launch-settings.json");
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":false,"label":"","limit":3,"mode":"observe"}}"#
+        );
+        assert_eq!(
+            fs::metadata(&launch).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), mirror);
+        assert_eq!(names(&data), ["launch-settings.json", "settings.json"]);
+
+        // A later launch overwrites the file and still leaves the mirror alone.
+        let stored = BTreeMap::from([("enabled".to_owned(), json!(true))]);
+        store.write_launch_settings("fixture.worker", &schema, &stored).unwrap();
+        assert_eq!(
+            fs::read(&launch).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.worker","values":{"enabled":true,"label":"auto","limit":1,"mode":"observe"}}"#
+        );
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), mirror);
+
+        // An empty schema still writes the complete envelope.
+        store
+            .write_launch_settings("fixture.empty", &BTreeMap::new(), &BTreeMap::new())
+            .unwrap();
+        assert_eq!(
+            fs::read(root.join("data/fixture.empty/launch-settings.json")).unwrap(),
+            br#"{"schemaVersion":1,"modId":"fixture.empty","values":{}}"#
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn launch_settings_fail_closed_without_partial_files_or_symlink_following() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let schema = BTreeMap::from([("enabled".to_owned(), Setting::Boolean { default: true })]);
+        store
+            .write_settings("fixture.worker", &BTreeMap::new())
+            .unwrap();
+        let data = root.join("data/fixture.worker");
+        fs::write(data.join("settings.json"), b"mirror").unwrap();
+
+        assert_eq!(
+            store.write_launch_settings(
+                "fixture.worker",
+                &schema,
+                &BTreeMap::from([("enabled".to_owned(), json!("yes"))])
+            ),
+            Err(STORAGE)
+        );
+        assert!(!data.join("launch-settings.json").exists());
+        assert!(!data.join("launch-settings.json.pending").exists());
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), b"mirror");
+
+        // The final rename fails deterministically and the staging file is removed.
+        fs::create_dir(data.join("launch-settings.json")).unwrap();
+        assert_eq!(
+            store.write_launch_settings("fixture.worker", &schema, &BTreeMap::new()),
+            Err(STORAGE)
+        );
+        assert!(data.join("launch-settings.json").is_dir());
+        assert!(!data.join("launch-settings.json.pending").exists());
+
+        // A public data dir and a symlinked one are both refused.
+        let public = root.join("data/fixture.public");
+        fs::create_dir(&public).unwrap();
+        fs::set_permissions(&public, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            store.write_launch_settings("fixture.public", &schema, &BTreeMap::new()),
+            Err(STORAGE)
+        );
+        fs::remove_dir_all(&data).unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, &data).unwrap();
+        assert_eq!(
+            store.write_launch_settings("fixture.worker", &schema, &BTreeMap::new()),
+            Err(STORAGE)
+        );
+        assert!(!outside.join("launch-settings.json").exists());
     }
 }
