@@ -830,6 +830,18 @@ fn tick(
     // Phases two and three: the spawn and the handshake run with no slot lock
     // held, so reads and the stop path keep answering for that whole window.
     for (id, ticket) in restarts {
+        // A ticket can wait here behind another handshake, and a stop cancels it
+        // in the meantime: relaunch only a reservation that is still current.
+        let generation = ticket.generation();
+        let current = mutate_process(inner, sink, |_, process, shutting_down| {
+            !shutting_down && process.still_reserved(&id, generation)
+        });
+        if current != Some(true) {
+            // The stop published the cancellation and left no child to reap, so
+            // dropping the ticket balances the launch and the supervisor once.
+            mutate_process(inner, sink, |_, process, _| process.discarded(&id, true));
+            continue;
+        }
         let (generation, launched) = super::process::runtime::launch_ticket(ticket);
         let settled = mutate_process(inner, sink, |host, process, shutting_down| {
             process.settle_start(host, &id, generation, launched, shutting_down)
@@ -3591,6 +3603,22 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl Parked {
+        /// A second installed process, so one tick can owe two restarts.
+        fn with_second(self) -> (Self, Process) {
+            let mut other = Process::new("1.0.0", &["audio.frames"]);
+            let mut manifest: serde_json::Value = serde_json::from_slice(&other.bytes).unwrap();
+            manifest["id"] = json!("fixture.other");
+            other.bytes = serde_json::to_vec(&manifest).unwrap();
+            fs::write(&other.path, &other.bytes).unwrap();
+            let revision = self.state.snapshot(&main_caller()).unwrap().revision;
+            let installed = install_fixture(&self.state, &other.path, &other.bytes, revision);
+            self.state.activate(&main_caller(), "fixture.other", installed).unwrap();
+            (self, other)
+        }
+    }
+
     #[test]
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     fn s4_u1_parked_start_keeps_reads_answering_and_reports_starting() {
@@ -3806,6 +3834,67 @@ mod tests {
             );
             assert_eq!(parked.worker.starts(), 2);
             parked.state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u3_a_stop_while_a_restart_is_queued_never_spawns_it() {
+        let (parked, _second) = Parked::restarting().with_second();
+        // Both first launches crash before ready, so both retries are due.
+        for id in ["fixture.other", "fixture.worker"] {
+            assert_eq!(parked.state.process_start(&main_caller(), id).unwrap().state, "crashed");
+        }
+        std::thread::scope(|scope| {
+            let ticker = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || {
+                    // `fixture.other` takes the first handshake and parks, so the
+                    // `fixture.worker` ticket is still queued when the user stops it.
+                    state.advance_process(Instant::now() + Duration::from_secs(30));
+                })
+            };
+            parked.wait_parked();
+            let stopped = parked
+                .while_parked(|| parked.state.process_stop(&main_caller(), "fixture.worker"))
+                .expect("the stop blocked on the parked handshake")
+                .unwrap();
+            assert_eq!((stopped.state, stopped.generation), ("stopping", 2));
+            ticker.join().unwrap();
+            // The queued ticket was cancelled while it waited: it never spawns, so
+            // only the first restart launched a child and this stop is terminal.
+            let queued = parked
+                .state
+                .process_status(&main_caller())
+                .unwrap()
+                .processes
+                .into_iter()
+                .find(|entry| entry.id == "fixture.worker")
+                .unwrap()
+                .process;
+            assert_eq!((queued.state, queued.generation), ("stopped", 2));
+            assert_eq!(parked.worker.starts(), 3, "the cancelled ticket was spawned");
+            let phases: Vec<_> = parked
+                .sink
+                .process
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(id, _)| id == "fixture.worker")
+                .map(|(_, view)| (view.state, view.sequence))
+                .collect();
+            assert_eq!(
+                phases,
+                [
+                    ("starting", 1),
+                    ("crashed", 2),
+                    ("starting", 3),
+                    ("stopping", 4),
+                    ("stopped", 5)
+                ]
+            );
+            parked.state.process_stop(&main_caller(), "fixture.other").unwrap();
             parked.worker.assert_reaped();
         });
     }

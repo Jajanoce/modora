@@ -871,6 +871,14 @@ mod imp {
             self.in_flight
         }
 
+        /// A queued restart launches only while its own reservation is current:
+        /// a stop in the meantime cancelled it and owns the terminal state.
+        pub(in crate::mod_host) fn still_reserved(&self, id: &str, generation: u64) -> bool {
+            self.workers
+                .get(id)
+                .is_some_and(|worker| worker.reserved(generation))
+        }
+
         #[cfg(test)]
         pub(in crate::mod_host) fn ping(&mut self, id: &str, nonce: u64) {
             use super::super::broker::Port;
@@ -956,6 +964,7 @@ mod imp {
     impl ProcessRuntime {
         pub(in crate::mod_host) fn new(_: bool) -> Self { Self }
         pub(in crate::mod_host) fn in_flight(&self) -> usize { 0 }
+        pub(in crate::mod_host) fn still_reserved(&self, _: &str, _: u64) -> bool { false }
         pub(in crate::mod_host) fn enable(&mut self) {}
         pub(in crate::mod_host) fn view(&self, _: &str) -> ProcessView { ProcessView { state: "stopped", mic: "stopped", generation: 0, sequence: 0, failures: 0, last_error: Some("E_UNSUPPORTED") } }
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }

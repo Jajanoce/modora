@@ -197,6 +197,12 @@ pub(in crate::mod_host) struct LaunchTicket {
 }
 
 impl LaunchTicket {
+    /// The generation this reservation owns, read before the spawn so a ticket
+    /// that waited can be revalidated against its own supervisor.
+    pub(in crate::mod_host) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Spawns with no slot lock held, handing back the reserved generation with
     /// the child it produced or the failure that closed it.
     pub(super) fn launch(self) -> (u64, Result<RunningWorker, StartupError>) {
