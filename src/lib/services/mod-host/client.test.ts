@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createModHostClient } from './client.ts';
 import { mapModHostError } from './errors.ts';
 
-test('v1 invokes the exact 13 admin commands and only their camelCase arguments', async () => {
+test('v1 invokes the exact 18 admin commands and only their camelCase arguments', async () => {
 	const actual: unknown[] = [];
 	const response = { revision: 7, bubble: { legacy: true }, mods: [] };
 	const client = createModHostClient(async (command, args) => {
@@ -29,6 +29,11 @@ test('v1 invokes the exact 13 admin commands and only their camelCase arguments'
 		[() => client.setSettings(id, settings, 7), 'mod_host_set_settings', { id, settings, expectedRevision }],
 		[() => client.purge(id, 7, true), 'mod_host_purge', { id, expectedRevision, confirmed: true }],
 		[() => client.revoke(id, 7), 'mod_host_revoke', { id, expectedRevision }],
+		[() => client.processStart(id), 'mod_host_process_start', { id }],
+		[() => client.processStop(id), 'mod_host_process_stop', { id }],
+		[() => client.processPause(id), 'mod_host_process_pause', { id }],
+		[() => client.processResume(id), 'mod_host_process_resume', { id }],
+		[() => client.processStatus(), 'mod_host_process_status', undefined],
 	] as const;
 	assert.equal(Object.keys(client).length, cases.length);
 	for (const [call, command, args] of cases) {
@@ -41,6 +46,7 @@ test('v1 maps bare error codes without propagating internal details', async () =
 	for (const code of [
 		'E_SCHEMA', 'E_UNSUPPORTED_API', 'E_CAPABILITY', 'E_DIGEST', 'E_TRUST', 'E_CONFLICT',
 		'E_UNAUTHORIZED', 'E_NOT_FOUND', 'E_BUSY', 'E_STORAGE', 'E_ROLLBACK_UNAVAILABLE', 'E_SAFE_MODE',
+		'E_NOT_PROCESS', 'E_NOT_ACTIVE', 'E_NOT_RUNNING', 'E_UNSUPPORTED', 'E_DISABLED',
 	]) {
 		assert.equal(mapModHostError(code), code);
 	}
