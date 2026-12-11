@@ -30,7 +30,8 @@
 	let installationSeq = 0;
 	let catchUpSeq = 0;
 	// Non-reactive identity bookkeeping: an installation token per installed id and the in-flight
-	// process action per mod. It is never rendered and resets with the snapshot.
+	// process action per mod. A token persists while its id stays installed and is dropped when it
+	// leaves the snapshot or `allowed` becomes false; an active request is cleared when it completes.
 	const installations: Record<string, number> = {};
 	const activeRequest: Record<string, number> = {};
 	const hasProcessMod = $derived(!!snapshot?.mods.some((mod) => mod.kind === 'process'));
@@ -144,14 +145,16 @@
 		}
 	});
 
+	const CATCH_UP_BACKOFF_MS = [250, 750];
+
 	function wait(ms: number) {
 		return new Promise((resolve) => setTimeout(resolve, ms));
 	}
 
 	async function catchUp(ticket: number) {
 		const session = epoch;
-		for (let attempt = 0; attempt < 3; attempt++) {
-			if (attempt > 0) await wait(attempt === 1 ? 250 : 750);
+		for (let attempt = 0; attempt <= CATCH_UP_BACKOFF_MS.length; attempt++) {
+			if (attempt > 0) await wait(CATCH_UP_BACKOFF_MS[attempt - 1] ?? 0);
 			if (ticket !== catchUpSeq || session !== epoch || !allowed) return;
 			if (await syncProcesses()) return;
 			if (ticket !== catchUpSeq || session !== epoch || !allowed) return;
@@ -160,10 +163,12 @@
 
 	async function syncProcesses() {
 		const ticket = epoch;
+		const tokens = { ...installations };
 		const result = await client.processStatus();
 		if (ticket !== epoch || !allowed || result.status !== 'ok' || !Array.isArray(result.value?.processes)) return false;
 		for (const entry of result.value.processes) {
-			if (typeof entry?.id === 'string' && isProcessView(entry)) ingestProcess(entry.id, entry);
+			// The read may predate a reinstall, so its result belongs only to the installations it saw.
+			if (typeof entry?.id === 'string' && installations[entry.id] === tokens[entry.id] && isProcessView(entry)) ingestProcess(entry.id, entry);
 		}
 		return true;
 	}

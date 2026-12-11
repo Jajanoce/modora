@@ -360,3 +360,23 @@ test('a repeatedly failing catch-up status read stops after three attempts', asy
 	await worker.getByRole('button', { name: 'Stop process', exact: true }).click();
 	await expect(worker.getByText('Stopped', { exact: true })).toBeVisible();
 });
+
+test('a status read started before uninstall cannot overwrite the reinstall', async ({ page }) => {
+	const worker = await openMods(page);
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.set('local.worker', { state: 'running', mic: 'idle' }));
+	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.holdNextStatus = true; });
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect.poll(async () => (await stubState(page)).held).toBe(true);
+	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.reinstall({ state: 'stopped' }));
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const again = page.getByRole('region', { name: 'local.worker', exact: true });
+	await expect(again.getByText('Stopped', { exact: true })).toBeVisible();
+	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.releaseStatus());
+	await expect.poll(async () => (await stubState(page)).held).toBe(false);
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+	await expect(again.getByText('Stopped', { exact: true })).toBeVisible();
+	await expect(again.getByText('Running', { exact: true })).toHaveCount(0);
+	await expect(again.getByRole('button', { name: 'Start process', exact: true })).toBeEnabled();
+});
