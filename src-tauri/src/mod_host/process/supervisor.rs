@@ -186,7 +186,7 @@ enum Launch<'a> {
 /// The owned inputs of one reserved launch: it leaves the slot lock so the
 /// spawn and the handshake run with no host access, and its generation is the
 /// fence a later adoption is checked against.
-pub(super) struct LaunchTicket {
+pub(in crate::mod_host) struct LaunchTicket {
     manifest: Arc<ProcessManifest>,
     package: PathBuf,
     data: PathBuf,
@@ -464,6 +464,7 @@ impl<'a> Supervisor<'a> {
         std::mem::take(&mut self.observations)
     }
 
+    #[cfg(test)]
     pub(super) fn start(&mut self) -> Result<(), SupervisorError> {
         if self.safe_mode {
             return Err(SupervisorError::SafeMode);
@@ -477,6 +478,8 @@ impl<'a> Supervisor<'a> {
 
     /// Explicit user start of a disabled process: clears the failure streak
     /// before one launch attempt. `E_DISABLED` only if it stays disabled.
+    /// The slot-owning caller of the runtime owner uses `start_reserved`.
+    #[cfg(test)]
     pub(super) fn start_explicit(&mut self) -> Result<(), SupervisorError> {
         if self.safe_mode {
             return Err(SupervisorError::SafeMode);
@@ -524,6 +527,10 @@ impl<'a> Supervisor<'a> {
         })
     }
 
+    pub(super) fn in_flight(&self) -> Option<u64> {
+        self.in_flight
+    }
+
     /// Current only while nothing cancelled it and the phase still belongs to it.
     pub(super) fn reserved(&self, generation: u64) -> bool {
         !self.cancelled
@@ -544,6 +551,18 @@ impl<'a> Supervisor<'a> {
         self.in_flight = None;
         let _ = self.settle(worker);
         None
+    }
+
+    /// Phase three of a failed launch: the failure of a live reservation takes
+    /// the same accounting as a synchronous one, so it never strands `starting`;
+    /// a cancelled reservation has no child left to adopt.
+    pub(super) fn failed(&mut self, generation: u64, failure: StartupError) {
+        if self.reserved(generation) {
+            self.in_flight = None;
+            let _ = self.launch_failed(failure);
+        } else if self.in_flight == Some(generation) {
+            self.discarded(failure.cleanup.is_none());
+        }
     }
 
     /// Terminal phase of a cancelled launch: only a confirmed reap stops it.
@@ -612,47 +631,45 @@ impl<'a> Supervisor<'a> {
         self.begin_launch()?;
         match self.spawn() {
             Ok(worker) => self.settle(worker),
-            Err(failure) => {
-                let cause = failure.cause;
-                let cleanup = failure.cleanup;
-                let exit = failure.exit.filter(|_| cause == LaunchError::Closed);
-                self.startup_error = Some(failure);
-                // No exit status is authoritative until cleanup confirms the reap.
-                if let Some(cleanup) = cleanup {
-                    self.cleanup_failed = true;
-                    self.record_failure(cleanup, Instant::now(), true);
-                    return Err(SupervisorError::Launch(cleanup));
-                }
-                match exit.map(exit_outcome) {
-                    Some(ExitOutcome::Setup(code)) => {
-                        self.retain_exit(exit.expect("known natural exit"), code);
-                        self.health = None;
-                        self.backoff.retry_at = None;
-                        self.transition(State::Disabled);
-                        Err(SupervisorError::Disabled)
-                    }
-                    Some(ExitOutcome::Streak(code)) => {
-                        let exit = exit.expect("known natural exit");
-                        self.record_failure_with(
-                            LaunchError::Exit(exit),
-                            code,
-                            Instant::now(),
-                            false,
-                        );
-                        Err(SupervisorError::Launch(LaunchError::Exit(exit)))
-                    }
-                    Some(ExitOutcome::Stopped) => {
-                        // Exit 0 before Ready is not a clean shutdown: the
-                        // handshake failed, so the host launch-failure pathway
-                        // keeps its cause, its streak and its retry.
-                        self.record_failure(cause, Instant::now(), false);
-                        Err(SupervisorError::Launch(cause))
-                    }
-                    None => {
-                        self.record_failure(cause, Instant::now(), false);
-                        Err(SupervisorError::Launch(cause))
-                    }
-                }
+            Err(failure) => self.launch_failed(failure),
+        }
+    }
+
+    /// The closed outcome of one failed launch attempt.
+    fn launch_failed(&mut self, failure: StartupError) -> Result<(), SupervisorError> {
+        let cause = failure.cause;
+        let cleanup = failure.cleanup;
+        let exit = failure.exit.filter(|_| cause == LaunchError::Closed);
+        self.startup_error = Some(failure);
+        // No exit status is authoritative until cleanup confirms the reap.
+        if let Some(cleanup) = cleanup {
+            self.cleanup_failed = true;
+            self.record_failure(cleanup, Instant::now(), true);
+            return Err(SupervisorError::Launch(cleanup));
+        }
+        match exit.map(exit_outcome) {
+            Some(ExitOutcome::Setup(code)) => {
+                self.retain_exit(exit.expect("known natural exit"), code);
+                self.health = None;
+                self.backoff.retry_at = None;
+                self.transition(State::Disabled);
+                Err(SupervisorError::Disabled)
+            }
+            Some(ExitOutcome::Streak(code)) => {
+                let exit = exit.expect("known natural exit");
+                self.record_failure_with(LaunchError::Exit(exit), code, Instant::now(), false);
+                Err(SupervisorError::Launch(LaunchError::Exit(exit)))
+            }
+            Some(ExitOutcome::Stopped) => {
+                // Exit 0 before Ready is not a clean shutdown: the handshake
+                // failed, so the host launch-failure pathway keeps its cause,
+                // its streak and its retry.
+                self.record_failure(cause, Instant::now(), false);
+                Err(SupervisorError::Launch(cause))
+            }
+            None => {
+                self.record_failure(cause, Instant::now(), false);
+                Err(SupervisorError::Launch(cause))
             }
         }
     }

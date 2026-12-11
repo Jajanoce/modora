@@ -10,7 +10,9 @@ use super::{
     host::{BubbleView, Host, Snapshot},
     import::Candidate,
     manifest::{ModKind, Setting},
-    process::runtime::{ProcessRuntime, ProcessStatus, ProcessView, PROCESS_EVENT},
+    process::runtime::{
+        ProcessRuntime, ProcessStatus, ProcessView, Reserved, Settled, PROCESS_EVENT,
+    },
     trust,
 };
 use serde::Serialize;
@@ -495,12 +497,29 @@ impl ModHostState {
         id: &str,
     ) -> Result<ProcessView, &'static str> {
         caller.require_main()?;
-        self.process_mutate(|host, process, shutting_down| {
-            if shutting_down {
-                return Err("E_BUSY");
+        // Phase one: the gate, the settings write and the reservation, one hold.
+        let planned = self.process_mutate(|host, process, shutting_down| {
+            (!shutting_down).ok_or("E_BUSY")?;
+            process.reserve_start(host, id)
+        })?;
+        let ticket = match planned {
+            Reserved::Current(view) => return Ok(view),
+            Reserved::Launch(ticket) => ticket,
+        };
+        // Phase two: the spawn and the handshake run with no slot lock held, so
+        // reads and the stop path keep answering for that whole window.
+        let (generation, launched) = super::process::runtime::launch_ticket(ticket);
+        let settled = self.process_mutate(|host, process, shutting_down| {
+            Ok(process.settle_start(host, id, generation, launched, shutting_down))
+        })?;
+        match settled {
+            Settled::Done(result) => result,
+            Settled::Discard(reap) => {
+                // A cancelled child is killed and confirmed reaped with no lock.
+                let reaped = reap.map_or(true, |reap| reap());
+                self.process_mutate(|_, process, _| process.discarded(id, reaped))
             }
-            process.start(host, id)
-        })
+        }
     }
 
     pub(crate) fn process_stop(
@@ -1162,7 +1181,7 @@ mod tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        sync::{Arc, Barrier},
+        sync::{Arc, Barrier, Condvar},
     };
     use tauri::Url;
 
@@ -1186,9 +1205,11 @@ mod tests {
         revisions: std::sync::Mutex<Vec<u64>>,
         process: std::sync::Mutex<Vec<(String, ProcessView)>>,
         intents: std::sync::Mutex<Vec<Intent>>,
-        /// Pauses the first process publish until the test releases it, proving
-        /// that no slot lock is held while a sink runs.
+        /// Pauses the next process publish until the test releases it, proving
+        /// that no slot lock is held while a sink runs. `skip_next` lets one
+        /// publish through first, so a test can park on a later event.
         pause: std::sync::atomic::AtomicBool,
+        skip_next: std::sync::atomic::AtomicBool,
         pause_revision: std::sync::atomic::AtomicBool,
         entered: Barrier,
         release: Barrier,
@@ -1201,6 +1222,7 @@ mod tests {
                 process: std::sync::Mutex::new(Vec::new()),
                 intents: std::sync::Mutex::new(Vec::new()),
                 pause: std::sync::atomic::AtomicBool::new(false),
+                skip_next: std::sync::atomic::AtomicBool::new(false),
                 pause_revision: std::sync::atomic::AtomicBool::new(false),
                 entered: Barrier::new(2),
                 release: Barrier::new(2),
@@ -1245,7 +1267,10 @@ mod tests {
         }
 
         fn process(&self, id: &str, view: ProcessView) {
-            if self.pause.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let skipped = self
+                .skip_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            if !skipped && self.pause.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 self.entered.wait();
                 self.release.wait();
             }
@@ -3372,6 +3397,8 @@ mod tests {
     fn a_paused_publish_blocks_no_snapshot_and_keeps_the_exact_sequence() {
         let process = Process::new("1.0.0", &["audio.frames"]);
         let sink = Arc::new(RecordingSink::default());
+        sink.skip_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         sink.pause
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let state = Arc::new(ModHostState::start(
@@ -3418,4 +3445,123 @@ mod tests {
         assert_eq!(worker.starts(), 1);
         worker.assert_reaped();
     }
+
+    /// The injected launch parks between the reservation and the adoption, so a
+    /// test can observe the slot while the spawn is still in flight.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[derive(Default)]
+    struct Gate {
+        parked: bool,
+        released: bool,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    struct Parked {
+        _process: Process,
+        state: Arc<ModHostState>,
+        sink: Arc<RecordingSink>,
+        worker: Arc<TestWorker>,
+        gate: Arc<(Mutex<Gate>, Condvar)>,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl Parked {
+        fn new() -> Self {
+            let process = Process::new("1.0.0", &["audio.frames"]);
+            let (state, sink) = start(&process.root);
+            let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+            state
+                .activate(&main_caller(), "fixture.worker", installed)
+                .unwrap();
+            let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
+            let launch = Arc::clone(&gate);
+            let worker = state.with_process(|runtime| {
+                runtime.inject_fixture(move |_| {
+                    let (lock, wake) = &*launch;
+                    let mut gate = lock.lock().unwrap();
+                    gate.parked = true;
+                    wake.notify_all();
+                    while !gate.released {
+                        gate = wake.wait(gate).unwrap();
+                    }
+                    "supervisor-clean"
+                })
+            });
+            sink.clear();
+            Self { _process: process, state, sink, worker, gate }
+        }
+
+        /// Waits until the launch left the slot lock.
+        fn wait_parked(&self) {
+            let (lock, wake) = &*self.gate;
+            let mut gate = lock.lock().unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while !gate.parked {
+                let left = until.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "the launch never parked");
+                gate = wake.wait_timeout(gate, left).unwrap().0;
+            }
+        }
+
+        /// Runs one command while the launch is parked. The launch is released
+        /// either way, so a blocking command fails on the missing result instead
+        /// of hanging the suite.
+        fn while_parked<T: Send>(&self, command: impl FnOnce() -> T + Send) -> Option<T> {
+            std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let handle = scope.spawn(move || {
+                    let _ = tx.send(command());
+                });
+                let early = rx.recv_timeout(Duration::from_secs(3)).ok();
+                let (lock, wake) = &*self.gate;
+                lock.lock().unwrap().released = true;
+                wake.notify_all();
+                handle.join().unwrap();
+                early
+            })
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_parked_start_keeps_reads_answering_and_reports_starting() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            // The reservation is projected and the slot is free: a snapshot, a
+            // status read, a list and a duplicate start all answer while the
+            // handshake waits, and the duplicate never launches a second child.
+            let read = parked.while_parked(|| {
+                let snapshot = parked.state.snapshot(&main_caller()).unwrap();
+                let status = parked.state.process_status(&main_caller()).unwrap();
+                let listed = parked.state.list(&main_caller()).unwrap();
+                let repeated = parked.state.process_start(&main_caller(), "fixture.worker");
+                (
+                    snapshot.mods[0].process.clone(),
+                    status.processes[0].process.clone(),
+                    listed.mods[0].process.clone(),
+                    repeated,
+                )
+            });
+            let running = starter.join().unwrap().unwrap();
+            let (snapshot, status, listed, repeated) =
+                read.expect("a read blocked on the parked launch");
+            for view in [snapshot, Some(status), listed] {
+                let view = view.expect("the reservation is projected");
+                assert_eq!((view.state, view.generation), ("starting", 1));
+            }
+            assert_eq!(repeated.unwrap().state, "starting");
+            // The launch is adopted once and the ordered drain keeps its phases.
+            assert_eq!((running.state, running.generation), ("running", 1));
+            assert_eq!(parked.sink.phases(), [("starting", 1), ("running", 2)]);
+            assert_eq!(parked.worker.starts(), 1);
+            parked.state.process_stop(&main_caller(), "fixture.worker").unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
 }
