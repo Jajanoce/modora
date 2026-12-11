@@ -3583,6 +3583,68 @@ mod tests {
 
     #[test]
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_stop_during_the_flight_is_stopping_until_the_confirmed_reap() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            let stopped =
+                parked.while_parked(|| parked.state.process_stop(&main_caller(), "fixture.worker"));
+            let started = starter.join().unwrap().unwrap();
+            let stopped = stopped.expect("stop blocked on the parked launch").unwrap();
+            // The stop is the fence: no `stopped` before the in-flight child is
+            // reaped, and no late `running` ever lands.
+            assert_eq!(stopped.state, "stopping", "stopped before the confirmed reap");
+            assert_eq!(started.state, "stopped");
+            let phases = [("starting", 1), ("stopping", 2), ("stopped", 3)];
+            assert_eq!(parked.sink.phases(), phases);
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn s4_u1_a_settle_after_stop_is_never_adopted_as_ready() {
+        let parked = Parked::new();
+        std::thread::scope(|scope| {
+            let starter = {
+                let state = Arc::clone(&parked.state);
+                scope.spawn(move || state.process_start(&main_caller(), "fixture.worker"))
+            };
+            parked.wait_parked();
+            parked
+                .while_parked(|| parked.state.process_stop(&main_caller(), "fixture.worker"));
+            let started = starter.join().unwrap().unwrap();
+            // The child existed, was never published as ready and was reaped:
+            // a cancelled launch is not a failure and grants no new generation.
+            assert_eq!(parked.worker.starts(), 1);
+            assert!(parked
+                .sink
+                .phases()
+                .iter()
+                .all(|(state, _)| *state != "running"));
+            assert_eq!((started.generation, started.failures), (1, 0));
+            assert_eq!((started.state, started.last_error), ("stopped", None));
+            parked.worker.assert_reaped();
+            // Only the confirmed reap lets the id and its generation advance.
+            let restarted = parked
+                .state
+                .process_start(&main_caller(), "fixture.worker")
+                .unwrap();
+            assert_eq!((restarted.state, restarted.generation), ("running", 2));
+            parked
+                .state
+                .process_stop(&main_caller(), "fixture.worker")
+                .unwrap();
+            parked.worker.assert_reaped();
+        });
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     fn s4_u1_shutdown_waits_for_the_in_flight_launch_and_a_confirmed_reap_is_a_clean_close() {
         let parked = Parked::new();
         let marker = parked.process.root.join("run.marker");

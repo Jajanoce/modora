@@ -1723,4 +1723,87 @@ mod tests {
         s.stop().unwrap();
         f.assert_reaped();
     }
+
+    #[test]
+    fn s4_u1a_adoption_settles_ready_and_a_failed_reservation_keeps_the_policy() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        let (generation, launch) = s.start_reserved().unwrap().launch();
+        assert!(s.adopt(generation, spawned(launch)).is_none());
+        assert_eq!(
+            (s.state(), s.generation, s.lease_ready()),
+            (State::Ready, 1, true)
+        );
+        assert_eq!(s.stop(), Ok(Some(StopVia::Quit)));
+        assert_eq!((s.state(), s.reaped_generation), (State::Stopped, Some(1)));
+        f.assert_reaped();
+        // A setup refusal settles exactly as the single-lock launch did.
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "exit-before-ready-3");
+        let (generation, launch) = s.start_reserved().unwrap().launch();
+        let Err(failure) = launch else {
+            panic!("a setup refusal cannot spawn")
+        };
+        s.failed(generation, failure);
+        assert_eq!(
+            (s.state(), s.failures, s.last_error_code()),
+            (State::Disabled, 0, Some("E_WORKER_HANDSHAKE"))
+        );
+        assert!(s.backoff.retry_at.is_none());
+        assert!(!s.reserved(generation));
+        f.assert_reaped();
+        // A host failure keeps its code and the streak, including the tick
+        // restart that still launches through the same policy.
+        let f = fixture();
+        let mut s = Supervisor::new(&f.manifest, &f.package, &f.data, false, timing());
+        s.launcher = Some(Box::new(|_, _| Err(LaunchError::Entry.into())));
+        assert_eq!(
+            s.start_explicit().err(),
+            Some(SupervisorError::Launch(LaunchError::Entry))
+        );
+        assert_eq!(
+            (s.state(), s.failures, s.last_error_code()),
+            (State::Crashed, 1, Some("E_ENTRY"))
+        );
+        s.tick(s.backoff.retry_at.unwrap()).unwrap_err();
+        assert_eq!(s.failures, 2);
+        assert_eq!(s.state(), State::Crashed);
+        s.tick(s.backoff.retry_at.unwrap()).unwrap_err();
+        assert_eq!(s.failures, 3);
+        assert_eq!((s.state(), s.generation), (State::Disabled, 3));
+        assert_eq!(s.last_error_code(), Some("E_ENTRY"));
+        assert_eq!(s.backoff.retry_at, None);
+    }
+
+    #[test]
+    fn s4_u1a_a_discarded_launch_with_a_failed_reap_latches_cleanup() {
+        let f = Arc::new(fixture());
+        let mut s = owned(&f, "supervisor-clean");
+        drop(s.start_reserved().unwrap());
+        assert_eq!(s.stop(), Ok(None));
+        s.discarded(false);
+        assert!(s.cleanup_failed);
+        assert_eq!(
+            (s.state(), s.generation, s.last_error_code()),
+            (State::Disabled, 1, Some("E_WORKER_CLEANUP"))
+        );
+        assert!(s.backoff.retry_at.is_none());
+        let observed: Vec<State> = s.take_observations().iter().map(|o| o.state).collect();
+        assert_eq!(
+            observed,
+            [
+                State::Starting,
+                State::Stopping,
+                State::Crashed,
+                State::Disabled,
+                State::Disabled
+            ]
+        );
+        // The existing stop failure path is exactly what an unconfirmed reap has.
+        assert_eq!(
+            s.stop().err().map(|error| error.code()),
+            Some("E_WORKER_CLEANUP")
+        );
+        assert_eq!(s.start(), Err(SupervisorError::Disabled));
+    }
 }
