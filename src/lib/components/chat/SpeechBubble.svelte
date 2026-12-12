@@ -10,12 +10,23 @@
 		isTyping?: boolean;
 		phase?: ThinkingPhase;
 		onHide?: () => void;
+		/** Read-only projection (ADR-001): while true the bubble renders nothing at
+		 *  all, so it never becomes a blank bubble or reserves layout. Local state
+		 *  (visible, click-to-hide, docked) is kept, so it reappears as it was. */
+		suppressed?: boolean;
 		/** Docked dialog mode: the window moves around in overlay mode, so the
 		 *  bubble anchors above the bottom controls instead of chasing the head */
 		docked?: boolean;
 	}
 
-	let { message, isTyping = false, phase = 'thinking', onHide, docked = false }: Props = $props();
+	let {
+		message,
+		isTyping = false,
+		phase = 'thinking',
+		onHide,
+		docked = false,
+		suppressed = false
+	}: Props = $props();
 
 	const revealSpeedMs = $derived(REVEAL_SPEED_MS[displayStore.textRevealSpeed]);
 
@@ -59,7 +70,7 @@
 	}
 </script>
 
-{#if visible && (message || isTyping)}
+{#if visible && (message || isTyping) && !suppressed}
 	<div
 		class="speech-bubble-container"
 		class:docked

@@ -29,6 +29,8 @@
 		return null;
 	});
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
+	import { shouldSuppress } from '$lib/stores/mod-host-logic';
+	import { modHostStore } from '$lib/stores/mod-host.svelte';
 	import ChatWindow from '$lib/components/chat/ChatWindow.svelte';
 	import { type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import ThinkingImages from '$lib/components/chat/ThinkingImages.svelte';
@@ -109,6 +111,10 @@
 	});
 
 	const showBubble = $derived(displayStore.chatDisplayMode === 'bubble');
+	// A bubble with real content: non-empty text or a visible typing indicator, the
+	// same condition that renders it natively. The projection can only hide one.
+	const hasRealContent = $derived(Boolean(latestResponse || (isTyping && typingDotsVisible)));
+	const suppressBubble = $derived(shouldSuppress(modHostStore.projection, hasRealContent));
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
 	const dockedChat = $derived(windowMode && !photomodeStore.active);
 	let availableHeight = $state(0);
@@ -157,6 +163,9 @@
 			onEvent: events.open
 		})
 	);
+
+	// Read-only bubble projection (ADR-001): this window never mutates mod state.
+	onMount(() => modHostStore.start());
 
 	let modConversation = $state.raw<ReturnType<typeof connectDesktopModConversation>>();
 	onMount(() => {
@@ -295,6 +304,7 @@
 			{#if showBubble && (latestResponse || (isTyping && typingDotsVisible))}
 			<SpeechBubble
 				message={latestResponse}
+				suppressed={suppressBubble}
 				isTyping={isTyping && typingDotsVisible}
 				phase={thinkingPhase}
 				onHide={handleBubbleHide}
