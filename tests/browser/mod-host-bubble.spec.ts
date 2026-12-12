@@ -10,6 +10,8 @@ type BubbleMode = 'observe' | 'hide-when-present' | 'show-normal';
 type BubbleStub = {
 	calls: string[];
 	reads: number;
+	/** Revision events whose listener callback has already run in the page. */
+	processed: number;
 	listening: boolean;
 	revision: number;
 	mode: BubbleMode;
@@ -48,6 +50,7 @@ async function stubBubbleHost(page: Page, options: StubOptions = {}) {
 		const stub: BubbleStub = {
 			calls: [],
 			reads: 0,
+			processed: 0,
 			listening: false,
 			revision: options.revision ?? 1,
 			mode: options.mode ?? 'observe',
@@ -60,7 +63,11 @@ async function stubBubbleHost(page: Page, options: StubOptions = {}) {
 			},
 			emitRevision(revision) {
 				if (revisionHandler === undefined) throw new Error('The revision listener is not registered.');
-				callbacks.get(revisionHandler)?.({ event: 'mod-host-revision', id: 1, payload: { revision } });
+				const handler = callbacks.get(revisionHandler);
+				if (!handler) throw new Error('The revision listener was not registered with the event plugin.');
+				handler({ event: 'mod-host-revision', id: 1, payload: { revision } });
+				// The listener has run for this event, so its revision decision is complete.
+				stub.processed += 1;
 			}
 		};
 		const modItem = () => ({
@@ -141,7 +148,7 @@ const composer = (page: Page) => page.getByRole('textbox', { name: 'Message', ex
 const stubState = (page: Page) =>
 	page.evaluate(() => {
 		const stub = (window as unknown as BubbleWindow).bubbleStub;
-		return { calls: [...stub.calls], reads: stub.reads, listening: stub.listening };
+		return { calls: [...stub.calls], reads: stub.reads, processed: stub.processed, listening: stub.listening };
 	});
 
 const projectionReads = async (page: Page) => (await stubState(page)).reads;
@@ -166,6 +173,31 @@ async function setBubble(page: Page, next: { mode?: BubbleMode; owner?: string |
 
 const emitRevision = (page: Page, revision: number) =>
 	page.evaluate((revision) => (window as unknown as BubbleWindow).bubbleStub.emitRevision(revision), revision);
+
+/**
+ * Emits one revision event and reports the projection reads around it. The
+ * listener callback runs synchronously inside the first page task, and its
+ * `processed` counter proves it ran. The read snapshot is taken in a later page
+ * task: the projection client loads `@tauri-apps/api/core` through a dynamic
+ * import that is already cached by the startup reads, so a refresh requested by
+ * the listener invokes `mod_host_projection` in a microtask that the next task
+ * has necessarily drained. No fixed wait is involved.
+ */
+async function emitRevisionProcessed(page: Page, revision: number) {
+	const handled = await page.evaluate((revision) => {
+		const stub = (window as unknown as BubbleWindow).bubbleStub;
+		const readsBefore = stub.reads;
+		const processedBefore = stub.processed;
+		stub.emitRevision(revision);
+		return { readsBefore, processedBefore };
+	}, revision);
+	const after = await page.evaluate(() => {
+		const stub = (window as unknown as BubbleWindow).bubbleStub;
+		return { reads: stub.reads, processed: stub.processed };
+	});
+	expect(after.processed).toBe(handled.processedBefore + 1);
+	return { readsBefore: handled.readsBefore, readsAfter: after.reads };
+}
 const focusWindow = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
 // The provider request is answered by the browser instead of the Tauri HTTP
@@ -362,12 +394,17 @@ test('a greater revision event re-reads the projection and flips the bubble live
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
 	await expect.poll(async () => projectionReads(page)).toBeGreaterThan(readsBefore);
 
-	// Equal and stale revisions cannot replace the accepted policy.
+	// Equal and stale revisions cannot replace the accepted policy, so neither may
+	// start a projection read. The listener has provably run for each event before
+	// the read counts are compared, so this is not racing the event dispatch.
 	await setBubble(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 6 });
-	await emitRevision(page, 6);
+	const equal = await emitRevisionProcessed(page, 6);
+	expect(equal.readsAfter).toBe(equal.readsBefore);
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
+
 	await setBubble(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 4 });
-	await emitRevision(page, 4);
+	const stale = await emitRevisionProcessed(page, 4);
+	expect(stale.readsAfter).toBe(stale.readsBefore);
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
 
 	// A strictly greater revision still applies, so those two were ignored.

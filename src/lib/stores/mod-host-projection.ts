@@ -5,7 +5,19 @@ import { acceptRevision } from './mod-host-logic.ts';
 /** Event published by the Rust host after every committed revision. */
 export const MOD_HOST_REVISION_EVENT = 'mod-host-revision';
 
+/** A projection read has to answer on its own; a stalled IPC call is abandoned. */
+const DEFAULT_READ_TIMEOUT_MS = 5_000;
+
 type Unsubscribe = () => void;
+
+/**
+ * Timer facility for the per-read deadline. The handle is opaque and is only
+ * passed back to `clear`; the default uses `setTimeout`/`clearTimeout`.
+ */
+export interface ModHostProjectionTimers {
+	set: (onTimeout: () => void, ms: number) => unknown;
+	clear: (handle: unknown) => void;
+}
 
 /** The only client surface the projection may use (ADR-001: projected read only). */
 export interface ModHostProjectionClient {
@@ -19,6 +31,10 @@ export interface ModHostProjectionDeps {
 	/** Window-focus fallback for a lost event; returns an unsubscribe function. */
 	onFocus: (refresh: () => void) => Unsubscribe;
 	publish: (projection: BubbleProjection | null) => void;
+	/** Bound on one read in milliseconds; a stalled read is abandoned (default 5000). */
+	timeoutMs?: number;
+	/** Timer facility for the read deadline (default `setTimeout`/`clearTimeout`). */
+	timers?: ModHostProjectionTimers;
 }
 
 export interface ModHostProjectionController {
@@ -29,6 +45,11 @@ export interface ModHostProjectionController {
 }
 
 export function createModHostProjection(deps: ModHostProjectionDeps): ModHostProjectionController {
+	const timeoutMs = deps.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
+	const timers = deps.timers ?? {
+		set: (onTimeout: () => void, ms: number) => setTimeout(onTimeout, ms),
+		clear: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+	};
 	let started = false;
 	let closed = false;
 	let accepted = -1; // highest committed revision accepted from the host
@@ -36,12 +57,21 @@ export function createModHostProjection(deps: ModHostProjectionDeps): ModHostPro
 	let held: BubbleProjection | null = null; // what the consumer holds; null is fail-open
 	let running = false;
 	let queued = false;
+	let attempt = 0; // id of the newest read; any older read is expired
+	let deadline: { handle: unknown } | undefined;
 	let focusUnsubscribe: Unsubscribe | undefined;
 	let eventUnsubscribe: Unsubscribe | undefined;
 
 	function setHeld(projection: BubbleProjection | null): void {
 		held = projection;
 		deps.publish(projection);
+	}
+
+	/** Only this policy can hide the bubble; the rest cannot make it stale-dangerous. */
+	function canSuppress(projection: BubbleProjection | null): boolean {
+		return projection !== null
+			&& projection.bubble.owner !== null
+			&& projection.bubble.mode === 'hide-when-present';
 	}
 
 	/**
@@ -55,17 +85,21 @@ export function createModHostProjection(deps: ModHostProjectionDeps): ModHostPro
 		setHeld(null);
 	}
 
-	function settle(value: BubbleProjection): void {
+	function adopt(value: BubbleProjection): void {
 		accepted = value.revision;
 		// A revision identifies one committed state, so an equal one changes nothing.
 		if (held !== null && held.revision === value.revision) return;
 		setHeld(value);
 	}
 
-	async function read(): Promise<void> {
+	/**
+	 * A read reply is only usable while it is still the newest attempt: an expired
+	 * read is discarded forever, so it never publishes and never moves `accepted`.
+	 */
+	async function read(id: number): Promise<void> {
 		try {
 			const result = await deps.client.projection();
-			if (closed) return;
+			if (closed || id !== attempt) return;
 			if (result.status !== 'ok') {
 				failOpen();
 				return;
@@ -74,14 +108,41 @@ export function createModHostProjection(deps: ModHostProjectionDeps): ModHostPro
 				failOpen();
 				return;
 			}
-			settle(result.value);
+			adopt(result.value);
 		} catch {
 			// A synchronous throw and a rejected read are the same transient failure.
-			if (!closed) failOpen();
+			if (!closed && id === attempt) failOpen();
 		}
 	}
 
-	/** One read at a time; requests during a read collapse into one follow-up read. */
+	/** Releases the read slot and starts the coalesced follow-up read, if any. */
+	function completeRead(): void {
+		running = false;
+		if (closed || !queued) return;
+		queued = false;
+		refresh();
+	}
+
+	function clearDeadline(): void {
+		if (deadline === undefined) return;
+		timers.clear(deadline.handle);
+		deadline = undefined;
+	}
+
+	/**
+	 * Abandons read `id` when its deadline elapses: bumping the attempt id turns any
+	 * later answer into a late reply, the policy fails open, and the released slot
+	 * lets a queued or later refresh start a new read.
+	 */
+	function expire(id: number): void {
+		deadline = undefined; // the deadline itself fired, so there is nothing to clear
+		if (closed || id !== attempt) return;
+		attempt++;
+		failOpen();
+		completeRead();
+	}
+
+	/** One read at a time, bounded by `timeoutMs`; requests during it coalesce. */
 	function refresh(): void {
 		if (closed) return;
 		if (running) {
@@ -89,11 +150,12 @@ export function createModHostProjection(deps: ModHostProjectionDeps): ModHostPro
 			return;
 		}
 		running = true;
-		void read().finally(() => {
-			running = false;
-			if (closed || !queued) return;
-			queued = false;
-			refresh();
+		const id = ++attempt;
+		deadline = { handle: timers.set(() => expire(id), timeoutMs) };
+		void read(id).finally(() => {
+			if (id !== attempt) return; // expired or superseded: its cleanup is not ours
+			clearDeadline();
+			completeRead();
 		});
 	}
 
@@ -101,6 +163,11 @@ export function createModHostProjection(deps: ModHostProjectionDeps): ModHostPro
 		// Only a strictly greater committed revision can change the policy.
 		if (closed || !acceptRevision(Math.max(accepted, announced) + 1, revision)) return;
 		announced = revision;
+		// A held hide-when-present policy for an older revision can still hide the
+		// bubble while this refresh is pending, so withdraw it now (plan §2: fail
+		// open). A policy that cannot suppress has nothing to withdraw and stays, so
+		// a covering read is the only republish.
+		if (canSuppress(held)) setHeld(null);
 		refresh();
 	}
 
@@ -131,6 +198,7 @@ export function createModHostProjection(deps: ModHostProjectionDeps): ModHostPro
 			if (closed) return;
 			closed = true;
 			queued = false;
+			clearDeadline();
 			focusUnsubscribe?.();
 			focusUnsubscribe = undefined;
 			eventUnsubscribe?.();
