@@ -1,6 +1,6 @@
 import { mapModHostError } from './errors.ts';
 import type { ModHostError } from './errors.ts';
-import type { ImportCandidate, ModHostSnapshot, ModSettings, ProcessStatusEntry, ProcessView } from './types.ts';
+import type { BubbleProjection, ImportCandidate, ModHostSnapshot, ModSettings, ProcessStatusEntry, ProcessView } from './types.ts';
 
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -27,6 +27,7 @@ export function createModHostClient(injectedInvoke?: Invoke) {
 	return {
 		getSnapshot: () => call<ModHostSnapshot>('mod_host_get_snapshot'),
 		list: () => call<ModHostSnapshot>('mod_host_list'),
+		projection: () => call<BubbleProjection>('mod_host_projection'),
 		inspectImport: (path: string) => call<ImportCandidate>('mod_host_inspect_import', { path }),
 		approveImport: (path: string, expectedRevision: number, expectedDigest: string) =>
 			call<ModHostSnapshot>('mod_host_approve_import', { path, expectedRevision, expectedDigest }),

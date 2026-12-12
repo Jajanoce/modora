@@ -3,9 +3,9 @@ import test from 'node:test';
 import { createModHostClient } from './client.ts';
 import { mapModHostError } from './errors.ts';
 
-test('v1 invokes the exact 18 admin commands and only their camelCase arguments', async () => {
+test('v1 invokes the exact 19 commands and only their camelCase arguments', async () => {
 	const actual: unknown[] = [];
-	const response = { revision: 7, bubble: { legacy: true }, mods: [] };
+	const response = { revision: 7, bubble: { owner: null, mode: 'observe' }, mods: [] };
 	const client = createModHostClient(async (command, args) => {
 		actual.push([command, args]);
 		return response;
@@ -18,6 +18,7 @@ test('v1 invokes the exact 18 admin commands and only their camelCase arguments'
 	const cases = [
 		[() => client.getSnapshot(), 'mod_host_get_snapshot', undefined],
 		[() => client.list(), 'mod_host_list', undefined],
+		[() => client.projection(), 'mod_host_projection', undefined],
 		[() => client.inspectImport(path), 'mod_host_inspect_import', { path }],
 		[() => client.approveImport(path, 7, expectedDigest), 'mod_host_approve_import', { path, expectedRevision, expectedDigest }],
 		[() => client.install(path, 7, expectedDigest), 'mod_host_install', { path, expectedRevision, expectedDigest }],
@@ -40,6 +41,25 @@ test('v1 invokes the exact 18 admin commands and only their camelCase arguments'
 		assert.deepEqual(await call(), { status: 'ok', value: response }, command);
 		assert.deepEqual(actual.splice(0), [[command, args]], command);
 	}
+});
+
+test('projection reads the overlay-safe bubble policy without arguments', async () => {
+	const actual: unknown[] = [];
+	const value = { revision: 3, bubble: { owner: 'local.bubble-control', mode: 'hide-when-present' } };
+	const client = createModHostClient(async (command, args) => {
+		actual.push([command, args]);
+		return value;
+	});
+	assert.deepEqual(await client.projection(), { status: 'ok', value });
+	assert.deepEqual(actual, [['mod_host_projection', undefined]]);
+});
+
+test('projection maps an unavailable host and bare error codes like every command', async () => {
+	assert.deepEqual(await createModHostClient().projection(), { status: 'unavailable' });
+	const failed = createModHostClient(async () => { throw 'E_UNAUTHORIZED'; });
+	assert.deepEqual(await failed.projection(), { status: 'error', code: 'E_UNAUTHORIZED' });
+	const failing = createModHostClient(async () => { throw new Error('E_STORAGE'); });
+	assert.deepEqual(await failing.projection(), { status: 'error', code: 'UNKNOWN' });
 });
 
 test('v1 maps bare error codes without propagating internal details', async () => {

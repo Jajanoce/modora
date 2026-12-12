@@ -6,6 +6,8 @@
 	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
+	import { shouldSuppress } from '$lib/stores/mod-host-logic';
+	import { modHostStore } from '$lib/stores/mod-host.svelte';
 	import FloatingChatIcon from '$lib/components/overlay/FloatingChatIcon.svelte';
 	import FloatingMicButton from '$lib/components/overlay/FloatingMicButton.svelte';
 	import HotkeyHandler from '$lib/components/overlay/HotkeyHandler.svelte';
@@ -37,6 +39,11 @@
 	let latestResponse = $state('');
 	let isTyping = $state(false);
 	let thinkingPhase = $state<ThinkingPhase>('thinking');
+	// The docked bubble is rendered unconditionally; its content condition is the
+	// same one SpeechBubble checks internally. The projection can only hide it.
+	const suppressBubble = $derived(
+		shouldSuppress(modHostStore.projection, Boolean(latestResponse || isTyping))
+	);
 	const events = createEventSession();
 
 	let showCamera = $state(false);
@@ -144,6 +151,9 @@
 			onEvent: events.open
 		})
 	);
+
+	// Read-only projection (ADR-001): the overlay never mutates or lists mod state.
+	onMount(() => modHostStore.start());
 
 	// Handle drag for Tauri window
 	function handleDragStart(e: MouseEvent) {
@@ -325,6 +335,7 @@
 	     head-tracking bubble is unreadable in overlay mode -->
 	<SpeechBubble
 		message={latestResponse}
+		suppressed={suppressBubble}
 		isTyping={isTyping}
 		phase={thinkingPhase}
 		onHide={handleBubbleHide}
