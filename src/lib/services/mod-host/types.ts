@@ -43,9 +43,35 @@ export interface ModView {
 	process?: ProcessView;
 }
 
+/**
+ * Global bubble modes the host accepts from a `bubble.visibility` contribution.
+ * `MODES` in src-tauri/src/mod_host/manifest.rs rejects every other value, so the
+ * projection can only serialize one of these three.
+ */
+export type BubbleMode = 'observe' | 'hide-when-present' | 'show-normal';
+
+/**
+ * Resolved global Bubble policy: at most one active owner and its global mode.
+ * Mirrors `BubbleView` in src-tauri/src/mod_host/host.rs, where both fields are
+ * always serialized (`owner: Option<String>` becomes `owner: null`).
+ */
+export interface BubbleView {
+	owner: string | null;
+	mode: BubbleMode;
+}
+
+/**
+ * Overlay-safe projection returned by `mod_host_projection`.
+ * Mirrors `BubbleProjection` in src-tauri/src/mod_host/runtime.rs.
+ */
+export interface BubbleProjection {
+	revision: number;
+	bubble: BubbleView;
+}
+
 export interface ModHostSnapshot {
 	revision: number;
-	bubble?: unknown;
+	bubble: BubbleView;
 	mods: ModView[];
 }
 
