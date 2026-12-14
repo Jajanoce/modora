@@ -18,6 +18,7 @@ use std::{
 const ACTION_UNDECLARED: &str = "E_ACTION_UNDECLARED";
 const CONFLICT: &str = "E_CONFLICT";
 const DATA_INCOMPATIBLE: &str = "E_DATA_INCOMPATIBLE";
+const DIGEST: &str = "E_DIGEST";
 const NOT_FOUND: &str = "E_NOT_FOUND";
 const NOT_ACTIVE: &str = "E_NOT_ACTIVE";
 const NOT_PROCESS: &str = "E_NOT_PROCESS";
@@ -299,7 +300,7 @@ impl Host {
                 Some(STORAGE)
             } else {
                 match self.store.package_bytes(id, &installed.version) {
-                    Ok(bytes) if import::sha256(&bytes) != installed.digest => Some("E_DIGEST"),
+                    Ok(bytes) if import::sha256(&bytes) != installed.digest => Some(DIGEST),
                     Ok(bytes) => match manifest::validate_candidate(&bytes) {
                         Err(error) => Some(error),
                         // A tampered record kind must not change what can run.
@@ -436,9 +437,19 @@ impl Host {
     /// declares, which is both the only addressable screen id and the source of
     /// the record bound. The bytes are rechecked on every call exactly as
     /// `verify_installed` checks them at open, so a tampered package or registry
-    /// digest can never serve records. An unknown id, an inactive or disabled
-    /// mod and an undeclared screen id are the same non-disclosing answer.
+    /// digest can never serve records. A damaged package names its own failure —
+    /// unreadable bytes, a digest that does not match the registry or a manifest
+    /// that does not validate as the recorded kind — while an unknown id, an
+    /// inactive or disabled mod and an undeclared screen id are the same
+    /// non-disclosing answer.
     fn installed_screen(&self, id: &str, screen_id: &str) -> Result<Screen, &'static str> {
+        // Safe mode is inspecting, not serving mod data: every record accessor,
+        // read or write, refuses before a byte is read. It is host-wide state
+        // and already public in the projection, so answering it before the id
+        // check discloses nothing about any one mod.
+        if self.safe_mode {
+            return Err(SAFE_MODE);
+        }
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
         // Only a screens package has a screen at all, and its kind is already
         // public in the projection, so naming this refusal discloses nothing.
@@ -450,12 +461,12 @@ impl Host {
         }
         let bytes = self.store.package_bytes(id, &installed.version)?;
         if import::sha256(&bytes) != installed.digest {
-            return Err(NOT_FOUND);
+            return Err(DIGEST);
         }
-        let parsed = manifest::validate_candidate(&bytes).map_err(|_| NOT_FOUND)?;
+        let parsed = manifest::validate_candidate(&bytes).map_err(|_| SCHEMA)?;
         // A tampered registry kind must not change which manifest is trusted.
         if parsed.kind() != installed.kind {
-            return Err(NOT_FOUND);
+            return Err(SCHEMA);
         }
         match parsed {
             manifest::ParsedManifest::Screens(screens) if screens.screen.id() == screen_id => {
@@ -3568,13 +3579,14 @@ mod tests {
         let records = root.join("data/fixture.screens/screens/list.json");
         let stored = fs::read(&records).unwrap();
 
-        // Same id and version, different bytes: the registry digest is now stale.
+        // Same id and version, different bytes: the registry digest is now stale
+        // and the damaged package names that, instead of hiding it.
         let package = root.join("packages/fixture.screens/1.0.0/mod.json");
         fs::write(&package, screens_fixture(id, "1.0.0", 5)).unwrap();
-        assert_eq!(host.load_records(id, "list").err(), Some(NOT_FOUND));
+        assert_eq!(host.load_records(id, "list").err(), Some(DIGEST));
         assert_eq!(
             host.save_records(id, "list", saved, &doc(saved, &["two"])),
-            Err(NOT_FOUND)
+            Err(DIGEST)
         );
         assert_eq!(fs::read(&records).unwrap(), stored);
     }
@@ -3700,6 +3712,104 @@ mod tests {
             Err("E_DATA_INCOMPATIBLE")
         );
         assert_eq!(fs::read(&records).unwrap(), stored);
+    }
+
+    #[test]
+    fn safe_mode_refuses_every_screen_record_accessor_without_a_change() {
+        let id = "fixture.screens";
+        let actions = ["create", "edit", "delete", "select"];
+        let (_directory, root, mut host) = record_host(&actions, 4);
+        let written = host.create_record(id, "list", 0, defined()).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+        let registry = host.get_snapshot().revision;
+        drop(host);
+
+        // Safe mode is host-wide state, so every record accessor refuses before
+        // it reads a package or a document.
+        let bytes = record_fixture(&actions, 4);
+        let mut host = Host::open_in_safe_mode(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        assert_eq!(host.load_records(id, "list").err(), Some("E_SAFE_MODE"));
+        assert_eq!(
+            host.save_records(
+                id,
+                "list",
+                written.revision,
+                &doc(written.revision, &["r1"])
+            ),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.create_record(id, "list", written.revision, defined()),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.edit_record(id, "list", written.revision, "r1", defined()),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.delete_record(id, "list", written.revision, "r1"),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.select_record(id, "list", written.revision, "r1"),
+            Err("E_SAFE_MODE")
+        );
+        // No refusal changed the document or moved the registry revision.
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(host.get_snapshot().revision, registry);
+        drop(host);
+
+        // The same document is still served once safe mode is over.
+        let host = Host::open(&root, Vec::new()).unwrap();
+        let served = loaded(host.load_records(id, "list"));
+        assert_eq!(served.revision, written.revision);
+        assert_eq!(served.records.len(), 1);
+        assert_eq!(served.records[0].id, "r1");
+    }
+
+    #[test]
+    fn a_damaged_package_reports_its_own_error_code() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create"], 4);
+        let written = host.create_record(id, "list", 0, defined()).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+        let registry = host.get_snapshot().revision;
+        let package = root.join("packages/fixture.screens/1.0.0/mod.json");
+        let installed = fs::read(&package).unwrap();
+
+        // Bytes that cannot be read at all.
+        fs::remove_file(&package).unwrap();
+        assert_eq!(host.load_records(id, "list").err(), Some("E_STORAGE"));
+
+        // Bytes that no longer match the registered digest.
+        fs::write(&package, record_fixture(&["create"], 5)).unwrap();
+        assert_eq!(host.load_records(id, "list").err(), Some("E_DIGEST"));
+
+        // A manifest that does not validate, reachable only because the digest
+        // matches the damaged bytes.
+        let invalid = b"{}".to_vec();
+        fs::write(&package, &invalid).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&invalid);
+        assert_eq!(host.load_records(id, "list").err(), Some("E_SCHEMA"));
+
+        // A manifest that validates as another kind than the registry recorded.
+        let other = manifest(id, "1.0.0", &[], json!({}));
+        fs::write(&package, &other).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&other);
+        assert_eq!(host.load_records(id, "list").err(), Some("E_SCHEMA"));
+
+        // Every refusal left the stored document and the registry alone, and a
+        // repaired package serves it again.
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(host.get_snapshot().revision, registry);
+        fs::write(&package, &installed).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&installed);
+        assert_eq!(
+            loaded(host.load_records(id, "list")).revision,
+            written.revision
+        );
     }
 
     // --- U3: create and edit one record ---
