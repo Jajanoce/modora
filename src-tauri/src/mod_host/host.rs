@@ -3796,6 +3796,36 @@ mod tests {
     }
 
     #[test]
+    fn generated_ids_are_unique_and_follow_the_stored_suffixes() {
+        let id = "fixture.screens";
+        let (_directory, _root, mut host) = record_host(&["create"], 5);
+        // A document written earlier: ids with a gap, a non-numeric id and
+        // leading zeros that still name a numeric suffix.
+        assert_eq!(
+            host.save_records(id, "list", 0, &doc(0, &["r2", "a", "r007"])),
+            Ok(1)
+        );
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()),
+            Ok(RecordWrite {
+                id: "r8".to_owned(),
+                revision: 2
+            })
+        );
+        assert_eq!(
+            host.create_record(id, "list", 2, defined()).unwrap().id,
+            "r9"
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        let ids: Vec<&str> = stored
+            .records
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["r2", "a", "r007", "r8", "r9"]);
+    }
+
+    #[test]
     fn create_and_edit_require_their_declared_action() {
         let id = "fixture.screens";
         let (_directory, root, mut host) = record_host(&["select"], 4);
@@ -3883,5 +3913,37 @@ mod tests {
             Err("E_DATA_INCOMPATIBLE")
         );
         assert_eq!(fs::read(&records).unwrap(), damaged);
+    }
+
+    #[test]
+    fn an_edit_replaces_only_its_record_and_keeps_the_rest_byte_identical() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let mut seeded = doc(0, &["r1", "r2"]);
+        // A key the screen no longer declares survives an unrelated edit.
+        seeded.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+        assert_eq!(
+            host.edit_record(
+                id,
+                "list",
+                seeded_revision,
+                "r2",
+                write(&[("name", json!("two")), ("ready", json!(true))])
+            ),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        let mut expected = doc(seeded_revision + 1, &["r1", "r2"]);
+        expected.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        expected.records[1].values = write(&[("name", json!("two")), ("ready", json!(true))]);
+        // Byte equality, not only field equality: exactly one record moved.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
     }
 }
