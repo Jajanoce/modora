@@ -62,6 +62,8 @@ test('the screen panel strings exist in every locale', () => {
 	const keys = [
 		'mod_host_screen_label', 'mod_host_screen_loading', 'mod_host_screen_empty', 'mod_host_screen_selected',
 		'mod_host_screen_reload', 'mod_host_screen_problem', 'mod_host_screen_inactive',
+		'mod_host_screen_new', 'mod_host_screen_edit', 'mod_host_screen_save', 'mod_host_screen_cancel',
+		'mod_host_screen_bytes',
 	];
 	for (const locale of ['en', 'ja']) {
 		const messages = JSON.parse(readFileSync(new URL(`../../../../messages/${locale}.json`, import.meta.url), 'utf8'));

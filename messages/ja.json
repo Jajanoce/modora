@@ -166,5 +166,10 @@
 	"mod_host_screen_selected": "選択中",
 	"mod_host_screen_reload": "画面を再読み込み",
 	"mod_host_screen_problem": "保存された画面データは使用できませんでした。",
-	"mod_host_screen_inactive": "この Mod を有効にすると画面を開けます。"
+	"mod_host_screen_inactive": "この Mod を有効にすると画面を開けます。",
+	"mod_host_screen_new": "新規",
+	"mod_host_screen_edit": "編集",
+	"mod_host_screen_save": "保存",
+	"mod_host_screen_cancel": "キャンセル",
+	"mod_host_screen_bytes": "{used} / {max} バイト"
 }

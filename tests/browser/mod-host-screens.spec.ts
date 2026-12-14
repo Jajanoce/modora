@@ -3,6 +3,15 @@ import { openApp, waitForHydration } from './helpers';
 
 type ScreenRecord = { id: string; values: Record<string, unknown> };
 
+type FieldStub =
+	| { type: 'boolean'; id: string; label: string; required: boolean; default: boolean }
+	| { type: 'integer'; id: string; label: string; required: boolean; min: number; max: number; default: number }
+	| { type: 'string' | 'text'; id: string; label: string; required: boolean; maxLength: number; default: string }
+	| { type: 'enum'; id: string; label: string; required: boolean; values: string[]; default: string };
+
+type ScreenActionStub = 'create' | 'edit' | 'delete' | 'select';
+type ScriptedWrite = { error?: string; hang?: boolean; id?: string };
+
 type ScriptedResponse = {
 	error?: string;
 	hang?: boolean;
@@ -20,6 +29,12 @@ type ScreenStub = {
 	problem: string | null;
 	records: ScreenRecord[];
 	nextResponses: ScriptedResponse[];
+	revision: number;
+	draft: Record<string, unknown>;
+	nextWrites: ScriptedWrite[];
+	hangWrite: boolean;
+	writeError?: string;
+	releaseWrite?: () => void;
 };
 
 type StubOptions = {
@@ -30,6 +45,9 @@ type StubOptions = {
 	selection?: string | null;
 	loadError?: string;
 	problem?: string | null;
+	fields?: FieldStub[];
+	actions?: ScreenActionStub[];
+	draft?: Record<string, unknown>;
 };
 
 async function stubScreensHost(page: Page, options: StubOptions = {}) {
@@ -42,12 +60,10 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 		const view = {
 			screen: {
 				id: 'list', title: options.title ?? 'Profiles', titleField, maxRecords: 10,
-				fields: [{ type: 'string', id: titleField, label: 'Name', required: true, maxLength: 40, default: '' }],
-				actions: ['create', 'edit', 'delete', 'select'],
+				fields: options.fields ?? [{ type: 'string', id: titleField, label: 'Name', required: true, maxLength: 40, default: '' }],
+				actions: options.actions ?? ['create', 'edit', 'delete', 'select'],
 			},
 			selection: options.selection ?? null,
-			revision: 3,
-			draft: {},
 		};
 		const mod = (id: string, kind: string, active: boolean) => ({
 			id, kind, active, version: '1.0.0', capabilities: kind === 'screens' ? ['ui.screens'] : [],
@@ -66,6 +82,10 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 			problem: options.problem ?? null,
 			records,
 			nextResponses: [],
+			revision: 3,
+			draft: options.draft ?? {},
+			nextWrites: [],
+			hangWrite: false,
 		};
 		Object.assign(window, {
 			screenStub: stub, isTauri: true,
@@ -89,6 +109,8 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 						if (failure) throw failure;
 						const pending = structuredClone({
 							...view,
+							revision: stub.revision,
+							draft: stub.draft,
 							records: scripted?.records ?? stub.records,
 							problem: scripted && 'problem' in scripted ? scripted.problem : stub.problem,
 						});
@@ -99,6 +121,38 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 							});
 						}
 						return pending;
+					}
+					if (command === 'mod_host_screen_create' || command === 'mod_host_screen_edit') {
+						const scripted = stub.nextWrites.shift();
+						const failure = scripted?.error ?? stub.writeError;
+						const write = () => {
+							if (failure) throw failure;
+							const values = structuredClone((args?.values ?? {}) as Record<string, unknown>);
+							if (command === 'mod_host_screen_create') {
+								let n = stub.records.length + 1;
+								while (scripted?.id === undefined && stub.records.some((record) => record.id === `r${n}`)) n++;
+								const id = scripted?.id ?? `r${n}`;
+								stub.records = [...stub.records, { id, values }];
+								stub.revision++;
+								return { id, revision: stub.revision };
+							}
+							const recordId = String(args?.recordId);
+							const record = stub.records.find((item) => item.id === recordId);
+							if (!record) throw 'E_RECORD_MISSING';
+							record.values = values;
+							stub.revision++;
+							return { id: record.id, revision: stub.revision };
+						};
+						if (scripted?.hang ?? stub.hangWrite) {
+							stub.hangWrite = false;
+							return new Promise((resolve, reject) => {
+								stub.releaseWrite = () => {
+									stub.releaseWrite = undefined;
+									try { resolve(write()); } catch (error) { reject(error); }
+								};
+							});
+						}
+						return write();
 					}
 					if (command === 'mod_host_process_status') return { processes: [] };
 					return undefined;
@@ -111,6 +165,10 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 const screenRequests = (page: Page) => page.evaluate(() =>
 	(window as unknown as { screenStub: ScreenStub }).screenStub.requests.filter(([name]) => name === 'mod_host_screen_load'));
 
+const screenWrites = (page: Page) => page.evaluate(() =>
+	(window as unknown as { screenStub: ScreenStub }).screenStub.requests.filter(([name]) =>
+		name === 'mod_host_screen_create' || name === 'mod_host_screen_edit'));
+
 const patchStub = (page: Page, patch: Partial<ScreenStub>) => page.evaluate((patch) => {
 	Object.assign((window as unknown as { screenStub: ScreenStub }).screenStub, patch);
 }, patch);
@@ -118,6 +176,11 @@ const patchStub = (page: Page, patch: Partial<ScreenStub>) => page.evaluate((pat
 async function releasePending(page: Page) {
 	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.release === 'function');
 	await page.evaluate(() => (window as unknown as { screenStub: ScreenStub }).screenStub.release?.());
+}
+
+async function releaseWrite(page: Page) {
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await page.evaluate(() => (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite?.());
 }
 
 async function openMods(page: Page, options?: StubOptions) {
@@ -145,14 +208,14 @@ test('a screens mod lazily loads its declared screen and marks the selected reco
 	await expect(card.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
 	const rows = card.getByRole('listitem');
 	await expect(rows).toHaveCount(2);
-	await expect(rows.nth(0)).toHaveText('Alpha');
+	await expect(rows.nth(0)).toContainText('Alpha');
 	await expect(rows.nth(1)).toContainText('Beta');
 	const selected = rows.filter({ hasText: 'Beta' });
 	await expect(selected).toHaveAttribute('aria-current', 'true');
 	const marker = selected.locator('span');
 	await expect(marker).toHaveClass('ui-badge');
 	await expect(marker).toHaveText('Selected');
-	await expect(selected).toHaveText('Beta Selected');
+	await expect(selected).toContainText('Beta Selected');
 	await expect(rows.filter({ hasText: 'Alpha' })).not.toHaveAttribute('aria-current', 'true');
 	expect(await screenRequests(page)).toEqual([['mod_host_screen_load', { id: 'local.screens' }]]);
 });
@@ -169,9 +232,9 @@ test('a record without a non-empty string title falls back to its id', async ({ 
 	await expect(card.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
 	const rows = card.getByRole('listitem');
 	await expect(rows).toHaveCount(3);
-	await expect(rows.nth(0)).toHaveText('r1');
-	await expect(rows.nth(1)).toHaveText('r2');
-	await expect(rows.nth(2)).toHaveText('r3');
+	await expect(rows.nth(0)).toContainText('r1');
+	await expect(rows.nth(1)).toContainText('r2');
+	await expect(rows.nth(2)).toContainText('r3');
 });
 
 test('an empty screen shows its empty state instead of a list', async ({ page }) => {
@@ -252,14 +315,14 @@ test('a new mod id gets its own panel and loads its own screen', async ({ page }
 test('the reload button re-requests the screen and shows the new records', async ({ page }) => {
 	const card = await openMods(page);
 	await openPanel(card);
-	await expect(card.getByRole('listitem')).toHaveText(['Alpha', 'Beta']);
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
 	await patchStub(page, { records: [{ id: 'r9', values: { name: 'Gamma' } }], hangNext: true });
 	const reload = card.getByRole('button', { name: 'Reload screen', exact: true });
 	await reload.click();
 	await expect(card.getByRole('status')).toHaveText('Loading screen…');
 	await expect(card.getByRole('button', { name: 'Reload screen', exact: true })).toHaveCount(0);
 	await releasePending(page);
-	await expect(card.getByRole('listitem')).toHaveText(['Gamma']);
+	await expect(card.getByRole('listitem')).toContainText(['Gamma']);
 	await expect(card.getByRole('button', { name: 'Reload screen', exact: true })).toBeVisible();
 	expect(await screenRequests(page)).toEqual([
 		['mod_host_screen_load', { id: 'local.screens' }],
@@ -270,7 +333,7 @@ test('the reload button re-requests the screen and shows the new records', async
 test('a slow earlier response cannot overwrite a newer reload response', async ({ page }) => {
 	const card = await openMods(page);
 	await openPanel(card);
-	await expect(card.getByRole('listitem')).toHaveText(['Alpha', 'Beta']);
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
 	await patchStub(page, {
 		nextResponses: [
 			{ hang: true, records: [{ id: 'r1', values: { name: 'Slow' } }] },
@@ -279,10 +342,10 @@ test('a slow earlier response cannot overwrite a newer reload response', async (
 	});
 	const reload = card.getByRole('button', { name: 'Reload screen', exact: true });
 	await reload.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
-	await expect(card.getByRole('listitem')).toHaveText(['New']);
+	await expect(card.getByRole('listitem')).toContainText(['New']);
 	expect(await screenRequests(page)).toHaveLength(3);
 	await releasePending(page);
-	await expect(card.getByRole('listitem')).toHaveText(['New']);
+	await expect(card.getByRole('listitem')).toContainText(['New']);
 	expect(await screenRequests(page)).toHaveLength(3);
 });
 
@@ -297,7 +360,7 @@ test('a problem view shows the problem text and mapped code message without reco
 	await expect(card.locator('[aria-current="true"]')).toHaveCount(0);
 	await patchStub(page, { problem: null, records: [{ id: 'r3', values: { name: 'Recovered' } }] });
 	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
-	await expect(card.getByRole('listitem')).toHaveText(['Recovered']);
+	await expect(card.getByRole('listitem')).toContainText(['Recovered']);
 	await expect(card.getByText('The stored screen data could not be used.', { exact: true })).toHaveCount(0);
 	expect(await screenRequests(page)).toEqual([
 		['mod_host_screen_load', { id: 'local.screens' }],
@@ -340,11 +403,110 @@ test('a failed reload shows the error only and a later reload recovers', async (
 	await expect(card.getByText('Selected', { exact: true })).toHaveCount(0);
 	await patchStub(page, { error: '', records: [{ id: 'r4', values: { name: 'Back' } }] });
 	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
-	await expect(card.getByRole('listitem')).toHaveText(['Back']);
+	await expect(card.getByRole('listitem')).toContainText(['Back']);
 	await expect(card.getByRole('alert')).toHaveCount(0);
 	expect(await screenRequests(page)).toEqual([
 		['mod_host_screen_load', { id: 'local.screens' }],
 		['mod_host_screen_load', { id: 'local.screens' }],
 		['mod_host_screen_load', { id: 'local.screens' }],
 	]);
+});
+
+test('New seeds the editor from draft and create omits cleared fields before reloading', async ({ page }) => {
+	const card = await openMods(page, {
+		fields: [
+			{ type: 'string', id: 'name', label: 'Name', required: true, maxLength: 40, default: '' },
+			{ type: 'string', id: 'note', label: 'Note', required: false, maxLength: 40, default: '' },
+		],
+		draft: { name: 'Draft', note: 'seed' },
+	});
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await expect(form.getByLabel('Name')).toHaveValue('Draft');
+	await expect(form.getByLabel('Note')).toHaveValue('seed');
+	await form.getByLabel('Name').fill('Gamma');
+	await form.getByLabel('Note').fill('');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'Gamma']);
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', { id: 'local.screens', screenId: 'list', expectedRevision: 3, values: { name: 'Gamma' } }],
+	]);
+	expect(await screenRequests(page)).toEqual([
+		['mod_host_screen_load', { id: 'local.screens' }],
+		['mod_host_screen_load', { id: 'local.screens' }],
+	]);
+});
+
+test('Edit seeds the record values and sends the replaced value set', async ({ page }) => {
+	const card = await openMods(page, {
+		fields: [
+			{ type: 'string', id: 'name', label: 'Name', required: true, maxLength: 40, default: '' },
+			{ type: 'boolean', id: 'ready', label: 'Ready', required: false, default: false },
+			{ type: 'integer', id: 'level', label: 'Level', required: false, min: 0, max: 5, default: 1 },
+		],
+		records: [
+			{ id: 'r1', values: { name: 'Alpha', ready: true, level: 2 } },
+			{ id: 'r2', values: { name: 'Beta', ready: false, level: 0 } },
+		],
+	});
+	await openPanel(card);
+	await card.getByRole('listitem').filter({ hasText: 'Alpha' }).getByRole('button', { name: 'Edit', exact: true }).click();
+	const form = card.locator('form');
+	await expect(form.getByLabel('Name')).toHaveValue('Alpha');
+	await expect(form.getByLabel('Ready')).toBeChecked();
+	await expect(form.getByLabel('Level')).toHaveValue('2');
+	await form.getByLabel('Name').fill('Alpha 2');
+	await form.getByLabel('Ready').uncheck();
+	await form.getByLabel('Level').fill('4');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha 2', 'Beta']);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_edit', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1',
+			values: { name: 'Alpha 2', ready: false, level: 4 },
+		}],
+	]);
+});
+
+test('undeclared actions hide their buttons', async ({ page }) => {
+	const card = await openMods(page, { actions: ['delete', 'select'] });
+	await openPanel(card);
+	await expect(card.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
+	await expect(card.getByRole('listitem')).toHaveCount(2);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+});
+
+test('double clicking Save sends a single write', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Once');
+	await patchStub(page, { hangWrite: true });
+	const save = form.getByRole('button', { name: 'Save', exact: true });
+	await save.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+	await expect(save).toBeDisabled();
+	expect(await screenWrites(page)).toHaveLength(1);
+	await releaseWrite(page);
+	await expect(card.getByRole('listitem')).toContainText(['Once']);
+	expect(await screenWrites(page)).toHaveLength(1);
+});
+
+test('Cancel closes the editor without calling the host', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Discard');
+	await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	await card.getByRole('listitem').first().getByRole('button', { name: 'Edit', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(1);
+	await card.locator('form').getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([]);
+	expect(await screenRequests(page)).toHaveLength(1);
 });

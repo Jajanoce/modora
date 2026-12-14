@@ -166,5 +166,10 @@
 	"mod_host_screen_selected": "Selected",
 	"mod_host_screen_reload": "Reload screen",
 	"mod_host_screen_problem": "The stored screen data could not be used.",
-	"mod_host_screen_inactive": "Activate this mod to open its screen."
+	"mod_host_screen_inactive": "Activate this mod to open its screen.",
+	"mod_host_screen_new": "New",
+	"mod_host_screen_edit": "Edit",
+	"mod_host_screen_save": "Save",
+	"mod_host_screen_cancel": "Cancel",
+	"mod_host_screen_bytes": "{used} / {max} bytes"
 }
