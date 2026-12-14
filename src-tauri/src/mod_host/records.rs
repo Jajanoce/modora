@@ -82,7 +82,6 @@ pub(super) fn serialize(document: &RecordsDocument) -> Result<Vec<u8>, &'static 
 /// A screen with no stored document yet: the state before the first write.
 /// Revision 0 is never a stored state (`parse` rejects it), so this value only
 /// ever describes a document a write is about to create.
-#[allow(dead_code)] // removed by U3b (host create/edit)
 pub(super) fn empty() -> RecordsDocument {
     RecordsDocument {
         schema: SCHEMA_VERSION,
@@ -133,7 +132,6 @@ impl RecordsDocument {
 /// Appends one record built from exactly `values` and returns its generated id.
 /// The document keeps its revision: the store assigns the next one. Declared
 /// defaults are never merged in, so a field the caller left out is undefined.
-#[allow(dead_code)] // removed by U3b (host create/edit)
 pub(super) fn create(
     screen: &screen::Screen,
     document: &mut RecordsDocument,
@@ -154,7 +152,6 @@ pub(super) fn create(
 /// Replaces the whole value set of one existing record: an omitted field is
 /// gone, which is what keeps "cleared stays undefined" free of a sentinel.
 /// Only the target record is judged; every other record is preserved as stored.
-#[allow(dead_code)] // removed by U3b (host create/edit)
 pub(super) fn edit(
     screen: &screen::Screen,
     document: &mut RecordsDocument,

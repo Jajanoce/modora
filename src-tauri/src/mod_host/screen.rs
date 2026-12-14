@@ -97,7 +97,6 @@ impl Screen {
 
     /// The declared action set is closed: a write the manifest does not declare
     /// is refused before the host touches a stored document.
-    #[allow(dead_code)] // removed by U3b (host create/edit)
     pub(super) fn allows(&self, action: Action) -> bool {
         self.actions.contains(&action)
     }

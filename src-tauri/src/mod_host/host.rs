@@ -2,8 +2,8 @@ use super::{
     import::{self, Candidate},
     manifest::{self, Manifest, ModKind, ProcessManifest, Setting},
     process::runtime::ProcessView,
-    records::RecordsDocument,
-    screen::Screen,
+    records::{self, RecordsDocument},
+    screen::{Action, Screen},
     store::{RecordsLoad, Store},
     trust::{self, Approval, ApprovalKind, Pin, Provenance},
 };
@@ -15,11 +15,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const ACTION_UNDECLARED: &str = "E_ACTION_UNDECLARED";
 const CONFLICT: &str = "E_CONFLICT";
+const DATA_INCOMPATIBLE: &str = "E_DATA_INCOMPATIBLE";
 const NOT_FOUND: &str = "E_NOT_FOUND";
 const NOT_ACTIVE: &str = "E_NOT_ACTIVE";
 const NOT_PROCESS: &str = "E_NOT_PROCESS";
 const NOT_SCREEN: &str = "E_NOT_SCREEN";
+const REVISION: &str = "E_REVISION";
 const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
@@ -193,6 +196,14 @@ pub(super) struct LaunchInput {
     pub(super) data_dir: PathBuf,
     /// The exact installed digest the executable bytes were verified against.
     pub(super) digest: String,
+}
+
+/// Result of one record write: the record the host addressed and the document
+/// revision the write produced. The registry revision never moves here.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RecordWrite {
+    pub(super) id: String,
+    pub(super) revision: u64,
 }
 
 /// Single-writer lifecycle owner over committed host storage.
@@ -487,6 +498,88 @@ impl Host {
             expected_revision,
             document,
         )
+    }
+
+    /// The current document of a validated screen. An absent file is the empty
+    /// pre-write state; an unreadable or incompatible one is refused, so no
+    /// write can silently replace a document it could not read.
+    fn record_document(&self, id: &str, screen: &Screen) -> Result<RecordsDocument, &'static str> {
+        match self
+            .store
+            .load_records(id, screen.id(), screen.max_records())?
+        {
+            RecordsLoad::Missing => Ok(records::empty()),
+            RecordsLoad::Loaded(document) => Ok(document),
+            RecordsLoad::Incompatible(_) => Err(DATA_INCOMPATIBLE),
+        }
+    }
+
+    /// Creates one record from exactly `values`. The validated manifest must
+    /// declare `create`, the expected revision must match the stored document
+    /// and every declared rule is judged before the one atomic write.
+    #[allow(dead_code)] // removed by U5 (IPC)
+    pub(super) fn create_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        values: BTreeMap<String, Value>,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, screen_id)?;
+        if !screen.allows(Action::Create) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        // The store fences again under its lock; this earlier check keeps a
+        // stale write from being judged against a document it never saw.
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        let record = records::create(&screen, &mut document, values)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record,
+            revision,
+        })
+    }
+
+    /// Replaces the whole value set of one stored record, under the same gates
+    /// and fence as `create_record`.
+    #[allow(dead_code)] // removed by U5 (IPC)
+    pub(super) fn edit_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+        values: BTreeMap<String, Value>,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, screen_id)?;
+        if !screen.allows(Action::Edit) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        records::edit(&screen, &mut document, record_id, values)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record_id.to_owned(),
+            revision,
+        })
     }
 
     /// Current committed capabilities for re-consent comparison before an update.
@@ -3228,6 +3321,64 @@ mod tests {
         (directory, root, host)
     }
 
+    /// A screens fixture whose declared screen exercises every closed field
+    /// type, one required field and a chosen action set.
+    fn record_fixture(actions: &[&str], max_records: u32) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "kind": "screens",
+            "id": "fixture.screens",
+            "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": max_records,
+                "fields": [
+                    {"id": "name", "label": "Name", "type": "string", "maxLength": 8, "default": "draft"},
+                    {"id": "level", "label": "Level", "type": "integer", "min": 1, "max": 5, "default": 1},
+                    {"id": "kind", "label": "Kind", "type": "enum", "values": ["a", "b"], "default": "a"},
+                    {"id": "notes", "label": "Notes", "type": "text", "maxLength": 8192, "default": ""},
+                    {"id": "ready", "label": "Ready", "required": true, "type": "boolean", "default": false}
+                ],
+                "actions": actions,
+            },
+        }))
+        .unwrap()
+    }
+
+    /// Installs and activates the record fixture; its temp directory must
+    /// outlive the host.
+    fn record_host(actions: &[&str], max_records: u32) -> (tempfile::TempDir, PathBuf, Host) {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "fixture.screens";
+        let bytes = record_fixture(actions, max_records);
+        let path = input(directory.path(), "records.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        host.activate(id, installed.revision).unwrap();
+        (directory, root, host)
+    }
+
+    fn write(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect()
+    }
+
+    fn defined() -> BTreeMap<String, Value> {
+        write(&[
+            ("name", json!("one")),
+            ("level", json!(2)),
+            ("ready", json!(true)),
+        ])
+    }
+
     #[test]
     fn records_round_trip_through_the_host_without_moving_the_registry_revision() {
         let id = "fixture.screens";
@@ -3472,5 +3623,265 @@ mod tests {
             Err("E_DATA_INCOMPATIBLE")
         );
         assert_eq!(fs::read(&records).unwrap(), stored);
+    }
+
+    // --- U3: create and edit one record ---
+
+    #[test]
+    fn a_create_and_an_edit_persist_only_the_defined_values() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        // The write is on disk, carries no key the caller did not send and did
+        // not merge a declared default in for any field it omitted.
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.revision, 1);
+        assert_eq!(
+            stored.records,
+            [Record {
+                id: "r1".to_owned(),
+                values: defined()
+            }]
+        );
+        assert!(stored.records[0].values.get("kind").is_none());
+
+        // A full replace: `level` was defined and the edit leaves it out, so it
+        // stays undefined after the reload instead of recovering its default.
+        assert_eq!(
+            host.edit_record(
+                id,
+                "list",
+                1,
+                "r1",
+                write(&[("name", json!("two")), ("ready", json!(false))])
+            ),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 2
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.revision, 2);
+        assert_eq!(
+            stored.records[0].values,
+            write(&[("name", json!("two")), ("ready", json!(false))])
+        );
+        assert!(stored.records[0].values.get("level").is_none());
+        // Re-read the file itself, not just the loaded document.
+        assert_eq!(
+            records::parse(&fs::read(&records).unwrap(), 4).unwrap(),
+            stored
+        );
+        // Records never move the registry revision.
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_refused_write_changes_neither_the_document_nor_its_revision() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 3);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        // Three records fill the declared bound exactly.
+        for revision in 0..3 {
+            assert_eq!(
+                host.create_record(id, "list", revision, defined()),
+                Ok(RecordWrite {
+                    id: format!("r{}", revision + 1),
+                    revision: revision + 1
+                })
+            );
+        }
+        let stored = fs::read(&records).unwrap();
+        let refusals = [
+            // One record past the bound, with a valid payload and revision.
+            (
+                "E_RECORD_LIMIT",
+                host.create_record(id, "list", 3, defined()),
+            ),
+            // A stale expected revision, on both writes.
+            ("E_REVISION", host.create_record(id, "list", 2, defined())),
+            (
+                "E_REVISION",
+                host.edit_record(id, "list", 1, "r1", defined()),
+            ),
+            // An unknown record id.
+            (
+                "E_RECORD_MISSING",
+                host.edit_record(id, "list", 3, "r9", defined()),
+            ),
+            // An unknown field key, an invalid value, an explicit null, a
+            // value past a constraint, a text past its ceiling and a write that
+            // leaves a required field out.
+            (
+                "E_RECORD_FIELD",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[
+                        ("name", json!("one")),
+                        ("ready", json!(true)),
+                        ("absent", json!(1)),
+                    ]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[
+                        ("name", json!("one")),
+                        ("level", json!(9)),
+                        ("ready", json!(true)),
+                    ]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[("name", json!("123456789")), ("ready", json!(true))]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[
+                        ("name", json!("one")),
+                        ("notes", json!("x".repeat(8193))),
+                        ("ready", json!(true)),
+                    ]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[("name", Value::Null), ("ready", json!(true))]),
+                ),
+            ),
+            (
+                "E_RECORD_REQUIRED",
+                host.create_record(id, "list", 3, write(&[("name", json!("one"))])),
+            ),
+            (
+                "E_RECORD_REQUIRED",
+                host.edit_record(id, "list", 3, "r1", write(&[("name", json!("one"))])),
+            ),
+        ];
+        for (reason, outcome) in refusals {
+            assert_eq!(outcome, Err(reason), "{reason}");
+            assert_eq!(fs::read(&records).unwrap(), stored, "{reason}");
+        }
+        assert_eq!(loaded(host.load_records(id, "list")).revision, 3);
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn create_and_edit_require_their_declared_action() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["select"], 4);
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(
+            host.edit_record(id, "list", 0, "r1", defined()),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert!(!root.join("data/fixture.screens/screens/list.json").exists());
+        // One declared action never stands in for the other.
+        let (_directory, _root, mut host) = record_host(&["create"], 4);
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        assert_eq!(
+            host.edit_record(id, "list", 1, "r1", defined()),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(loaded(host.load_records(id, "list")).revision, 1);
+    }
+
+    #[test]
+    fn writes_are_refused_where_the_screen_is_not_addressable() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "fixture.screens";
+        let bytes = record_fixture(&["create", "edit"], 4);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        // Installed but never activated: no data surface and no reason disclosed.
+        assert_eq!(host.create_record(id, "list", 0, defined()), Err(NOT_FOUND));
+        assert_eq!(
+            host.create_record("ghost.mod", "list", 0, defined()),
+            Err(NOT_FOUND)
+        );
+        let active = host.activate(id, installed.revision).unwrap();
+        // Only the one declared screen id is addressable.
+        assert_eq!(
+            host.edit_record(id, "other", 0, "r1", defined()),
+            Err(NOT_FOUND)
+        );
+        host.deactivate(id, active.revision).unwrap();
+        assert_eq!(
+            host.edit_record(id, "list", 0, "r1", defined()),
+            Err(NOT_FOUND)
+        );
+
+        // A contribution package has no screen at all.
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        host.install(&path, 1, 0).unwrap();
+        assert_eq!(
+            host.create_record("fixture.data", "list", 0, defined()),
+            Err("E_NOT_SCREEN")
+        );
+    }
+
+    #[test]
+    fn an_incompatible_document_is_never_replaced_by_a_write() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 2);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        host.create_record(id, "list", 0, defined()).unwrap();
+        // Damage the document behind the store's back: every later write reports
+        // it and never silently replaces it.
+        let damaged = b"{".to_vec();
+        fs::write(&records, &damaged).unwrap();
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(
+            host.edit_record(id, "list", 1, "r1", defined()),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(fs::read(&records).unwrap(), damaged);
     }
 }
