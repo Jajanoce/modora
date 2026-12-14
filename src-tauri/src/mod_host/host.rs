@@ -3284,9 +3284,19 @@ mod tests {
     }
 
     fn doc(revision: u64, ids: &[&str]) -> RecordsDocument {
+        // One past the highest numeric suffix, so the fixture is a document the
+        // format accepts; tests that need another counter set it themselves.
+        let next_id = ids
+            .iter()
+            .filter_map(|id| id.strip_prefix('r'))
+            .filter_map(|digits| digits.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
         RecordsDocument {
             schema: records::SCHEMA_VERSION,
             revision,
+            next_id,
             selection: None,
             records: ids
                 .iter()
@@ -3796,24 +3806,50 @@ mod tests {
     }
 
     #[test]
-    fn generated_ids_are_unique_and_follow_the_stored_suffixes() {
+    fn generated_ids_come_from_the_stored_counter_and_never_repeat() {
         let id = "fixture.screens";
-        let (_directory, _root, mut host) = record_host(&["create"], 5);
-        // A document written earlier: ids with a gap, a non-numeric id and
-        // leading zeros that still name a numeric suffix.
-        assert_eq!(
-            host.save_records(id, "list", 0, &doc(0, &["r2", "a", "r007"])),
-            Ok(1)
-        );
+        let (_directory, _root, mut host) = record_host(&["create", "edit"], 5);
+        // A document written earlier whose counter is past its highest id: the
+        // gap and the non-numeric id do not decide the next id any more.
+        let mut seeded = doc(0, &["a", "r2"]);
+        seeded.next_id = 5;
+        assert_eq!(host.save_records(id, "list", 0, &seeded), Ok(1));
         assert_eq!(
             host.create_record(id, "list", 1, defined()),
             Ok(RecordWrite {
-                id: "r8".to_owned(),
+                id: "r5".to_owned(),
                 revision: 2
             })
         );
         assert_eq!(
             host.create_record(id, "list", 2, defined()).unwrap().id,
+            "r6"
+        );
+        // An edit moves neither an id nor the counter.
+        assert_eq!(
+            host.edit_record(id, "list", 3, "a", defined()),
+            Ok(RecordWrite {
+                id: "a".to_owned(),
+                revision: 4
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        let ids: Vec<&str> = stored
+            .records
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "r2", "r5", "r6"]);
+        assert_eq!(stored.next_id, 7);
+
+        // A stored `r007` claims the suffix 7, so the counter must be past it and
+        // the next create starts there, not one past the highest plain suffix.
+        let (_directory, _root, mut host) = record_host(&["create"], 3);
+        let mut seeded = doc(0, &["r2", "r007"]);
+        seeded.next_id = 9;
+        assert_eq!(host.save_records(id, "list", 0, &seeded), Ok(1));
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()).unwrap().id,
             "r9"
         );
         let stored = loaded(host.load_records(id, "list"));
@@ -3822,7 +3858,8 @@ mod tests {
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        assert_eq!(ids, ["r2", "a", "r007", "r8", "r9"]);
+        assert_eq!(ids, ["r2", "r007", "r9"]);
+        assert_eq!(stored.next_id, 10);
     }
 
     #[test]

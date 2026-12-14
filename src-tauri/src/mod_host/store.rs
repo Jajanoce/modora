@@ -1415,9 +1415,19 @@ mod tests {
     use crate::mod_host::records::{self, Record, RecordsDocument};
 
     fn document(revision: u64, ids: &[&str], selection: Option<&str>) -> RecordsDocument {
+        // One past the highest numeric suffix, so the fixture is a document the
+        // format accepts; tests that need another counter set it themselves.
+        let next_id = ids
+            .iter()
+            .filter_map(|id| id.strip_prefix('r'))
+            .filter_map(|digits| digits.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
         RecordsDocument {
-            schema: 1,
+            schema: records::SCHEMA_VERSION,
             revision,
+            next_id,
             records: ids
                 .iter()
                 .map(|id| Record {
@@ -1535,12 +1545,14 @@ mod tests {
         private_dir(&module);
         private_dir(&module.join("screens"));
         let cases: [(&[u8], &str); 3] = [
+            // A schema 1 document is an explicit incompatibility: never
+            // migrated, never rewritten, its bytes left exactly as they were.
             (
-                br#"{"schema":2,"revision":1,"records":[],"selection":null}"#,
+                br#"{"schema":1,"revision":1,"records":[],"selection":null}"#,
                 "E_RECORD_SCHEMA",
             ),
             (
-                br#"{"schema":1,"revision":1,"revision":1,"records":[],"selection":null}"#,
+                br#"{"schema":2,"nextId":1,"revision":1,"revision":1,"records":[],"selection":null}"#,
                 "E_RECORD_JSON",
             ),
             (b"{", "E_RECORD_JSON"),

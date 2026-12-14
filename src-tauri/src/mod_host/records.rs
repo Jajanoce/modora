@@ -17,7 +17,8 @@ use std::{collections::BTreeMap, fmt};
 use super::screen;
 
 /// Only the host writes this document, so there is exactly one schema number.
-pub(super) const SCHEMA_VERSION: u32 = 1;
+/// Schema 2 adds the persisted id counter.
+pub(super) const SCHEMA_VERSION: u32 = 2;
 /// Serialized document bound; also the input bound, so every host write reads back.
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 /// Absolute record cap; the screen's declared `maxRecords` is the actual bound.
@@ -43,6 +44,9 @@ const MISSING: &str = "E_RECORD_MISSING";
 pub(super) struct RecordsDocument {
     pub(super) schema: u32,
     pub(super) revision: u64,
+    /// The next numeric suffix to hand out. It is stored, never derived, and it
+    /// only ever grows: a deleted id is never issued a second time.
+    pub(super) next_id: u64,
     pub(super) records: Vec<Record>,
     pub(super) selection: Option<String>,
 }
@@ -61,6 +65,15 @@ pub(super) fn parse(bytes: &[u8], max_records: u32) -> Result<RecordsDocument, &
         return Err(LIMIT);
     }
     let value = strict(bytes).map_err(|_| JSON)?;
+    // The schema number is read before the document shape: a version this host
+    // cannot read is an explicit incompatibility, even when the rest of it has
+    // a shape this version does not know. A missing or non-numeric schema stays
+    // the JSON shape error every other malformed document gets.
+    match value.get("schema").and_then(Value::as_u64) {
+        Some(version) if version == u64::from(SCHEMA_VERSION) => {}
+        Some(_) => return Err(SCHEMA),
+        None => return Err(JSON),
+    }
     let document: RecordsDocument = serde_json::from_value(value).map_err(|_| JSON)?;
     document.check(max_records)?;
     if document.revision == 0 {
@@ -86,6 +99,7 @@ pub(super) fn empty() -> RecordsDocument {
     RecordsDocument {
         schema: SCHEMA_VERSION,
         revision: 0,
+        next_id: 1,
         records: Vec::new(),
         selection: None,
     }
@@ -101,6 +115,12 @@ impl RecordsDocument {
             || self.records.len() > max_records as usize
         {
             return Err(LIMIT);
+        }
+        // A counter at or below a stored suffix would hand that id out twice, so
+        // an edited counter is refused; `empty()` starts at one, so zero is only
+        // ever a damaged document.
+        if self.next_id <= highest_suffix(&self.records) {
+            return Err(ID);
         }
         for (index, record) in self.records.iter().enumerate() {
             if !screen::valid_identifier(&record.id)
@@ -141,7 +161,7 @@ pub(super) fn create(
     if document.records.len() >= screen.max_records() as usize {
         return Err(LIMIT);
     }
-    let id = next_id(&document.records)?;
+    let id = next_id(document)?;
     document.records.push(Record {
         id: id.clone(),
         values,
@@ -168,6 +188,35 @@ pub(super) fn edit(
     Ok(())
 }
 
+/// Removes one record. The counter is never lowered, so the removed id is never
+/// issued again; a selection that named the removed record is cleared, and a
+/// selection of any other record is preserved.
+#[allow(dead_code)] // removed by U4b (host delete/select)
+pub(super) fn delete(document: &mut RecordsDocument, record_id: &str) -> Result<(), &'static str> {
+    let index = document
+        .records
+        .iter()
+        .position(|record| record.id == record_id)
+        .ok_or(MISSING)?;
+    document.records.remove(index);
+    if document.selection.as_deref() == Some(record_id) {
+        document.selection = None;
+    }
+    Ok(())
+}
+
+/// Stores one stored record id as the selection. An id the document does not
+/// hold is refused, so the selection always names a record; selecting the
+/// stored selection again is allowed and changes nothing.
+#[allow(dead_code)] // removed by U4b (host delete/select)
+pub(super) fn select(document: &mut RecordsDocument, record_id: &str) -> Result<(), &'static str> {
+    if !document.records.iter().any(|record| record.id == record_id) {
+        return Err(MISSING);
+    }
+    document.selection = Some(record_id.to_owned());
+    Ok(())
+}
+
 /// Judges one write against the declared screen: every key must be a declared
 /// field, every value must satisfy that field and every required field must be
 /// defined. A missing key is a deliberate "undefined", never an error.
@@ -183,21 +232,27 @@ fn validate(screen: &screen::Screen, values: &BTreeMap<String, Value>) -> Result
     Ok(())
 }
 
-/// Host-generated id: one past the highest `r{n}` already stored, so it is
-/// deterministic, a valid identifier and unique in the document. A document
-/// holds at most 1000 records, so a suffix that cannot advance is unreachable
-/// in practice; `checked_add` still refuses instead of wrapping into a repeat.
-fn next_id(records: &[Record]) -> Result<String, &'static str> {
-    let highest = records
+/// The highest `r{n}` suffix the records already claim, or zero when none does.
+/// A suffix that does not fit in `u64` cannot be reissued by a counter, so it is
+/// not folded into the bound.
+fn highest_suffix(records: &[Record]) -> u64 {
+    records
         .iter()
         .filter_map(|record| record.id.strip_prefix('r'))
-        .filter_map(|digits| digits.parse::<u32>().ok())
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .filter_map(|digits| digits.parse::<u64>().ok())
         .max()
-        .unwrap_or(0);
-    highest
-        .checked_add(1)
-        .map(|next| format!("r{next}"))
-        .ok_or(ID)
+        .unwrap_or(0)
+}
+
+/// The next id a document hands out: exactly its stored counter. The counter is
+/// advanced first with `checked_add`, so a create that cannot advance it leaves
+/// the document untouched instead of repeating an id.
+fn next_id(document: &mut RecordsDocument) -> Result<String, &'static str> {
+    let next = document.next_id.checked_add(1).ok_or(ID)?;
+    let id = format!("r{}", document.next_id);
+    document.next_id = next;
+    Ok(id)
 }
 
 /// Rejects duplicate keys and bounds nesting; neither `serde_json::Value` nor
@@ -291,9 +346,19 @@ mod tests {
     use serde_json::json;
 
     fn document(revision: u64, ids: &[&str]) -> RecordsDocument {
+        // One past the highest numeric suffix, so the fixture is a document the
+        // format accepts; tests that need another counter set it themselves.
+        let next_id = ids
+            .iter()
+            .filter_map(|id| id.strip_prefix('r'))
+            .filter_map(|digits| digits.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
         RecordsDocument {
             schema: SCHEMA_VERSION,
             revision,
+            next_id,
             records: ids
                 .iter()
                 .map(|id| Record {
@@ -342,12 +407,15 @@ mod tests {
     fn a_document_round_trips_and_serializes_deterministically() {
         let mut document = document(1, &["one", "two"]);
         document.selection = Some("two".to_owned());
+        // The counter is a stored value, not something a reload re-derives.
+        document.next_id = 9;
         document.records[0]
             .values
             .insert("notes".to_owned(), json!("x".repeat(8192)));
         let bytes = serialize(&document).unwrap();
         assert_eq!(bytes, serialize(&parse(&bytes, 2).unwrap()).unwrap());
         assert_eq!(parse(&bytes, 2).unwrap(), document);
+        assert_eq!(parse(&bytes, 2).unwrap().next_id, 9);
         assert!(bytes.len() < MAX_BYTES);
     }
 
@@ -355,42 +423,72 @@ mod tests {
     fn rejects_malformed_or_inconsistent_documents_with_a_reason() {
         let valid = serialize(&document(1, &["a"])).unwrap();
         assert!(parse(&valid, 1).is_ok());
-        let cases: [(&[u8], &str); 10] = [
+        let cases: [(&[u8], &str); 16] = [
+            // A version this host cannot read is a schema reason, read before
+            // any field the other version does not have can fail as a shape.
             (
-                br#"{"schema":2,"revision":1,"records":[],"selection":null}"#,
+                br#"{"schema":1,"revision":1,"records":[],"selection":null}"#,
                 "E_RECORD_SCHEMA",
             ),
             (
-                br#"{"schema":1,"revision":0,"records":[],"selection":null}"#,
+                br#"{"schema":3,"revision":1,"nextId":1,"records":[],"selection":null}"#,
+                "E_RECORD_SCHEMA",
+            ),
+            // The schema number must be a number, and in this version the
+            // counter is required: an absent one is a shape error.
+            (
+                br#"{"schema":"2","revision":1,"nextId":1,"records":[],"selection":null}"#,
+                "E_RECORD_JSON",
+            ),
+            (
+                br#"{"schema":2,"revision":1,"records":[],"selection":null}"#,
+                "E_RECORD_JSON",
+            ),
+            (
+                br#"{"schema":2,"nextId":1,"revision":0,"records":[],"selection":null}"#,
                 "E_RECORD_REVISION",
             ),
             (b"{", "E_RECORD_JSON"),
             (
-                br#"{"schema":1,"revision":1,"revision":2,"records":[],"selection":null}"#,
+                br#"{"schema":2,"nextId":1,"revision":1,"revision":2,"records":[],"selection":null}"#,
                 "E_RECORD_JSON",
             ),
             (
-                br#"{"schema":1,"revision":1,"records":[],"selection":null,"extra":true}"#,
+                br#"{"schema":2,"nextId":1,"revision":1,"records":[],"selection":null,"extra":true}"#,
                 "E_RECORD_JSON",
             ),
             (
-                br#"{"schema":1,"revision":1,"records":[{"id":"a","values":{},"extra":true}],"selection":null}"#,
+                br#"{"schema":2,"nextId":1,"revision":1,"records":[{"id":"a","values":{},"extra":true}],"selection":null}"#,
                 "E_RECORD_JSON",
             ),
+            // A counter at or below a stored suffix would issue an id twice, so
+            // a hand-edited counter is refused as an id error.
             (
-                br#"{"schema":1,"revision":1,"records":[{"id":"A","values":{}}],"selection":null}"#,
+                br#"{"schema":2,"nextId":7,"revision":1,"records":[{"id":"r007","values":{}}],"selection":null}"#,
                 "E_RECORD_ID",
             ),
             (
-                br#"{"schema":1,"revision":1,"records":[{"id":"a","values":{}},{"id":"a","values":{}}],"selection":null}"#,
+                br#"{"schema":2,"nextId":6,"revision":1,"records":[{"id":"r7","values":{}}],"selection":null}"#,
                 "E_RECORD_ID",
             ),
             (
-                br#"{"schema":1,"revision":1,"records":[{"id":"a","values":{"A":1}}],"selection":null}"#,
+                br#"{"schema":2,"nextId":0,"revision":1,"records":[],"selection":null}"#,
                 "E_RECORD_ID",
             ),
             (
-                br#"{"schema":1,"revision":1,"records":[{"id":"a","values":{}}],"selection":"b"}"#,
+                br#"{"schema":2,"nextId":1,"revision":1,"records":[{"id":"A","values":{}}],"selection":null}"#,
+                "E_RECORD_ID",
+            ),
+            (
+                br#"{"schema":2,"nextId":1,"revision":1,"records":[{"id":"a","values":{}},{"id":"a","values":{}}],"selection":null}"#,
+                "E_RECORD_ID",
+            ),
+            (
+                br#"{"schema":2,"nextId":1,"revision":1,"records":[{"id":"a","values":{"A":1}}],"selection":null}"#,
+                "E_RECORD_ID",
+            ),
+            (
+                br#"{"schema":2,"nextId":1,"revision":1,"records":[{"id":"a","values":{}}],"selection":"b"}"#,
                 "E_RECORD_SELECTION",
             ),
         ];
@@ -421,16 +519,18 @@ mod tests {
             values,
         };
         let at_limit = RecordsDocument {
-            schema: 1,
+            schema: SCHEMA_VERSION,
             revision: 1,
+            next_id: 1,
             records: vec![record.clone()],
             selection: None,
         };
         assert!(parse(&serialize(&at_limit).unwrap(), 1).is_ok());
         record.values.insert("v32".to_owned(), Value::from(0));
         let over = RecordsDocument {
-            schema: 1,
+            schema: SCHEMA_VERSION,
             revision: 1,
+            next_id: 1,
             records: vec![record],
             selection: None,
         };
@@ -499,27 +599,110 @@ mod tests {
     }
 
     #[test]
-    fn generated_ids_follow_the_highest_stored_numeric_suffix() {
+    fn the_counter_issues_ids_in_order_and_persists_a_round_trip() {
         let screen = screen();
-        // Gaps and leading zeros keep the next id past the highest suffix.
-        let mut document = document(1, &["a", "r2", "r007"]);
+        let mut document = empty();
         assert_eq!(
             create(&screen, &mut document, defined()),
-            Ok("r8".to_owned())
+            Ok("r1".to_owned())
         );
         assert_eq!(
             create(&screen, &mut document, defined()),
-            Err("E_RECORD_LIMIT")
+            Ok("r2".to_owned())
+        );
+        assert_eq!(document.next_id, 3);
+        // The counter is stored with the records, so a reload continues from it
+        // and never derives the next id from the ids that happen to be stored.
+        document.revision = 1;
+        let mut reloaded = parse(&serialize(&document).unwrap(), 4).unwrap();
+        assert_eq!(reloaded.next_id, 3);
+        assert_eq!(
+            create(&screen, &mut reloaded, defined()),
+            Ok("r3".to_owned())
+        );
+        assert_eq!(reloaded.next_id, 4);
+    }
+
+    #[test]
+    fn a_deleted_id_is_never_issued_again_even_when_it_was_the_last_record() {
+        let screen = screen();
+        let mut document = document(1, &["r1", "r2"]);
+        // The delete-then-create case lives here, at the model level, because
+        // the host delete_record arrives in U4b; the counter never goes back.
+        assert_eq!(delete(&mut document, "r2"), Ok(()));
+        assert_eq!(document.next_id, 3);
+        assert_eq!(
+            create(&screen, &mut document, defined()),
+            Ok("r3".to_owned())
         );
         let ids: Vec<&str> = document
             .records
             .iter()
             .map(|record| record.id.as_str())
             .collect();
-        assert_eq!(ids, ["a", "r2", "r007", "r8"]);
-        // A document with no numeric suffix starts at one.
-        let mut fresh = empty();
-        assert_eq!(create(&screen, &mut fresh, defined()), Ok("r1".to_owned()));
+        assert_eq!(ids, ["r1", "r3"]);
+    }
+
+    #[test]
+    fn a_counter_past_the_stored_suffixes_decides_the_next_id_and_its_limit_refuses() {
+        // A stored id the old u32 derivation could not advance no longer blocks
+        // a create: the counter, not the records, decides the next id.
+        let mut seeded = document(1, &["r4294967295"]);
+        assert_eq!(
+            create(&screen(), &mut seeded, defined()),
+            Ok("r4294967296".to_owned())
+        );
+        // At the numeric limit the counter cannot advance, so nothing changes.
+        let mut limit = document(1, &["r1"]);
+        limit.next_id = u64::MAX;
+        let before = serialize(&limit).unwrap();
+        assert_eq!(create(&screen(), &mut limit, defined()), Err("E_RECORD_ID"));
+        assert_eq!(serialize(&limit).unwrap(), before);
+    }
+
+    #[test]
+    fn a_delete_removes_only_its_record_and_never_lowers_the_counter() {
+        let mut document = document(1, &["r1", "r2", "r3"]);
+        document.selection = Some("r1".to_owned());
+        let before = serialize(&document).unwrap();
+        assert_eq!(delete(&mut document, "absent"), Err("E_RECORD_MISSING"));
+        assert_eq!(serialize(&document).unwrap(), before);
+        assert_eq!(delete(&mut document, "r2"), Ok(()));
+        let ids: Vec<&str> = document
+            .records
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["r1", "r3"]);
+        // The counter is untouched by a delete and the rest of the document is
+        // still what the format accepts.
+        assert_eq!(document.next_id, 4);
+        assert_eq!(document.selection.as_deref(), Some("r1"));
+        document.revision = 1;
+        assert!(parse(&serialize(&document).unwrap(), 4).is_ok());
+    }
+
+    #[test]
+    fn a_delete_clears_the_selection_only_when_it_named_the_removed_record() {
+        let mut document = document(1, &["r1", "r2"]);
+        document.selection = Some("r1".to_owned());
+        assert_eq!(delete(&mut document, "r2"), Ok(()));
+        assert_eq!(document.selection.as_deref(), Some("r1"));
+        assert_eq!(delete(&mut document, "r1"), Ok(()));
+        assert_eq!(document.selection, None);
+    }
+
+    #[test]
+    fn a_select_stores_one_stored_id_and_refuses_an_unknown_one() {
+        let mut document = document(1, &["r1", "r2"]);
+        assert_eq!(select(&mut document, "r2"), Ok(()));
+        assert_eq!(document.selection.as_deref(), Some("r2"));
+        // Selecting the stored selection again is not an error.
+        assert_eq!(select(&mut document, "r2"), Ok(()));
+        assert_eq!(document.selection.as_deref(), Some("r2"));
+        let before = serialize(&document).unwrap();
+        assert_eq!(select(&mut document, "absent"), Err("E_RECORD_MISSING"));
+        assert_eq!(serialize(&document).unwrap(), before);
     }
 
     #[test]
