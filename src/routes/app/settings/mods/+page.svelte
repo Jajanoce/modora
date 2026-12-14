@@ -6,6 +6,7 @@
 	import ImportDialog from '$lib/components/mod-host/ImportDialog.svelte';
 	import ModSettingsForm from '$lib/components/mod-host/ModSettingsForm.svelte';
 	import ProcessControls from '$lib/components/mod-host/ProcessControls.svelte';
+	import ScreenPanel from '$lib/components/mod-host/ScreenPanel.svelte';
 	import { subscribeModHostProcess } from '$lib/services/mod-host/process-events';
 	import { isProcessView, mergeProcessView } from '$lib/services/mod-host/process';
 	import type { ImportCandidate, ModHostSnapshot, ModView, ProcessView } from '$lib/services/mod-host/types';
@@ -283,6 +284,9 @@
 							pause={() => { void processAction(mod.id, client.processPause); }}
 							resume={() => { void processAction(mod.id, client.processResume); }} />
 					{/if}
+				{/if}
+				{#if mod.kind === 'screens' && mod.active}
+					<ScreenPanel id={mod.id} />
 				{/if}
 				{#if snapshot}
 					{@const revision = snapshot.revision}

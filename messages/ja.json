@@ -159,5 +159,9 @@
 	"mod_host_process_error_worker_handshake": "プロセスが起動時のハンドシェイクを完了できませんでした。Mod のインストールと設定を確認してから、もう一度起動してください。",
 	"mod_host_process_error_worker_config": "プロセスが設定を読み込めませんでした。Mod の設定とファイルを確認してから、もう一度起動してください。",
 	"mod_host_process_error_worker_exit": "プロセスが予期せず終了しました。もう一度起動してください。",
-	"mod_host_process_error_unknown": "プロセスがこのアプリでは認識できないエラーを報告しました。もう一度起動してください。"
+	"mod_host_process_error_unknown": "プロセスがこのアプリでは認識できないエラーを報告しました。もう一度起動してください。",
+	"mod_host_screen_label": "画面",
+	"mod_host_screen_loading": "画面を読み込み中…",
+	"mod_host_screen_empty": "レコードはまだありません。",
+	"mod_host_screen_selected": "選択中"
 }

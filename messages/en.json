@@ -159,5 +159,9 @@
 	"mod_host_process_error_worker_handshake": "The process could not complete its startup handshake. Check the mod installation and settings, then start it again.",
 	"mod_host_process_error_worker_config": "The process could not load its configuration. Check the mod settings and files, then start it again.",
 	"mod_host_process_error_worker_exit": "The process exited unexpectedly. Start it again.",
-	"mod_host_process_error_unknown": "The process reported an error this app does not recognize. Start it again."
+	"mod_host_process_error_unknown": "The process reported an error this app does not recognize. Start it again.",
+	"mod_host_screen_label": "Screen",
+	"mod_host_screen_loading": "Loading screen…",
+	"mod_host_screen_empty": "No records yet.",
+	"mod_host_screen_selected": "Selected"
 }
