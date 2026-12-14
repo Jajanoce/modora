@@ -58,7 +58,9 @@ pub(super) struct RecordsDocument {
     pub(super) schema: u32,
     pub(super) revision: u64,
     /// The next numeric suffix to hand out. It is stored, never derived, and it
-    /// only ever grows: a deleted id is never issued a second time.
+    /// only ever grows: a deleted id is never issued a second time. `u64::MAX`
+    /// is the exhausted sentinel: the allocator cannot advance it and reports
+    /// `E_RECORD_ID`, while explicit edits, selects and deletes stay allowed.
     pub(super) next_id: u64,
     pub(super) records: Vec<Record>,
     pub(super) selection: Option<String>,
@@ -117,9 +119,11 @@ fn from_legacy(value: Value) -> Result<RecordsDocument, &'static str> {
     if legacy.schema != LEGACY_SCHEMA_VERSION {
         return Err(SCHEMA);
     }
-    // The counter cannot pass its highest stored suffix, so an overflow is the
-    // id error: no id can be handed out safely from this document.
-    let next_id = highest_suffix(&legacy.records).checked_add(1).ok_or(ID)?;
+    // A highest stored suffix at `u64::MAX` saturates to the same exhausted
+    // sentinel the persisted counter uses. The document stays readable and
+    // editable; allocation still reports `E_RECORD_ID` because the counter
+    // cannot advance past the maximum.
+    let next_id = highest_suffix(&legacy.records).saturating_add(1);
     Ok(RecordsDocument {
         schema: SCHEMA_VERSION,
         revision: legacy.revision,
@@ -165,8 +169,12 @@ impl RecordsDocument {
         }
         // A counter at or below a stored suffix would hand that id out twice, so
         // an edited counter is refused; `empty()` starts at one, so zero is only
-        // ever a damaged document.
-        if self.next_id <= highest_suffix(&self.records) {
+        // ever a damaged document. `u64::MAX` is the exhausted sentinel and is
+        // admitted only when it equals the highest stored suffix: the allocator
+        // cannot advance it, so no id can be reissued, while every ordinary
+        // equality or lower counter stays refused.
+        let highest = highest_suffix(&self.records);
+        if self.next_id <= highest && !(self.next_id == u64::MAX && highest == u64::MAX) {
             return Err(ID);
         }
         for (index, record) in self.records.iter().enumerate() {
@@ -291,8 +299,9 @@ fn highest_suffix(records: &[Record]) -> u64 {
 }
 
 /// The next id a document hands out: exactly its stored counter. The counter is
-/// advanced first with `checked_add`, so a create that cannot advance it leaves
-/// the document untouched instead of repeating an id.
+/// advanced first with `checked_add`, so a create at the exhausted `u64::MAX`
+/// sentinel leaves the document untouched and reports `E_RECORD_ID` instead of
+/// repeating an id.
 fn next_id(document: &mut RecordsDocument) -> Result<String, &'static str> {
     let next = document.next_id.checked_add(1).ok_or(ID)?;
     let id = format!("r{}", document.next_id);
@@ -924,13 +933,104 @@ mod tests {
     }
 
     #[test]
-    fn a_schema_one_document_is_refused_when_no_counter_can_be_derived() {
+    fn a_schema_one_document_still_refuses_an_extra_counter_key() {
         // The legacy layout has no counter: `nextId` is an unknown key.
         let with_counter = br#"{"schema":1,"revision":1,"nextId":1,"records":[],"selection":null}"#;
         assert_eq!(parse(with_counter, 1), Err("E_RECORD_JSON"));
-        // 18446744073709551615 is the highest suffix; one past it overflows.
-        let overflowing = br#"{"schema":1,"revision":1,"records":[{"id":"r18446744073709551615","values":{}}],"selection":null}"#;
-        assert_eq!(parse(overflowing, 1), Err("E_RECORD_ID"));
+    }
+
+    #[test]
+    fn the_maximum_suffix_round_trips_through_the_exhausted_counter() {
+        // A schema 1 document whose highest suffix is the u64 maximum derives
+        // the exhausted sentinel by saturation instead of becoming unreadable.
+        let legacy = br#"{"schema":1,"revision":3,"records":[{"id":"r1","values":{"name":"r1"}},{"id":"r18446744073709551615","values":{"name":"max"}}],"selection":"r18446744073709551615"}"#;
+        let converted = parse(legacy, 4).unwrap();
+        assert_eq!(converted.schema, SCHEMA_VERSION);
+        assert_eq!(converted.revision, 3);
+        assert_eq!(converted.next_id, u64::MAX);
+        assert_eq!(converted.records.len(), 2);
+        assert_eq!(converted.records[1].id, "r18446744073709551615");
+        assert_eq!(
+            converted.selection.as_deref(),
+            Some("r18446744073709551615")
+        );
+        // The conversion is in memory only and serializes as schema 2; the
+        // maximum id is a valid record id and survives the round trip.
+        let bytes = serialize(&converted).unwrap();
+        assert!(std::str::from_utf8(&bytes)
+            .unwrap()
+            .starts_with(r#"{"schema":2,"revision":3,"nextId":18446744073709551615,"#));
+        assert_eq!(parse(&bytes, 4).unwrap(), converted);
+
+        // Equality of counter and highest suffix is admitted only at the max
+        // sentinel. Near-max counters keep their existing behaviour, while
+        // ordinary equal, below or zero counters stay damaged documents.
+        let parse_case = |next_id: u64, suffix: &str| {
+            let doc = format!(
+                r#"{{"schema":2,"revision":1,"nextId":{next_id},"records":[{{"id":"r{suffix}","values":{{}}}}],"selection":null}}"#
+            );
+            parse(doc.as_bytes(), 1)
+        };
+        assert!(parse_case(u64::MAX, "18446744073709551615").is_ok());
+        assert!(parse_case(u64::MAX, "18446744073709551614").is_ok());
+        assert!(parse_case(u64::MAX - 1, "18446744073709551613").is_ok());
+        assert_eq!(
+            parse_case(u64::MAX - 1, "18446744073709551614"),
+            Err("E_RECORD_ID")
+        );
+        assert_eq!(
+            parse_case(u64::MAX - 1, "18446744073709551615"),
+            Err("E_RECORD_ID")
+        );
+        assert_eq!(parse_case(7, "7"), Err("E_RECORD_ID"));
+        assert_eq!(parse_case(6, "7"), Err("E_RECORD_ID"));
+        assert_eq!(parse_case(0, "0"), Err("E_RECORD_ID"));
+        // Normal allocation still takes and advances the stored counter.
+        let mut normal = document(1, &[]);
+        assert_eq!(create(&screen(), &mut normal, defined()), Ok("r1".to_owned()));
+        assert_eq!(normal.next_id, 2);
+    }
+
+    #[test]
+    fn an_exhausted_counter_allows_edits_deletes_and_selects_but_never_allocates() {
+        let screen = screen_with(4);
+        let legacy = br#"{"schema":1,"revision":1,"records":[{"id":"r1","values":{"name":"one"}},{"id":"r18446744073709551615","values":{"name":"max"}}],"selection":null}"#;
+        let mut live = parse(legacy, 4).unwrap();
+        // Explicit edit and select are allowed and keep the exhausted counter.
+        assert_eq!(
+            edit(&screen, &mut live, "r18446744073709551615", defined()),
+            Ok(())
+        );
+        assert_eq!(select(&mut live, "r18446744073709551615"), Ok(()));
+        assert_eq!(
+            live.selection.as_deref(),
+            Some("r18446744073709551615")
+        );
+        assert_eq!(select(&mut live, "r1"), Ok(()));
+        live.revision = 2;
+        assert_eq!(parse(&serialize(&live).unwrap(), 4).unwrap(), live);
+        // Create at the sentinel returns E_RECORD_ID without mutating state.
+        let before = serialize(&live).unwrap();
+        assert_eq!(create(&screen, &mut live, defined()), Err("E_RECORD_ID"));
+        assert_eq!(live.next_id, u64::MAX);
+        assert_eq!(serialize(&live).unwrap(), before);
+        // Deleting the max-suffix record is allowed and never lowers the
+        // counter, so a reload stays exhausted and never reissues the id.
+        assert_eq!(delete(&mut live, "r18446744073709551615"), Ok(()));
+        assert_eq!(live.next_id, u64::MAX);
+        live.revision = 3;
+        let mut reloaded = parse(&serialize(&live).unwrap(), 4).unwrap();
+        assert_eq!(reloaded.next_id, u64::MAX);
+        assert_eq!(reloaded.records.len(), 1);
+        assert_eq!(reloaded.records[0].id, "r1");
+        assert_eq!(reloaded.selection.as_deref(), Some("r1"));
+        let after_delete = serialize(&reloaded).unwrap();
+        assert_eq!(create(&screen, &mut reloaded, defined()), Err("E_RECORD_ID"));
+        assert_eq!(serialize(&reloaded).unwrap(), after_delete);
+        // Normal allocation at a non-exhausted counter still succeeds.
+        let mut normal = document(1, &["r1"]);
+        assert_eq!(create(&screen, &mut normal, defined()), Ok("r2".to_owned()));
+        assert_eq!(normal.next_id, 3);
     }
 
     #[test]

@@ -2487,6 +2487,120 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_document_with_the_max_suffix_loads_and_persists_without_rewrite() {
+        use crate::mod_host::screen;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let path = root.join("data/fixture.one/screens/list.json");
+        let screens = root.join("data/fixture.one/screens");
+        private_dir(&root.join("data"));
+        private_dir(&root.join("data/fixture.one"));
+        private_dir(&screens);
+        let legacy = br#"{"schema":1,"revision":1,"records":[{"id":"r1","values":{"name":"one"}},{"id":"r18446744073709551615","values":{"name":"max"}}],"selection":"r18446744073709551615"}"#;
+        fs::write(&path, legacy).unwrap();
+
+        // Loading converts in memory only: the stored bytes are untouched.
+        let mut current = loaded(&store, "fixture.one", "list", 4);
+        assert_eq!(current.schema, records::SCHEMA_VERSION);
+        assert_eq!(current.revision, 1);
+        assert_eq!(current.next_id, u64::MAX);
+        assert_eq!(current.records[1].id, "r18446744073709551615");
+        assert_eq!(
+            current.selection.as_deref(),
+            Some("r18446744073709551615")
+        );
+        assert_eq!(fs::read(&path).unwrap(), legacy);
+        assert_eq!(names(&screens), ["list.json"]);
+
+        let screen: screen::Screen = serde_json::from_value(json!({
+            "id": "list", "title": "List", "titleField": "name", "maxRecords": 4,
+            "fields": [{"id": "name", "label": "Name", "type": "string", "maxLength": 8, "default": "draft"}],
+            "actions": ["create", "edit", "delete", "select"],
+        }))
+        .unwrap();
+
+        // Explicit edit and select are allowed on the exhausted document and
+        // persist as schema 2 with the sentinel counter intact.
+        assert_eq!(
+            records::edit(
+                &screen,
+                &mut current,
+                "r18446744073709551615",
+                BTreeMap::from([("name".to_owned(), json!("edited"))]),
+            ),
+            Ok(())
+        );
+        assert_eq!(records::select(&mut current, "r1"), Ok(()));
+        assert_eq!(
+            store.save_records("fixture.one", "list", 4, 1, &current),
+            Ok(2)
+        );
+        let stored = fs::read(&path).unwrap();
+        assert!(stored.starts_with(
+            br#"{"schema":2,"revision":2,"nextId":18446744073709551615,"#
+        ));
+        assert_eq!(
+            loaded(&store, "fixture.one", "list", 4),
+            RecordsDocument {
+                revision: 2,
+                ..current.clone()
+            }
+        );
+        assert_eq!(fs::read(&path).unwrap(), stored);
+
+        // Create is owned by the record operation API (the host loads, calls
+        // records::create, then saves): at the sentinel it reports E_RECORD_ID
+        // without changing the document, its counter or the stored file.
+        let mut reloaded = loaded(&store, "fixture.one", "list", 4);
+        let before = records::serialize(&reloaded).unwrap();
+        assert_eq!(
+            records::create(
+                &screen,
+                &mut reloaded,
+                BTreeMap::from([("name".to_owned(), json!("new"))]),
+            ),
+            Err("E_RECORD_ID")
+        );
+        assert_eq!(reloaded.next_id, u64::MAX);
+        assert_eq!(records::serialize(&reloaded).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), stored);
+
+        // Deleting the max-suffix record persists the counter without lowering
+        // it; a fresh load still refuses to allocate and never reissues the id.
+        assert_eq!(
+            records::delete(&mut reloaded, "r18446744073709551615"),
+            Ok(())
+        );
+        assert_eq!(
+            store.save_records("fixture.one", "list", 4, 2, &reloaded),
+            Ok(3)
+        );
+        let deleted = loaded(&store, "fixture.one", "list", 4);
+        assert_eq!(deleted.revision, 3);
+        assert_eq!(deleted.next_id, u64::MAX);
+        assert_eq!(deleted.records.len(), 1);
+        assert_eq!(deleted.records[0].id, "r1");
+        assert_eq!(deleted.selection.as_deref(), Some("r1"));
+        let persisted = fs::read(&path).unwrap();
+        assert_eq!(persisted, records::serialize(&deleted).unwrap());
+        let mut exhausted = deleted;
+        let before = records::serialize(&exhausted).unwrap();
+        assert_eq!(
+            records::create(
+                &screen,
+                &mut exhausted,
+                BTreeMap::from([("name".to_owned(), json!("new"))]),
+            ),
+            Err("E_RECORD_ID")
+        );
+        assert_eq!(exhausted.next_id, u64::MAX);
+        assert_eq!(records::serialize(&exhausted).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), persisted);
+        assert!(!path.with_extension("json.pending").exists());
+    }
+
+    #[test]
     fn a_legacy_document_at_the_old_bound_loads_and_its_same_length_edit_still_saves() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("v1");
