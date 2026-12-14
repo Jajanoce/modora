@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createModHostClient } from './client.ts';
 import { mapModHostError } from './errors.ts';
+import type { ModHostSnapshot } from './types.ts';
 
-test('v1 invokes the exact 19 commands and only their camelCase arguments', async () => {
+test('v1 invokes the exact 24 commands and only their camelCase arguments', async () => {
 	const actual: unknown[] = [];
 	const response = { revision: 7, bubble: { owner: null, mode: 'observe' }, mods: [] };
 	const client = createModHostClient(async (command, args) => {
@@ -15,6 +16,8 @@ test('v1 invokes the exact 19 commands and only their camelCase arguments', asyn
 	const expectedRevision = 7;
 	const expectedDigest = 'a'.repeat(64);
 	const settings = { enabled: true };
+	const recordId = 'r1';
+	const values = { name: 'draft' };
 	const cases = [
 		[() => client.getSnapshot(), 'mod_host_get_snapshot', undefined],
 		[() => client.list(), 'mod_host_list', undefined],
@@ -35,12 +38,43 @@ test('v1 invokes the exact 19 commands and only their camelCase arguments', asyn
 		[() => client.processPause(id), 'mod_host_process_pause', { id }],
 		[() => client.processResume(id), 'mod_host_process_resume', { id }],
 		[() => client.processStatus(), 'mod_host_process_status', undefined],
+		[() => client.screenLoad(id), 'mod_host_screen_load', { id }],
+		[() => client.screenCreate(id, 'list', 7, values), 'mod_host_screen_create', { id, screenId: 'list', expectedRevision, values }],
+		[() => client.screenEdit(id, 'list', 7, recordId, values), 'mod_host_screen_edit', { id, screenId: 'list', expectedRevision, recordId, values }],
+		[() => client.screenDelete(id, 'list', 7, recordId), 'mod_host_screen_delete', { id, screenId: 'list', expectedRevision, recordId }],
+		[() => client.screenSelect(id, 'list', 7, recordId), 'mod_host_screen_select', { id, screenId: 'list', expectedRevision, recordId }],
 	] as const;
 	assert.equal(Object.keys(client).length, cases.length);
 	for (const [call, command, args] of cases) {
 		assert.deepEqual(await call(), { status: 'ok', value: response }, command);
 		assert.deepEqual(actual.splice(0), [[command, args]], command);
 	}
+});
+
+test('screen load passes an explicit screenId only when given', async () => {
+	const actual: unknown[] = [];
+	const view = { screen: { id: 'list' }, records: [], selection: null, revision: 0, draft: {}, problem: null };
+	const client = createModHostClient(async (command, args) => {
+		actual.push([command, args]);
+		return view;
+	});
+	assert.deepEqual(await client.screenLoad('local.example', 'list'), { status: 'ok', value: view });
+	assert.deepEqual(actual, [['mod_host_screen_load', { id: 'local.example', screenId: 'list' }]]);
+});
+
+test('screens mod views keep their kind through the client', async () => {
+	const value: ModHostSnapshot = {
+		revision: 1,
+		bubble: { owner: null, mode: 'observe' },
+		mods: [{
+			id: 'fixture.screens', version: '1.0.0', kind: 'screens', active: true,
+			capabilities: ['ui.screens'], settings: {}, disabled: null,
+			provenance: { source: 'local-import', digest: 'a'.repeat(64), importedAt: 1, approval: 'local' },
+		}],
+	};
+	const client = createModHostClient(async () => value);
+	assert.deepEqual(await client.list(), { status: 'ok', value });
+	assert.equal(value.mods[0]?.kind, 'screens');
 });
 
 test('projection reads the overlay-safe bubble policy without arguments', async () => {

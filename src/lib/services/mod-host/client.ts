@@ -1,6 +1,6 @@
 import { mapModHostError } from './errors.ts';
 import type { ModHostError } from './errors.ts';
-import type { BubbleProjection, ImportCandidate, ModHostSnapshot, ModSettings, ProcessStatusEntry, ProcessView } from './types.ts';
+import type { BubbleProjection, ImportCandidate, ModHostSnapshot, ModSettings, ProcessStatusEntry, ProcessView, RecordWrite, ScreenView } from './types.ts';
 
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -49,5 +49,15 @@ export function createModHostClient(injectedInvoke?: Invoke) {
 		processPause: (id: string) => call<ProcessView>('mod_host_process_pause', { id }),
 		processResume: (id: string) => call<ProcessView>('mod_host_process_resume', { id }),
 		processStatus: () => call<{ processes: ProcessStatusEntry[] }>('mod_host_process_status'),
+		screenLoad: (id: string, screenId?: string) =>
+			call<ScreenView>('mod_host_screen_load', screenId === undefined ? { id } : { id, screenId }),
+		screenCreate: (id: string, screenId: string, expectedRevision: number, values: Record<string, unknown>) =>
+			call<RecordWrite>('mod_host_screen_create', { id, screenId, expectedRevision, values }),
+		screenEdit: (id: string, screenId: string, expectedRevision: number, recordId: string, values: Record<string, unknown>) =>
+			call<RecordWrite>('mod_host_screen_edit', { id, screenId, expectedRevision, recordId, values }),
+		screenDelete: (id: string, screenId: string, expectedRevision: number, recordId: string) =>
+			call<RecordWrite>('mod_host_screen_delete', { id, screenId, expectedRevision, recordId }),
+		screenSelect: (id: string, screenId: string, expectedRevision: number, recordId: string) =>
+			call<RecordWrite>('mod_host_screen_select', { id, screenId, expectedRevision, recordId }),
 	};
 }

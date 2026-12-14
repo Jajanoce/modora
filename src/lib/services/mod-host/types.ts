@@ -39,8 +39,54 @@ export interface ModView {
 		importedAt: number;
 		approval: 'local' | 'curated';
 	};
-	kind: 'contribution' | 'process';
+	kind: 'contribution' | 'process' | 'screens';
 	process?: ProcessView;
+}
+
+/**
+ * One declared editor field. Mirrors `Field` in src-tauri/src/mod_host/screen.rs:
+ * a discriminated union by `type`, including the `text` variant that shares the
+ * string shape with its own byte ceiling.
+ */
+export type ScreenField =
+	| { type: 'boolean'; id: string; label: string; required: boolean; default: boolean }
+	| { type: 'integer'; id: string; label: string; required: boolean; min: number; max: number; default: number }
+	| { type: 'string'; id: string; label: string; required: boolean; maxLength: number; default: string }
+	| { type: 'text'; id: string; label: string; required: boolean; maxLength: number; default: string }
+	| { type: 'enum'; id: string; label: string; required: boolean; values: string[]; default: string };
+
+/** Closed host-managed screen actions, declared by the package. */
+export type ScreenAction = 'create' | 'edit' | 'delete' | 'select';
+
+/** Mirrors `Screen` in src-tauri/src/mod_host/screen.rs. */
+export interface ScreenDeclaration {
+	id: string;
+	title: string;
+	titleField: string;
+	maxRecords: number;
+	fields: ScreenField[];
+	actions: ScreenAction[];
+}
+
+export interface ScreenRecord {
+	id: string;
+	values: Record<string, unknown>;
+}
+
+/** Mirrors `ScreenView` in src-tauri/src/mod_host/runtime.rs. */
+export interface ScreenView {
+	screen: ScreenDeclaration;
+	records: ScreenRecord[];
+	selection: string | null;
+	revision: number;
+	draft: Record<string, unknown>;
+	problem: string | null;
+}
+
+/** Result of one screen write; the registry revision never moves here. */
+export interface RecordWrite {
+	id: string;
+	revision: number;
 }
 
 /**
