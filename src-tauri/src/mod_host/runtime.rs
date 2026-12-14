@@ -7,7 +7,7 @@
 //! published as revision-only invalidations.
 
 use super::{
-    host::{BubbleView, Host, Snapshot},
+    host::{BubbleView, Host, RecordWrite, Snapshot},
     import::Candidate,
     manifest::{ModKind, Setting},
     process::runtime::{
@@ -478,6 +478,16 @@ impl ModHostState {
         result
     }
 
+    fn mutate_host<R>(
+        &self,
+        operation: impl FnOnce(&mut Host) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
+        let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
+        let startup_error = guard.startup_error.unwrap_or(STORAGE);
+        let host = guard.host.as_mut().ok_or(startup_error)?;
+        operation(host)
+    }
+
     fn process_mutate<R>(
         &self,
         operation: impl FnOnce(&Host, &mut ProcessRuntime, bool) -> Result<R, &'static str>,
@@ -616,6 +626,59 @@ impl ModHostState {
                 problem,
             })
         })
+    }
+
+    pub(crate) fn screen_create(
+        &self,
+        caller: &Caller,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        values: serde_json::Map<String, Value>,
+    ) -> Result<RecordWrite, &'static str> {
+        caller.require_main()?;
+        let values: BTreeMap<String, Value> = values.into_iter().collect();
+        self.mutate_host(|host| host.create_record(id, screen_id, expected_revision, values))
+    }
+
+    pub(crate) fn screen_edit(
+        &self,
+        caller: &Caller,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+        values: serde_json::Map<String, Value>,
+    ) -> Result<RecordWrite, &'static str> {
+        caller.require_main()?;
+        let values: BTreeMap<String, Value> = values.into_iter().collect();
+        self.mutate_host(|host| {
+            host.edit_record(id, screen_id, expected_revision, record_id, values)
+        })
+    }
+
+    pub(crate) fn screen_delete(
+        &self,
+        caller: &Caller,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+    ) -> Result<RecordWrite, &'static str> {
+        caller.require_main()?;
+        self.mutate_host(|host| host.delete_record(id, screen_id, expected_revision, record_id))
+    }
+
+    pub(crate) fn screen_select(
+        &self,
+        caller: &Caller,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+    ) -> Result<RecordWrite, &'static str> {
+        caller.require_main()?;
+        self.mutate_host(|host| host.select_record(id, screen_id, expected_revision, record_id))
     }
 
     pub(crate) fn inspect_import(
@@ -1089,6 +1152,68 @@ pub(crate) fn mod_host_screen_load(
     let caller = caller_for(&window, &state)?;
     state
         .screen_load(&caller, &id, &screen_id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_screen_create(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    screen_id: String,
+    expected_revision: u64,
+    values: serde_json::Map<String, Value>,
+) -> Result<RecordWrite, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .screen_create(&caller, &id, &screen_id, expected_revision, values)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_screen_edit(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    screen_id: String,
+    expected_revision: u64,
+    record_id: String,
+    values: serde_json::Map<String, Value>,
+) -> Result<RecordWrite, String> {
+    let caller = caller_for(&window, &state)?;
+    let record = record_id.as_str();
+    state
+        .screen_edit(&caller, &id, &screen_id, expected_revision, record, values)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_screen_delete(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    screen_id: String,
+    expected_revision: u64,
+    record_id: String,
+) -> Result<RecordWrite, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .screen_delete(&caller, &id, &screen_id, expected_revision, &record_id)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_screen_select(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    screen_id: String,
+    expected_revision: u64,
+    record_id: String,
+) -> Result<RecordWrite, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .screen_select(&caller, &id, &screen_id, expected_revision, &record_id)
         .map_err(|error| error.to_owned())
 }
 
@@ -4317,5 +4442,279 @@ mod tests {
         assert!(sink.revisions().is_empty());
         assert_eq!(state.snapshot(&main_caller()).unwrap(), before);
         assert_eq!(before.revision, revision);
+    }
+
+    const ID: &str = "fixture.screens";
+    type Values = serde_json::Map<String, Value>;
+    type WriteResult = Result<RecordWrite, &'static str>;
+
+    fn fields(value: Value) -> Values {
+        value.as_object().expect("object values").clone()
+    }
+
+    fn record(name: &str) -> Value {
+        json!({"name": name, "ready": true})
+    }
+
+    fn vals(name: &str) -> Values {
+        fields(record(name))
+    }
+
+    fn create(state: &ModHostState, revision: u64, values: Values) -> WriteResult {
+        state.screen_create(&main_caller(), ID, "list", revision, values)
+    }
+
+    fn edit(state: &ModHostState, revision: u64, values: Values) -> WriteResult {
+        state.screen_edit(&main_caller(), ID, "list", revision, "r1", values)
+    }
+
+    fn delete(state: &ModHostState, revision: u64) -> WriteResult {
+        state.screen_delete(&main_caller(), ID, "list", revision, "r1")
+    }
+
+    fn select(state: &ModHostState, revision: u64) -> WriteResult {
+        state.screen_select(&main_caller(), ID, "list", revision, "r1")
+    }
+
+    fn write_json(write: &RecordWrite) -> Value {
+        serde_json::to_value(write).unwrap()
+    }
+
+    fn screen_view(state: &ModHostState) -> Value {
+        let view = state.screen_load(&main_caller(), ID, "list").unwrap();
+        serde_json::to_value(view).unwrap()
+    }
+
+    fn seeded_screen(root: &Path) -> PathBuf {
+        seed_screen_document(
+            root,
+            &json!({
+                "schema": 2, "revision": 2, "nextId": 2,
+                "records": [{"id": "r1", "values": {"name": "one", "ready": true}}],
+                "selection": "r1",
+            }),
+        )
+    }
+
+    fn all_writes(
+        state: &ModHostState,
+        actor: &Caller,
+        id: &str,
+        revision: u64,
+    ) -> [WriteResult; 4] {
+        let values = || fields(record("new"));
+        [
+            state.screen_create(actor, id, "list", revision, values()),
+            state.screen_edit(actor, id, "list", revision, "r1", values()),
+            state.screen_delete(actor, id, "list", revision, "r1"),
+            state.screen_select(actor, id, "list", revision, "r1"),
+        ]
+    }
+
+    fn refused(
+        state: &ModHostState,
+        stored: &Path,
+        before: &[u8],
+        result: WriteResult,
+        code: &str,
+    ) {
+        assert_eq!(result.err(), Some(code));
+        assert_eq!(fs::read(stored).unwrap(), before);
+        assert_eq!(screen_view(state)["revision"], 2);
+    }
+
+    #[test]
+    fn the_screen_writes_return_the_record_and_persist_without_publishing() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, sink, revision) = screens_state(&root, directory.path());
+        sink.clear();
+
+        let created = create(&state, 0, vals("one")).unwrap();
+        assert_eq!(write_json(&created), json!({"id": "r1", "revision": 1}));
+        let view = screen_view(&state);
+        assert_eq!(view["records"][0]["values"], record("one"));
+        assert_eq!(view["selection"], Value::Null);
+        assert_eq!(view["revision"], 1);
+
+        let edited = edit(&state, 1, vals("two")).unwrap();
+        assert_eq!(write_json(&edited), json!({"id": "r1", "revision": 2}));
+        let view = screen_view(&state);
+        assert_eq!(view["records"][0]["values"], record("two"));
+        assert_eq!(view["revision"], 2);
+
+        let selected = select(&state, 2).unwrap();
+        assert_eq!(write_json(&selected), json!({"id": "r1", "revision": 3}));
+        let view = screen_view(&state);
+        assert_eq!(view["selection"], "r1");
+        assert_eq!(view["revision"], 3);
+
+        let deleted = delete(&state, 3).unwrap();
+        assert_eq!(write_json(&deleted), json!({"id": "r1", "revision": 4}));
+        let view = screen_view(&state);
+        assert_eq!(view["records"], json!([]));
+        assert_eq!(view["selection"], Value::Null);
+        assert_eq!(view["revision"], 4);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+    }
+
+    #[test]
+    fn the_screen_writes_refuse_non_main_callers_and_safe_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, revision) = screens_state(&root, directory.path());
+        let stored = seeded_screen(&root);
+        let before = fs::read(&stored).unwrap();
+
+        for label in ["overlay", "popup"] {
+            for result in all_writes(&state, &caller(label), ID, 2) {
+                assert_eq!(result.err(), Some("E_UNAUTHORIZED"));
+            }
+        }
+        assert_eq!(fs::read(&stored).unwrap(), before);
+        assert_eq!(screen_view(&state)["revision"], 2);
+        drop(state);
+
+        let (state, sink) = reopen_at(&root, true);
+        for result in all_writes(&state, &main_caller(), ID, 2) {
+            assert_eq!(result.err(), Some("E_SAFE_MODE"));
+        }
+        assert_eq!(fs::read(&stored).unwrap(), before);
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+    }
+
+    #[test]
+    fn the_screen_writes_refuse_stale_missing_and_incompatible_documents() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, _) = screens_state(&root, directory.path());
+        let stored = seeded_screen(&root);
+        let before = fs::read(&stored).unwrap();
+
+        for result in [
+            create(&state, 1, vals("new")),
+            edit(&state, 1, vals("new")),
+            delete(&state, 1),
+            select(&state, 1),
+        ] {
+            refused(&state, &stored, &before, result, "E_REVISION");
+        }
+        for result in [
+            state.screen_edit(&main_caller(), ID, "list", 2, "r9", vals("new")),
+            state.screen_delete(&main_caller(), ID, "list", 2, "r9"),
+            state.screen_select(&main_caller(), ID, "list", 2, "r9"),
+        ] {
+            refused(&state, &stored, &before, result, "E_RECORD_MISSING");
+        }
+
+        let document = json!({"schema": 9, "revision": 4, "records": [], "selection": null});
+        let stored = seed_screen_document(&root, &document);
+        let before = fs::read(&stored).unwrap();
+        for result in all_writes(&state, &main_caller(), ID, 4) {
+            assert_eq!(result.err(), Some("E_DATA_INCOMPATIBLE"));
+        }
+        assert_eq!(fs::read(&stored).unwrap(), before);
+        let view = screen_view(&state);
+        assert_eq!(view["problem"], "E_RECORD_SCHEMA");
+        assert_eq!(view["records"], json!([]));
+        assert_eq!(view["revision"], 0);
+    }
+
+    #[test]
+    fn the_screen_writes_refuse_undeclared_actions_and_invalid_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _) = start(&root);
+        let mut manifest: Value = serde_json::from_slice(&screen_manifest(4)).unwrap();
+        manifest["screen"]["actions"] = json!(["create"]);
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        let path = input(directory.path(), "limited.json", &bytes);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        state.activate(&main_caller(), ID, installed).unwrap();
+        let stored = seeded_screen(&root);
+        let before = fs::read(&stored).unwrap();
+        for result in [
+            edit(&state, 2, vals("new")),
+            delete(&state, 2),
+            select(&state, 2),
+        ] {
+            refused(&state, &stored, &before, result, "E_ACTION_UNDECLARED");
+        }
+        drop(state);
+
+        let normal = tempfile::tempdir().unwrap();
+        let root = normal.path().join("host");
+        let (state, _, _) = screens_state(&root, normal.path());
+        let stored = seeded_screen(&root);
+        let before = fs::read(&stored).unwrap();
+        let long = vals("toolong-name");
+        let null = fields(json!({"name": Value::Null, "ready": true}));
+        let extra = fields(json!({"ready": true, "ghost": true}));
+        let short = fields(json!({"name": "ok"}));
+        for (values, code) in [
+            (long, "E_RECORD_VALUE"),
+            (null, "E_RECORD_VALUE"),
+            (extra, "E_RECORD_FIELD"),
+            (short, "E_RECORD_REQUIRED"),
+        ] {
+            let made = create(&state, 2, values.clone());
+            refused(&state, &stored, &before, made, code);
+            let changed = edit(&state, 2, values);
+            refused(&state, &stored, &before, changed, code);
+        }
+    }
+
+    #[test]
+    fn the_screen_writes_refuse_unknown_mods_and_other_kinds() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, revision) = screens_state(&root, directory.path());
+        let stored = seeded_screen(&root);
+        let before = fs::read(&stored).unwrap();
+
+        let data_id = "fixture.data";
+        let data = data_manifest(data_id, "1.0.0", &[], json!({}));
+        let data_path = input(directory.path(), "data.json", &data);
+        let next = install_fixture(&state, &data_path, &data, revision);
+        state.activate(&main_caller(), data_id, next).unwrap();
+        for result in all_writes(&state, &main_caller(), data_id, 2) {
+            refused(&state, &stored, &before, result, "E_NOT_SCREEN");
+        }
+        for result in all_writes(&state, &main_caller(), "ghost.mod", 2) {
+            refused(&state, &stored, &before, result, "E_NOT_FOUND");
+        }
+    }
+
+    #[test]
+    fn the_screen_write_flow_clears_fields_and_never_reuses_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, revision) = screens_state(&root, directory.path());
+        let filled = fields(json!({
+            "name": "first", "kind": "b", "notes": "keep", "ready": true
+        }));
+        let created = create(&state, 0, filled).unwrap();
+        assert_eq!((created.id.as_str(), created.revision), ("r1", 1));
+        let edited = edit(&state, created.revision, vals("first")).unwrap();
+        assert_eq!((edited.id.as_str(), edited.revision), ("r1", 2));
+        let view = screen_view(&state);
+        assert_eq!(view["records"][0]["values"], record("first"));
+        assert!(view["records"][0]["values"].get("notes").is_none());
+
+        let selected = select(&state, edited.revision).unwrap();
+        let deleted = delete(&state, selected.revision).unwrap();
+        let view = screen_view(&state);
+        assert_eq!(view["records"], json!([]));
+        assert_eq!(view["selection"], Value::Null);
+        assert_eq!(view["revision"], deleted.revision);
+        let again = create(&state, deleted.revision, vals("next")).unwrap();
+        assert_eq!((again.id.as_str(), again.revision), ("r2", 5));
+        let view = screen_view(&state);
+        assert_eq!(view["records"][0]["id"], "r2");
+        assert_eq!(view["records"][0]["values"], record("next"));
+        assert_eq!(view["revision"], 5);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
     }
 }

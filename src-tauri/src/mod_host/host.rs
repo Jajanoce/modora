@@ -201,8 +201,9 @@ pub(super) struct LaunchInput {
 
 /// Result of one record write: the record the host addressed and the document
 /// revision the write produced. The registry revision never moves here.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct RecordWrite {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordWrite {
     pub(super) id: String,
     pub(super) revision: u64,
 }
@@ -509,7 +510,7 @@ impl Host {
     /// Writes the next revision of one screen document. Documents carry their
     /// own revision, so this never takes part in the registry `guard` and never
     /// moves `State::revision`; a document the store refuses stays on disk.
-    #[allow(dead_code)] // removed by U5 (IPC)
+    #[allow(dead_code)] // test seeding only (no production caller)
     pub(super) fn save_records(
         &mut self,
         id: &str,
@@ -544,7 +545,6 @@ impl Host {
     /// Creates one record from exactly `values`. The validated manifest must
     /// declare `create`, the expected revision must match the stored document
     /// and every declared rule is judged before the one atomic write.
-    #[allow(dead_code)] // removed by U5 (IPC)
     pub(super) fn create_record(
         &mut self,
         id: &str,
@@ -578,7 +578,6 @@ impl Host {
 
     /// Replaces the whole value set of one stored record, under the same gates
     /// and fence as `create_record`.
-    #[allow(dead_code)] // removed by U5 (IPC)
     pub(super) fn edit_record(
         &mut self,
         id: &str,
@@ -613,7 +612,6 @@ impl Host {
     /// `create_record`. The selection is cleared only when it named the removed
     /// record, and the persisted id counter is never lowered, so a removed id is
     /// never issued again.
-    #[allow(dead_code)] // removed by U5 (IPC)
     pub(super) fn delete_record(
         &mut self,
         id: &str,
@@ -646,7 +644,6 @@ impl Host {
     /// Stores one stored record id as the selection of this mod's own document,
     /// under the same gates and fence as `create_record`. Nothing outside that
     /// document takes part in a select.
-    #[allow(dead_code)] // removed by U5 (IPC)
     pub(super) fn select_record(
         &mut self,
         id: &str,
