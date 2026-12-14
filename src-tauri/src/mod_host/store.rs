@@ -518,11 +518,12 @@ impl Store {
     /// Classifies the stored document; an unreadable file is reported, never
     /// treated as absent, so a later save cannot silently overwrite it.
     ///
-    /// A load creates and modifies nothing. Every existing parent directory is
-    /// validated against symlinks, mode and owner before the document is opened,
-    /// because `symlink_metadata` on the file alone follows a symlinked parent
-    /// and would return another location's document as this mod's data. An
-    /// absent directory reads exactly like an absent file.
+    /// A load creates and modifies nothing. On Unix every parent directory is
+    /// opened one component at a time from the verified store root descriptor,
+    /// with `O_DIRECTORY | O_NOFOLLOW`, and each opened descriptor is checked
+    /// for the private owner/mode rule before the document is opened relative
+    /// to the pinned screens descriptor. An absent directory reads exactly like
+    /// an absent file.
     pub(super) fn load_records(
         &self,
         id: &str,
@@ -530,6 +531,31 @@ impl Store {
         max_records: u32,
     ) -> Result<RecordsLoad, &'static str> {
         let path = self.records_path(id, screen)?;
+        #[cfg(unix)]
+        {
+            // The path only validated both identifiers; it is never resolved
+            // again on Unix, where the load walks by descriptor from the root.
+            drop(path);
+            let directory = match self.open_records_screens(id)? {
+                Some(directory) => directory,
+                None => return Ok(RecordsLoad::Missing),
+            };
+            read_records_document(&directory, screen, max_records)
+        }
+        #[cfg(not(unix))]
+        {
+            self.load_records_path(id, &path, max_records)
+        }
+    }
+
+    /// Path-based fallback for platforms without the Unix descriptor walk.
+    #[cfg(not(unix))]
+    fn load_records_path(
+        &self,
+        id: &str,
+        path: &Path,
+        max_records: u32,
+    ) -> Result<RecordsLoad, &'static str> {
         let data = self.root.join("data");
         let module = data.join(id);
         let screens = module.join("screens");
@@ -538,7 +564,7 @@ impl Store {
                 return Ok(RecordsLoad::Missing);
             }
         }
-        let metadata = match fs::symlink_metadata(&path) {
+        let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(RecordsLoad::Missing)
@@ -555,7 +581,7 @@ impl Store {
         }
         // O_NOFOLLOW keeps a final component swapped in after the check above
         // from being followed; `take` bounds a file that grew since then.
-        let file = match private_read().open(&path) {
+        let file = match private_read().open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(RecordsLoad::Missing)
@@ -877,6 +903,122 @@ impl Store {
         sync_dir(&data).map_err(|_| STORAGE)?;
         Ok(directory)
     }
+
+    /// Opens the existing private `<data>/<mod>/screens` directory from a
+    /// descriptor walk of the verified store root. Returns `None` when any
+    /// component is absent, so a load never creates one. Every opened
+    /// descendant descriptor is checked for the exact private owner/mode rule.
+    #[cfg(unix)]
+    fn open_records_screens(&self, id: &str) -> Result<Option<File>, &'static str> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        if !super::manifest::valid_id(id) {
+            return Err(STORAGE);
+        }
+        let root = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&self.root)
+        {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(STORAGE),
+        };
+        let metadata = root.metadata().map_err(|_| STORAGE)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(STORAGE);
+        }
+        // SAFETY: `geteuid` takes no arguments and has no failure mode.
+        let owner = unsafe { libc::geteuid() };
+        let mut directory = root;
+        for name in ["data", id, "screens"] {
+            let next = match openat_nofollow(&directory, name, libc::O_RDONLY | libc::O_DIRECTORY)
+            {
+                Ok(next) => next,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(STORAGE),
+            };
+            let metadata = next.metadata().map_err(|_| STORAGE)?;
+            if !metadata.is_dir()
+                || metadata.mode() & 0o777 != 0o700
+                || metadata.uid() != owner
+            {
+                return Err(STORAGE);
+            }
+            directory = next;
+        }
+        Ok(Some(directory))
+    }
+}
+
+/// Opens one validated single-component record document relative to the pinned
+/// screens directory descriptor, never by a path that can be swapped. The
+/// opened descriptor itself decides type and size bounds before parsing.
+#[cfg(unix)]
+fn read_records_document(
+    directory: &File,
+    screen: &str,
+    max_records: u32,
+) -> Result<RecordsLoad, &'static str> {
+    if !super::screen::valid_identifier(screen) {
+        return Err(STORAGE);
+    }
+    let name = format!("{screen}.json");
+    let file = match openat_nofollow(directory, &name, libc::O_RDONLY | libc::O_NONBLOCK) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(RecordsLoad::Missing)
+        }
+        Err(error)
+            if error.raw_os_error() == Some(libc::ELOOP)
+                || error.raw_os_error() == Some(libc::ENXIO) =>
+        {
+            return Ok(RecordsLoad::Incompatible("E_RECORD_PATH"))
+        }
+        Err(_) => return Err(STORAGE),
+    };
+    let metadata = file.metadata().map_err(|_| STORAGE)?;
+    if !metadata.is_file() {
+        return Ok(RecordsLoad::Incompatible("E_RECORD_PATH"));
+    }
+    // Bound the read before parsing: an oversized regular file gets the same
+    // verdict the parser gives, without being read in full.
+    if metadata.len() > records::MAX_BYTES as u64 {
+        return Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"));
+    }
+    let mut bytes = Vec::new();
+    file.take(records::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| STORAGE)?;
+    Ok(match records::parse(&bytes, max_records) {
+        Ok(document) => RecordsLoad::Loaded(document),
+        Err(reason) => RecordsLoad::Incompatible(reason),
+    })
+}
+
+/// `openat(2)` with `O_NOFOLLOW` and `O_CLOEXEC`, so a replaced component
+/// cannot redirect the final open to another directory or file.
+#[cfg(unix)]
+fn openat_nofollow(directory: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
+    use std::{
+        ffi::CString,
+        os::fd::{AsRawFd, FromRawFd},
+    };
+
+    let name = CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: the directory descriptor is live for the call and `name` is a
+    // NUL-terminated string that outlives it.
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned a new owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 /// One existing private directory, refused exactly like the save path refuses
@@ -979,6 +1121,7 @@ fn write_atomic_hooked(
     sync_dir(directory).map_err(|_| STORAGE)
 }
 
+#[cfg(not(unix))]
 fn private_read() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -2150,5 +2293,193 @@ mod tests {
             records::MAX_BYTES as u64 + 1
         );
         assert_eq!(names(&module.join("screens")), ["list.json"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_pinned_screens_descriptor_keeps_reading_the_verified_directory() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let original = loaded(&store, "fixture.one", "list", 2);
+        let module = root.join("data/fixture.one");
+        let screens_path = module.join("screens");
+        let relocated = module.join("screens.relocated");
+
+        let screens = match store.open_records_screens("fixture.one").unwrap() {
+            Some(screens) => screens,
+            None => panic!("expected the private screens directory"),
+        };
+        // Relocate the already-verified directory and put a symlink at its old
+        // path: the pinned descriptor must keep resolving the original document
+        // instead of resolving either replacement path.
+        fs::rename(&screens_path, &relocated).unwrap();
+        let outside = dir.path().join("outside");
+        private_dir(&outside);
+        let outside_bytes = records::serialize(&document(4, &["other"], None)).unwrap();
+        fs::write(outside.join("list.json"), &outside_bytes).unwrap();
+        symlink(&outside, &screens_path).unwrap();
+
+        let anchored = match read_records_document(&screens, "list", 2) {
+            Ok(RecordsLoad::Loaded(document)) => document,
+            _ => panic!("expected the anchored document"),
+        };
+        assert_eq!(anchored, original);
+        assert_eq!(fs::read(outside.join("list.json")).unwrap(), outside_bytes);
+        assert_eq!(names(&outside), ["list.json"]);
+        assert_eq!(names(&relocated), ["list.json"]);
+
+        // A load through the public API resolves the swapped path and refuses
+        // the symlinked parent; it must not read or mutate the outside file.
+        assert_eq!(
+            store.load_records("fixture.one", "list", 2).err(),
+            Some(STORAGE)
+        );
+        assert_eq!(fs::read(outside.join("list.json")).unwrap(), outside_bytes);
+        assert_eq!(names(&relocated), ["list.json"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_descriptor_load_classifies_final_type_and_size_without_mutating() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let data = root.join("data");
+        let module = data.join("fixture.one");
+        let screens_path = module.join("screens");
+        private_dir(&data);
+        private_dir(&module);
+        private_dir(&screens_path);
+        let screens = match store.open_records_screens("fixture.one").unwrap() {
+            Some(screens) => screens,
+            None => panic!("expected the private screens directory"),
+        };
+        assert!(store.open_records_screens("fixture.missing").unwrap().is_none());
+        assert_eq!(names(&data), ["fixture.one"]);
+        let document_path = screens_path.join("list.json");
+        let valid = records::serialize(&document(1, &["one"], None)).unwrap();
+
+        // Absent document: Missing, and reading creates nothing.
+        assert!(matches!(
+            read_records_document(&screens, "list", 2),
+            Ok(RecordsLoad::Missing)
+        ));
+        assert_eq!(names(&screens_path), Vec::<String>::new());
+
+        // Final symlink: classified as a non-regular path, never followed.
+        let outside = dir.path().join("outside.json");
+        fs::write(&outside, &valid).unwrap();
+        symlink(&outside, &document_path).unwrap();
+        assert!(matches!(
+            read_records_document(&screens, "list", 2),
+            Ok(RecordsLoad::Incompatible("E_RECORD_PATH"))
+        ));
+        assert!(matches!(
+            store.load_records("fixture.one", "list", 2),
+            Ok(RecordsLoad::Incompatible("E_RECORD_PATH"))
+        ));
+        assert_eq!(fs::read(&outside).unwrap(), valid);
+        assert_eq!(names(&screens_path), ["list.json"]);
+
+        // Final directory: same verdict and its contents stay untouched.
+        fs::remove_file(&document_path).unwrap();
+        fs::create_dir(&document_path).unwrap();
+        fs::write(document_path.join("inside"), b"untouched").unwrap();
+        assert!(matches!(
+            read_records_document(&screens, "list", 2),
+            Ok(RecordsLoad::Incompatible("E_RECORD_PATH"))
+        ));
+        assert!(matches!(
+            store.load_records("fixture.one", "list", 2),
+            Ok(RecordsLoad::Incompatible("E_RECORD_PATH"))
+        ));
+        assert_eq!(names(&document_path), ["inside"]);
+        assert_eq!(
+            fs::read(document_path.join("inside")).unwrap(),
+            b"untouched"
+        );
+
+        // Regular documents keep the existing parse and size decisions; the
+        // descriptor metadata bounds the read before parsing.
+        fs::remove_dir_all(&document_path).unwrap();
+        fs::write(&document_path, &valid).unwrap();
+        let loaded_doc = match read_records_document(&screens, "list", 2) {
+            Ok(RecordsLoad::Loaded(document)) => document,
+            _ => panic!("expected a loaded document"),
+        };
+        assert_eq!(loaded_doc, document(1, &["one"], None));
+        assert_eq!(names(&screens_path), ["list.json"]);
+        assert_eq!(fs::read(&document_path).unwrap(), valid);
+
+        let file = OpenOptions::new().write(true).open(&document_path).unwrap();
+        file.set_len(records::MAX_BYTES as u64 + 32).unwrap();
+        drop(file);
+        assert!(matches!(
+            read_records_document(&screens, "list", 2),
+            Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"))
+        ));
+        assert!(matches!(
+            store.load_records("fixture.one", "list", 2),
+            Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"))
+        ));
+        assert_eq!(
+            fs::metadata(&document_path).unwrap().len(),
+            records::MAX_BYTES as u64 + 32
+        );
+        assert_eq!(names(&screens_path), ["list.json"]);
+
+        // The helper accepts only single-component identifiers.
+        for name in ["../list", "list/child", "", ".."] {
+            assert_eq!(
+                read_records_document(&screens, name, 2).err(),
+                Some(STORAGE)
+            );
+        }
+        for id in ["fixture.one/../other", "..", "Fixture.one"] {
+            assert_eq!(store.open_records_screens(id).err(), Some(STORAGE));
+        }
+        assert_eq!(names(&screens_path), ["list.json"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_load_refuses_a_store_root_replaced_by_a_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let outside = dir.path().join("outside-root");
+        private_dir(&outside);
+        private_dir(&outside.join("data"));
+        private_dir(&outside.join("data/fixture.one"));
+        private_dir(&outside.join("data/fixture.one/screens"));
+        let outside_bytes = records::serialize(&document(5, &["other"], None)).unwrap();
+        let outside_document = outside.join("data/fixture.one/screens/list.json");
+        fs::write(&outside_document, &outside_bytes).unwrap();
+        let moved = dir.path().join("v1-old");
+        fs::rename(&root, &moved).unwrap();
+        symlink(&outside, &root).unwrap();
+
+        assert_eq!(
+            store.load_records("fixture.one", "list", 2).err(),
+            Some(STORAGE)
+        );
+        assert_eq!(fs::read(&outside_document).unwrap(), outside_bytes);
+        assert_eq!(
+            names(&outside.join("data/fixture.one/screens")),
+            ["list.json"]
+        );
+        assert_eq!(names(&moved.join("data/fixture.one/screens")), ["list.json"]);
     }
 }
