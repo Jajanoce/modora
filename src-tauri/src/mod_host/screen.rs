@@ -84,7 +84,6 @@ impl Screen {
                 .all(|(index, action)| !self.actions[..index].contains(action))
     }
 
-    #[allow(dead_code)]
     pub(super) fn id(&self) -> &str {
         &self.id
     }
@@ -92,7 +91,6 @@ impl Screen {
     /// Every caller of the records store (units U3 and U5) MUST pass this value
     /// as the record bound: the store enforces only the bound it is given, plus
     /// the absolute 1000-record cap.
-    #[allow(dead_code)]
     pub(super) fn max_records(&self) -> u32 {
         self.max_records
     }

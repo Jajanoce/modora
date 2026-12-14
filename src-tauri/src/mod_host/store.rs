@@ -523,7 +523,6 @@ impl Store {
     /// because `symlink_metadata` on the file alone follows a symlinked parent
     /// and would return another location's document as this mod's data. An
     /// absent directory reads exactly like an absent file.
-    #[allow(dead_code)] // The screen action and IPC units (U3, U5) call this.
     pub(super) fn load_records(
         &self,
         id: &str,
@@ -576,7 +575,6 @@ impl Store {
     /// Writes the next revision under this store's single-writer lock. The
     /// expected revision must equal the disk (0 when absent); a document that
     /// cannot be parsed is refused instead of being replaced.
-    #[allow(dead_code)] // The screen action unit (U3) calls this.
     pub(super) fn save_records(
         &self,
         id: &str,
@@ -825,12 +823,12 @@ struct LaunchSettings<'a> {
 }
 
 /// On-disk state of one screen document; `Incompatible` is a document the host
-/// must never overwrite silently.
-#[allow(dead_code)] // The screen action and IPC units (U3, U5) consume this.
+/// must never overwrite silently. Its reason is carried unchanged so the caller
+/// can report it; the IPC unit (U5) is the first reader in a non-test build.
 pub(super) enum RecordsLoad {
     Missing,
     Loaded(RecordsDocument),
-    Incompatible(&'static str),
+    Incompatible(#[allow(dead_code)] &'static str),
 }
 
 impl Store {
