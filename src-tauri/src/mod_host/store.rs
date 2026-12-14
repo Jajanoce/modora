@@ -6,6 +6,11 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
+#[cfg(unix)]
+use std::{
+    ffi::CString,
+    os::fd::{AsRawFd, FromRawFd},
+};
 
 use super::{
     import,
@@ -613,12 +618,23 @@ impl Store {
         if document.revision != expected {
             return Err("E_REVISION");
         }
-        match self.load_records(id, screen, max_records)? {
-            RecordsLoad::Missing if expected == 0 => {}
-            RecordsLoad::Loaded(current) if current.revision == expected => {}
-            RecordsLoad::Incompatible(_) => return Err("E_DATA_INCOMPATIBLE"),
-            _ => return Err("E_REVISION"),
-        }
+        #[cfg(unix)]
+        return self.save_records_unix(id, screen, max_records, expected, document);
+        #[cfg(not(unix))]
+        return self.save_records_path(id, screen, max_records, expected, document);
+    }
+
+    /// Path-based write fallback for platforms without the Unix descriptor walk.
+    #[cfg(not(unix))]
+    fn save_records_path(
+        &self,
+        id: &str,
+        screen: &str,
+        max_records: u32,
+        expected: u64,
+        document: &RecordsDocument,
+    ) -> Result<u64, &'static str> {
+        verify_save_precondition(self.load_records(id, screen, max_records)?, expected)?;
         let revision = expected.checked_add(1).ok_or("E_REVISION")?;
         let next = RecordsDocument {
             revision,
@@ -630,8 +646,75 @@ impl Store {
         Ok(revision)
     }
 
+    /// Unix save pins one verified screens directory descriptor for the revision
+    /// precheck and every write. Missing parents are created relative to their
+    /// verified parent descriptor; an absent directory is resolved again and rechecked.
+    #[cfg(unix)]
+    fn save_records_unix(
+        &self,
+        id: &str,
+        screen: &str,
+        max_records: u32,
+        expected: u64,
+        document: &RecordsDocument,
+    ) -> Result<u64, &'static str> {
+        drop(self.records_path(id, screen)?);
+        let existing = self.open_records_screens(id)?;
+        match &existing {
+            Some(directory) => verify_save_precondition(
+                read_records_document(directory, screen, max_records)?,
+                expected,
+            )?,
+            None => verify_save_precondition(RecordsLoad::Missing, expected)?,
+        }
+        let revision = expected.checked_add(1).ok_or("E_REVISION")?;
+        let next = RecordsDocument {
+            revision,
+            ..document.clone()
+        };
+        let bytes = records::serialize(&next)?;
+        let directory = match existing {
+            Some(directory) => directory,
+            None => {
+                self.create_records_screens(id)?;
+                let directory = self.open_records_screens(id)?.ok_or(STORAGE)?;
+                verify_save_precondition(
+                    read_records_document(&directory, screen, max_records)?,
+                    expected,
+                )?;
+                directory
+            }
+        };
+        self.write_records_atomic(&directory, &format!("{screen}.json"), &bytes)?;
+        Ok(revision)
+    }
+
     /// Publishes one screen document through the shared atomic write. Only this
     /// call site takes the test-only failure hooks; production asks no hook.
+    #[cfg(unix)]
+    fn write_records_atomic(
+        &self,
+        directory: &File,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), &'static str> {
+        #[cfg(test)]
+        let (before_rename, after_rename) = (
+            || {
+                self.fail_records_before_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+            || {
+                self.fail_records_after_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+        );
+        #[cfg(not(test))]
+        let (before_rename, after_rename) = (|| false, || false);
+        write_atomic_at_hooked(directory, name, bytes, &before_rename, &after_rename)
+    }
+
+    #[cfg(not(unix))]
     fn write_records_atomic(
         &self,
         directory: &Path,
@@ -857,6 +940,16 @@ pub(super) enum RecordsLoad {
     Incompatible(&'static str),
 }
 
+/// Applies the save revision fence to one classified document.
+fn verify_save_precondition(load: RecordsLoad, expected: u64) -> Result<(), &'static str> {
+    match load {
+        RecordsLoad::Missing if expected == 0 => Ok(()),
+        RecordsLoad::Loaded(current) if current.revision == expected => Ok(()),
+        RecordsLoad::Incompatible(_) => Err("E_DATA_INCOMPATIBLE"),
+        _ => Err("E_REVISION"),
+    }
+}
+
 impl Store {
     /// Creates or validates the real private data directory used as the worker cwd.
     fn private_data_dir(&self, id: &str) -> Result<PathBuf, &'static str> {
@@ -891,6 +984,7 @@ impl Store {
     }
 
     /// Private `<data>/<mod>/screens` directory, created on first save only.
+    #[cfg(not(unix))]
     fn records_dir(&self, id: &str) -> Result<PathBuf, &'static str> {
         let data = self.private_data_dir(id)?;
         let directory = data.join("screens");
@@ -904,16 +998,11 @@ impl Store {
         Ok(directory)
     }
 
-    /// Opens the existing private `<data>/<mod>/screens` directory from a
-    /// descriptor walk of the verified store root. Returns `None` when any
-    /// component is absent, so a load never creates one. Every opened
-    /// descendant descriptor is checked for the exact private owner/mode rule.
+    /// Opens and validates the private store root descriptor that anchors the
+    /// Unix records walk.
     #[cfg(unix)]
-    fn open_records_screens(&self, id: &str) -> Result<Option<File>, &'static str> {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-        if !super::manifest::valid_id(id) {
-            return Err(STORAGE);
-        }
+    fn open_records_root(&self) -> Result<Option<File>, &'static str> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let root = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -927,9 +1016,25 @@ impl Store {
         if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
             return Err(STORAGE);
         }
+        Ok(Some(root))
+    }
+
+    /// Opens the existing private `<data>/<mod>/screens` directory from a
+    /// descriptor walk of the verified store root. Returns `None` when any
+    /// component is absent, so a load never creates one. Every opened
+    /// descendant descriptor is checked for the exact private owner/mode rule.
+    #[cfg(unix)]
+    fn open_records_screens(&self, id: &str) -> Result<Option<File>, &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        if !super::manifest::valid_id(id) {
+            return Err(STORAGE);
+        }
+        let mut directory = match self.open_records_root()? {
+            Some(root) => root,
+            None => return Ok(None),
+        };
         // SAFETY: `geteuid` takes no arguments and has no failure mode.
         let owner = unsafe { libc::geteuid() };
-        let mut directory = root;
         for name in ["data", id, "screens"] {
             let next = match openat_nofollow(&directory, name, libc::O_RDONLY | libc::O_DIRECTORY)
             {
@@ -947,6 +1052,38 @@ impl Store {
             directory = next;
         }
         Ok(Some(directory))
+    }
+
+    /// Creates any missing private parent under the verified root with `mkdirat`
+    /// relative to the verified parent descriptor; each opened child is checked
+    /// with the read walk's rule and a parent whose child was created is synced.
+    #[cfg(unix)]
+    fn create_records_screens(&self, id: &str) -> Result<(), &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        if !super::manifest::valid_id(id) {
+            return Err(STORAGE);
+        }
+        let mut directory = self.open_records_root()?.ok_or(STORAGE)?;
+        // SAFETY: `geteuid` takes no arguments and has no failure mode.
+        let owner = unsafe { libc::geteuid() };
+        for name in ["data", id, "screens"] {
+            let created = match mkdir_at(&directory, name) {
+                Ok(()) => true,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(_) => return Err(STORAGE),
+            };
+            let next = openat_nofollow(&directory, name, libc::O_RDONLY | libc::O_DIRECTORY)
+                .map_err(|_| STORAGE)?;
+            let metadata = next.metadata().map_err(|_| STORAGE)?;
+            if !metadata.is_dir() || metadata.mode() & 0o777 != 0o700 || metadata.uid() != owner {
+                return Err(STORAGE);
+            }
+            if created {
+                directory.sync_all().map_err(|_| STORAGE)?;
+            }
+            directory = next;
+        }
+        Ok(())
     }
 }
 
@@ -1019,6 +1156,83 @@ fn openat_nofollow(directory: &File, name: &str, flags: libc::c_int) -> io::Resu
     }
     // SAFETY: `openat` returned a new owned descriptor.
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Removes this call's own staging entry relative to the pinned directory.
+#[cfg(unix)]
+struct StagingAt<'a> {
+    directory: &'a File,
+    name: String,
+}
+
+#[cfg(unix)]
+impl Drop for StagingAt<'_> {
+    fn drop(&mut self) {
+        let _ = unlink_at(self.directory, &self.name);
+    }
+}
+
+/// Creates one private staging file relative to the pinned directory.
+#[cfg(unix)]
+fn create_at(directory: &File, name: &str, mode: u32) -> io::Result<File> {
+    let name = CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: the directory descriptor is live for the call and `name` is a
+    // NUL-terminated string that outlives it; O_CREAT's mode is supplied.
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            mode as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned a new owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Turns a zero/non-zero syscall result into `io::Result`.
+#[cfg(unix)]
+fn status_result(status: libc::c_int) -> io::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// `mkdirat(2)` with the exact private mode under the verified parent.
+#[cfg(unix)]
+fn mkdir_at(directory: &File, name: &str) -> io::Result<()> {
+    let name = CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: the directory descriptor is live and `name` is NUL-terminated.
+    status_result(unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o700) })
+}
+
+/// `renameat(2)` inside the pinned directory; replaces one entry atomically.
+#[cfg(unix)]
+fn rename_at(directory: &File, from: &str, to: &str) -> io::Result<()> {
+    let from = CString::new(from).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let to = CString::new(to).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: both strings are NUL-terminated and the directory descriptor is live.
+    status_result(unsafe {
+        libc::renameat(
+            directory.as_raw_fd(),
+            from.as_ptr(),
+            directory.as_raw_fd(),
+            to.as_ptr(),
+        )
+    })
+}
+
+/// `unlinkat(2)` for one entry relative to the pinned directory.
+#[cfg(unix)]
+fn unlink_at(directory: &File, name: &str) -> io::Result<()> {
+    let name = CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: the directory descriptor is live and `name` is NUL-terminated.
+    status_result(unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) })
 }
 
 /// One existing private directory, refused exactly like the save path refuses
@@ -1119,6 +1333,48 @@ fn write_atomic_hooked(
         return Err(STORAGE);
     }
     sync_dir(directory).map_err(|_| STORAGE)
+}
+
+/// The descriptor-relative atomic publish for Unix record documents: staging,
+/// rename, cleanup and sync all stay on the pinned directory descriptor.
+#[cfg(unix)]
+fn write_atomic_at_hooked(
+    directory: &File,
+    name: &str,
+    bytes: &[u8],
+    before_rename: &dyn Fn() -> bool,
+    after_rename: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
+    let pending = format!("{name}.pending");
+    let interrupted = format!("{name}.interrupted");
+    // Uncommitted staging from an interrupted write is quarantined, never reused.
+    match rename_at(directory, &pending, &interrupted) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(STORAGE),
+    }
+    let mut file = create_at(directory, &pending, 0o600).map_err(|_| STORAGE)?;
+    let _staging = StagingAt {
+        directory,
+        name: pending.clone(),
+    };
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| STORAGE)?;
+    drop(file);
+    directory.sync_all().map_err(|_| STORAGE)?;
+    if before_rename() {
+        // Nothing was published: the guard removes this call's staging entry
+        // and the previous document stays readable and unchanged.
+        return Err(STORAGE);
+    }
+    rename_at(directory, &pending, name).map_err(|_| STORAGE)?;
+    if after_rename() {
+        // Committed but unsynced; the new document is already visible, so the
+        // caller must reload it before retrying. Only the entry is not durable.
+        return Err(STORAGE);
+    }
+    directory.sync_all().map_err(|_| STORAGE)
 }
 
 #[cfg(not(unix))]
@@ -2481,5 +2737,102 @@ mod tests {
             ["list.json"]
         );
         assert_eq!(names(&moved.join("data/fixture.one/screens")), ["list.json"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_pinned_screens_descriptor_publishes_and_cleans_up_on_the_held_directory() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let module = root.join("data/fixture.one");
+        let screens_path = module.join("screens");
+        let relocated = module.join("screens.relocated");
+        let screens = match store.open_records_screens("fixture.one").unwrap() {
+            Some(screens) => screens,
+            None => panic!("expected the private screens directory"),
+        };
+        // Relocating the directory and symlinking its old path keeps writes and
+        // cleanup on the pinned descriptor, never the replacement path.
+        fs::rename(&screens_path, &relocated).unwrap();
+        let outside = dir.path().join("outside");
+        private_dir(&outside);
+        symlink(&outside, &screens_path).unwrap();
+        let before = fs::read(relocated.join("list.json")).unwrap();
+        fs::write(relocated.join("list.json.pending"), b"stale").unwrap();
+
+        // The earlier staging entry is quarantined through the descriptor; the
+        // injected early failure cleans pending and keeps the committed document.
+        store.fail_records_before_rename();
+        let next = records::serialize(&document(2, &["one", "two"], None)).unwrap();
+        assert_eq!(
+            store.write_records_atomic(&screens, "list.json", &next),
+            Err(STORAGE)
+        );
+        assert_eq!(fs::read(relocated.join("list.json")).unwrap(), before);
+        assert!(!relocated.join("list.json.pending").exists());
+        assert_eq!(
+            fs::read(relocated.join("list.json.interrupted")).unwrap(),
+            b"stale"
+        );
+        // A successful publish reaches the pinned directory, not the old path.
+        assert_eq!(
+            store.write_records_atomic(&screens, "list.json", &next),
+            Ok(())
+        );
+        assert_eq!(fs::read(relocated.join("list.json")).unwrap(), next);
+        assert_eq!(names(&outside), Vec::<String>::new());
+        assert_eq!(names(&relocated), ["list.json", "list.json.interrupted"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_new_document_creates_only_private_parents_after_every_check_passes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let data = root.join("data");
+        let module = data.join("fixture.one");
+        let screens = module.join("screens");
+
+        // A refused bound and a stale expectation leave the absent tree untouched.
+        assert_eq!(
+            store.save_records("fixture.one", "list", 0, 0, &document(0, &[], None)),
+            Err("E_RECORD_LIMIT")
+        );
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 1, &document(1, &[], None)),
+            Err("E_REVISION")
+        );
+        assert!(!data.exists());
+
+        // The accepted save creates every missing parent as 0700 and publishes.
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&module), 0o700);
+        assert_eq!(mode(&screens), 0o700);
+        assert_eq!(mode(&screens.join("list.json")), 0o600);
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 0, &document(0, &["two"], None)),
+            Err("E_REVISION")
+        );
+        assert_eq!(names(&screens), ["list.json"]);
+        assert_eq!(loaded(&store, "fixture.one", "list", 1).records[0].id, "one");
+
+        // The creation walk refuses a non-private existing parent without creating below it.
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(store.create_records_screens("fixture.two").err(), Some(STORAGE));
+        assert!(!data.join("fixture.two").exists());
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
