@@ -1022,6 +1022,149 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// How long a test reopen tolerates `E_BUSY` caused by a forked child.
+///
+/// `registry.lock` is locked with `flock` and opened close-on-exec. The process
+/// launcher forks for every worker start, and the child keeps the inherited
+/// duplicate descriptor, and with it the lock, until it reaches `exec`; tests
+/// run concurrently in one binary, so a reopen right after an explicit drop of
+/// the previous holder can be refused for as long as an unrelated child needs
+/// to exec. The measured pre-exec window on a loaded machine reached ~5 s
+/// (5.03 s observed), so this deadline doubles it to keep a margin instead of
+/// matching the observation. Only a reopen after an explicit drop uses this
+/// tolerance, and production never reopens the store: `lib.rs` opens it once
+/// per process and keeps that handle, so no production call site needs it.
+#[cfg(test)]
+pub(in crate::mod_host) const REOPEN_BUSY_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(10);
+
+/// Poll interval of a busy reopen: short enough to resume right after the child
+/// execs, long enough not to spin.
+#[cfg(test)]
+const REOPEN_BUSY_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Reopens a store or host at `root`, retrying only `E_BUSY` until `deadline`
+/// expires. Any other error is a real reopen failure and panics immediately.
+/// On the deadline the panic names the cause and lists the processes that hold
+/// the lock file, so a genuine holder cannot be hidden by the tolerance (see
+/// `REOPEN_BUSY_DEADLINE` for who legitimately holds the lock).
+#[cfg(test)]
+pub(in crate::mod_host) fn retry_reopen_while_busy<T>(
+    root: &Path,
+    deadline: std::time::Duration,
+    mut reopen: impl FnMut() -> Result<T, &'static str>,
+) -> T {
+    let until = std::time::Instant::now() + deadline;
+    loop {
+        match reopen() {
+            Ok(value) => return value,
+            Err("E_BUSY") => {}
+            Err(error) => panic!("reopen failed: {error}"),
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            panic!("{}", busy_reopen_report(root, deadline));
+        }
+        std::thread::sleep(REOPEN_BUSY_POLL.min(left));
+    }
+}
+
+/// Panic text for a reopen that stayed `E_BUSY` past its deadline.
+#[cfg(test)]
+fn busy_reopen_report(root: &Path, deadline: std::time::Duration) -> String {
+    let lock = root.join("registry.lock");
+    let head = format!(
+        "reopen of {} stayed E_BUSY for {deadline:?}: a child forked by the process launcher in a concurrently running test may still hold the close-on-exec duplicate of {} until it execs",
+        root.display(),
+        lock.display()
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let mut holders = lock_holders(&lock);
+        holders.sort_by_key(|(pid, _)| *pid);
+        let listed: Vec<_> = holders.into_iter().map(|(_, text)| text).collect();
+        if listed.is_empty() {
+            return format!(
+                "{head}; no process currently holds the lock file (it may have been released between attempts)"
+            );
+        }
+        format!(
+            "{head}; current holders of the lock file: {} — a holder that is not a freshly forked child is a real owner",
+            listed.join("; ")
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        format!("{head}; this build cannot enumerate the holders of the lock file")
+    }
+}
+
+/// Every process whose descriptors include the lock file, described well enough
+/// to tell a forked child (same test binary, direct child of this process) from
+/// a real owner.
+#[cfg(all(test, target_os = "linux"))]
+fn lock_holders(lock: &Path) -> Vec<(u32, String)> {
+    let me = std::process::id();
+    let current_exe = std::env::current_exe().ok();
+    let mut holders = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return holders;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
+            continue;
+        };
+        let holds = fds
+            .flatten()
+            .any(|fd| fs::read_link(fd.path()).is_ok_and(|target| target.as_path() == lock));
+        if !holds {
+            continue;
+        }
+        let parent = process_parent(pid);
+        let exe = match (&current_exe, fs::read_link(format!("/proc/{pid}/exe"))) {
+            (Some(current), Ok(exe)) if *current == exe => "same test binary",
+            (_, Ok(_)) => "different executable",
+            (_, Err(_)) => "executable unreadable",
+        };
+        holders.push((
+            pid,
+            format!(
+                "pid {pid} (ppid {}, {exe}, {}, {})",
+                parent.map_or_else(|| "unknown".to_owned(), |parent| parent.to_string()),
+                if parent == Some(me) {
+                    "direct child of this process"
+                } else {
+                    "not a child of this process"
+                },
+                if pid == me {
+                    "this process"
+                } else {
+                    "another process"
+                },
+            ),
+        ));
+    }
+    holders
+}
+
+/// `PPid` from `/proc/<pid>/status`; splitting `/proc/<pid>/stat` is unsafe
+/// because the command name may contain spaces and parentheses.
+#[cfg(all(test, target_os = "linux"))]
+fn process_parent(pid: u32) -> Option<u32> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))
+        .and_then(|value| value.trim().parse().ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1036,21 +1179,12 @@ mod tests {
         values
     }
 
-    /// Reopens the store, tolerating a short `E_BUSY` window: concurrently
-    /// running tests fork workers (launcher `pre_exec`) and a child briefly
-    /// inherits a duplicate of `registry.lock`, so the lock can outlive the
-    /// parent's `drop` until that child execs. Production semantics are not
-    /// changed by this test-only helper.
+    /// Reopens the store whose previous holder this test just dropped. Every
+    /// reopen after an explicit drop goes through this helper; the by-design
+    /// `E_BUSY` assertion keeps calling `Store::open` directly while the first
+    /// store is still alive.
     fn reopen(root: &Path) -> Store {
-        for _ in 0..50 {
-            match Store::open(root) {
-                Ok(store) => return store,
-                Err("E_BUSY") => {}
-                Err(error) => panic!("reopen failed: {error}"),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        panic!("store stayed busy after 50 attempts");
+        retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Store::open(root))
     }
 
     /// Creates one directory with the 0700 mode the record paths require.
@@ -1139,7 +1273,7 @@ mod tests {
         store.commit(&state).unwrap();
         fs::write(root.join("registry.pending"), b"{\"revision\":2").unwrap();
         drop(store);
-        let store = Store::open(&root).unwrap();
+        let store = reopen(&root);
         assert_eq!(store.load::<Value>().unwrap(), Some(state));
         assert!(!root.join("registry.pending").exists());
         assert_eq!(
@@ -1155,7 +1289,52 @@ mod tests {
         let store = Store::open(&root).unwrap();
         assert_eq!(Store::open(&root).err(), Some("E_BUSY"));
         drop(store);
-        assert!(Store::open(&root).is_ok());
+        let _reopened = reopen(&root);
+    }
+
+    #[test]
+    fn a_busy_reopen_waits_for_the_duplicate_lock_to_be_released_and_reports_a_real_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        // A duplicate of the same lock file stands in for the descriptor a
+        // forked child inherits: the first reopen is refused, and the helper
+        // succeeds once that holder goes away.
+        let holder = Store::open(&root).unwrap();
+        std::thread::scope(|scope| {
+            let release = scope.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                drop(holder);
+            });
+            let reopened =
+                retry_reopen_while_busy(&root, REOPEN_BUSY_DEADLINE, || Store::open(&root));
+            assert_eq!(reopened.load::<Value>().unwrap(), None);
+            release.join().unwrap();
+            drop(reopened);
+        });
+
+        // A holder that never releases is a real owner, not the fork window:
+        // the retry reports it with the holder diagnostic instead of hiding it.
+        let holder = Store::open(&root).unwrap();
+        let panic = std::panic::catch_unwind(|| {
+            retry_reopen_while_busy::<Store>(&root, std::time::Duration::from_millis(100), || {
+                Store::open(&root)
+            })
+        })
+        .err()
+        .expect("a permanent holder must fail the reopen");
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .expect("panic text");
+        assert!(message.contains("E_BUSY"), "{message}");
+        assert!(message.contains("registry.lock"), "{message}");
+        #[cfg(target_os = "linux")]
+        assert!(
+            message.contains(&format!("pid {}", std::process::id())),
+            "{message}"
+        );
+        drop(holder);
     }
 
     #[test]

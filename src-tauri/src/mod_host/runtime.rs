@@ -1243,6 +1243,7 @@ pub(crate) fn mod_host_process_status(
 mod tests {
     use super::super::host::LOCAL_SOURCE;
     use super::super::import::sha256;
+    use super::super::store::{retry_reopen_while_busy, REOPEN_BUSY_DEADLINE};
     use super::*;
     use serde_json::{json, Value};
     use std::{
@@ -1357,6 +1358,29 @@ mod tests {
 
     fn start(root: &Path) -> (Arc<ModHostState>, Arc<RecordingSink>) {
         start_at(root, false)
+    }
+
+    /// Reopens the host whose store this test just dropped or shut down. Tests
+    /// fork worker children in one process, and a forked child keeps the
+    /// inherited `registry.lock` duplicate until it execs, so an immediate
+    /// reopen can be refused with `E_BUSY`; `retry_reopen_while_busy` documents
+    /// the deadline and reports the real holders if it expires. Test-only:
+    /// production opens the store once (`lib.rs`) and never reopens it, and the
+    /// by-design busy assertions keep calling `start` directly while the first
+    /// state is still alive.
+    fn reopen_at(root: &Path, safe_mode: bool) -> (Arc<ModHostState>, Arc<RecordingSink>) {
+        retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || {
+            let sink = Arc::new(RecordingSink::default());
+            let state = Arc::new(ModHostState::start(root, safe_mode, policy(), sink.clone()));
+            match state.snapshot(&main_caller()) {
+                Err("E_BUSY") => Err("E_BUSY"),
+                _ => Ok((state, sink)),
+            }
+        })
+    }
+
+    fn reopen(root: &Path) -> (Arc<ModHostState>, Arc<RecordingSink>) {
+        reopen_at(root, false)
     }
 
     fn data_manifest(id: &str, version: &str, capabilities: &[&str], settings: Value) -> Vec<u8> {
@@ -1894,7 +1918,7 @@ mod tests {
         assert_eq!(rolled.bubble.owner, None);
         drop(state);
 
-        let (restarted, _) = start(&process.root);
+        let (restarted, _) = reopen(&process.root);
         let snapshot = restarted.snapshot(&caller).unwrap();
         assert_eq!(snapshot, rolled);
         assert_eq!(snapshot.mods[0].disabled, None);
@@ -1914,7 +1938,7 @@ mod tests {
         fs::remove_file(process.root.join("packages/fixture.worker/1.0.0/bin/worker")).unwrap();
         drop(state);
 
-        let (state, sink) = start(&process.root);
+        let (state, sink) = reopen(&process.root);
         let snapshot = state.snapshot(&caller).unwrap();
         assert_eq!(snapshot.revision, active.revision);
         let view = |id: &str| snapshot.mods.iter().find(|item| item.id == id).unwrap();
@@ -2318,7 +2342,7 @@ mod tests {
         let (busy, _) = start(&root);
         assert_eq!(busy.snapshot(&main_caller()).err(), Some("E_BUSY"));
         drop(state);
-        let (reopened, _) = start(&root);
+        let (reopened, _) = reopen(&root);
         assert_eq!(reopened.snapshot(&main_caller()).unwrap().revision, 0);
 
         // A marker failure must leave Core able to start with a degraded host.
@@ -2328,7 +2352,7 @@ mod tests {
         drop(state);
         fs::remove_file(marker_root.join("run.marker")).unwrap();
         fs::create_dir(marker_root.join("run.marker")).unwrap();
-        let (failed, _) = start(&marker_root);
+        let (failed, _) = reopen(&marker_root);
         assert_eq!(failed.snapshot(&main_caller()).err(), Some("E_STORAGE"));
     }
 
@@ -2346,12 +2370,12 @@ mod tests {
         state.leave_run_marker();
         drop(state);
 
-        let (state, _) = start(&root);
+        let (state, _) = reopen(&root);
         assert!(state.snapshot(&main_caller()).unwrap().mods[0].active);
         state.leave_run_marker();
         drop(state);
 
-        let (state, _) = start(&root);
+        let (state, _) = reopen(&root);
         let safe = state.snapshot(&main_caller()).unwrap();
         assert!(!safe.mods[0].active);
         assert_eq!(safe.bubble.owner, None);
@@ -2367,7 +2391,7 @@ mod tests {
         state.shutdown();
         drop(state);
 
-        let (state, _) = start(&root);
+        let (state, _) = reopen(&root);
         let restored = state.snapshot(&main_caller()).unwrap();
         assert!(restored.mods[0].active);
         assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
@@ -2386,7 +2410,7 @@ mod tests {
             .unwrap();
         drop(state);
 
-        let (safe, _) = start_at(&root, true);
+        let (safe, _) = reopen_at(&root, true);
         let snapshot = safe.snapshot(&main_caller()).unwrap();
         assert!(!snapshot.mods[0].active);
         assert_eq!(snapshot.bubble.owner, None);
@@ -2397,7 +2421,7 @@ mod tests {
         );
         drop(safe);
 
-        let (normal, _) = start(&root);
+        let (normal, _) = reopen(&root);
         let restored = normal.snapshot(&main_caller()).unwrap();
         assert!(restored.mods[0].active);
         assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
@@ -3522,6 +3546,12 @@ mod tests {
         released: bool,
     }
 
+    /// A park can arrive after a fork, an exec and a failed handshake of the
+    /// ~244 MiB test ELF on a loaded machine; the wait is by condition with a
+    /// generous ceiling, and only its failure path consumes it.
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const PARKED_WAIT_DEADLINE: Duration = Duration::from_secs(60);
+
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     struct Parked {
         process: Process,
@@ -3535,6 +3565,13 @@ mod tests {
     impl Parked {
         fn new() -> Self {
             Self::mode(|_| true)
+        }
+
+        /// The child is up and ready, but its launch has not returned yet: a
+        /// bounded shutdown wait then covers only the kill and the confirmed
+        /// reap, not the fork and handshake of the test ELF.
+        fn launched() -> Self {
+            Self::mode_after(|_| true)
         }
 
         /// The first launch crashes before ready; its automatic restart parks in
@@ -3572,16 +3609,56 @@ mod tests {
             Self { process, state, sink, worker, gate }
         }
 
-        /// Waits until the launch left the slot lock.
+        /// Same gate, entered after the launch produced its child. The pre-fork
+        /// park shape stays covered by `s4_u2` and the stop tests, which need
+        /// the launch to be in flight before any child exists.
+        fn mode_after(parks: impl Fn(u64) -> bool + Send + Sync + 'static) -> Self {
+            let process = Process::new("1.0.0", &["audio.frames"]);
+            let (state, sink) = start(&process.root);
+            let installed = install_fixture(&state, &process.path, &process.bytes, 0);
+            state
+                .activate(&main_caller(), "fixture.worker", installed)
+                .unwrap();
+            let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
+            let launch = Arc::clone(&gate);
+            let worker = state.with_process(|runtime| {
+                runtime.inject_fixture_after_launch(
+                    |_| "supervisor-clean",
+                    move |generation| {
+                        if !parks(generation) {
+                            return;
+                        }
+                        let (lock, wake) = &*launch;
+                        let mut gate = lock.lock().unwrap();
+                        gate.parked = true;
+                        wake.notify_all();
+                        while !gate.released {
+                            gate = wake.wait(gate).unwrap();
+                        }
+                    },
+                )
+            });
+            sink.clear();
+            Self { process, state, sink, worker, gate }
+        }
+
+        /// Waits until the launch parks. A real fork, exec and failed handshake
+        /// of the test ELF can take well over ten seconds on a loaded machine,
+        /// so this waits by condition with a generous deadline; the failure is
+        /// reported after dropping the guard, so the gate is never poisoned by
+        /// this assertion (a poison cascade would hide the real failure).
         fn wait_parked(&self) {
             let (lock, wake) = &*self.gate;
-            let mut gate = lock.lock().unwrap();
-            let until = Instant::now() + Duration::from_secs(5);
-            while !gate.parked {
-                let left = until.saturating_duration_since(Instant::now());
-                assert!(!left.is_zero(), "the launch never parked");
-                gate = wake.wait_timeout(gate, left).unwrap().0;
-            }
+            let gate = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+            let (gate, _) = wake
+                .wait_timeout_while(gate, PARKED_WAIT_DEADLINE, |gate| !gate.parked)
+                .unwrap_or_else(|poison| poison.into_inner());
+            let parked = gate.parked;
+            drop(gate);
+            assert!(
+                parked,
+                "the launch never parked within {PARKED_WAIT_DEADLINE:?}"
+            );
         }
 
         /// Runs one command while the launch is parked. The launch is released
@@ -3726,7 +3803,11 @@ mod tests {
     #[test]
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     fn s4_u1_shutdown_waits_for_the_in_flight_launch_and_a_confirmed_reap_is_a_clean_close() {
-        let parked = Parked::new();
+        // The launch parks with its child already up, so the production settle
+        // bound covers only the kill and the confirmed reap, not the fork and
+        // handshake; the pre-fork park shape stays covered by `s4_u2` and the
+        // stop tests.
+        let parked = Parked::launched();
         let marker = parked.process.root.join("run.marker");
         std::thread::scope(|scope| {
             let starter = {

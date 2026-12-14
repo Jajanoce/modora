@@ -895,6 +895,34 @@ mod imp {
             self.inject_fixture_with(mode, &[])
         }
 
+        /// Same fixture, but `after` runs once the launch produced its child
+        /// (or failed), before the launch returns to the caller. A test that
+        /// parks there keeps a launch in flight while the child is already up,
+        /// so a bounded shutdown wait covers only the kill and the reap.
+        #[cfg(test)]
+        pub(in crate::mod_host) fn inject_fixture_after_launch(
+            &mut self,
+            mode: impl Fn(u64) -> &'static str + Send + Sync + 'static,
+            after: impl Fn(u64) + Send + Sync + 'static,
+        ) -> std::sync::Arc<TestWorker> {
+            let fixture = std::sync::Arc::new(super::super::launcher::tests::Fixture::new());
+            let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let selections = Arc::new(Mutex::new(Vec::new()));
+            self.selections = Some(Arc::clone(&selections));
+            let launch = std::sync::Arc::clone(&fixture);
+            let counter = std::sync::Arc::clone(&starts);
+            let mode = std::sync::Arc::new(mode);
+            let after = std::sync::Arc::new(after);
+            self.factory = Some(std::sync::Arc::new(move |_, generation, timeout| {
+                use std::sync::atomic::Ordering;
+                counter.fetch_add(1, Ordering::SeqCst);
+                let launched = launch.start_generation(mode(generation), generation, timeout);
+                after(generation);
+                launched
+            }));
+            std::sync::Arc::new(TestWorker { fixture, starts, selections })
+        }
+
         /// Same fixture, with the handshake capabilities the host manifest must
         /// also approve: the fixture refuses to negotiate beyond them.
         #[cfg(test)]
