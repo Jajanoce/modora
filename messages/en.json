@@ -163,5 +163,8 @@
 	"mod_host_screen_label": "Screen",
 	"mod_host_screen_loading": "Loading screen…",
 	"mod_host_screen_empty": "No records yet.",
-	"mod_host_screen_selected": "Selected"
+	"mod_host_screen_selected": "Selected",
+	"mod_host_screen_reload": "Reload screen",
+	"mod_host_screen_problem": "The stored screen data could not be used.",
+	"mod_host_screen_inactive": "Activate this mod to open its screen."
 }

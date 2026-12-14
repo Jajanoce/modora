@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { createModHostClient } from '$lib/services/mod-host/client';
 	import { modHostErrorMessageKey } from '$lib/services/mod-host/errors';
-	import { screenRecordLabel } from '$lib/services/mod-host/screens';
+	import { screenProblemMessageKey, screenRecordLabel } from '$lib/services/mod-host/screens';
 	import type { ScreenView } from '$lib/services/mod-host/types';
 	import * as m from '$lib/paraglide/messages';
 
@@ -19,8 +19,8 @@
 	let activeId = '';
 	let requestId = 0;
 
-	async function load(target: string) {
-		if (loading || loadedId === target) return;
+	async function load(target: string, reload = false) {
+		if (!reload && (loading || loadedId === target)) return;
 		const ticket = ++requestId;
 		loading = true;
 		error = '';
@@ -31,8 +31,14 @@
 			loadedId = target;
 			view = result.value;
 		} else {
+			loadedId = null;
+			view = null;
 			error = m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]();
 		}
+	}
+
+	function reload() {
+		void load(id, true);
 	}
 
 	$effect(() => {
@@ -61,7 +67,11 @@
 	{:else if view}
 		<section aria-label={view.screen.title}>
 			<h4>{view.screen.title}</h4>
-			{#if view.records.length === 0}
+			{#if view.problem !== null}
+				{@const problemKey = screenProblemMessageKey(view.problem) ?? 'mod_host_error_unknown'}
+				<p role="alert">{m.mod_host_screen_problem()}</p>
+				<p>{m[problemKey]()}</p>
+			{:else if view.records.length === 0}
 				<p>{m.mod_host_screen_empty()}</p>
 			{:else}
 				<ul>
@@ -69,7 +79,7 @@
 						<li aria-current={record.id === view.selection ? 'true' : undefined}>
 							{screenRecordLabel(view.screen, record)}
 							{#if record.id === view.selection}
-								<span class="selected">{m.mod_host_screen_selected()}</span>
+								<span>{m.mod_host_screen_selected()}</span>
 							{/if}
 						</li>
 					{/each}
@@ -77,8 +87,7 @@
 			{/if}
 		</section>
 	{/if}
+	{#if !loading && (error || view)}
+		<button type="button" class="btn btn-sm btn-secondary" onclick={reload}>{m.mod_host_screen_reload()}</button>
+	{/if}
 </details>
-
-<style>
-	.selected { margin-inline-start: .5rem; font-weight: 600; }
-</style>

@@ -285,8 +285,12 @@
 							resume={() => { void processAction(mod.id, client.processResume); }} />
 					{/if}
 				{/if}
-				{#if mod.kind === 'screens' && mod.active}
-					<ScreenPanel id={mod.id} />
+				{#if mod.kind === 'screens'}
+					{#if mod.active}
+						<ScreenPanel id={mod.id} />
+					{:else}
+						<p class="hint">{m.mod_host_screen_inactive()}</p>
+					{/if}
 				{/if}
 				{#if snapshot}
 					{@const revision = snapshot.revision}
