@@ -747,6 +747,20 @@ mod tests {
         document["settings"]["mode"]["values"] = json!(["observe", "invalid"]);
         assert_eq!(check(&document), Err("E_SCHEMA"));
     }
+
+    #[test]
+    fn candidate_dispatch_keeps_v1_and_v2_variants() {
+        let v1 = serde_json::to_vec(&fixture()).unwrap();
+        let v2 = serde_json::to_vec(&process_fixture()).unwrap();
+        assert!(matches!(
+            validate_candidate(&v1),
+            Ok(ParsedManifest::Contribution(_))
+        ));
+        assert!(matches!(
+            validate_candidate(&v2),
+            Ok(ParsedManifest::Process(_))
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -807,12 +821,29 @@ mod screens_tests {
             ("/hostApi/min", json!("1.1.0")),
             ("/settings/enabled/default", json!("yes")),
             ("/screen/id", json!("List")),
+            ("/screen/title", json!(" ")),
+            ("/screen/title", json!("x".repeat(81))),
+            ("/screen/title", json!("a\tb")),
             ("/screen/maxRecords", json!(0)),
+            ("/screen/maxRecords", json!(1001)),
             ("/screen/fields", json!([])),
+            ("/screen/fields/0/id", json!("Name")),
             ("/screen/fields/1/id", json!("name")),
+            ("/screen/fields/0/label", json!("")),
+            ("/screen/fields/0/label", json!("x".repeat(81))),
+            ("/screen/fields/0/label", json!("a\u{7}b")),
             ("/screen/fields/0/type", json!("date")),
+            ("/screen/fields/0/maxLength", json!(2049)),
+            ("/screen/fields/0/default", json!("x".repeat(81))),
+            ("/screen/fields/1/maxLength", json!(8193)),
+            ("/screen/fields/2/min", json!(11)),
+            ("/screen/fields/2/default", json!(11)),
+            ("/screen/fields/4/values", json!(["a", "a"])),
+            ("/screen/fields/4/default", json!("c")),
             ("/screen/titleField", json!("absent")),
+            ("/screen/titleField", json!("level")),
             ("/screen/actions/0", json!("save")),
+            ("/screen/actions/1", json!("create")),
             ("/screen/actions", json!([])),
         ] {
             assert_eq!(at(pointer, value), Err("E_SCHEMA"), "{pointer}");
@@ -854,5 +885,22 @@ mod screens_tests {
             .unwrap()
             .remove("default");
         assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_reject_duplicate_json_keys() {
+        let valid = serde_json::to_string(&screens_fixture()).unwrap();
+        let duplicate = format!("{{\"schemaVersion\":3,{}", &valid[1..]);
+        assert_eq!(
+            validate_candidate(duplicate.as_bytes()).err(),
+            Some("E_SCHEMA")
+        );
+    }
+
+    #[test]
+    fn screens_bytes_are_still_rejected_by_v1_and_v2_parsers() {
+        let bytes = serde_json::to_vec(&screens_fixture()).unwrap();
+        assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(ProcessManifest::parse(&bytes).err(), Some("E_SCHEMA"));
     }
 }

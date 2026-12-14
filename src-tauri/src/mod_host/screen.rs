@@ -178,3 +178,185 @@ fn valid_label(label: &str) -> bool {
         && label.trim() == label
         && !label.chars().any(char::is_control)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn field(raw: Value) -> Result<Field, serde_json::Error> {
+        serde_json::from_value(raw)
+    }
+
+    fn valid_field(raw: Value) -> bool {
+        field(raw).is_ok_and(|field| field.valid())
+    }
+
+    fn boolean(id: &str) -> Value {
+        json!({"id": id, "label": "Field", "type": "boolean", "default": false})
+    }
+
+    fn string(id: &str) -> Value {
+        json!({"id": id, "label": "Field", "type": "string", "maxLength": 8, "default": ""})
+    }
+
+    fn screen(fields: Value, actions: Value) -> Screen {
+        serde_json::from_value(json!({"id": "list", "title": "List", "titleField": "first",
+            "maxRecords": 50, "fields": fields, "actions": actions}))
+        .unwrap()
+    }
+
+    #[test]
+    fn accepts_every_closed_field_type_and_action() {
+        let fields = json!([
+            {"id":"first","label":"First","type":"string","maxLength":2048,"default":"x"},
+            {"id":"notes","label":"Notes","type":"text","maxLength":8192,"default":"x"},
+            {"id":"level","label":"Level","type":"integer","min":-5,"max":5,"default":-5},
+            {"id":"ready","label":"Ready","required":true,"type":"boolean","default":true},
+            {"id":"kind","label":"Kind","type":"enum","values":["a","b"],"default":"b"}]);
+        let parsed = screen(fields.clone(), json!(["select", "create"]));
+        assert!(parsed.validate() && parsed.fields[3].required);
+        assert_eq!(parsed.actions, [Action::Select, Action::Create]);
+        for index in [0, 2, 3, 4] {
+            assert!(matches!(parsed.fields[index].value, FieldValue::Setting(_)));
+        }
+        assert!(matches!(
+            parsed.fields[1].value,
+            FieldValue::Text {
+                max_length: 8192,
+                ..
+            }
+        ));
+        let all = json!(["create", "edit", "delete", "select"]);
+        assert!(screen(fields, all).validate());
+    }
+
+    #[test]
+    fn rejects_a_default_that_breaks_its_own_constraints() {
+        for raw in [
+            json!({"id":"a","label":"A","type":"string","maxLength":1,"default":"xx"}),
+            json!({"id":"a","label":"A","type":"text","maxLength":1,"default":"xx"}),
+            json!({"id":"a","label":"A","type":"integer","min":1,"max":2,"default":3}),
+            json!({"id":"a","label":"A","type":"integer","min":2,"max":1,"default":2}),
+            json!({"id":"a","label":"A","type":"boolean","default":"true"}),
+            json!({"id":"a","label":"A","type":"enum","values":[],"default":"a"}),
+            json!({"id":"a","label":"A","type":"enum","values":["a","a"],"default":"a"}),
+            json!({"id":"a","label":"A","type":"enum","values":["a"],"default":"b"}),
+        ] {
+            assert!(!valid_field(raw.clone()), "{raw}");
+        }
+        assert!(valid_field(json!({"id":"a","label":"A","type":"string",
+            "maxLength":2048,"default":"x".repeat(2048)})));
+        assert!(!valid_field(json!({"id":"a","label":"A","type":"string",
+            "maxLength":2049,"default":""})));
+        assert!(valid_field(json!({"id":"a","label":"A","type":"text",
+            "maxLength":8192,"default":"x"})));
+        assert!(!valid_field(json!({"id":"a","label":"A","type":"text",
+            "maxLength":8193,"default":""})));
+        assert!(valid_field(json!({"id":"a","label":"A","type":"integer",
+            "min":-9,"max":9,"default":-9})));
+    }
+
+    #[test]
+    fn rejects_unknown_field_keys_and_types() {
+        for raw in [
+            json!({"id":"a","label":"A","type":"date","default":"x"}),
+            json!({"id":"a","label":"A","type":"string","maxLength":1,"default":"","hint":"x"}),
+            json!({"id":"a","label":"A","type":"text","maxLength":1,"default":"","hint":"x"}),
+            json!({"id":"a","label":"A","type":"string","maxLength":1}),
+            json!({"id":"a","label":"A","type":"boolean","default":false,"required":"yes"}),
+        ] {
+            assert!(field(raw.clone()).is_err(), "{raw}");
+        }
+        let extra = json!({"id":"list","title":"List","titleField":"first","maxRecords":1,
+            "fields":[string("first")],"actions":["create"],"extra":true});
+        assert!(serde_json::from_value::<Screen>(extra).is_err());
+    }
+
+    #[test]
+    fn ids_and_labels_follow_the_declared_shape() {
+        for id in ["a", "abc-123", "a-"] {
+            assert!(valid_field(boolean(id)), "{id}");
+        }
+        let long = "a".repeat(33);
+        for id in ["", "A", "1a", "-a", "a_b", "a b", long.as_str()] {
+            assert!(!valid_field(boolean(id)), "{id:?}");
+        }
+        let labeled = |label: &str| {
+            let mut raw = boolean("a");
+            raw["label"] = json!(label);
+            valid_field(raw)
+        };
+        for label in ["", " x", "x ", "a\u{7}b"] {
+            assert!(!labeled(label), "{label:?}");
+        }
+        assert!(labeled(&"x".repeat(80)));
+        assert!(!labeled(&"x".repeat(81)));
+    }
+
+    #[test]
+    fn field_and_record_bounds_are_enforced() {
+        let fields = |count: usize| {
+            let mut fields = vec![string("first")];
+            fields.extend((1..count.max(1)).map(|index| boolean(&format!("f{index}"))));
+            Value::Array(if count == 0 { Vec::new() } else { fields })
+        };
+        assert!(screen(fields(1), json!(["create"])).validate());
+        assert!(screen(fields(32), json!(["create"])).validate());
+        assert!(!screen(fields(0), json!(["create"])).validate());
+        assert!(!screen(fields(33), json!(["create"])).validate());
+        for (records, valid) in [(1_u64, true), (1000, true), (0, false), (1001, false)] {
+            let raw = json!({"id":"list","title":"List","titleField":"first","maxRecords":records,
+                "fields":[string("first")],"actions":["create"]});
+            let parsed = serde_json::from_value::<Screen>(raw).unwrap();
+            assert_eq!(parsed.validate(), valid, "{records}");
+        }
+    }
+
+    #[test]
+    fn actions_are_closed_unique_and_ordered() {
+        let one = |actions: Value| screen(json!([string("first")]), actions);
+        assert_eq!(
+            one(json!(["select", "create"])).actions,
+            [Action::Select, Action::Create]
+        );
+        assert!(one(json!(["create", "edit", "delete", "select"])).validate());
+        assert!(!one(json!(["create", "create"])).validate());
+        assert!(!one(json!([])).validate());
+        let unknown = json!({"id":"list","title":"List","titleField":"first","maxRecords":1,
+            "fields":[string("first")],"actions":["save"]});
+        assert!(serde_json::from_value::<Screen>(unknown).is_err());
+    }
+
+    #[test]
+    fn title_field_must_reference_a_string_field() {
+        let mut raw = json!({"id":"list","title":"List","titleField":"first","maxRecords":1,
+            "fields":[boolean("first")],"actions":["create"]});
+        let valid = |raw: &Value| {
+            serde_json::from_value::<Screen>(raw.clone())
+                .unwrap()
+                .validate()
+        };
+        assert!(!valid(&raw));
+        raw["fields"][0] =
+            json!({"id":"first","label":"F","type":"text","maxLength":1,"default":""});
+        assert!(!valid(&raw));
+        raw["fields"][0] =
+            json!({"id":"first","label":"F","type":"string","maxLength":1,"default":""});
+        assert!(valid(&raw));
+        raw["titleField"] = json!("absent");
+        assert!(!valid(&raw));
+    }
+
+    #[test]
+    fn screen_identity_and_title_follow_the_declared_shape() {
+        for (id, title) in [("List", "List"), ("list", ""), ("list", " List")] {
+            let raw = json!({"id":id,"title":title,"titleField":"first","maxRecords":1,
+                "fields":[string("first")],"actions":["create"]});
+            assert!(
+                !serde_json::from_value::<Screen>(raw).unwrap().validate(),
+                "{id:?} {title:?}"
+            );
+        }
+    }
+}
