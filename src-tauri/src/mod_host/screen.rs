@@ -7,6 +7,7 @@
 use super::manifest::Setting;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 const SCHEMA: &str = "E_SCHEMA";
 const MAX_FIELDS: usize = 32;
@@ -42,8 +43,7 @@ pub(super) enum Action {
 pub(super) struct Field {
     id: String,
     label: String,
-    /// Parsed and preserved; the editor unit is the first reader.
-    #[allow(dead_code)]
+    /// A required field must be defined on every record write.
     required: bool,
     value: FieldValue,
 }
@@ -94,6 +94,37 @@ impl Screen {
     pub(super) fn max_records(&self) -> u32 {
         self.max_records
     }
+
+    /// The declared action set is closed: a write the manifest does not declare
+    /// is refused before the host touches a stored document.
+    #[allow(dead_code)] // removed by U3b (host create/edit)
+    pub(super) fn allows(&self, action: Action) -> bool {
+        self.actions.contains(&action)
+    }
+
+    /// One declared field by id: the only keys a record write may carry.
+    pub(super) fn field(&self, id: &str) -> Option<&Field> {
+        self.fields.iter().find(|field| field.id == id)
+    }
+
+    /// Whether a write left a required field out. A cleared field is absent by
+    /// design, so presence is the whole answer here.
+    pub(super) fn missing_required(&self, values: &BTreeMap<String, Value>) -> bool {
+        self.fields
+            .iter()
+            .any(|field| field.required && !values.contains_key(&field.id))
+    }
+
+    /// Every declared default keyed by field id: the seed of a new draft. No
+    /// write ever consults it, so a cleared field stays undefined instead of
+    /// recovering this value.
+    #[allow(dead_code)] // removed by U5 (draft seed)
+    pub(super) fn defaults(&self) -> BTreeMap<String, Value> {
+        self.fields
+            .iter()
+            .map(|field| (field.id.clone(), field.default_value()))
+            .collect()
+    }
 }
 
 impl<'de> Deserialize<'de> for Field {
@@ -138,6 +169,26 @@ impl Field {
             required,
             value,
         })
+    }
+
+    /// A write accepts exactly what the declaration accepts: `Setting::accepts`
+    /// for the shared types, and the same string rule with its own ceiling for
+    /// `text`, so neither path can take a value over its bound.
+    pub(super) fn accepts(&self, value: &Value) -> bool {
+        match &self.value {
+            FieldValue::Setting(setting) => setting.accepts(value),
+            FieldValue::Text { max_length, .. } => {
+                *max_length <= MAX_TEXT_BYTES
+                    && value.as_str().is_some_and(|v| v.len() <= *max_length)
+            }
+        }
+    }
+
+    fn default_value(&self) -> Value {
+        match &self.value {
+            FieldValue::Setting(setting) => setting.default_value(),
+            FieldValue::Text { default, .. } => Value::from(default.clone()),
+        }
     }
 
     fn valid(&self) -> bool {
@@ -337,6 +388,42 @@ mod tests {
         let unknown = json!({"id":"list","title":"List","titleField":"first","maxRecords":1,
             "fields":[string("first")],"actions":["save"]});
         assert!(serde_json::from_value::<Screen>(unknown).is_err());
+    }
+
+    #[test]
+    fn defaults_seed_a_draft_and_the_declared_actions_gate_writes() {
+        let parsed = screen(
+            json!([
+                {"id":"first","label":"First","type":"string","maxLength":4,"default":"x"},
+                {"id":"notes","label":"Notes","type":"text","maxLength":8192,"default":"y"},
+                {"id":"level","label":"Level","type":"integer","min":0,"max":2,"default":1},
+                {"id":"ready","label":"Ready","required":true,"type":"boolean","default":true}]),
+            json!(["create", "select"]),
+        );
+        assert_eq!(
+            parsed.defaults(),
+            BTreeMap::from([
+                ("first".to_owned(), json!("x")),
+                ("notes".to_owned(), json!("y")),
+                ("level".to_owned(), json!(1)),
+                ("ready".to_owned(), json!(true)),
+            ])
+        );
+        assert!(parsed.allows(Action::Create) && parsed.allows(Action::Select));
+        assert!(!parsed.allows(Action::Edit) && !parsed.allows(Action::Delete));
+        assert!(!parsed.missing_required(&BTreeMap::from([("ready".to_owned(), json!(false))])));
+        assert!(parsed.missing_required(&BTreeMap::from([("first".to_owned(), json!("x"))])));
+        assert!(parsed.field("absent").is_none());
+
+        let notes = parsed.field("notes").unwrap();
+        assert!(notes.accepts(&json!("x".repeat(8192))));
+        assert!(!notes.accepts(&json!("x".repeat(8193))));
+        assert!(!notes.accepts(&Value::Null) && !notes.accepts(&json!(1)));
+        // The ceiling holds even for a field parsed past it: never taken.
+        let over = field(json!({"id":"a","label":"A","type":"text",
+            "maxLength":8193,"default":""}))
+        .unwrap();
+        assert!(!over.accepts(&json!("")) && !over.valid());
     }
 
     #[test]

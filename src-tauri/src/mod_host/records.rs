@@ -33,6 +33,10 @@ const JSON: &str = "E_RECORD_JSON";
 const ID: &str = "E_RECORD_ID";
 const SELECTION: &str = "E_RECORD_SELECTION";
 const LIMIT: &str = "E_RECORD_LIMIT";
+const FIELD: &str = "E_RECORD_FIELD";
+const VALUE: &str = "E_RECORD_VALUE";
+const REQUIRED: &str = "E_RECORD_REQUIRED";
+const MISSING: &str = "E_RECORD_MISSING";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,6 +79,19 @@ pub(super) fn serialize(document: &RecordsDocument) -> Result<Vec<u8>, &'static 
     Ok(bytes)
 }
 
+/// A screen with no stored document yet: the state before the first write.
+/// Revision 0 is never a stored state (`parse` rejects it), so this value only
+/// ever describes a document a write is about to create.
+#[allow(dead_code)] // removed by U3b (host create/edit)
+pub(super) fn empty() -> RecordsDocument {
+    RecordsDocument {
+        schema: SCHEMA_VERSION,
+        revision: 0,
+        records: Vec::new(),
+        selection: None,
+    }
+}
+
 impl RecordsDocument {
     pub(super) fn check(&self, max_records: u32) -> Result<(), &'static str> {
         if self.schema != SCHEMA_VERSION {
@@ -111,6 +128,79 @@ impl RecordsDocument {
         }
         Ok(())
     }
+}
+
+/// Appends one record built from exactly `values` and returns its generated id.
+/// The document keeps its revision: the store assigns the next one. Declared
+/// defaults are never merged in, so a field the caller left out is undefined.
+#[allow(dead_code)] // removed by U3b (host create/edit)
+pub(super) fn create(
+    screen: &screen::Screen,
+    document: &mut RecordsDocument,
+    values: BTreeMap<String, Value>,
+) -> Result<String, &'static str> {
+    validate(screen, &values)?;
+    if document.records.len() >= screen.max_records() as usize {
+        return Err(LIMIT);
+    }
+    let id = next_id(&document.records)?;
+    document.records.push(Record {
+        id: id.clone(),
+        values,
+    });
+    Ok(id)
+}
+
+/// Replaces the whole value set of one existing record: an omitted field is
+/// gone, which is what keeps "cleared stays undefined" free of a sentinel.
+/// Only the target record is judged; every other record is preserved as stored.
+#[allow(dead_code)] // removed by U3b (host create/edit)
+pub(super) fn edit(
+    screen: &screen::Screen,
+    document: &mut RecordsDocument,
+    record_id: &str,
+    values: BTreeMap<String, Value>,
+) -> Result<(), &'static str> {
+    let record = document
+        .records
+        .iter_mut()
+        .find(|record| record.id == record_id)
+        .ok_or(MISSING)?;
+    validate(screen, &values)?;
+    record.values = values;
+    Ok(())
+}
+
+/// Judges one write against the declared screen: every key must be a declared
+/// field, every value must satisfy that field and every required field must be
+/// defined. A missing key is a deliberate "undefined", never an error.
+fn validate(screen: &screen::Screen, values: &BTreeMap<String, Value>) -> Result<(), &'static str> {
+    for (key, value) in values {
+        if !screen.field(key).ok_or(FIELD)?.accepts(value) {
+            return Err(VALUE);
+        }
+    }
+    if screen.missing_required(values) {
+        return Err(REQUIRED);
+    }
+    Ok(())
+}
+
+/// Host-generated id: one past the highest `r{n}` already stored, so it is
+/// deterministic, a valid identifier and unique in the document. A document
+/// holds at most 1000 records, so a suffix that cannot advance is unreachable
+/// in practice; `checked_add` still refuses instead of wrapping into a repeat.
+fn next_id(records: &[Record]) -> Result<String, &'static str> {
+    let highest = records
+        .iter()
+        .filter_map(|record| record.id.strip_prefix('r'))
+        .filter_map(|digits| digits.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    highest
+        .checked_add(1)
+        .map(|next| format!("r{next}"))
+        .ok_or(ID)
 }
 
 /// Rejects duplicate keys and bounds nesting; neither `serde_json::Value` nor
@@ -216,6 +306,39 @@ mod tests {
                 .collect(),
             selection: None,
         }
+    }
+
+    fn screen_with(max_records: u32) -> screen::Screen {
+        serde_json::from_value(json!({
+            "id": "list", "title": "List", "titleField": "name", "maxRecords": max_records,
+            "fields": [
+                {"id":"name","label":"Name","type":"string","maxLength":8,"default":"draft"},
+                {"id":"level","label":"Level","type":"integer","min":1,"max":5,"default":1},
+                {"id":"kind","label":"Kind","type":"enum","values":["a","b"],"default":"a"},
+                {"id":"notes","label":"Notes","type":"text","maxLength":8192,"default":""},
+                {"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}],
+            "actions": ["create", "edit"],
+        }))
+        .unwrap()
+    }
+
+    fn screen() -> screen::Screen {
+        screen_with(4)
+    }
+
+    fn write(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect()
+    }
+
+    fn defined() -> BTreeMap<String, Value> {
+        write(&[
+            ("name", json!("one")),
+            ("level", json!(2)),
+            ("ready", json!(true)),
+        ])
     }
 
     #[test]
@@ -358,5 +481,182 @@ mod tests {
         let over = serde_json::to_vec(&larger).unwrap();
         assert_eq!(over.len(), MAX_BYTES + 1);
         assert_eq!(parse(&over, 1), Err("E_RECORD_LIMIT"));
+    }
+
+    #[test]
+    fn create_appends_exactly_the_given_values_under_a_generated_id() {
+        let mut document = empty();
+        let id = create(&screen(), &mut document, defined()).unwrap();
+        assert_eq!(id, "r1");
+        assert_eq!(document.records.len(), 1);
+        // Exactly what the caller sent: the omitted fields stay undefined.
+        assert_eq!(document.records[0].values, defined());
+        assert_eq!(document.records[0].values.get("kind"), None);
+        // The document keeps its revision; only the store assigns the next one.
+        assert_eq!(document.revision, 0);
+        // What a later load reads back is the same value set. A stored document
+        // always carries a revision past zero.
+        document.revision = 1;
+        let reloaded = parse(&serialize(&document).unwrap(), 4).unwrap();
+        assert_eq!(reloaded.records, document.records);
+    }
+
+    #[test]
+    fn generated_ids_follow_the_highest_stored_numeric_suffix() {
+        let screen = screen();
+        // Gaps and leading zeros keep the next id past the highest suffix.
+        let mut document = document(1, &["a", "r2", "r007"]);
+        assert_eq!(
+            create(&screen, &mut document, defined()),
+            Ok("r8".to_owned())
+        );
+        assert_eq!(
+            create(&screen, &mut document, defined()),
+            Err("E_RECORD_LIMIT")
+        );
+        let ids: Vec<&str> = document
+            .records
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "r2", "r007", "r8"]);
+        // A document with no numeric suffix starts at one.
+        let mut fresh = empty();
+        assert_eq!(create(&screen, &mut fresh, defined()), Ok("r1".to_owned()));
+    }
+
+    #[test]
+    fn a_write_takes_only_declared_fields_with_values_inside_their_rules() {
+        let screen = screen();
+        let mut document = document(1, &["r1"]);
+        document.records[0].values = defined();
+        let before = serialize(&document).unwrap();
+        let refusals = [
+            (
+                write(&[("name", json!("one")), ("absent", json!(1))]),
+                "E_RECORD_FIELD",
+            ),
+            // Wrong type, and an explicit null, which is never a defined value.
+            (write(&[("name", json!(1))]), "E_RECORD_VALUE"),
+            (
+                write(&[("name", json!("one")), ("ready", json!("yes"))]),
+                "E_RECORD_VALUE",
+            ),
+            (
+                write(&[("name", Value::Null), ("ready", json!(true))]),
+                "E_RECORD_VALUE",
+            ),
+            // Over-constraint: integer range, enum membership and both ceilings.
+            (
+                write(&[
+                    ("name", json!("one")),
+                    ("level", json!(6)),
+                    ("ready", json!(true)),
+                ]),
+                "E_RECORD_VALUE",
+            ),
+            (
+                write(&[
+                    ("name", json!("one")),
+                    ("kind", json!("c")),
+                    ("ready", json!(true)),
+                ]),
+                "E_RECORD_VALUE",
+            ),
+            (
+                write(&[("name", json!("123456789")), ("ready", json!(true))]),
+                "E_RECORD_VALUE",
+            ),
+            (
+                write(&[
+                    ("name", json!("one")),
+                    ("notes", json!("x".repeat(8193))),
+                    ("ready", json!(true)),
+                ]),
+                "E_RECORD_VALUE",
+            ),
+            // Required fields must be defined on every write.
+            (write(&[("name", json!("one"))]), "E_RECORD_REQUIRED"),
+            (write(&[]), "E_RECORD_REQUIRED"),
+        ];
+        for (values, reason) in refusals {
+            assert_eq!(
+                create(&screen, &mut document, values.clone()),
+                Err(reason),
+                "{reason}"
+            );
+            assert_eq!(document.records.len(), 1);
+            assert_eq!(edit(&screen, &mut document, "r1", values), Err(reason));
+            assert_eq!(serialize(&document).unwrap(), before, "{reason}");
+        }
+        // Every accepting boundary is taken: the exact string and `text`
+        // ceilings, the integer range end, a declared enum value, required set.
+        let accepted = write(&[
+            ("name", json!("12345678")),
+            ("level", json!(5)),
+            ("kind", json!("b")),
+            ("notes", json!("x".repeat(8192))),
+            ("ready", json!(true)),
+        ]);
+        assert_eq!(edit(&screen, &mut document, "r1", accepted.clone()), Ok(()));
+        assert_eq!(document.records[0].values, accepted);
+    }
+
+    #[test]
+    fn an_edit_replaces_one_value_set_and_never_recovers_a_default() {
+        let screen = screen();
+        let mut document = document(1, &["r1", "r2"]);
+        document.records[0].values = defined();
+        // Another record may carry a key the screen no longer declares.
+        document.records[1].values = write(&[
+            ("name", json!("two")),
+            ("level", json!(3)),
+            ("legacy", json!("keep")),
+        ]);
+        let untouched = document.records[0].clone();
+        assert_eq!(
+            edit(
+                &screen,
+                &mut document,
+                "r2",
+                write(&[("name", json!("edited")), ("ready", json!(true))])
+            ),
+            Ok(())
+        );
+        // Full replace: `level` is gone, not restored from the declaration.
+        assert_eq!(
+            document.records[1].values,
+            write(&[("name", json!("edited")), ("ready", json!(true))])
+        );
+        assert_eq!(document.records[1].values.get("level"), None);
+        // The target's undeclared key went with it; the other record is intact.
+        assert_eq!(document.records[1].values.get("legacy"), None);
+        assert_eq!(document.records[0], untouched);
+        // A reload keeps both: nothing is repaired and nothing is inherited.
+        let reloaded = parse(&serialize(&document).unwrap(), 4).unwrap();
+        assert_eq!(reloaded.records, document.records);
+        // An unknown record id is refused and changes nothing.
+        let before = serialize(&document).unwrap();
+        assert_eq!(
+            edit(&screen, &mut document, "absent", defined()),
+            Err("E_RECORD_MISSING")
+        );
+        assert_eq!(serialize(&document).unwrap(), before);
+    }
+
+    #[test]
+    fn the_declared_bound_refuses_one_record_more() {
+        let screen = screen_with(1);
+        let mut document = empty();
+        assert_eq!(
+            create(&screen, &mut document, defined()),
+            Ok("r1".to_owned())
+        );
+        let stored = document.records.clone();
+        assert_eq!(
+            create(&screen, &mut document, defined()),
+            Err("E_RECORD_LIMIT")
+        );
+        assert_eq!(document.records, stored);
     }
 }
