@@ -5,7 +5,7 @@
 //! rendered, and this module knows no concrete mod.
 
 use super::manifest::Setting;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ const MAX_TEXT_BYTES: usize = 8192;
 const MAX_LABEL_BYTES: usize = 80;
 const MAX_ACTIONS: usize = 4;
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Screen {
     id: String,
@@ -29,7 +29,7 @@ pub(super) struct Screen {
 
 /// Closed host-managed actions. `select` only records a selection in the mod's
 /// own data, so it carries no further semantics in this unit.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Action {
     Create,
@@ -129,6 +129,55 @@ impl Screen {
 impl<'de> Deserialize<'de> for Field {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::from_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The declaration shape of one field, read back unchanged: the closed value
+/// type keeps its own `type`, constraint and `default` keys next to `id`,
+/// `label` and `required`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FieldShape<'a> {
+    id: &'a str,
+    label: &'a str,
+    required: bool,
+    #[serde(flatten)]
+    value: ValueShape<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ValueShape<'a> {
+    Setting(&'a Setting),
+    Text {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        #[serde(rename = "maxLength")]
+        max_length: usize,
+        default: &'a str,
+    },
+}
+
+impl Serialize for Field {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value = match &self.value {
+            FieldValue::Setting(setting) => ValueShape::Setting(setting),
+            FieldValue::Text {
+                max_length,
+                default,
+            } => ValueShape::Text {
+                kind: "text",
+                max_length: *max_length,
+                default,
+            },
+        };
+        FieldShape {
+            id: &self.id,
+            label: &self.label,
+            required: self.required,
+            value,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -455,5 +504,76 @@ mod tests {
                 "{id:?} {title:?}"
             );
         }
+    }
+
+    #[test]
+    fn serializes_the_declared_screen_wire_shape() {
+        let parsed = screen(
+            json!([
+                {"id":"first","label":"First","type":"string","maxLength":64,"default":"x"},
+                {"id":"notes","label":"Notes","required":true,"type":"text","maxLength":8192,"default":"y"},
+                {"id":"level","label":"Level","type":"integer","min":-5,"max":5,"default":-5},
+                {"id":"ready","label":"Ready","required":true,"type":"boolean","default":true},
+                {"id":"kind","label":"Kind","type":"enum","values":["a","b"],"default":"b"}]),
+            json!(["delete", "select", "create", "edit"]),
+        );
+        let value = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(value["titleField"], json!("first"));
+        assert_eq!(value["maxRecords"], json!(50));
+        assert_eq!(
+            value["fields"],
+            json!([
+                {"id":"first","label":"First","required":false,"type":"string","maxLength":64,"default":"x"},
+                {"id":"notes","label":"Notes","required":true,"type":"text","maxLength":8192,"default":"y"},
+                {"id":"level","label":"Level","required":false,"type":"integer","min":-5,"max":5,"default":-5},
+                {"id":"ready","label":"Ready","required":true,"type":"boolean","default":true},
+                {"id":"kind","label":"Kind","required":false,"type":"enum","values":["a","b"],"default":"b"}])
+        );
+        assert_eq!(
+            value["actions"],
+            json!(["delete", "select", "create", "edit"])
+        );
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "actions",
+                "fields",
+                "id",
+                "maxRecords",
+                "title",
+                "titleField"
+            ]
+        );
+    }
+
+    #[test]
+    fn declaration_round_trips_through_serialization() {
+        let declaration = json!({
+            "id": "list",
+            "title": "List",
+            "titleField": "first",
+            "maxRecords": 50,
+            "fields": [
+                {"id":"first","label":"First","required":false,"type":"string","maxLength":64,"default":"x"},
+                {"id":"notes","label":"Notes","required":true,"type":"text","maxLength":8192,"default":"y"},
+                {"id":"level","label":"Level","required":false,"type":"integer","min":-5,"max":5,"default":-5},
+                {"id":"ready","label":"Ready","required":true,"type":"boolean","default":true},
+                {"id":"kind","label":"Kind","required":false,"type":"enum","values":["a","b"],"default":"b"}
+            ],
+            "actions": ["delete", "select", "create", "edit"]
+        });
+        let parsed: Screen = serde_json::from_value(declaration.clone()).unwrap();
+        assert!(parsed.validate());
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["fields"], declaration["fields"]);
+        assert_eq!(serialized["actions"], declaration["actions"]);
+        assert_eq!(serialized, declaration);
     }
 }
