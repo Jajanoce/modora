@@ -1696,20 +1696,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("v1");
         // A duplicate of the same lock file stands in for the descriptor a
-        // forked child inherits: the first reopen is refused, and the helper
-        // succeeds once that holder goes away.
-        let holder = Store::open(&root).unwrap();
-        std::thread::scope(|scope| {
-            let release = scope.spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                drop(holder);
-            });
-            let reopened =
-                retry_reopen_while_busy(&root, REOPEN_BUSY_DEADLINE, || Store::open(&root));
-            assert_eq!(reopened.load::<Value>().unwrap(), None);
-            release.join().unwrap();
-            drop(reopened);
+        // forked child inherits: the first attempt observes the live holder,
+        // which is released only after that real E_BUSY, so a retry succeeds
+        // without any timer.
+        let mut holder = Some(Store::open(&root).unwrap());
+        let mut attempts = 0;
+        let mut first_attempt_was_busy = false;
+        let mut released_after_busy = false;
+        let reopened = retry_reopen_while_busy(&root, REOPEN_BUSY_DEADLINE, || {
+            attempts += 1;
+            let attempt = attempts;
+            match Store::open(&root) {
+                Err("E_BUSY") => {
+                    if attempt == 1 {
+                        first_attempt_was_busy = true;
+                    }
+                    if holder.is_some() {
+                        holder = None;
+                        released_after_busy = true;
+                    }
+                    Err("E_BUSY")
+                }
+                outcome => {
+                    assert!(
+                        attempt > 1 && released_after_busy,
+                        "success must follow a real E_BUSY that released the holder"
+                    );
+                    outcome
+                }
+            }
         });
+        assert!(first_attempt_was_busy);
+        assert!(released_after_busy);
+        assert!(attempts >= 2);
+        assert!(holder.is_none());
+        assert_eq!(reopened.load::<Value>().unwrap(), None);
+        drop(reopened);
 
         // A holder that never releases is a real owner, not the fork window:
         // the retry reports it with the holder diagnostic instead of hiding it.
@@ -1734,6 +1756,28 @@ mod tests {
             "{message}"
         );
         drop(holder);
+    }
+
+    #[test]
+    fn a_non_busy_reopen_error_panics_without_retrying() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let attempts = std::sync::atomic::AtomicU32::new(0);
+        let panic = std::panic::catch_unwind(|| {
+            retry_reopen_while_busy::<Store>(&root, REOPEN_BUSY_DEADLINE, || {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err("E_SCHEMA")
+            })
+        })
+        .err()
+        .expect("a non-busy reopen error must fail immediately");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .expect("panic text");
+        assert_eq!(message, "reopen failed: E_SCHEMA");
     }
 
     #[test]

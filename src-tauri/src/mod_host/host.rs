@@ -1431,7 +1431,7 @@ mod tests {
     use crate::mod_host::{
         import,
         records::{self, Record},
-        store::RecordsLoad,
+        store::{retry_reopen_while_busy, RecordsLoad, REOPEN_BUSY_DEADLINE},
         trust::{ApprovalKind, Pin, Provenance},
     };
     use semver::Version;
@@ -1532,6 +1532,22 @@ mod tests {
         snapshot.mods.iter().find(|view| view.id == id).unwrap()
     }
 
+    /// Reopens a host whose previous instance this test just dropped. A child
+    /// forked by a concurrent test inherits `registry.lock` until it execs, so
+    /// an immediate reopen can observe `E_BUSY`; the retry documents the
+    /// deadline and reports real holders if it expires. Test-only: production
+    /// opens the store once per process and never reopens it.
+    fn reopen(root: &Path, pins: Vec<Pin>) -> Host {
+        retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open(root, pins.clone()))
+    }
+
+    /// Same as `reopen`, preserving the explicit safe-mode open.
+    fn reopen_in_safe_mode(root: &Path, pins: Vec<Pin>) -> Host {
+        retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || {
+            Host::open_in_safe_mode(root, pins.clone())
+        })
+    }
+
     #[test]
     fn approve_import_records_durable_host_owned_provenance() {
         let directory = tempfile::tempdir().unwrap();
@@ -1561,7 +1577,7 @@ mod tests {
         );
         drop(host);
 
-        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let mut host = reopen(&root, Vec::new());
         assert_eq!(host.get_snapshot(), installed);
 
         // The durable approval still binds 1.0.0's digest after restart.
@@ -1594,12 +1610,12 @@ mod tests {
         drop(host);
 
         let tampered = pin("fixture.data", "1.0.0", b"different bytes");
-        let mut host = Host::open(&root, vec![tampered]).unwrap();
+        let mut host = reopen(&root, vec![tampered]);
         assert_eq!(host.install(&path, 1, 0), Err("E_DIGEST"));
         assert!(host.get_snapshot().mods.is_empty());
         drop(host);
 
-        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let mut host = reopen(&root, vec![pin("fixture.data", "1.0.0", &bytes)]);
         let installed = host.install(&path, 7, 0).unwrap();
         assert_eq!(
             installed.mods[0].provenance.approval,
@@ -1636,7 +1652,7 @@ mod tests {
         drop(host);
 
         // Revoking curated trust is durable even when the pin is supplied again.
-        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let mut host = reopen(&root, vec![pin("fixture.data", "1.0.0", &bytes)]);
         assert_eq!(
             host.activate("fixture.data", revoked.revision),
             Err("E_TRUST")
@@ -1653,7 +1669,7 @@ mod tests {
         // A different curated version is not blocked by the old byte revocation.
         let next = manifest("fixture.data", "1.1.0", &[], json!({}));
         let next_path = input(directory.path(), "next.json", &next);
-        let mut host = Host::open(&root, vec![pin("fixture.data", "1.1.0", &next)]).unwrap();
+        let mut host = reopen(&root, vec![pin("fixture.data", "1.1.0", &next)]);
         let updated = host
             .update(&next_path, 3, revoked.revision + 2, false)
             .unwrap();
@@ -1843,7 +1859,7 @@ mod tests {
         );
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), updated);
     }
 
@@ -1872,7 +1888,7 @@ mod tests {
         drop(host);
 
         fs::write(&data, br#"{"mode":"observe"}"#).unwrap();
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), committed);
         assert_eq!(
             fs::read_to_string(&data).unwrap(),
@@ -1915,7 +1931,7 @@ mod tests {
         drop(host);
 
         // The rollback snapshot is persisted with the registry.
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), changed);
         let rolled = host.rollback("fixture.data", changed.revision).unwrap();
         assert_eq!(rolled.mods[0].version, "1.0.0");
@@ -2062,7 +2078,7 @@ mod tests {
         assert_eq!(fs::read(&mirror).unwrap(), br#"{"note":true}"#);
         drop(host);
 
-        let restarted = Host::open(&root, pins).unwrap();
+        let restarted = reopen(&root, pins);
         assert_eq!(restarted.get_snapshot(), removed);
         assert_eq!(fs::read(mirror).unwrap(), br#"{"note":true}"#);
     }
@@ -2293,7 +2309,7 @@ mod tests {
         drop(host);
 
         // Restart quarantines the unreferenced package before a fresh approval.
-        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let mut host = reopen(&root, Vec::new());
         let revision = host.get_snapshot().revision;
         host.approve_import(&corrected_path, 3, revision).unwrap();
         let installed = host.install(&corrected_path, 4, revision + 1).unwrap();
@@ -2337,7 +2353,7 @@ mod tests {
         assert_eq!(host.get_snapshot(), before);
         drop(host);
 
-        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let mut host = reopen(&root, Vec::new());
         let revision = host.get_snapshot().revision;
         assert_eq!(host.get_snapshot(), before);
         host.approve_import(&corrected_path, 5, revision).unwrap();
@@ -2370,7 +2386,7 @@ mod tests {
         assert!(!root.join("packages/fixture.data").exists());
         drop(host);
 
-        let host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let host = reopen(&root, vec![pin("fixture.data", "1.0.0", &bytes)]);
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, active.revision);
         assert_eq!(snapshot.mods.len(), 1);
@@ -2405,7 +2421,7 @@ mod tests {
         assert_eq!(host.get_snapshot(), committed);
         drop(host);
 
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), committed);
         let recovered = host.install(&second_path, 3, committed.revision).unwrap();
         assert_eq!(recovered.revision, committed.revision + 1);
@@ -2437,7 +2453,7 @@ mod tests {
         host.install(&second_path, 4, visible.revision + 1).unwrap();
         drop(host);
 
-        let host = Host::open(&root, Vec::new()).unwrap();
+        let host = reopen(&root, Vec::new());
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, visible.revision + 2);
         assert_eq!(snapshot.mods.len(), 2);
@@ -2474,7 +2490,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, active.revision);
         let first_view = view(&snapshot, "fixture.first");
@@ -2502,7 +2518,7 @@ mod tests {
         assert!(active.mods[0].active);
         drop(host);
 
-        let mut host = Host::open_in_safe_mode(&root, pins.clone()).unwrap();
+        let mut host = reopen_in_safe_mode(&root, pins.clone());
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, active.revision);
         assert_eq!(snapshot.mods.len(), 1);
@@ -2515,7 +2531,7 @@ mod tests {
         assert_eq!(host.get_snapshot(), snapshot);
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert!(host.get_snapshot().mods[0].active);
     }
 
@@ -2535,7 +2551,7 @@ mod tests {
 
         // The first unclean recovery is still normal: the user may have killed
         // the app once. The second consecutive one enters automatic safe mode.
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let first_recovery = host.get_snapshot();
         assert!(first_recovery.mods[0].active);
         assert_eq!(
@@ -2545,7 +2561,7 @@ mod tests {
         host.leave_run_marker();
         drop(host);
 
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let safe = host.get_snapshot();
         assert!(!safe.mods[0].active);
         assert_eq!(safe.bubble.owner, None);
@@ -2557,7 +2573,7 @@ mod tests {
         host.mark_clean().unwrap();
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         let restored = host.get_snapshot();
         assert!(restored.mods[0].active);
         assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
@@ -2595,7 +2611,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         assert_eq!(disabled.bubble.owner, None);
         assert_eq!(
@@ -2615,7 +2631,7 @@ mod tests {
 
         // Repair the earlier-sorting package before any startup reconciliation.
         fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         let repaired = host.get_snapshot();
         assert_eq!(repaired.bubble.owner, challenged.bubble.owner);
         assert_eq!(repaired.bubble.mode, challenged.bubble.mode);
@@ -2656,7 +2672,7 @@ mod tests {
         let earlier_package = root.join("packages/fixture.a-owner/1.0.0/mod.json");
         fs::write(&earlier_package, b"{}").unwrap();
 
-        let host = Host::open(&root, pins.clone()).unwrap();
+        let host = reopen(&root, pins.clone());
         let settled = host.get_snapshot();
         assert_eq!(settled.revision, active.revision + 1);
         assert_eq!(settled.bubble, active.bubble);
@@ -2670,7 +2686,7 @@ mod tests {
 
         // Even after repair, the earlier ID cannot displace the durable owner.
         fs::write(earlier_package, earlier_bytes).unwrap();
-        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        let restarted = reopen(&root, pins).get_snapshot();
         assert_eq!(restarted.revision, settled.revision);
         assert_eq!(restarted.bubble, settled.bubble);
         assert!(view(&restarted, usable).active);
@@ -2707,7 +2723,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         let challenged = host
             .activate("fixture.b-challenger", disabled.revision)
@@ -2727,7 +2743,7 @@ mod tests {
         );
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         let restarted = host.get_snapshot();
         assert_eq!(restarted.revision, updated.revision);
         assert!(!view(&restarted, "fixture.a-owner").active);
@@ -2797,7 +2813,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.1.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         assert_eq!(
             view(&disabled, "fixture.a-owner").disabled.as_deref(),
@@ -2846,7 +2862,7 @@ mod tests {
 
         // Only committed data is reconciled; nothing is committed for this id.
         assert_eq!(fs::read(&data).unwrap(), preserved);
-        let reopened = Host::open(&root, Vec::new()).unwrap();
+        let reopened = reopen(&root, Vec::new());
         assert!(reopened.get_snapshot().mods.is_empty());
     }
 
@@ -2895,13 +2911,13 @@ mod tests {
         drop(host);
 
         // A persistent fault must not fail startup or hide committed state.
-        let host = Host::open(&root, pins.clone()).unwrap();
+        let host = reopen(&root, pins.clone());
         assert_eq!(host.get_snapshot(), rolled);
         drop(host);
 
         // Healing storage repairs the derived mirror from the registry.
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), rolled);
         assert_eq!(
             fs::read_to_string(root.join("data/fixture.data/settings.json")).unwrap(),
@@ -2937,7 +2953,7 @@ mod tests {
 
         // The revoked 1.0.0 digest is durable, so its rollback must not carry
         // activation or the exclusive projection after a restart.
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         assert_eq!(host.get_snapshot(), reactivated);
         let rolled = host
             .rollback("fixture.bubble", reactivated.revision)
@@ -2952,7 +2968,7 @@ mod tests {
         );
         drop(host);
 
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), rolled);
         assert_eq!(host.get_snapshot().bubble.owner, None);
         assert_eq!(
@@ -3013,7 +3029,7 @@ mod tests {
         // An unrelated later revision must not strand the committed package.
         host.activate("fixture.second", both.revision).unwrap();
         drop(host);
-        let snapshot = Host::open(&root, Vec::new()).unwrap().get_snapshot();
+        let snapshot = reopen(&root, Vec::new()).get_snapshot();
         assert_eq!(snapshot.mods.len(), 2);
         assert_eq!(view(&snapshot, "fixture.first").disabled, None);
     }
@@ -3054,7 +3070,7 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         // From here every derived mirror write fails; the registry stays sound.
         fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         assert_eq!(
             view(&disabled, "fixture.a-owner").disabled.as_deref(),
@@ -3073,7 +3089,7 @@ mod tests {
         // Healing the mirror and repairing the old package revives neither.
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
-        let repaired = Host::open(&root, pins).unwrap().get_snapshot();
+        let repaired = reopen(&root, pins).get_snapshot();
         // Only the disabled flag changes: the release needs no settle commit.
         assert_eq!(repaired.revision, handed.revision);
         assert_eq!(repaired.bubble, handed.bubble);
@@ -3121,7 +3137,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.1.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         let handed = host
             .activate("fixture.b-challenger", disabled.revision)
@@ -3136,7 +3152,7 @@ mod tests {
         assert_eq!(rolled.bubble.owner.as_deref(), Some("fixture.b-challenger"));
         drop(host);
 
-        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        let restarted = reopen(&root, pins).get_snapshot();
         assert_eq!(restarted, rolled);
     }
 
@@ -3199,7 +3215,7 @@ mod tests {
         assert!(host.launch_input("fixture.worker").is_ok());
         drop(host);
 
-        let host = Host::open_in_safe_mode(&root, Vec::new()).unwrap();
+        let host = reopen_in_safe_mode(&root, Vec::new());
         assert_eq!(host.launch_input("fixture.worker").err(), Some(SAFE_MODE));
         assert_eq!(host.get_snapshot().revision, active.revision);
     }
@@ -3744,7 +3760,7 @@ mod tests {
         // Safe mode is host-wide state, so every record accessor refuses before
         // it reads a package or a document.
         let bytes = record_fixture(&actions, 4);
-        let mut host = Host::open_in_safe_mode(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let mut host = reopen_in_safe_mode(&root, vec![pin(id, "1.0.0", &bytes)]);
         assert_eq!(host.load_records(id, "list").err(), Some("E_SAFE_MODE"));
         assert_eq!(
             host.save_records(
@@ -3777,7 +3793,7 @@ mod tests {
         drop(host);
 
         // The same document is still served once safe mode is over.
-        let host = Host::open(&root, Vec::new()).unwrap();
+        let host = reopen(&root, Vec::new());
         let served = loaded(host.load_records(id, "list"));
         assert_eq!(served.revision, written.revision);
         assert_eq!(served.records.len(), 1);
