@@ -20,6 +20,10 @@ pub(super) struct Store {
     _lock: File,
     #[cfg(test)]
     fail_after_rename: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_records_before_rename: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_records_after_rename: std::sync::atomic::AtomicBool,
 }
 
 impl Store {
@@ -63,6 +67,10 @@ impl Store {
             _lock: lock,
             #[cfg(test)]
             fail_after_rename: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_records_before_rename: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_records_after_rename: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -380,6 +388,18 @@ impl Store {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub(super) fn fail_records_before_rename(&self) {
+        self.fail_records_before_rename
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_records_after_rename(&self) {
+        self.fail_records_after_rename
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub(super) fn package_dir_exists(&self, id: &str) -> Result<bool, &'static str> {
         match fs::symlink_metadata(self.root.join("packages").join(id)) {
             Ok(metadata) if metadata.is_dir() => Ok(true),
@@ -497,6 +517,12 @@ impl Store {
 
     /// Classifies the stored document; an unreadable file is reported, never
     /// treated as absent, so a later save cannot silently overwrite it.
+    ///
+    /// A load creates and modifies nothing. Every existing parent directory is
+    /// validated against symlinks, mode and owner before the document is opened,
+    /// because `symlink_metadata` on the file alone follows a symlinked parent
+    /// and would return another location's document as this mod's data. An
+    /// absent directory reads exactly like an absent file.
     #[allow(dead_code)] // The screen action and IPC units (U3, U5) call this.
     pub(super) fn load_records(
         &self,
@@ -505,6 +531,14 @@ impl Store {
         max_records: u32,
     ) -> Result<RecordsLoad, &'static str> {
         let path = self.records_path(id, screen)?;
+        let data = self.root.join("data");
+        let module = data.join(id);
+        let screens = module.join("screens");
+        for directory in [&data, &module, &screens] {
+            if !private_dir_exists(directory)? {
+                return Ok(RecordsLoad::Missing);
+            }
+        }
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -515,7 +549,24 @@ impl Store {
         if !metadata.is_file() {
             return Ok(RecordsLoad::Incompatible("E_RECORD_PATH"));
         }
-        let bytes = fs::read(path).map_err(|_| STORAGE)?;
+        // Bound the read before parsing: an oversized regular file gets the same
+        // verdict the parser gives, without being read in full.
+        if metadata.len() > records::MAX_BYTES as u64 {
+            return Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"));
+        }
+        // O_NOFOLLOW keeps a final component swapped in after the check above
+        // from being followed; `take` bounds a file that grew since then.
+        let file = match private_read().open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(RecordsLoad::Missing)
+            }
+            Err(_) => return Err(STORAGE),
+        };
+        let mut bytes = Vec::new();
+        file.take(records::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| STORAGE)?;
         Ok(match records::parse(&bytes, max_records) {
             Ok(document) => RecordsLoad::Loaded(document),
             Err(reason) => RecordsLoad::Incompatible(reason),
@@ -551,8 +602,32 @@ impl Store {
         };
         let bytes = records::serialize(&next)?;
         let directory = self.records_dir(id)?;
-        write_atomic(&directory, &format!("{screen}.json"), &bytes)?;
+        self.write_records_atomic(&directory, &format!("{screen}.json"), &bytes)?;
         Ok(revision)
+    }
+
+    /// Publishes one screen document through the shared atomic write. Only this
+    /// call site takes the test-only failure hooks; production asks no hook.
+    fn write_records_atomic(
+        &self,
+        directory: &Path,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<(), &'static str> {
+        #[cfg(test)]
+        let (before_rename, after_rename) = (
+            || {
+                self.fail_records_before_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+            || {
+                self.fail_records_after_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+        );
+        #[cfg(not(test))]
+        let (before_rename, after_rename) = (|| false, || false);
+        write_atomic_hooked(directory, name, bytes, &before_rename, &after_rename)
     }
 
     /// Consecutive unclean starts inferred from the durable run marker. Every
@@ -806,8 +881,15 @@ impl Store {
     }
 }
 
-fn private_real_dir(path: &Path) -> Result<(), &'static str> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| STORAGE)?;
+/// One existing private directory, refused exactly like the save path refuses
+/// it: a symlink, a non-directory, a wrong mode or a wrong owner is `E_STORAGE`.
+/// An absent directory is reported as absent, so a load never creates one.
+fn private_dir_exists(path: &Path) -> Result<bool, &'static str> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(STORAGE),
+    };
     if !metadata.is_dir() {
         return Err(STORAGE);
     }
@@ -820,7 +902,11 @@ fn private_real_dir(path: &Path) -> Result<(), &'static str> {
             return Err(STORAGE);
         }
     }
-    Ok(())
+    Ok(true)
+}
+
+fn private_real_dir(path: &Path) -> Result<(), &'static str> {
+    private_dir_exists(path)?.then_some(()).ok_or(STORAGE)
 }
 
 /// Atomic, private delivery: exclusive temp inside the validated directory,
@@ -853,6 +939,19 @@ fn write_launch_atomic(directory: &Path, bytes: &[u8]) -> Result<(), &'static st
 }
 
 fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+    write_atomic_hooked(directory, name, bytes, &|| false, &|| false)
+}
+
+/// The one atomic publish. Each hook is asked once and fails the call: before
+/// the rename the destination is untouched and the staging file is removed;
+/// after the rename the destination already holds the new bytes.
+fn write_atomic_hooked(
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+    before_rename: &dyn Fn() -> bool,
+    after_rename: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
     let pending = directory.join(format!("{name}.pending"));
     // Uncommitted staging from an interrupted write is quarantined, never reused.
     if fs::symlink_metadata(&pending).is_ok() {
@@ -868,8 +967,29 @@ fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'stat
         .map_err(|_| STORAGE)?;
     drop(file);
     sync_dir(directory).map_err(|_| STORAGE)?;
+    if before_rename() {
+        // Nothing was published: the guard above removes this call's staging
+        // file and the previous document stays readable and unchanged.
+        return Err(STORAGE);
+    }
     fs::rename(&pending, directory.join(name)).map_err(|_| STORAGE)?;
+    if after_rename() {
+        // Committed but unsynced; the new document is already visible, so the
+        // caller must reload it before retrying. Only the entry is not durable.
+        return Err(STORAGE);
+    }
     sync_dir(directory).map_err(|_| STORAGE)
+}
+
+fn private_read() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options
 }
 
 fn private_write() -> OpenOptions {
@@ -916,6 +1036,34 @@ mod tests {
             .collect();
         values.sort();
         values
+    }
+
+    /// Reopens the store, tolerating a short `E_BUSY` window: concurrently
+    /// running tests fork workers (launcher `pre_exec`) and a child briefly
+    /// inherits a duplicate of `registry.lock`, so the lock can outlive the
+    /// parent's `drop` until that child execs. Production semantics are not
+    /// changed by this test-only helper.
+    fn reopen(root: &Path) -> Store {
+        for _ in 0..50 {
+            match Store::open(root) {
+                Ok(store) => return store,
+                Err("E_BUSY") => {}
+                Err(error) => panic!("reopen failed: {error}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("store stayed busy after 50 attempts");
+    }
+
+    /// Creates one directory with the 0700 mode the record paths require.
+    fn private_dir(path: &Path) {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path).unwrap();
     }
 
     #[test]
@@ -1323,7 +1471,7 @@ mod tests {
             assert_eq!(mode(&root.join("data/fixture.one")), 0o700);
         }
         drop(store);
-        let store = Store::open(&root).unwrap();
+        let store = reopen(&root);
         assert_eq!(loaded(&store, "fixture.one", "list", 2), saved);
         assert!(matches!(
             store.load_records("fixture.one", "list", 1),
@@ -1383,7 +1531,11 @@ mod tests {
         let root = dir.path().join("v1");
         let store = Store::open(&root).unwrap();
         let path = root.join("data/fixture.one/screens/list.json");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // The chain is built the way the store builds it: private 0700 dirs.
+        let module = root.join("data/fixture.one");
+        private_dir(&root.join("data"));
+        private_dir(&module);
+        private_dir(&module.join("screens"));
         let cases: [(&[u8], &str); 3] = [
             (
                 br#"{"schema":2,"revision":1,"records":[],"selection":null}"#,
@@ -1463,5 +1615,232 @@ mod tests {
             );
             assert!(!outside.join("list.json").exists());
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_load_refuses_a_symlinked_parent_directory_and_returns_nothing() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let bytes = records::serialize(&document(1, &["one"], None)).unwrap();
+        let module = root.join("data/fixture.one");
+        let screens = module.join("screens");
+
+        // An external directory holding this mod's exact document must never be
+        // returned as the mod's data: the load refuses instead of following.
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("list.json"), &bytes).unwrap();
+        fs::remove_dir_all(&screens).unwrap();
+        symlink(&outside, &screens).unwrap();
+        assert_eq!(
+            store.load_records("fixture.one", "list", 2).err(),
+            Some(STORAGE)
+        );
+        assert_eq!(fs::read(outside.join("list.json")).unwrap(), bytes);
+        assert_eq!(names(&outside), ["list.json"]);
+
+        // The mod directory itself is protected the same way.
+        let elsewhere = dir.path().join("elsewhere");
+        private_dir(&elsewhere);
+        fs::create_dir(elsewhere.join("screens")).unwrap();
+        fs::write(elsewhere.join("screens/list.json"), &bytes).unwrap();
+        fs::remove_file(&screens).unwrap();
+        fs::remove_dir_all(&module).unwrap();
+        symlink(&elsewhere, &module).unwrap();
+        assert_eq!(
+            store.load_records("fixture.one", "list", 2).err(),
+            Some(STORAGE)
+        );
+        assert_eq!(names(&elsewhere.join("screens")), ["list.json"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_absent_document_is_missing_and_a_load_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let data = root.join("data");
+        let module = data.join("fixture.one");
+        let screens = module.join("screens");
+        let missing = |store: &Store| {
+            assert!(matches!(
+                store.load_records("fixture.one", "list", 1),
+                Ok(RecordsLoad::Missing)
+            ));
+        };
+
+        // No data directory, then no mod directory, then no screens directory.
+        missing(&store);
+        assert!(!data.exists());
+        private_dir(&data);
+        missing(&store);
+        assert_eq!(names(&data), Vec::<String>::new());
+        private_dir(&module);
+        missing(&store);
+        assert_eq!(names(&module), Vec::<String>::new());
+        private_dir(&screens);
+        missing(&store);
+        assert_eq!(names(&screens), Vec::<String>::new());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_load_refuses_a_public_screens_directory() {
+        // A wrong owner cannot be created without root, so that branch of the same
+        // check as the mode stays unexercised here.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let bytes = records::serialize(&document(1, &["one"], None)).unwrap();
+        let data = root.join("data");
+        let module = data.join("fixture.one");
+        let screens = module.join("screens");
+        private_dir(&data);
+        private_dir(&module);
+        private_dir(&screens);
+        fs::write(screens.join("list.json"), &bytes).unwrap();
+
+        // A valid document is refused while its directory is not private, and the
+        // same bytes load once the mode is 0700 again.
+        for mode in [0o755, 0o770, 0o777] {
+            fs::set_permissions(&screens, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                store.load_records("fixture.one", "list", 1).err(),
+                Some(STORAGE)
+            );
+        }
+        fs::set_permissions(&screens, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(loaded(&store, "fixture.one", "list", 1).revision, 1);
+
+        // A non-directory in the screens position is refused, not read.
+        fs::remove_file(screens.join("list.json")).unwrap();
+        fs::remove_dir(&screens).unwrap();
+        fs::write(&screens, b"not a directory").unwrap();
+        assert_eq!(
+            store.load_records("fixture.one", "list", 1).err(),
+            Some(STORAGE)
+        );
+    }
+
+    #[test]
+    fn an_oversized_document_is_refused_without_being_read_in_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let screens = root.join("data/fixture.one/screens");
+        let path = screens.join("list.json");
+        // Sparse: the length alone decides, so a large advertised size stays cheap.
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(records::MAX_BYTES as u64 * 4).unwrap();
+        drop(file);
+
+        assert!(matches!(
+            store.load_records("fixture.one", "list", 2),
+            Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"))
+        ));
+        // The document is reported, never rewritten, and no staging file appears.
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            records::MAX_BYTES as u64 * 4
+        );
+        assert_eq!(names(&screens), ["list.json"]);
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 1, &document(1, &[], None)),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+    }
+
+    #[test]
+    fn a_failure_before_the_records_rename_keeps_the_committed_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let screens = root.join("data/fixture.one/screens");
+        let path = screens.join("list.json");
+        let before = fs::read(&path).unwrap();
+
+        store.fail_records_before_rename();
+        let next = document(1, &["one", "two"], Some("two"));
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 1, &next),
+            Err(STORAGE)
+        );
+        // Nothing was published: the previous document is byte-identical, still
+        // the only entry in its directory, and the expectation did not move.
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(names(&screens), ["list.json"]);
+        assert_eq!(loaded(&store, "fixture.one", "list", 2).revision, 1);
+
+        // The failure is one-shot, so an unchanged retry commits the document.
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 1, &next),
+            Ok(2)
+        );
+        assert_eq!(
+            loaded(&store, "fixture.one", "list", 2),
+            RecordsDocument {
+                revision: 2,
+                ..next
+            }
+        );
+    }
+
+    #[test]
+    fn a_failure_after_the_records_rename_leaves_the_new_document_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &document(0, &["one"], None)),
+            Ok(1)
+        );
+        let screens = root.join("data/fixture.one/screens");
+        let path = screens.join("list.json");
+
+        store.fail_records_after_rename();
+        let next = document(1, &["one", "two"], Some("two"));
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 1, &next),
+            Err(STORAGE)
+        );
+        // Committed but unsynced: the new document is already visible, no staging
+        // file remains, and only a reload can tell the caller the new revision.
+        let committed = RecordsDocument {
+            revision: 2,
+            ..next
+        };
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            records::serialize(&committed).unwrap()
+        );
+        assert_eq!(names(&screens), ["list.json"]);
+        drop(store);
+
+        // A fresh store sees the committed revision and that reloaded expectation
+        // is what makes the retry succeed.
+        let store = reopen(&root);
+        let current = loaded(&store, "fixture.one", "list", 2);
+        assert_eq!(current, committed);
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 2, &current),
+            Ok(3)
+        );
     }
 }
