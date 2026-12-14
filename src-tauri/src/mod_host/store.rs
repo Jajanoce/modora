@@ -10,6 +10,7 @@ use std::{
 use super::{
     import,
     manifest::{ProcessManifest, Setting},
+    records::{self, RecordsDocument},
 };
 
 const STORAGE: &str = "E_STORAGE";
@@ -494,6 +495,66 @@ impl Store {
         }
     }
 
+    /// Classifies the stored document; an unreadable file is reported, never
+    /// treated as absent, so a later save cannot silently overwrite it.
+    #[allow(dead_code)] // The screen action and IPC units (U3, U5) call this.
+    pub(super) fn load_records(
+        &self,
+        id: &str,
+        screen: &str,
+        max_records: u32,
+    ) -> Result<RecordsLoad, &'static str> {
+        let path = self.records_path(id, screen)?;
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(RecordsLoad::Missing)
+            }
+            Err(_) => return Err(STORAGE),
+        };
+        if !metadata.is_file() {
+            return Ok(RecordsLoad::Incompatible("E_RECORD_PATH"));
+        }
+        let bytes = fs::read(path).map_err(|_| STORAGE)?;
+        Ok(match records::parse(&bytes, max_records) {
+            Ok(document) => RecordsLoad::Loaded(document),
+            Err(reason) => RecordsLoad::Incompatible(reason),
+        })
+    }
+
+    /// Writes the next revision under this store's single-writer lock. The
+    /// expected revision must equal the disk (0 when absent); a document that
+    /// cannot be parsed is refused instead of being replaced.
+    #[allow(dead_code)] // The screen action unit (U3) calls this.
+    pub(super) fn save_records(
+        &self,
+        id: &str,
+        screen: &str,
+        max_records: u32,
+        expected: u64,
+        document: &RecordsDocument,
+    ) -> Result<u64, &'static str> {
+        document.check(max_records)?;
+        if document.revision != expected {
+            return Err("E_REVISION");
+        }
+        match self.load_records(id, screen, max_records)? {
+            RecordsLoad::Missing if expected == 0 => {}
+            RecordsLoad::Loaded(current) if current.revision == expected => {}
+            RecordsLoad::Incompatible(_) => return Err("E_DATA_INCOMPATIBLE"),
+            _ => return Err("E_REVISION"),
+        }
+        let revision = expected.checked_add(1).ok_or("E_REVISION")?;
+        let next = RecordsDocument {
+            revision,
+            ..document.clone()
+        };
+        let bytes = records::serialize(&next)?;
+        let directory = self.records_dir(id)?;
+        write_atomic(&directory, &format!("{screen}.json"), &bytes)?;
+        Ok(revision)
+    }
+
     /// Consecutive unclean starts inferred from the durable run marker. Every
     /// caller holds this Store, so the marker is only touched under the OS lock.
     pub(super) fn unclean_starts(&self) -> Result<u32, &'static str> {
@@ -688,6 +749,15 @@ struct LaunchSettings<'a> {
     values: BTreeMap<String, Value>,
 }
 
+/// On-disk state of one screen document; `Incompatible` is a document the host
+/// must never overwrite silently.
+#[allow(dead_code)] // The screen action and IPC units (U3, U5) consume this.
+pub(super) enum RecordsLoad {
+    Missing,
+    Loaded(RecordsDocument),
+    Incompatible(&'static str),
+}
+
 impl Store {
     /// Creates or validates the real private data directory used as the worker cwd.
     fn private_data_dir(&self, id: &str) -> Result<PathBuf, &'static str> {
@@ -704,6 +774,34 @@ impl Store {
             Err(_) => return Err(STORAGE),
         }
         private_real_dir(&directory)?;
+        Ok(directory)
+    }
+
+    /// Both ids follow the shared identifier rules before either becomes a path
+    /// component; the mod rule also rejects empty, dotted-only and oversized ids.
+    fn records_path(&self, id: &str, screen: &str) -> Result<PathBuf, &'static str> {
+        if !super::manifest::valid_id(id) || !super::screen::valid_identifier(screen) {
+            return Err(STORAGE);
+        }
+        Ok(self
+            .root
+            .join("data")
+            .join(id)
+            .join("screens")
+            .join(format!("{screen}.json")))
+    }
+
+    /// Private `<data>/<mod>/screens` directory, created on first save only.
+    fn records_dir(&self, id: &str) -> Result<PathBuf, &'static str> {
+        let data = self.private_data_dir(id)?;
+        let directory = data.join("screens");
+        match create_private_dir(&directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(STORAGE),
+        }
+        private_real_dir(&directory)?;
+        sync_dir(&data).map_err(|_| STORAGE)?;
         Ok(directory)
     }
 }
@@ -1166,5 +1264,204 @@ mod tests {
             Err(STORAGE)
         );
         assert!(!outside.join("launch-settings.json").exists());
+    }
+
+    use crate::mod_host::records::{self, Record, RecordsDocument};
+
+    fn document(revision: u64, ids: &[&str], selection: Option<&str>) -> RecordsDocument {
+        RecordsDocument {
+            schema: 1,
+            revision,
+            records: ids
+                .iter()
+                .map(|id| Record {
+                    id: (*id).to_owned(),
+                    values: BTreeMap::from([("name".to_owned(), json!(*id))]),
+                })
+                .collect(),
+            selection: selection.map(str::to_owned),
+        }
+    }
+
+    fn loaded(store: &Store, id: &str, screen: &str, max_records: u32) -> RecordsDocument {
+        match store.load_records(id, screen, max_records) {
+            Ok(RecordsLoad::Loaded(document)) => document,
+            _ => panic!("expected a loaded document"),
+        }
+    }
+
+    #[test]
+    fn documents_survive_a_reopen_are_private_and_isolated_per_mod() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let first = document(0, &["one", "two"], Some("two"));
+        assert_eq!(
+            store.save_records("fixture.one", "list", 2, 0, &first),
+            Ok(1)
+        );
+        let saved = RecordsDocument {
+            revision: 1,
+            ..first
+        };
+        assert_eq!(loaded(&store, "fixture.one", "list", 2), saved);
+        assert!(matches!(
+            store.load_records("fixture.two", "list", 2),
+            Ok(RecordsLoad::Missing)
+        ));
+        let path = root.join("data/fixture.one/screens/list.json");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            records::serialize(&saved).unwrap()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+            assert_eq!(mode(&root.join("data/fixture.one")), 0o700);
+        }
+        drop(store);
+        let store = Store::open(&root).unwrap();
+        assert_eq!(loaded(&store, "fixture.one", "list", 2), saved);
+        assert!(matches!(
+            store.load_records("fixture.one", "list", 1),
+            Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"))
+        ));
+        let other = document(0, &["other"], None);
+        assert_eq!(
+            store.save_records("fixture.two", "list", 2, 0, &other),
+            Ok(1)
+        );
+        assert_eq!(loaded(&store, "fixture.one", "list", 2), saved);
+        assert_eq!(
+            loaded(&store, "fixture.two", "list", 2).records[0].id,
+            "other"
+        );
+    }
+
+    #[test]
+    fn revision_fence_refuses_stale_expectations_and_increments() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 1, &document(1, &["a"], None)),
+            Err("E_REVISION")
+        );
+        assert!(matches!(
+            store.load_records("fixture.one", "list", 1),
+            Ok(RecordsLoad::Missing)
+        ));
+        let first = document(0, &["a"], None);
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 0, &first),
+            Ok(1)
+        );
+        let path = root.join("data/fixture.one/screens/list.json");
+        let before = fs::read(&path).unwrap();
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 0, &first),
+            Err("E_REVISION")
+        );
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 1, &first),
+            Err("E_REVISION")
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            store.save_records("fixture.one", "list", 1, 1, &document(1, &["b"], None)),
+            Ok(2)
+        );
+        assert_eq!(loaded(&store, "fixture.one", "list", 1).records[0].id, "b");
+    }
+
+    #[test]
+    fn incompatible_documents_are_reported_and_never_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let path = root.join("data/fixture.one/screens/list.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let cases: [(&[u8], &str); 3] = [
+            (
+                br#"{"schema":2,"revision":1,"records":[],"selection":null}"#,
+                "E_RECORD_SCHEMA",
+            ),
+            (
+                br#"{"schema":1,"revision":1,"revision":1,"records":[],"selection":null}"#,
+                "E_RECORD_JSON",
+            ),
+            (b"{", "E_RECORD_JSON"),
+        ];
+        for (bytes, reason) in cases {
+            fs::write(&path, bytes).unwrap();
+            assert!(matches!(
+                store.load_records("fixture.one", "list", 1),
+                Ok(RecordsLoad::Incompatible(got)) if got == reason
+            ));
+            assert_eq!(
+                store.save_records("fixture.one", "list", 1, 0, &document(0, &[], None)),
+                Err("E_DATA_INCOMPATIBLE")
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(!path.with_extension("json.pending").exists());
+        }
+    }
+
+    #[test]
+    fn screen_and_mod_ids_cannot_escape_the_data_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let long = "a".repeat(33);
+        for screen in ["", "..", "a/b", "A", "a\\b", long.as_str(), ".hidden"] {
+            assert_eq!(
+                store.load_records("fixture.one", screen, 1).err(),
+                Some(STORAGE)
+            );
+            assert_eq!(
+                store
+                    .save_records("fixture.one", screen, 1, 0, &document(0, &[], None))
+                    .err(),
+                Some(STORAGE)
+            );
+        }
+        for id in ["..", "fixture.one/../other", "Fixture.one", ".hidden"] {
+            assert_eq!(store.load_records(id, "list", 1).err(), Some(STORAGE));
+        }
+        assert_eq!(
+            store
+                .save_records(
+                    "fixture.one/../other",
+                    "list",
+                    1,
+                    0,
+                    &document(0, &[], None),
+                )
+                .err(),
+            Some(STORAGE)
+        );
+        assert!(!root.join("data").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            store
+                .save_records("fixture.one", "list", 1, 0, &document(0, &[], None))
+                .unwrap();
+            let screens = root.join("data/fixture.one/screens");
+            fs::remove_dir_all(&screens).unwrap();
+            let outside = dir.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            symlink(&outside, &screens).unwrap();
+            assert_eq!(
+                store
+                    .save_records("fixture.one", "list", 1, 0, &document(0, &[], None))
+                    .err(),
+                Some(STORAGE)
+            );
+            assert!(!outside.join("list.json").exists());
+        }
     }
 }
