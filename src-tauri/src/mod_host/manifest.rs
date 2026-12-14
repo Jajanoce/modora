@@ -1,3 +1,4 @@
+use super::screen::Screen;
 use semver::Version;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -7,6 +8,7 @@ const SCHEMA: &str = "E_SCHEMA";
 const CAPABILITY: &str = "E_CAPABILITY";
 const BUBBLE: &str = "bubble.visibility";
 const EXCLUSIVE: &str = "ui.bubble.visibility";
+const SCREENS: &str = "ui.screens";
 const MODES: [&str; 3] = ["observe", "hide-when-present", "show-normal"];
 const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 
@@ -17,6 +19,7 @@ pub(crate) enum ModKind {
     #[default]
     Contribution,
     Process,
+    Screens,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -115,6 +118,17 @@ fn unique(values: &[String]) -> bool {
     values.iter().collect::<BTreeSet<_>>().len() == values.len()
 }
 
+/// The one compatibility rule shared by every manifest variant: a supported host
+/// API must span the declared range with a matching major.
+fn compatible(min: &Version, max: &Version) -> bool {
+    SUPPORTED.iter().any(|api| {
+        api.major == min.major
+            && api.major == max.major
+            && !api.cmp_precedence(min).is_lt()
+            && !api.cmp_precedence(max).is_gt()
+    })
+}
+
 pub(super) fn valid_id(id: &str) -> bool {
     id.len() <= 255
         && id.contains('.')
@@ -143,17 +157,7 @@ pub(super) fn validate(bytes: &[u8]) -> Result<Manifest, &'static str> {
     {
         return Err(SCHEMA);
     }
-    if SUPPORTED
-        .iter()
-        .filter(|api| {
-            api.major == manifest.host_api.min.major
-                && api.major == manifest.host_api.max.major
-                && !api.cmp_precedence(&manifest.host_api.min).is_lt()
-                && !api.cmp_precedence(&manifest.host_api.max).is_gt()
-        })
-        .max_by(|a, b| a.cmp_precedence(b))
-        .is_none()
-    {
+    if !compatible(&manifest.host_api.min, &manifest.host_api.max) {
         return Err("E_UNSUPPORTED_API");
     }
     let bubble = manifest.capabilities.iter().any(|cap| cap == BUBBLE);
@@ -233,12 +237,7 @@ impl ProcessManifest {
         {
             return Err(SCHEMA);
         }
-        if !SUPPORTED.iter().any(|api| {
-            api.major == min.major
-                && api.major == max.major
-                && !api.cmp_precedence(min).is_lt()
-                && !api.cmp_precedence(max).is_gt()
-        }) {
+        if !compatible(min, max) {
             return Err("E_UNSUPPORTED_API");
         }
         if manifest.capabilities.is_empty()
@@ -263,11 +262,59 @@ fn valid_process_entry(entry: &str) -> bool {
             .all(|part| !part.is_empty() && part != "..")
 }
 
+/// v3: one standard screen. It carries no executable and no contribution, so
+/// only the declaration and its closed contract live here.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ScreensManifest {
+    schema_version: u32,
+    kind: String,
+    pub(super) id: String,
+    #[serde(deserialize_with = "version")]
+    pub(super) version: Version,
+    host_api: ApiRange,
+    pub(super) capabilities: Vec<String>,
+    pub(super) settings: BTreeMap<String, Setting>,
+    pub(super) screen: Screen,
+}
+
+impl ScreensManifest {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
+        let manifest: Self = serde_json::from_value(json).map_err(|_| SCHEMA)?;
+        if manifest.schema_version != 3
+            || manifest.kind != "screens"
+            || !valid_id(&manifest.id)
+            || manifest
+                .host_api
+                .min
+                .cmp_precedence(&manifest.host_api.max)
+                .is_gt()
+            || manifest
+                .settings
+                .values()
+                .any(|field| !field.accepts(&field.default_value()))
+            || !manifest.screen.validate()
+        {
+            return Err(SCHEMA);
+        }
+        if !compatible(&manifest.host_api.min, &manifest.host_api.max) {
+            return Err("E_UNSUPPORTED_API");
+        }
+        // Exactly one capability, unique by construction: screens own only data.
+        if manifest.capabilities.len() != 1 || manifest.capabilities[0] != SCREENS {
+            return Err(CAPABILITY);
+        }
+        Ok(manifest)
+    }
+}
+
 /// A validated manifest, tagged by the `schemaVersion` that selected its parser.
 #[derive(Debug, PartialEq)]
 pub(super) enum ParsedManifest {
     Contribution(Manifest),
     Process(ProcessManifest),
+    Screens(ScreensManifest),
 }
 
 impl ParsedManifest {
@@ -275,6 +322,7 @@ impl ParsedManifest {
         match self {
             Self::Contribution(_) => ModKind::Contribution,
             Self::Process(_) => ModKind::Process,
+            Self::Screens(_) => ModKind::Screens,
         }
     }
 
@@ -282,6 +330,7 @@ impl ParsedManifest {
         match self {
             Self::Contribution(manifest) => &manifest.id,
             Self::Process(manifest) => &manifest.id,
+            Self::Screens(manifest) => &manifest.id,
         }
     }
 
@@ -289,6 +338,7 @@ impl ParsedManifest {
         match self {
             Self::Contribution(manifest) => &manifest.version,
             Self::Process(manifest) => &manifest.version,
+            Self::Screens(manifest) => &manifest.version,
         }
     }
 
@@ -296,6 +346,7 @@ impl ParsedManifest {
         match self {
             Self::Contribution(manifest) => &manifest.capabilities,
             Self::Process(manifest) => &manifest.capabilities,
+            Self::Screens(manifest) => &manifest.capabilities,
         }
     }
 
@@ -303,31 +354,34 @@ impl ParsedManifest {
         match self {
             Self::Contribution(manifest) => &manifest.settings,
             Self::Process(manifest) => &manifest.settings,
+            Self::Screens(manifest) => &manifest.settings,
         }
     }
 
     pub(super) fn contribution(&self) -> Option<&Manifest> {
         match self {
             Self::Contribution(manifest) => Some(manifest),
-            Self::Process(_) => None,
+            Self::Process(_) | Self::Screens(_) => None,
         }
     }
 
     pub(super) fn process(&self) -> Option<&ProcessManifest> {
         match self {
-            Self::Contribution(_) => None,
+            Self::Contribution(_) | Self::Screens(_) => None,
             Self::Process(manifest) => Some(manifest),
         }
     }
 }
 
 /// Strict additive dispatch: v1 keeps its parser and exact codes, v2 uses the
-/// process parser, and any other `schemaVersion` stays a schema rejection.
+/// process parser, v3 uses the screens parser, and any other `schemaVersion`
+/// stays a schema rejection.
 pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'static str> {
     let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
     match json.get("schemaVersion").and_then(Value::as_u64) {
         Some(1) => validate(bytes).map(ParsedManifest::Contribution),
         Some(2) => ProcessManifest::parse(bytes).map(ParsedManifest::Process),
+        Some(3) => ScreensManifest::parse(bytes).map(ParsedManifest::Screens),
         _ => Err(SCHEMA),
     }
 }
@@ -692,5 +746,113 @@ mod tests {
         let mut document = fixture();
         document["settings"]["mode"]["values"] = json!(["observe", "invalid"]);
         assert_eq!(check(&document), Err("E_SCHEMA"));
+    }
+}
+
+#[cfg(test)]
+mod screens_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn screens_fixture() -> Value {
+        json!({"schemaVersion":3,"kind":"screens","id":"fixture.screens","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},
+            "capabilities":["ui.screens"],
+            "settings":{"enabled":{"type":"boolean","default":true}},
+            "screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":50,
+                "fields":[
+                    {"id":"name","label":"Name","type":"string","maxLength":80,"default":""},
+                    {"id":"notes","label":"Notes","type":"text","maxLength":2048,"default":""},
+                    {"id":"level","label":"Level","type":"integer","min":1,"max":10,"default":1},
+                    {"id":"ready","label":"Ready","required":true,"type":"boolean","default":false},
+                    {"id":"kind","label":"Kind","type":"enum","values":["a","b"],"default":"a"}],
+                "actions":["create","edit","delete","select"]}})
+    }
+
+    fn check_screens(document: &Value) -> Result<(), &'static str> {
+        validate_candidate(&serde_json::to_vec(document).unwrap()).map(|_| ())
+    }
+
+    /// Replaces one pointer, so each rejection keeps every other declaration valid.
+    fn at(pointer: &str, value: Value) -> Result<(), &'static str> {
+        let mut document = screens_fixture();
+        *document.pointer_mut(pointer).unwrap() = value;
+        check_screens(&document)
+    }
+
+    #[test]
+    fn screens_manifest_is_recognized() {
+        assert_eq!(check_screens(&screens_fixture()), Ok(()));
+    }
+
+    #[test]
+    fn screens_manifest_maps_to_its_own_variant() {
+        let bytes = serde_json::to_vec(&screens_fixture()).unwrap();
+        let parsed = validate_candidate(&bytes).unwrap();
+        assert_eq!(parsed.kind(), ModKind::Screens);
+        assert_eq!(parsed.id(), "fixture.screens");
+        assert_eq!(parsed.version().to_string(), "1.0.0");
+        assert_eq!(parsed.capabilities().to_vec(), vec![SCREENS.to_string()]);
+        assert_eq!(parsed.settings().len(), 1);
+        assert!(parsed.contribution().is_none() && parsed.process().is_none());
+    }
+
+    #[test]
+    fn screens_rejections_keep_exact_errors() {
+        for (pointer, value) in [
+            ("/schemaVersion", json!(2)),
+            ("/kind", json!("process")),
+            ("/id", json!("Fixture.screens")),
+            ("/version", json!("1.01.0")),
+            ("/hostApi/min", json!("1.1.0")),
+            ("/settings/enabled/default", json!("yes")),
+            ("/screen/id", json!("List")),
+            ("/screen/maxRecords", json!(0)),
+            ("/screen/fields", json!([])),
+            ("/screen/fields/1/id", json!("name")),
+            ("/screen/fields/0/type", json!("date")),
+            ("/screen/titleField", json!("absent")),
+            ("/screen/actions/0", json!("save")),
+            ("/screen/actions", json!([])),
+        ] {
+            assert_eq!(at(pointer, value), Err("E_SCHEMA"), "{pointer}");
+        }
+        assert_eq!(
+            at("/hostApi", json!({"min":"2.0.0","max":"2.0.0"})),
+            Err("E_UNSUPPORTED_API")
+        );
+        for (name, capabilities) in [
+            ("empty", json!([])),
+            ("duplicate", json!(["ui.screens", "ui.screens"])),
+            ("extra", json!(["ui.screens", "bubble.visibility"])),
+            ("v1-only", json!(["bubble.visibility"])),
+        ] {
+            assert_eq!(
+                at("/capabilities", capabilities),
+                Err("E_CAPABILITY"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn screens_reject_keys_that_belong_to_older_variants() {
+        for key in ["contribution", "exclusive", "entry", "platforms", "unknown"] {
+            let mut document = screens_fixture();
+            document[key] = json!([]);
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{key}");
+        }
+        let mut document = screens_fixture();
+        document["screen"]["extra"] = json!(true);
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        let mut document = screens_fixture();
+        document["screen"]["fields"][0]["hint"] = json!("extra");
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        let mut document = screens_fixture();
+        document["screen"]["fields"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("default");
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
     }
 }

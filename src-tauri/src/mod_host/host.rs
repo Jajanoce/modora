@@ -383,7 +383,11 @@ impl Host {
         }
         let process = match manifest::validate_candidate(&bytes).map_err(|_| NOT_ACTIVE)? {
             manifest::ParsedManifest::Process(process) => process,
-            manifest::ParsedManifest::Contribution(_) => return Err(NOT_ACTIVE),
+            // Only a v2 process manifest can supply a launch; a screens package
+            // has no executable and is never launched as a contribution either.
+            manifest::ParsedManifest::Contribution(_) | manifest::ParsedManifest::Screens(_) => {
+                return Err(NOT_ACTIVE)
+            }
         };
         if process.id != id
             || process.version.to_string() != installed.version
@@ -588,12 +592,18 @@ impl Host {
     fn place(&self, candidate: &Candidate) -> Result<(), &'static str> {
         let id = candidate.manifest.id();
         let version = candidate.manifest.version().to_string();
-        if candidate.manifest.process().is_some() {
-            let entry = candidate.entry.as_ref().ok_or("E_ENTRY")?;
-            self.store
-                .place_process_package(id, &version, &candidate.bytes, entry)
-        } else {
-            self.store.place_package(id, &version, &candidate.bytes)
+        match candidate.manifest.kind() {
+            // Only a process package carries an executable the host must verify.
+            ModKind::Process => {
+                let entry = candidate.entry.as_ref().ok_or("E_ENTRY")?;
+                self.store
+                    .place_process_package(id, &version, &candidate.bytes, entry)
+            }
+            // A screens package is its manifest only; there is no entry to verify
+            // and the registry keeps it as its own kind, never a contribution.
+            ModKind::Contribution | ModKind::Screens => {
+                self.store.place_package(id, &version, &candidate.bytes)
+            }
         }
     }
 
