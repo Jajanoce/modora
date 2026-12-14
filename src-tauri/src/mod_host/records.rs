@@ -66,7 +66,7 @@ pub(super) struct RecordsDocument {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Record {
+pub(crate) struct Record {
     pub(super) id: String,
     pub(super) values: BTreeMap<String, Value>,
 }

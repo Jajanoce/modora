@@ -13,6 +13,9 @@ use super::{
     process::runtime::{
         ProcessRuntime, ProcessStatus, ProcessView, Reserved, Settled, PROCESS_EVENT,
     },
+    records::Record,
+    screen::Screen,
+    store::RecordsLoad,
     trust,
 };
 use serde::Serialize;
@@ -170,6 +173,23 @@ pub(crate) struct CandidateView {
     pub(crate) exclusive: bool,
     pub(crate) requires_consent: bool,
     pub(crate) settings_schema: BTreeMap<String, Setting>,
+}
+
+/// Declared screen and its stored records. `nextId` is host bookkeeping and
+/// never leaves the process, and `draft` carries the declared defaults so the
+/// client can seed a new record without inventing one.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScreenView {
+    pub(crate) screen: Screen,
+    pub(crate) records: Vec<Record>,
+    pub(crate) selection: Option<String>,
+    pub(crate) revision: u64,
+    pub(crate) draft: BTreeMap<String, Value>,
+    /// An incompatible document is reported here instead of failing the read:
+    /// refusing it would hide the whole screen, while every write keeps
+    /// answering `E_DATA_INCOMPATIBLE`.
+    pub(crate) problem: Option<String>,
 }
 
 /// Invalidation payload. It must never carry package, settings or provenance data.
@@ -560,6 +580,40 @@ impl ModHostState {
             Ok(BubbleProjection {
                 revision: snapshot.revision,
                 bubble: snapshot.bubble,
+            })
+        })
+    }
+
+    /// The declared screen, its stored records and the seed of a new record. A
+    /// read publishes no event and never moves the registry revision.
+    pub(crate) fn screen_load(
+        &self,
+        caller: &Caller,
+        id: &str,
+        screen_id: &str,
+    ) -> Result<ScreenView, &'static str> {
+        caller.require_main()?;
+        self.read(|host, _| {
+            let (screen, load) = host.load_records_with_screen(id, screen_id)?;
+            let (records, selection, revision, problem) = match load {
+                RecordsLoad::Missing => (Vec::new(), None, 0, None),
+                RecordsLoad::Loaded(document) => (
+                    document.records,
+                    document.selection,
+                    document.revision,
+                    None,
+                ),
+                RecordsLoad::Incompatible(reason) => {
+                    (Vec::new(), None, 0, Some(reason.to_owned()))
+                }
+            };
+            Ok(ScreenView {
+                draft: screen.defaults(),
+                screen,
+                records,
+                selection,
+                revision,
+                problem,
             })
         })
     }
@@ -1022,6 +1076,20 @@ pub(crate) fn mod_host_projection(
 ) -> Result<BubbleProjection, String> {
     let caller = caller_for(&window, &state)?;
     state.projection(&caller).map_err(|error| error.to_owned())
+}
+
+/// The one read of a screens mod: main-window only, and it publishes nothing.
+#[tauri::command]
+pub(crate) fn mod_host_screen_load(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    screen_id: String,
+) -> Result<ScreenView, String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .screen_load(&caller, &id, &screen_id)
+        .map_err(|error| error.to_owned())
 }
 
 #[tauri::command]
@@ -4005,4 +4073,249 @@ mod tests {
         );
     }
 
+    fn screen_manifest(max_records: u32) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3, "kind": "screens", "id": "fixture.screens", "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens"],
+            "settings": {},
+            "screen": {
+                "id": "list", "title": "Fixture", "titleField": "name", "maxRecords": max_records,
+                "fields": [
+                    {"id": "name", "label": "Name", "type": "string", "maxLength": 8, "default": "draft"},
+                    {"id": "level", "label": "Level", "type": "integer", "min": 1, "max": 5, "default": 1},
+                    {"id": "kind", "label": "Kind", "type": "enum", "values": ["a", "b"], "default": "a"},
+                    {"id": "notes", "label": "Notes", "type": "text", "maxLength": 8192, "default": ""},
+                    {"id": "ready", "label": "Ready", "required": true, "type": "boolean", "default": false}
+                ],
+                "actions": ["delete", "select", "create", "edit"],
+            },
+        }))
+        .unwrap()
+    }
+
+    /// The same declaration as the client must read it back: every field type in
+    /// declaration order, and the declared action order.
+    fn declared_screen() -> Value {
+        json!({
+            "id": "list", "title": "Fixture", "titleField": "name", "maxRecords": 4,
+            "fields": [
+                {"id": "name", "label": "Name", "required": false, "type": "string", "maxLength": 8, "default": "draft"},
+                {"id": "level", "label": "Level", "required": false, "type": "integer", "min": 1, "max": 5, "default": 1},
+                {"id": "kind", "label": "Kind", "required": false, "type": "enum", "values": ["a", "b"], "default": "a"},
+                {"id": "notes", "label": "Notes", "required": false, "type": "text", "maxLength": 8192, "default": ""},
+                {"id": "ready", "label": "Ready", "required": true, "type": "boolean", "default": false}
+            ],
+            "actions": ["delete", "select", "create", "edit"],
+        })
+    }
+
+    /// Installs and activates the screens fixture; the directory holding the
+    /// import file must outlive the state.
+    fn screens_state(
+        root: &Path,
+        directory: &Path,
+    ) -> (Arc<ModHostState>, Arc<RecordingSink>, u64) {
+        let (state, sink) = start(root);
+        let bytes = screen_manifest(4);
+        let path = input(directory, "screens.json", &bytes);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        let active = state
+            .activate(&main_caller(), "fixture.screens", installed)
+            .unwrap();
+        (state, sink, active.revision)
+    }
+
+    /// Writes one document where a save would put it. The private `data` tree is
+    /// what a read validates, so every level is created exactly as `0700`.
+    fn seed_screen_document(root: &Path, document: &Value) -> PathBuf {
+        let data = root.join("data");
+        let module = data.join("fixture.screens");
+        let screens = module.join("screens");
+        for directory in [&data, &module, &screens] {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(directory).unwrap();
+        }
+        let path = screens.join("list.json");
+        fs::write(&path, serde_json::to_vec(document).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_screen_read_returns_the_declaration_records_selection_and_draft() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, revision) = screens_state(&root, directory.path());
+        let document = json!({
+            "schema": 2, "revision": 3, "nextId": 2,
+            "records": [{"id": "r1", "values": {"name": "one", "ready": true}}],
+            "selection": "r1",
+        });
+        let stored = seed_screen_document(&root, &document);
+
+        let view = state
+            .screen_load(&main_caller(), "fixture.screens", "list")
+            .unwrap();
+        let serialized = serde_json::to_value(&view).unwrap();
+        // Exactly the six documented keys: every one is asserted below and the
+        // persisted counter never leaves the host.
+        assert_eq!(serialized.as_object().unwrap().len(), 6);
+        assert_eq!(serialized["screen"], declared_screen());
+        assert_eq!(
+            serialized["records"],
+            json!([{"id": "r1", "values": {"name": "one", "ready": true}}])
+        );
+        assert_eq!(serialized["selection"], json!("r1"));
+        assert_eq!(serialized["revision"], 3);
+        // Declared defaults only: the client seeds a new record with them, and
+        // no stored record ever recovers a cleared value from them.
+        assert_eq!(
+            serialized["draft"],
+            json!({"name": "draft", "level": 1, "kind": "a", "notes": "", "ready": false})
+        );
+        assert_eq!(serialized["problem"], Value::Null);
+        let text = serde_json::to_string(&view).unwrap();
+        assert!(!text.contains("nextId") && !text.contains("schema"));
+        assert_eq!(
+            fs::read(&stored).unwrap(),
+            serde_json::to_vec(&document).unwrap()
+        );
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+    }
+
+    #[test]
+    fn the_screen_read_reports_a_missing_or_incompatible_document() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, _) = screens_state(&root, directory.path());
+
+        // No document yet: the empty pre-write state, and a read creates nothing.
+        let view = serde_json::to_value(
+            state
+                .screen_load(&main_caller(), "fixture.screens", "list")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(view["records"], json!([]));
+        assert_eq!(view["revision"], 0);
+        assert_eq!(view["selection"], Value::Null);
+        assert_eq!(view["problem"], Value::Null);
+        assert!(!root.join("data/fixture.screens/screens").exists());
+
+        // An incompatible document is a reported problem, never a read error,
+        // and a read never repairs the bytes a later write must refuse.
+        let document = json!({"schema": 9, "revision": 1, "records": [], "selection": null});
+        let stored = seed_screen_document(&root, &document);
+        let view = serde_json::to_value(
+            state
+                .screen_load(&main_caller(), "fixture.screens", "list")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(view["problem"], json!("E_RECORD_SCHEMA"));
+        assert_eq!(view["records"], json!([]));
+        assert_eq!(view["revision"], 0);
+        assert_eq!(
+            fs::read(&stored).unwrap(),
+            serde_json::to_vec(&document).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_screen_read_keeps_every_refusal_non_disclosing() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _) = start(&root);
+        let bytes = screen_manifest(4);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        // Installed but never activated, and an id nothing installed.
+        for id in ["fixture.screens", "ghost.mod"] {
+            assert_eq!(
+                state.screen_load(&main_caller(), id, "list").err(),
+                Some("E_NOT_FOUND")
+            );
+        }
+        let active = state
+            .activate(&main_caller(), "fixture.screens", installed)
+            .unwrap();
+        // Only the main window administers mod data.
+        for label in ["overlay", "popup"] {
+            assert_eq!(
+                state
+                    .screen_load(&caller(label), "fixture.screens", "list")
+                    .err(),
+                Some("E_UNAUTHORIZED")
+            );
+        }
+        let external = Url::parse("https://example.invalid/app").unwrap();
+        assert_eq!(
+            Caller::from_parts("main", &external, &policy()).err(),
+            Some("E_UNAUTHORIZED")
+        );
+        // Only the one screen id the installed manifest declares.
+        assert_eq!(
+            state
+                .screen_load(&main_caller(), "fixture.screens", "other")
+                .err(),
+            Some("E_NOT_FOUND")
+        );
+        // A mod of another kind has no screen at all.
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(directory.path(), "data.json", &data);
+        let next = install_fixture(&state, &data_path, &data, active.revision);
+        state
+            .activate(&main_caller(), "fixture.data", next)
+            .unwrap();
+        assert_eq!(
+            state
+                .screen_load(&main_caller(), "fixture.data", "list")
+                .err(),
+            Some("E_NOT_SCREEN")
+        );
+    }
+
+    #[test]
+    fn the_screen_read_is_refused_in_safe_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, revision) = screens_state(&root, directory.path());
+        seed_screen_document(
+            &root,
+            &json!({"schema": 2, "revision": 1, "nextId": 1, "records": [], "selection": null}),
+        );
+        drop(state);
+
+        let (state, sink) = reopen_at(&root, true);
+        assert_eq!(
+            state
+                .screen_load(&main_caller(), "fixture.screens", "list")
+                .err(),
+            Some("E_SAFE_MODE")
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+    }
+
+    #[test]
+    fn a_screen_read_publishes_no_event_and_keeps_the_registry_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, sink, revision) = screens_state(&root, directory.path());
+        let before = state.snapshot(&main_caller()).unwrap();
+        sink.clear();
+
+        assert!(state
+            .screen_load(&main_caller(), "fixture.screens", "list")
+            .is_ok());
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), before);
+        assert_eq!(before.revision, revision);
+    }
 }

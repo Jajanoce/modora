@@ -823,12 +823,12 @@ struct LaunchSettings<'a> {
 }
 
 /// On-disk state of one screen document; `Incompatible` is a document the host
-/// must never overwrite silently. Its reason is carried unchanged so the caller
-/// can report it; the IPC unit (U5) is the first reader in a non-test build.
+/// must never overwrite silently. Its reason is carried unchanged so the read
+/// view can report it and every write can still refuse it.
 pub(super) enum RecordsLoad {
     Missing,
     Loaded(RecordsDocument),
-    Incompatible(#[allow(dead_code)] &'static str),
+    Incompatible(&'static str),
 }
 
 impl Store {

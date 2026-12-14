@@ -476,18 +476,34 @@ impl Host {
         }
     }
 
-    /// Reads one screen document for an installed, active screens mod. The bound
-    /// handed to the store is the screen's declared `maxRecords`, so a document
-    /// over a lowered bound is reported as incompatible, never truncated.
-    #[allow(dead_code)] // removed by U5 (IPC)
+    /// One `installed_screen` validation for both the declaration and its stored
+    /// document: the IPC read needs both, and validating twice would re-read and
+    /// re-hash the package. The bound handed to the store is the screen's
+    /// declared `maxRecords`, so a document over a lowered bound is reported as
+    /// incompatible, never truncated.
+    pub(super) fn load_records_with_screen(
+        &self,
+        id: &str,
+        screen_id: &str,
+    ) -> Result<(Screen, RecordsLoad), &'static str> {
+        let screen = self.installed_screen(id, screen_id)?;
+        let load = self
+            .store
+            .load_records(id, screen.id(), screen.max_records())?;
+        Ok((screen, load))
+    }
+
+    /// The document alone, for the host tests that do not need the declaration.
+    /// The IPC read validates once through `load_records_with_screen`, so this
+    /// has no production caller and is not built outside tests.
+    #[cfg(test)]
     pub(super) fn load_records(
         &self,
         id: &str,
         screen_id: &str,
     ) -> Result<RecordsLoad, &'static str> {
-        let screen = self.installed_screen(id, screen_id)?;
-        self.store
-            .load_records(id, screen.id(), screen.max_records())
+        self.load_records_with_screen(id, screen_id)
+            .map(|(_, load)| load)
     }
 
     /// Writes the next revision of one screen document. Documents carry their

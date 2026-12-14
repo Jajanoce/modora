@@ -18,7 +18,7 @@ const MAX_ACTIONS: usize = 4;
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Screen {
+pub(crate) struct Screen {
     id: String,
     title: String,
     title_field: String,
@@ -117,7 +117,6 @@ impl Screen {
     /// Every declared default keyed by field id: the seed of a new draft. No
     /// write ever consults it, so a cleared field stays undefined instead of
     /// recovering this value.
-    #[allow(dead_code)] // removed by U5 (draft seed)
     pub(super) fn defaults(&self) -> BTreeMap<String, Value> {
         self.fields
             .iter()

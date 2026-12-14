@@ -143,6 +143,7 @@ pub fn run() {
             mod_host::runtime::mod_host_get_snapshot,
             mod_host::runtime::mod_host_list,
             mod_host::runtime::mod_host_projection,
+            mod_host::runtime::mod_host_screen_load,
             mod_host::runtime::mod_host_inspect_import,
             mod_host::runtime::mod_host_approve_import,
             mod_host::runtime::mod_host_install,
