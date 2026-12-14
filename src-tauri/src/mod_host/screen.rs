@@ -83,6 +83,19 @@ impl Screen {
                 .enumerate()
                 .all(|(index, action)| !self.actions[..index].contains(action))
     }
+
+    #[allow(dead_code)]
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Every caller of the records store (units U3 and U5) MUST pass this value
+    /// as the record bound: the store enforces only the bound it is given, plus
+    /// the absolute 1000-record cap.
+    #[allow(dead_code)]
+    pub(super) fn max_records(&self) -> u32 {
+        self.max_records
+    }
 }
 
 impl<'de> Deserialize<'de> for Field {
@@ -164,7 +177,7 @@ fn take_usize(object: &mut Map<String, Value>, key: &str) -> Result<usize, &'sta
 }
 
 /// `^[a-z][a-z0-9-]{0,31}$`, the stable identifier shape of screens and fields.
-fn valid_identifier(id: &str) -> bool {
+pub(super) fn valid_identifier(id: &str) -> bool {
     id.len() <= 32
         && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && id
