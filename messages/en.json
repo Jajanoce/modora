@@ -171,5 +171,9 @@
 	"mod_host_screen_edit": "Edit",
 	"mod_host_screen_save": "Save",
 	"mod_host_screen_cancel": "Cancel",
-	"mod_host_screen_bytes": "{used} / {max} bytes"
+	"mod_host_screen_bytes": "{used} / {max} bytes",
+	"mod_host_screen_select": "Select",
+	"mod_host_screen_delete": "Delete",
+	"mod_host_screen_delete_prompt": "Delete {label}?",
+	"mod_host_screen_delete_confirm": "Confirm delete"
 }

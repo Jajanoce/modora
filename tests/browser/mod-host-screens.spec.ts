@@ -28,6 +28,7 @@ type ScreenStub = {
 	error?: string;
 	problem: string | null;
 	records: ScreenRecord[];
+	selection: string | null;
 	nextResponses: ScriptedResponse[];
 	revision: number;
 	draft: Record<string, unknown>;
@@ -81,6 +82,7 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 			error: options.loadError,
 			problem: options.problem ?? null,
 			records,
+			selection: options.selection ?? null,
 			nextResponses: [],
 			revision: 3,
 			draft: options.draft ?? {},
@@ -112,6 +114,7 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 							revision: stub.revision,
 							draft: stub.draft,
 							records: scripted?.records ?? stub.records,
+							selection: stub.selection,
 							problem: scripted && 'problem' in scripted ? scripted.problem : stub.problem,
 						});
 						if (scripted?.hang ?? stub.hangNext) {
@@ -122,11 +125,23 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 						}
 						return pending;
 					}
-					if (command === 'mod_host_screen_create' || command === 'mod_host_screen_edit') {
+					if (command === 'mod_host_screen_create' || command === 'mod_host_screen_edit'
+						|| command === 'mod_host_screen_delete' || command === 'mod_host_screen_select') {
 						const scripted = stub.nextWrites.shift();
 						const failure = scripted?.error ?? stub.writeError;
 						const write = () => {
 							if (failure) throw failure;
+							if (command === 'mod_host_screen_select' || command === 'mod_host_screen_delete') {
+								const recordId = String(args?.recordId);
+								if (!stub.records.some((record) => record.id === recordId)) throw 'E_RECORD_MISSING';
+								if (command === 'mod_host_screen_select') stub.selection = recordId;
+								else {
+									stub.records = stub.records.filter((record) => record.id !== recordId);
+									if (stub.selection === recordId) stub.selection = null;
+								}
+								stub.revision++;
+								return { id: recordId, revision: stub.revision };
+							}
 							const values = structuredClone((args?.values ?? {}) as Record<string, unknown>);
 							if (command === 'mod_host_screen_create') {
 								let n = stub.records.length + 1;
@@ -167,7 +182,10 @@ const screenRequests = (page: Page) => page.evaluate(() =>
 
 const screenWrites = (page: Page) => page.evaluate(() =>
 	(window as unknown as { screenStub: ScreenStub }).screenStub.requests.filter(([name]) =>
-		name === 'mod_host_screen_create' || name === 'mod_host_screen_edit'));
+		name === 'mod_host_screen_create' || name === 'mod_host_screen_edit'
+		|| name === 'mod_host_screen_delete' || name === 'mod_host_screen_select'));
+
+const row = (card: Locator, label: string) => card.getByRole('listitem').filter({ hasText: label });
 
 const patchStub = (page: Page, patch: Partial<ScreenStub>) => page.evaluate((patch) => {
 	Object.assign((window as unknown as { screenStub: ScreenStub }).screenStub, patch);
@@ -601,4 +619,193 @@ test('Cancel closes the editor without calling the host', async ({ page }) => {
 	await expect(card.locator('form')).toHaveCount(0);
 	expect(await screenWrites(page)).toEqual([]);
 	expect(await screenRequests(page)).toHaveLength(1);
+});
+
+test('Select sends the write with the loaded revision and the reload marks the new record', async ({ page }) => {
+	const card = await openMods(page, { selection: 'r1' });
+	await openPanel(card);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	await row(card, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await expect(row(card, 'Beta')).toHaveAttribute('aria-current', 'true');
+	await expect(row(card, 'Alpha')).not.toHaveAttribute('aria-current', 'true');
+	await expect(row(card, 'Beta')).toContainText('Beta Selected');
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_select', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r2' }],
+	]);
+	expect(await screenRequests(page)).toHaveLength(2);
+});
+
+test('Delete requires a two-step confirmation before removing the record', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
+	const prompt = card.getByText('Delete Alpha?', { exact: true });
+	await expect(prompt).toBeVisible();
+	await expect(prompt).toHaveClass('hint');
+	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toBeVisible();
+	expect(await screenWrites(page)).toEqual([]);
+	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(prompt).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([]);
+	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
+	await card.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Beta']);
+	await expect(card.getByRole('listitem')).toHaveCount(1);
+	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_delete', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1' }],
+	]);
+	expect(await screenRequests(page)).toHaveLength(2);
+});
+
+for (const [actions, hidden, shown] of [
+	[['create', 'edit', 'select'], 'Delete', 'Select'],
+	[['create', 'edit', 'delete'], 'Select', 'Delete'],
+] as [ScreenActionStub[], string, string][]) {
+	test(`an undeclared ${hidden.toLowerCase()} action hides only its button`, async ({ page }) => {
+		const card = await openMods(page, { actions });
+		await openPanel(card);
+		const rows = card.getByRole('listitem');
+		await expect(rows).toHaveCount(2);
+		await expect(rows.first().getByRole('button', { name: hidden, exact: true })).toHaveCount(0);
+		await expect(rows.first().getByRole('button', { name: shown, exact: true })).toBeVisible();
+	});
+}
+
+test('row actions and Save are disabled while a write is pending and a double click sends one call', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Keep me');
+	await patchStub(page, { hangWrite: true });
+	const select = row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true });
+	await select.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+	await expect(select).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true })).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
+	await expect(card.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+	expect(await screenWrites(page)).toHaveLength(1);
+	await releaseWrite(page);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	await expect(form.getByLabel('Name')).toHaveValue('Keep me');
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_select', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1' }],
+	]);
+});
+
+test('a delete host error shows the mapped message and leaves the list unchanged', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await patchStub(page, { nextWrites: [{ error: 'E_REVISION' }] });
+	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
+	await card.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+	await expect(card.getByRole('alert')).toHaveText('The screen changed since it was loaded. Reload it and try again.');
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
+	expect(await screenRequests(page)).toHaveLength(1);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_delete', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1' }],
+	]);
+});
+
+test('a select host error shows the mapped message, keeps the editor input and leaves the list unchanged', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Keep me');
+	await patchStub(page, { nextWrites: [{ error: 'E_RECORD_MISSING' }] });
+	await row(card, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await expect(card.getByRole('alert')).toHaveText('The record was not found. Reload the screen and try again.');
+	await expect(form.getByLabel('Name')).toHaveValue('Keep me');
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await expect(card.locator('[aria-current="true"]')).toHaveCount(0);
+	expect(await screenRequests(page)).toHaveLength(1);
+	expect(await screenWrites(page)).toHaveLength(1);
+});
+
+test('a reload and a revision change each drop a pending delete confirmation', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	const deleteAlpha = row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true });
+	await deleteAlpha.click();
+	await expect(card.getByText('Delete Alpha?', { exact: true })).toBeVisible();
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(row(card, 'Alpha')).toContainText('Alpha');
+	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
+	await deleteAlpha.click();
+	await expect(card.getByText('Delete Alpha?', { exact: true })).toBeVisible();
+	await row(card, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await expect(row(card, 'Beta')).toHaveAttribute('aria-current', 'true');
+	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_select', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r2' }],
+	]);
+});
+
+test('opening the editor cancels a pending delete confirmation', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
+	await expect(card.getByText('Delete Alpha?', { exact: true })).toBeVisible();
+	await row(card, 'Beta').getByRole('button', { name: 'Edit', exact: true }).click();
+	await expect(card.locator('form')).toBeVisible();
+	await expect(card.getByText('Delete Alpha?', { exact: true })).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('deleting the edited record closes the editor and deleting another record keeps it', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Alpha draft');
+	await row(card, 'Beta').getByRole('button', { name: 'Delete', exact: true }).click();
+	await card.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha']);
+	await expect(form.getByLabel('Name')).toHaveValue('Alpha draft');
+	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
+	await card.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+	await expect(card.getByRole('listitem')).toHaveCount(0);
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_delete', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r2' }],
+		['mod_host_screen_delete', { id: 'local.screens', screenId: 'list', expectedRevision: 4, recordId: 'r1' }],
+	]);
+});
+
+test('changing the mod id drops the editor and pending delete confirmation', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	await card.locator('form').getByLabel('Name').fill('Old draft');
+	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
+	await expect(card.getByText('Delete Alpha?', { exact: true })).toBeVisible();
+	await page.evaluate(() => { (window as unknown as { screenStub: ScreenStub }).screenStub.modId = 'local.other-screens'; });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const next = page.getByRole('region', { name: 'local.other-screens', exact: true });
+	await expect(next.getByRole('heading', { name: 'local.other-screens', exact: true })).toBeVisible();
+	await openPanel(next);
+	await expect(next.getByRole('listitem')).toHaveCount(2);
+	await expect(next.locator('form')).toHaveCount(0);
+	await expect(page.getByText('Delete Alpha?', { exact: true })).toHaveCount(0);
+	await expect(page.getByText('Old draft', { exact: true })).toHaveCount(0);
+	await expect(next.getByRole('button', { name: 'Confirm delete', exact: true })).toHaveCount(0);
+});
+
+test('a reload during a pending write still reloads after the write completes', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await patchStub(page, { hangWrite: true });
+	await row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true }).click();
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(card.getByRole('listitem')).toHaveCount(2);
+	await expect(row(card, 'Alpha')).not.toHaveAttribute('aria-current', 'true');
+	await releaseWrite(page);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	expect(await screenRequests(page)).toHaveLength(3);
+	expect(await screenWrites(page)).toHaveLength(1);
 });
