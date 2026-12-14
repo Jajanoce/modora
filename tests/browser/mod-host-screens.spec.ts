@@ -470,6 +470,76 @@ test('Edit seeds the record values and sends the replaced value set', async ({ p
 	]);
 });
 
+test('every field kind renders its control and submits the matching type', async ({ page }) => {
+	const card = await openMods(page, {
+		fields: [
+			{ type: 'string', id: 'name', label: 'Name', required: false, maxLength: 8, default: 'A' },
+			{ type: 'boolean', id: 'ready', label: 'Ready', required: false, default: false },
+			{ type: 'integer', id: 'level', label: 'Level', required: false, min: 0, max: 5, default: 1 },
+			{ type: 'enum', id: 'kind', label: 'Kind', required: false, values: ['a', 'b'], default: 'a' },
+			{ type: 'text', id: 'notes', label: 'Notes', required: false, maxLength: 20, default: '' },
+		],
+		draft: { name: 'A', ready: false, level: 1, kind: 'a', notes: '' },
+	});
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await expect(form.getByLabel('Name')).toHaveAttribute('type', 'text');
+	await expect(form.getByLabel('Ready')).toHaveAttribute('type', 'checkbox');
+	const level = form.getByLabel('Level');
+	await expect(level).toHaveAttribute('type', 'number');
+	await expect(level).toHaveAttribute('min', '0');
+	await expect(level).toHaveAttribute('max', '5');
+	await expect(level).toHaveAttribute('step', '1');
+	await expect(form.getByLabel('Kind')).toHaveValue('a');
+	await expect(form.locator('textarea')).toHaveCount(1);
+	await form.getByLabel('Name').fill('B');
+	await form.getByLabel('Ready').check();
+	await level.fill('4');
+	await form.getByLabel('Kind').selectOption('b');
+	await form.getByLabel('Notes').fill('hello');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'B']);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3,
+			values: { name: 'B', ready: true, level: 4, kind: 'b', notes: 'hello' },
+		}],
+	]);
+});
+
+test('an empty required field blocks the write and shows the mapped required message', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(form.getByRole('alert')).toHaveText('A required field is missing. Fill it in and try again.');
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('string maxLength counts UTF-8 bytes and blocks one byte over', async ({ page }) => {
+	const card = await openMods(page, {
+		fields: [{ type: 'string', id: 'name', label: 'Name', required: true, maxLength: 4, default: '' }],
+		draft: { name: '' },
+	});
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	const input = form.getByLabel('Name');
+	expect(await input.getAttribute('maxlength')).toBeNull();
+	await input.fill('ééa');
+	await expect(form.getByText('5 / 4 bytes', { exact: true })).toBeVisible();
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(form.getByRole('alert')).toHaveText("A value does not match its field's type or limits. Check the values, then try again.");
+	expect(await screenWrites(page)).toEqual([]);
+	await input.fill('éé');
+	await expect(form.getByText('4 / 4 bytes', { exact: true })).toBeVisible();
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'éé']);
+	expect(await screenWrites(page)).toHaveLength(1);
+});
+
 test('undeclared actions hide their buttons', async ({ page }) => {
 	const card = await openMods(page, { actions: ['delete', 'select'] });
 	await openPanel(card);
@@ -477,6 +547,28 @@ test('undeclared actions hide their buttons', async ({ page }) => {
 	await expect(card.getByRole('listitem')).toHaveCount(2);
 	await expect(card.getByRole('button', { name: 'New', exact: true })).toHaveCount(0);
 	await expect(card.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+});
+
+test('host write errors keep the editor open with input, and Reload closes it', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	const input = form.getByLabel('Name');
+	await input.fill('Keep me');
+	await patchStub(page, { nextWrites: [{ error: 'E_RECORD_LIMIT' }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(form.getByRole('alert')).toHaveText('The screen reached its record or size limit. Remove a record or shorten the text, then try again.');
+	await expect(input).toHaveValue('Keep me');
+	await patchStub(page, { nextWrites: [{ error: 'E_REVISION' }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(form.getByRole('alert')).toHaveText('The screen changed since it was loaded. Reload it and try again.');
+	await expect(input).toHaveValue('Keep me');
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(card.getByRole('heading', { name: 'Profiles', exact: true })).toBeVisible();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toHaveLength(2);
+	expect(await screenRequests(page)).toHaveLength(2);
 });
 
 test('double clicking Save sends a single write', async ({ page }) => {
