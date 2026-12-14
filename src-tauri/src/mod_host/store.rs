@@ -1907,4 +1907,69 @@ mod tests {
             Ok(3)
         );
     }
+
+    #[test]
+    fn a_legacy_document_at_the_old_bound_loads_and_its_same_length_edit_still_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let path = root.join("data/fixture.one/screens/list.json");
+        let module = root.join("data/fixture.one");
+        private_dir(&root.join("data"));
+        private_dir(&module);
+        private_dir(&module.join("screens"));
+        // The widest counter a schema 1 document can derive, so the conversion
+        // adds exactly the bytes the new bound allows for.
+        let legacy_at = |size: u64| {
+            let frame = |pad: &str| {
+                format!(
+                    r#"{{"schema":1,"revision":1,"records":[{{"id":"r18446744073709551614","values":{{"legacy":"{pad}"}}}},{{"id":"r2","values":{{"notes":"aaaaaaaa","ready":true}}}}],"selection":null}}"#
+                )
+            };
+            frame(&"a".repeat((size - frame("").len() as u64) as usize))
+        };
+        let legacy = legacy_at(records::LEGACY_MAX_BYTES as u64);
+        assert_eq!(legacy.len() as u64, records::LEGACY_MAX_BYTES as u64);
+        fs::write(&path, &legacy).unwrap();
+
+        let mut current = loaded(&store, "fixture.one", "list", 4);
+        assert_eq!(current.schema, records::SCHEMA_VERSION);
+        assert_eq!(current.next_id, u64::MAX);
+        // A load converts in memory only and creates nothing.
+        assert_eq!(fs::read(&path).unwrap(), legacy.as_bytes());
+
+        // The same-length edit a user makes is savable: the old rule refused the
+        // converted bytes, and the new bound is exactly what they need.
+        current.records[1]
+            .values
+            .insert("notes".to_owned(), json!("bbbbbbbb"));
+        assert_eq!(
+            records::serialize(&current).unwrap().len() as u64,
+            records::MAX_BYTES as u64
+        );
+        assert_eq!(
+            store.save_records("fixture.one", "list", 4, 1, &current),
+            Ok(2)
+        );
+        let written = fs::read(&path).unwrap();
+        assert_eq!(written.len() as u64, records::MAX_BYTES as u64);
+        assert!(written.starts_with(br#"{"schema":2,"revision":2,"nextId":18446744073709551615,"#));
+        assert_eq!(loaded(&store, "fixture.one", "list", 4).next_id, u64::MAX);
+        assert!(!path.with_extension("json.pending").exists());
+
+        // One byte past the new bound is still reported without being read in
+        // full: this sparse file is not JSON, so only the length check decides.
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(records::MAX_BYTES as u64 + 1).unwrap();
+        drop(file);
+        assert!(matches!(
+            store.load_records("fixture.one", "list", 4),
+            Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"))
+        ));
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            records::MAX_BYTES as u64 + 1
+        );
+        assert_eq!(names(&module.join("screens")), ["list.json"]);
+    }
 }

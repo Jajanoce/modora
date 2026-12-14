@@ -5,9 +5,10 @@
 //! document rule, so an unreadable document is never silently replaced.
 //!
 //! `strict_json` caps a document at 64 KiB, 64 keys and 2048-byte strings and
-//! cannot represent a valid screen document (up to 1 MiB and 8192-byte text
-//! values), so this module parses the same family of JSON with its own bounds:
-//! byte limit, duplicate keys, unknown keys and nesting depth.
+//! cannot represent a valid screen document (up to 1 MiB plus the persisted
+//! counter, with 8192-byte text values), so this module parses the same family
+//! of JSON with its own bounds: byte limit, duplicate keys, unknown keys and
+//! nesting depth.
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -22,8 +23,17 @@ pub(super) const SCHEMA_VERSION: u32 = 2;
 /// The layout before the counter was persisted. It is read for compatibility
 /// and never emitted, so its shape stays exactly what the old host wrote.
 const LEGACY_SCHEMA_VERSION: u32 = 1;
-/// Serialized document bound; also the input bound, so every host write reads back.
-pub(super) const MAX_BYTES: usize = 1024 * 1024;
+/// The bound the schema 1 host enforced on one document. A document it accepted
+/// must stay savable after the conversion, so it is not the current bound.
+pub(super) const LEGACY_MAX_BYTES: usize = 1024 * 1024;
+/// The widest bytes the persisted counter adds to a document: the field with
+/// its longest value, `,"nextId":18446744073709551615`. It is the only
+/// difference between the two layouts, so no other byte can grow.
+const NEXT_ID_BYTES: usize = br#","nextId":18446744073709551615"#.len();
+/// Serialized document bound; also the input bound, so every host write reads
+/// back. It is the legacy bound plus exactly the counter, so every schema 1
+/// document the old rule accepted still fits once it is written as schema 2.
+pub(super) const MAX_BYTES: usize = LEGACY_MAX_BYTES + NEXT_ID_BYTES;
 /// Absolute record cap; the screen's declared `maxRecords` is the actual bound.
 pub(super) const MAX_RECORDS: u32 = 1000;
 /// The screen's field cap, and therefore the values bound of one record.
@@ -599,6 +609,8 @@ mod tests {
 
     #[test]
     fn enforces_the_serialized_size_limit_at_both_boundaries() {
+        // Both boundaries are the current bound: the legacy 1 MiB plus exactly
+        // the counter headroom a converted document gains.
         let mut document = document(1, &["a"]);
         document.records[0].values.insert("a".to_owned(), json!(""));
         let base = serialize(&document).unwrap().len();
@@ -936,5 +948,79 @@ mod tests {
         // Revision zero is never a stored state in either layout.
         let zero = br#"{"schema":1,"revision":0,"records":[],"selection":null}"#;
         assert_eq!(parse(zero, 1), Err("E_RECORD_REVISION"));
+    }
+
+    #[test]
+    fn a_legacy_document_at_the_old_bound_converts_and_its_same_length_edit_still_saves() {
+        // The worst case for the counter: a schema 1 document the old 1 MiB
+        // rule accepted exactly, and the widest counter it can derive.
+        let legacy_at = |size: usize| {
+            let frame = |pad: &str| {
+                format!(
+                    r#"{{"schema":1,"revision":1,"records":[{{"id":"r18446744073709551614","values":{{"legacy":"{pad}"}}}},{{"id":"r2","values":{{"notes":"aaaaaaaa","ready":true}}}}],"selection":null}}"#
+                )
+            };
+            frame(&"a".repeat(size - frame("").len()))
+        };
+        let legacy = legacy_at(LEGACY_MAX_BYTES);
+        assert_eq!(legacy.len(), LEGACY_MAX_BYTES);
+        let converted = parse(legacy.as_bytes(), 4).unwrap();
+        assert_eq!(converted.next_id, u64::MAX);
+        // The next save writes the counter, and the converted document lands
+        // exactly on the new bound: the headroom is neither missing nor rounded.
+        let stored = serialize(&converted).unwrap();
+        assert_eq!(stored.len(), MAX_BYTES);
+        assert_eq!(parse(&stored, 4).unwrap(), converted);
+        // A same-length edit changes no byte count, so the document the old rule
+        // accepted stays savable after the conversion.
+        let mut edited = converted;
+        assert_eq!(
+            edit(
+                &screen(),
+                &mut edited,
+                "r2",
+                write(&[("notes", json!("bbbbbbbb")), ("ready", json!(true))]),
+            ),
+            Ok(())
+        );
+        let saved = serialize(&edited).unwrap();
+        assert_eq!(saved.len(), stored.len());
+        assert_eq!(parse(&saved, 4).unwrap(), edited);
+    }
+
+    #[test]
+    fn the_bound_covers_the_counter_headroom_and_refuses_only_beyond_it() {
+        let current_at = |size: usize| {
+            let frame = |pad: &str| {
+                format!(
+                    r#"{{"schema":2,"revision":1,"nextId":1,"records":[{{"id":"draft","values":{{"legacy":"{pad}"}}}}],"selection":null}}"#
+                )
+            };
+            frame(&"a".repeat(size - frame("").len()))
+        };
+        let legacy_at = |size: usize| {
+            let frame = |pad: &str| {
+                format!(
+                    r#"{{"schema":1,"revision":1,"records":[{{"id":"draft","values":{{"legacy":"{pad}"}}}}],"selection":null}}"#
+                )
+            };
+            frame(&"a".repeat(size - frame("").len()))
+        };
+        // A schema 2 document one byte past the old 1 MiB bound was refused
+        // before the headroom existed; it is a valid document now.
+        let accepted = current_at(LEGACY_MAX_BYTES + 1);
+        assert_eq!(accepted.len(), LEGACY_MAX_BYTES + 1);
+        assert!(parse(accepted.as_bytes(), 2).is_ok());
+        // Exactly the new bound is accepted in both layouts...
+        assert!(parse(current_at(MAX_BYTES).as_bytes(), 2).is_ok());
+        assert!(parse(legacy_at(MAX_BYTES).as_bytes(), 2).is_ok());
+        // ... and one byte past it is the record limit in both.
+        let refused = current_at(MAX_BYTES + 1);
+        assert_eq!(refused.len(), MAX_BYTES + 1);
+        assert_eq!(parse(refused.as_bytes(), 2), Err("E_RECORD_LIMIT"));
+        assert_eq!(
+            parse(legacy_at(MAX_BYTES + 1).as_bytes(), 2),
+            Err("E_RECORD_LIMIT")
+        );
     }
 }
