@@ -436,14 +436,15 @@ impl Host {
 
     /// Revalidates the installed package and returns the one screen its manifest
     /// declares, which is both the only addressable screen id and the source of
-    /// the record bound. The bytes are rechecked on every call exactly as
-    /// `verify_installed` checks them at open, so a tampered package or registry
-    /// digest can never serve records. A damaged package names its own failure —
-    /// unreadable bytes, a digest that does not match the registry or a manifest
-    /// that does not validate as the recorded kind — while an unknown id, an
-    /// inactive or disabled mod and an undeclared screen id are the same
-    /// non-disclosing answer.
-    fn installed_screen(&self, id: &str, screen_id: &str) -> Result<Screen, &'static str> {
+    /// the record bound. An explicit `screen_id` must match the declared id; an
+    /// absent one resolves the one declared screen. The bytes are rechecked on
+    /// every call exactly as `verify_installed` checks them at open, so a
+    /// tampered package or registry digest can never serve records. A damaged
+    /// package names its own failure — unreadable bytes, a digest that does not
+    /// match the registry or a manifest that does not validate as the recorded
+    /// kind — while an unknown id, an inactive or disabled mod and an undeclared
+    /// screen id are the same non-disclosing answer.
+    fn installed_screen(&self, id: &str, screen_id: Option<&str>) -> Result<Screen, &'static str> {
         // Safe mode is inspecting, not serving mod data: every record accessor,
         // read or write, refuses before a byte is read. It is host-wide state
         // and already public in the projection, so answering it before the id
@@ -470,7 +471,9 @@ impl Host {
             return Err(SCHEMA);
         }
         match parsed {
-            manifest::ParsedManifest::Screens(screens) if screens.screen.id() == screen_id => {
+            manifest::ParsedManifest::Screens(screens)
+                if screen_id.is_none_or(|declared| screens.screen.id() == declared) =>
+            {
                 Ok(screens.screen)
             }
             _ => Err(NOT_FOUND),
@@ -485,7 +488,7 @@ impl Host {
     pub(super) fn load_records_with_screen(
         &self,
         id: &str,
-        screen_id: &str,
+        screen_id: Option<&str>,
     ) -> Result<(Screen, RecordsLoad), &'static str> {
         let screen = self.installed_screen(id, screen_id)?;
         let load = self
@@ -503,7 +506,7 @@ impl Host {
         id: &str,
         screen_id: &str,
     ) -> Result<RecordsLoad, &'static str> {
-        self.load_records_with_screen(id, screen_id)
+        self.load_records_with_screen(id, Some(screen_id))
             .map(|(_, load)| load)
     }
 
@@ -518,7 +521,7 @@ impl Host {
         expected_revision: u64,
         document: &RecordsDocument,
     ) -> Result<u64, &'static str> {
-        let screen = self.installed_screen(id, screen_id)?;
+        let screen = self.installed_screen(id, Some(screen_id))?;
         self.store.save_records(
             id,
             screen.id(),
@@ -552,7 +555,7 @@ impl Host {
         expected_revision: u64,
         values: BTreeMap<String, Value>,
     ) -> Result<RecordWrite, &'static str> {
-        let screen = self.installed_screen(id, screen_id)?;
+        let screen = self.installed_screen(id, Some(screen_id))?;
         if !screen.allows(Action::Create) {
             return Err(ACTION_UNDECLARED);
         }
@@ -586,7 +589,7 @@ impl Host {
         record_id: &str,
         values: BTreeMap<String, Value>,
     ) -> Result<RecordWrite, &'static str> {
-        let screen = self.installed_screen(id, screen_id)?;
+        let screen = self.installed_screen(id, Some(screen_id))?;
         if !screen.allows(Action::Edit) {
             return Err(ACTION_UNDECLARED);
         }
@@ -619,7 +622,7 @@ impl Host {
         expected_revision: u64,
         record_id: &str,
     ) -> Result<RecordWrite, &'static str> {
-        let screen = self.installed_screen(id, screen_id)?;
+        let screen = self.installed_screen(id, Some(screen_id))?;
         if !screen.allows(Action::Delete) {
             return Err(ACTION_UNDECLARED);
         }
@@ -651,7 +654,7 @@ impl Host {
         expected_revision: u64,
         record_id: &str,
     ) -> Result<RecordWrite, &'static str> {
-        let screen = self.installed_screen(id, screen_id)?;
+        let screen = self.installed_screen(id, Some(screen_id))?;
         if !screen.allows(Action::Select) {
             return Err(ACTION_UNDECLARED);
         }
@@ -3822,6 +3825,55 @@ mod tests {
         assert_eq!(
             loaded(host.load_records(id, "list")).revision,
             written.revision
+        );
+    }
+
+    #[test]
+    fn the_optional_screen_read_skips_only_the_declared_id_check() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create"], 4);
+        let written = host.create_record(id, "list", 0, defined()).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+        let registry = host.get_snapshot().revision;
+
+        // No screen id resolves the one declared screen; a wrong explicit id is
+        // still refused.
+        let (screen, load) = host.load_records_with_screen(id, None).unwrap();
+        assert_eq!(screen.id(), "list");
+        assert!(
+            matches!(load, RecordsLoad::Loaded(document) if document.revision == written.revision)
+        );
+        assert_eq!(
+            host.load_records_with_screen(id, Some("other")).err(),
+            Some(NOT_FOUND)
+        );
+
+        // Damaged packages name their own failure through the same optional path.
+        let package = root.join("packages/fixture.screens/1.0.0/mod.json");
+        let installed = fs::read(&package).unwrap();
+        fs::remove_file(&package).unwrap();
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(STORAGE));
+        fs::write(&package, record_fixture(&["create"], 5)).unwrap();
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(DIGEST));
+        let invalid = b"{}".to_vec();
+        fs::write(&package, &invalid).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&invalid);
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(SCHEMA));
+        let other = manifest(id, "1.0.0", &[], json!({}));
+        fs::write(&package, &other).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&other);
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(SCHEMA));
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(host.get_snapshot().revision, registry);
+
+        // A repaired package serves the declared screen's document again.
+        fs::write(&package, &installed).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&installed);
+        let (screen, load) = host.load_records_with_screen(id, None).unwrap();
+        assert_eq!(screen.id(), "list");
+        assert!(
+            matches!(load, RecordsLoad::Loaded(document) if document.revision == written.revision)
         );
     }
 

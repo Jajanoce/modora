@@ -595,12 +595,13 @@ impl ModHostState {
     }
 
     /// The declared screen, its stored records and the seed of a new record. A
-    /// read publishes no event and never moves the registry revision.
+    /// read publishes no event and never moves the registry revision. An absent
+    /// `screen_id` resolves the package's single declared screen.
     pub(crate) fn screen_load(
         &self,
         caller: &Caller,
         id: &str,
-        screen_id: &str,
+        screen_id: Option<&str>,
     ) -> Result<ScreenView, &'static str> {
         caller.require_main()?;
         self.read(|host, _| {
@@ -1142,16 +1143,17 @@ pub(crate) fn mod_host_projection(
 }
 
 /// The one read of a screens mod: main-window only, and it publishes nothing.
+/// An absent `screenId` resolves the package's single declared screen.
 #[tauri::command]
 pub(crate) fn mod_host_screen_load(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, ModHostState>,
     id: String,
-    screen_id: String,
+    screen_id: Option<String>,
 ) -> Result<ScreenView, String> {
     let caller = caller_for(&window, &state)?;
     state
-        .screen_load(&caller, &id, &screen_id)
+        .screen_load(&caller, &id, screen_id.as_deref())
         .map_err(|error| error.to_owned())
 }
 
@@ -4285,7 +4287,7 @@ mod tests {
         let stored = seed_screen_document(&root, &document);
 
         let view = state
-            .screen_load(&main_caller(), "fixture.screens", "list")
+            .screen_load(&main_caller(), "fixture.screens", Some("list"))
             .unwrap();
         let serialized = serde_json::to_value(&view).unwrap();
         // Exactly the six documented keys: every one is asserted below and the
@@ -4323,7 +4325,7 @@ mod tests {
         // No document yet: the empty pre-write state, and a read creates nothing.
         let view = serde_json::to_value(
             state
-                .screen_load(&main_caller(), "fixture.screens", "list")
+                .screen_load(&main_caller(), "fixture.screens", Some("list"))
                 .unwrap(),
         )
         .unwrap();
@@ -4339,7 +4341,7 @@ mod tests {
         let stored = seed_screen_document(&root, &document);
         let view = serde_json::to_value(
             state
-                .screen_load(&main_caller(), "fixture.screens", "list")
+                .screen_load(&main_caller(), "fixture.screens", Some("list"))
                 .unwrap(),
         )
         .unwrap();
@@ -4363,7 +4365,7 @@ mod tests {
         // Installed but never activated, and an id nothing installed.
         for id in ["fixture.screens", "ghost.mod"] {
             assert_eq!(
-                state.screen_load(&main_caller(), id, "list").err(),
+                state.screen_load(&main_caller(), id, Some("list")).err(),
                 Some("E_NOT_FOUND")
             );
         }
@@ -4374,7 +4376,7 @@ mod tests {
         for label in ["overlay", "popup"] {
             assert_eq!(
                 state
-                    .screen_load(&caller(label), "fixture.screens", "list")
+                    .screen_load(&caller(label), "fixture.screens", Some("list"))
                     .err(),
                 Some("E_UNAUTHORIZED")
             );
@@ -4387,7 +4389,7 @@ mod tests {
         // Only the one screen id the installed manifest declares.
         assert_eq!(
             state
-                .screen_load(&main_caller(), "fixture.screens", "other")
+                .screen_load(&main_caller(), "fixture.screens", Some("other"))
                 .err(),
             Some("E_NOT_FOUND")
         );
@@ -4400,7 +4402,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             state
-                .screen_load(&main_caller(), "fixture.data", "list")
+                .screen_load(&main_caller(), "fixture.data", Some("list"))
                 .err(),
             Some("E_NOT_SCREEN")
         );
@@ -4420,8 +4422,140 @@ mod tests {
         let (state, sink) = reopen_at(&root, true);
         assert_eq!(
             state
-                .screen_load(&main_caller(), "fixture.screens", "list")
+                .screen_load(&main_caller(), "fixture.screens", Some("list"))
                 .err(),
+            Some("E_SAFE_MODE")
+        );
+        assert!(sink.revisions().is_empty());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+    }
+
+    #[test]
+    fn the_screen_read_without_an_id_resolves_the_declared_screen() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _, _) = screens_state(&root, directory.path());
+
+        // Missing document: the empty pre-write state, identical to the declared id.
+        let missing = state.screen_load(&main_caller(), ID, None).unwrap();
+        assert_eq!(
+            missing,
+            state.screen_load(&main_caller(), ID, Some("list")).unwrap()
+        );
+        let view = serde_json::to_value(&missing).unwrap();
+        assert_eq!(view["screen"], declared_screen());
+        assert_eq!(view["records"], json!([]));
+        assert_eq!(view["selection"], Value::Null);
+        assert_eq!(view["revision"], 0);
+        assert_eq!(
+            view["draft"],
+            json!({"name": "draft", "level": 1, "kind": "a", "notes": "", "ready": false})
+        );
+        assert_eq!(view["problem"], Value::Null);
+
+        // Stored document: every field matches the read with the declared id.
+        let document = json!({
+            "schema": 2, "revision": 3, "nextId": 2,
+            "records": [{"id": "r1", "values": {"name": "one", "ready": true}}],
+            "selection": "r1",
+        });
+        let stored = seed_screen_document(&root, &document);
+        let declared = state.screen_load(&main_caller(), ID, Some("list")).unwrap();
+        let resolved = state.screen_load(&main_caller(), ID, None).unwrap();
+        assert_eq!(resolved, declared);
+        let view = serde_json::to_value(&resolved).unwrap();
+        assert_eq!(view["screen"], declared_screen());
+        assert_eq!(
+            view["records"],
+            json!([{"id": "r1", "values": {"name": "one", "ready": true}}])
+        );
+        assert_eq!(view["selection"], json!("r1"));
+        assert_eq!(view["revision"], 3);
+        assert_eq!(
+            view["draft"],
+            json!({"name": "draft", "level": 1, "kind": "a", "notes": "", "ready": false})
+        );
+        assert_eq!(view["problem"], Value::Null);
+
+        // The document path is the declared screen's: a write through the
+        // declared id is the data read back without an id.
+        let created = state
+            .screen_create(&main_caller(), ID, "list", 3, vals("two"))
+            .unwrap();
+        assert_eq!(write_json(&created), json!({"id": "r2", "revision": 4}));
+        let view =
+            serde_json::to_value(state.screen_load(&main_caller(), ID, None).unwrap()).unwrap();
+        assert_eq!(
+            view["records"][1],
+            json!({"id": "r2", "values": {"name": "two", "ready": true}})
+        );
+        assert_eq!(view["revision"], 4);
+        assert!(stored.is_file());
+    }
+
+    #[test]
+    fn the_screen_read_without_an_id_keeps_every_refusal() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, _) = start(&root);
+        let bytes = screen_manifest(4);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let installed = install_fixture(&state, &path, &bytes, 0);
+        // Inactive and unknown mods are the same non-disclosing E_NOT_FOUND.
+        for id in [ID, "ghost.mod"] {
+            assert_eq!(
+                state.screen_load(&main_caller(), id, None).err(),
+                Some("E_NOT_FOUND")
+            );
+        }
+        let active = state.activate(&main_caller(), ID, installed).unwrap();
+        // Only the main window administers mod data.
+        for label in ["overlay", "popup"] {
+            assert_eq!(
+                state.screen_load(&caller(label), ID, None).err(),
+                Some("E_UNAUTHORIZED")
+            );
+        }
+        // A wrong explicit id stays E_NOT_FOUND.
+        assert_eq!(
+            state.screen_load(&main_caller(), ID, Some("other")).err(),
+            Some("E_NOT_FOUND")
+        );
+        // Another kind has no screen at all.
+        let data = data_manifest("fixture.data", "1.0.0", &[], json!({}));
+        let data_path = input(directory.path(), "data.json", &data);
+        let next = install_fixture(&state, &data_path, &data, active.revision);
+        state
+            .activate(&main_caller(), "fixture.data", next)
+            .unwrap();
+        assert_eq!(
+            state
+                .screen_load(&main_caller(), "fixture.data", None)
+                .err(),
+            Some("E_NOT_SCREEN")
+        );
+        // Damaged package bytes name their own failure.
+        let package = root.join("packages/fixture.screens/1.0.0/mod.json");
+        fs::remove_file(&package).unwrap();
+        assert_eq!(
+            state.screen_load(&main_caller(), ID, None).err(),
+            Some("E_STORAGE")
+        );
+        fs::write(&package, screen_manifest(5)).unwrap();
+        assert_eq!(
+            state.screen_load(&main_caller(), ID, None).err(),
+            Some("E_DIGEST")
+        );
+        drop(state);
+
+        // Safe mode still refuses before any package or document read.
+        let safe_directory = tempfile::tempdir().unwrap();
+        let safe_root = safe_directory.path().join("host");
+        let (state, _, revision) = screens_state(&safe_root, safe_directory.path());
+        drop(state);
+        let (state, sink) = reopen_at(&safe_root, true);
+        assert_eq!(
+            state.screen_load(&main_caller(), ID, None).err(),
             Some("E_SAFE_MODE")
         );
         assert!(sink.revisions().is_empty());
@@ -4437,7 +4571,7 @@ mod tests {
         sink.clear();
 
         assert!(state
-            .screen_load(&main_caller(), "fixture.screens", "list")
+            .screen_load(&main_caller(), "fixture.screens", Some("list"))
             .is_ok());
         assert!(sink.revisions().is_empty());
         assert_eq!(state.snapshot(&main_caller()).unwrap(), before);
@@ -4481,7 +4615,7 @@ mod tests {
     }
 
     fn screen_view(state: &ModHostState) -> Value {
-        let view = state.screen_load(&main_caller(), ID, "list").unwrap();
+        let view = state.screen_load(&main_caller(), ID, Some("list")).unwrap();
         serde_json::to_value(view).unwrap()
     }
 
