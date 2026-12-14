@@ -1545,10 +1545,11 @@ mod tests {
         private_dir(&module);
         private_dir(&module.join("screens"));
         let cases: [(&[u8], &str); 3] = [
-            // A schema 1 document is an explicit incompatibility: never
-            // migrated, never rewritten, its bytes left exactly as they were.
+            // A schema this host does not know is an explicit incompatibility:
+            // never migrated, never rewritten, its bytes left exactly as they
+            // were.
             (
-                br#"{"schema":1,"revision":1,"records":[],"selection":null}"#,
+                br#"{"schema":3,"revision":1,"records":[],"selection":null}"#,
                 "E_RECORD_SCHEMA",
             ),
             (
@@ -1570,6 +1571,59 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), bytes);
             assert!(!path.with_extension("json.pending").exists());
         }
+    }
+
+    #[test]
+    fn a_schema_one_document_loads_as_is_and_the_next_save_upgrades_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let path = root.join("data/fixture.one/screens/list.json");
+        // The chain is built the way the store builds it: private 0700 dirs.
+        let module = root.join("data/fixture.one");
+        private_dir(&root.join("data"));
+        private_dir(&module);
+        private_dir(&module.join("screens"));
+        let legacy = br#"{"schema":1,"revision":2,"records":[{"id":"r1","values":{"name":"r1"}},{"id":"r7","values":{"name":"r7"}}],"selection":"r7"}"#;
+        fs::write(&path, legacy).unwrap();
+
+        // Loading converts in memory only: the stored document is untouched.
+        let current = loaded(&store, "fixture.one", "list", 4);
+        assert_eq!(current.schema, records::SCHEMA_VERSION);
+        assert_eq!(current.revision, 2);
+        assert_eq!(current.next_id, 8);
+        assert_eq!(current.selection.as_deref(), Some("r7"));
+        let ids: Vec<&str> = current
+            .records
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["r1", "r7"]);
+        assert_eq!(fs::read(&path).unwrap(), legacy);
+
+        // A fence that does not match the stored revision rewrites nothing.
+        let mut stale = current.clone();
+        stale.revision = 1;
+        assert_eq!(
+            store.save_records("fixture.one", "list", 4, 1, &stale),
+            Err("E_REVISION")
+        );
+        assert_eq!(fs::read(&path).unwrap(), legacy);
+
+        // The first explicit save writes the current schema and revision 3,
+        // keeping the derived counter, the records and the selection.
+        assert_eq!(
+            store.save_records("fixture.one", "list", 4, 2, &current),
+            Ok(3)
+        );
+        let written = fs::read(&path).unwrap();
+        assert!(written.starts_with(br#"{"schema":2,"revision":3,"nextId":8,"#));
+        let reloaded = loaded(&store, "fixture.one", "list", 4);
+        assert_eq!(reloaded.revision, 3);
+        assert_eq!(reloaded.next_id, 8);
+        assert_eq!(reloaded.records, current.records);
+        assert_eq!(reloaded.selection.as_deref(), Some("r7"));
+        assert!(!path.with_extension("json.pending").exists());
     }
 
     #[test]

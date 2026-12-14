@@ -16,9 +16,12 @@ use std::{collections::BTreeMap, fmt};
 
 use super::screen;
 
-/// Only the host writes this document, so there is exactly one schema number.
-/// Schema 2 adds the persisted id counter.
+/// The schema number this host writes. Schema 2 adds the persisted id counter;
+/// schema 1 — the layout before it — is still read and converted in memory.
 pub(super) const SCHEMA_VERSION: u32 = 2;
+/// The layout before the counter was persisted. It is read for compatibility
+/// and never emitted, so its shape stays exactly what the old host wrote.
+const LEGACY_SCHEMA_VERSION: u32 = 1;
 /// Serialized document bound; also the input bound, so every host write reads back.
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 /// Absolute record cap; the screen's declared `maxRecords` is the actual bound.
@@ -58,6 +61,18 @@ pub(super) struct Record {
     pub(super) values: BTreeMap<String, Value>,
 }
 
+/// The schema 1 layout: the same document without the counter. The exact shape
+/// is load-bearing, so `deny_unknown_fields` keeps any key the old host never
+/// wrote — `nextId` included — a shape error instead of a silent conversion.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LegacyDocument {
+    schema: u32,
+    revision: u64,
+    records: Vec<Record>,
+    selection: Option<String>,
+}
+
 /// Parses one stored document and applies every document rule. `max_records`
 /// is the screen's declared `maxRecords`; `revision` 0 is never a stored state.
 pub(super) fn parse(bytes: &[u8], max_records: u32) -> Result<RecordsDocument, &'static str> {
@@ -69,17 +84,39 @@ pub(super) fn parse(bytes: &[u8], max_records: u32) -> Result<RecordsDocument, &
     // cannot read is an explicit incompatibility, even when the rest of it has
     // a shape this version does not know. A missing or non-numeric schema stays
     // the JSON shape error every other malformed document gets.
-    match value.get("schema").and_then(Value::as_u64) {
-        Some(version) if version == u64::from(SCHEMA_VERSION) => {}
+    let document = match value.get("schema").and_then(Value::as_u64) {
+        Some(version) if version == u64::from(SCHEMA_VERSION) => {
+            serde_json::from_value(value).map_err(|_| JSON)?
+        }
+        Some(version) if version == u64::from(LEGACY_SCHEMA_VERSION) => from_legacy(value)?,
         Some(_) => return Err(SCHEMA),
         None => return Err(JSON),
-    }
-    let document: RecordsDocument = serde_json::from_value(value).map_err(|_| JSON)?;
+    };
     document.check(max_records)?;
     if document.revision == 0 {
         return Err(REVISION);
     }
     Ok(document)
+}
+
+/// Reads one schema 1 document and converts it in memory to the current one.
+/// The previous host had no delete operation, so no id was ever removed and the
+/// highest stored `r{n}` suffix is exactly the counter it would have kept.
+fn from_legacy(value: Value) -> Result<RecordsDocument, &'static str> {
+    let legacy: LegacyDocument = serde_json::from_value(value).map_err(|_| JSON)?;
+    if legacy.schema != LEGACY_SCHEMA_VERSION {
+        return Err(SCHEMA);
+    }
+    // The counter cannot pass its highest stored suffix, so an overflow is the
+    // id error: no id can be handed out safely from this document.
+    let next_id = highest_suffix(&legacy.records).checked_add(1).ok_or(ID)?;
+    Ok(RecordsDocument {
+        schema: SCHEMA_VERSION,
+        revision: legacy.revision,
+        next_id,
+        records: legacy.records,
+        selection: legacy.selection,
+    })
 }
 
 /// Deterministic bytes for one validated document; BTreeMaps and the fixed
@@ -427,12 +464,14 @@ mod tests {
             // A version this host cannot read is a schema reason, read before
             // any field the other version does not have can fail as a shape.
             (
-                br#"{"schema":1,"revision":1,"records":[],"selection":null}"#,
-                "E_RECORD_SCHEMA",
-            ),
-            (
                 br#"{"schema":3,"revision":1,"nextId":1,"records":[],"selection":null}"#,
                 "E_RECORD_SCHEMA",
+            ),
+            // Schema 1 is the exact pre-counter shape: it is read, so any key
+            // that layout never wrote stays a shape error.
+            (
+                br#"{"schema":1,"revision":1,"records":[],"selection":null,"extra":true}"#,
+                "E_RECORD_JSON",
             ),
             // The schema number must be a number, and in this version the
             // counter is required: an absent one is a shape error.
@@ -838,5 +877,64 @@ mod tests {
             Err("E_RECORD_LIMIT")
         );
         assert_eq!(document.records, stored);
+    }
+
+    #[test]
+    fn a_schema_one_document_is_converted_with_the_counter_derived_from_its_ids() {
+        // What the host wrote before the counter was stored: schema 1, no
+        // `nextId`. The previous host had no delete, so no id was ever removed.
+        let legacy = br#"{"schema":1,"revision":3,"records":[{"id":"r1","values":{"name":"r1"}},{"id":"r7","values":{"name":"r7"}}],"selection":"r7"}"#;
+        let converted = parse(legacy, 4).unwrap();
+        assert_eq!(converted.schema, SCHEMA_VERSION);
+        // Same revision, records and selection; the counter is one past the
+        // highest numeric suffix the document holds.
+        assert_eq!(converted.revision, 3);
+        assert_eq!(converted.next_id, 8);
+        let mut expected = document(3, &["r1", "r7"]);
+        expected.selection = Some("r7".to_owned());
+        assert_eq!(converted, expected);
+        // The conversion is in memory only: this host serializes schema 2.
+        let bytes = serialize(&converted).unwrap();
+        assert!(std::str::from_utf8(&bytes)
+            .unwrap()
+            .starts_with(r#"{"schema":2,"#));
+        assert_eq!(bytes, serialize(&expected).unwrap());
+        assert_eq!(bytes, serialize(&parse(&bytes, 4).unwrap()).unwrap());
+        assert_eq!(parse(&bytes, 4).unwrap(), converted);
+    }
+
+    #[test]
+    fn a_schema_one_document_without_counter_suffixes_starts_the_counter_at_one() {
+        // Ids that claim no counter suffix leave the first id to be issued.
+        let legacy = br#"{"schema":1,"revision":1,"records":[{"id":"draft","values":{}},{"id":"r","values":{}}],"selection":null}"#;
+        let converted = parse(legacy, 2).unwrap();
+        assert_eq!(converted.next_id, 1);
+        assert_eq!(converted.records.len(), 2);
+        assert_eq!(converted.selection, None);
+    }
+
+    #[test]
+    fn a_schema_one_document_is_refused_when_no_counter_can_be_derived() {
+        // The legacy layout has no counter: `nextId` is an unknown key.
+        let with_counter = br#"{"schema":1,"revision":1,"nextId":1,"records":[],"selection":null}"#;
+        assert_eq!(parse(with_counter, 1), Err("E_RECORD_JSON"));
+        // 18446744073709551615 is the highest suffix; one past it overflows.
+        let overflowing = br#"{"schema":1,"revision":1,"records":[{"id":"r18446744073709551615","values":{}}],"selection":null}"#;
+        assert_eq!(parse(overflowing, 1), Err("E_RECORD_ID"));
+    }
+
+    #[test]
+    fn a_converted_schema_one_document_still_obeys_every_document_rule() {
+        let dangling =
+            br#"{"schema":1,"revision":1,"records":[{"id":"r1","values":{}}],"selection":"r2"}"#;
+        assert_eq!(parse(dangling, 1), Err("E_RECORD_SELECTION"));
+        let invalid =
+            br#"{"schema":1,"revision":1,"records":[{"id":"A","values":{}}],"selection":null}"#;
+        assert_eq!(parse(invalid, 1), Err("E_RECORD_ID"));
+        let two = br#"{"schema":1,"revision":1,"records":[{"id":"r1","values":{}},{"id":"r2","values":{}}],"selection":null}"#;
+        assert_eq!(parse(two, 1), Err("E_RECORD_LIMIT"));
+        // Revision zero is never a stored state in either layout.
+        let zero = br#"{"schema":1,"revision":0,"records":[],"selection":null}"#;
+        assert_eq!(parse(zero, 1), Err("E_RECORD_REVISION"));
     }
 }
