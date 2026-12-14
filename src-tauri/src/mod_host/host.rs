@@ -4189,4 +4189,234 @@ mod tests {
             })
         );
     }
+
+    // --- U4c: refused delete/select, incompatible documents and id reuse ---
+
+    #[test]
+    fn a_refused_delete_or_select_changes_neither_the_document_nor_its_revision() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let mut seeded = doc(0, &["r1", "r2", "r3"]);
+        seeded.records[1].values = defined();
+        seeded.selection = Some("r2".to_owned());
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+        let stored = fs::read(&records).unwrap();
+        let before = loaded(host.load_records(id, "list"));
+        assert_eq!(before.revision, seeded_revision);
+        let refusals = [
+            // A stale expected revision, on both writes.
+            (
+                "E_REVISION",
+                host.delete_record(id, "list", seeded_revision - 1, "r1"),
+            ),
+            (
+                "E_REVISION",
+                host.select_record(id, "list", seeded_revision + 1, "r1"),
+            ),
+            // An unknown record id, on both writes.
+            (
+                "E_RECORD_MISSING",
+                host.delete_record(id, "list", seeded_revision, "r9"),
+            ),
+            (
+                "E_RECORD_MISSING",
+                host.select_record(id, "list", seeded_revision, "r9"),
+            ),
+        ];
+        for (reason, outcome) in refusals {
+            assert_eq!(outcome, Err(reason), "{reason}");
+            // Byte equality of the file plus the document read back again.
+            assert_eq!(fs::read(&records).unwrap(), stored, "{reason}");
+            let kept = loaded(host.load_records(id, "list"));
+            assert_eq!(kept, before, "{reason}");
+            assert_eq!(kept.revision, seeded_revision, "{reason}");
+        }
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_delete_or_select_never_replaces_an_incompatible_document() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 2);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let seeded_revision = host
+            .save_records(id, "list", 0, &doc(0, &["r1", "r2"]))
+            .unwrap();
+        // Damage the document behind the store's back: both writes report it and
+        // never silently replace what they could not read.
+        let damaged = b"{".to_vec();
+        fs::write(&records, &damaged).unwrap();
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision, "r1"),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision, "r1"),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(fs::read(&records).unwrap(), damaged);
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_delete_or_select_keeps_every_other_record_byte_identical() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 5);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let mut seeded = doc(0, &["r1", "r2", "r3"]);
+        // A key the screen no longer declares survives a delete and a select of
+        // another record untouched.
+        seeded.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        seeded.records[1].values = defined();
+        seeded.records[2].values = write(&[("name", json!("three")), ("legacy", json!("kept"))]);
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision, "r2"),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        let mut expected = doc(seeded_revision + 1, &["r1", "r3"]);
+        expected.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        expected.records[1].values = write(&[("name", json!("three")), ("legacy", json!("kept"))]);
+        // Byte equality: exactly the addressed record left the document and the
+        // counter kept its value past the removed id.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision + 1, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 2
+            })
+        );
+        let mut expected = doc(seeded_revision + 2, &["r1", "r3"]);
+        expected.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        expected.records[1].values = write(&[("name", json!("three")), ("legacy", json!("kept"))]);
+        expected.selection = Some("r1".to_owned());
+        // Byte equality again: only the selection moved.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_removed_id_is_never_issued_again_by_the_host() {
+        let id = "fixture.screens";
+        let (_directory, _root, mut host) = record_host(&["create", "delete"], 4);
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: 2
+            })
+        );
+        // Deleting the last record never rewinds the persisted counter to its id.
+        assert_eq!(
+            host.delete_record(id, "list", 2, "r2"),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: 3
+            })
+        );
+        assert_eq!(loaded(host.load_records(id, "list")).next_id, 3);
+        assert_eq!(
+            host.create_record(id, "list", 3, defined()),
+            Ok(RecordWrite {
+                id: "r3".to_owned(),
+                revision: 4
+            })
+        );
+
+        // Deleting the first record frees no id either, across the reload.
+        assert_eq!(
+            host.delete_record(id, "list", 4, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 5
+            })
+        );
+        let kept = loaded(host.load_records(id, "list"));
+        assert_eq!(kept.next_id, 4);
+        assert_eq!(kept.records.len(), 1);
+        assert_eq!(kept.records[0].id, "r3");
+        assert_eq!(
+            host.create_record(id, "list", 5, defined()),
+            Ok(RecordWrite {
+                id: "r4".to_owned(),
+                revision: 6
+            })
+        );
+        let ids: Vec<String> = loaded(host.load_records(id, "list"))
+            .records
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(ids, ["r3", "r4"]);
+    }
+
+    #[test]
+    fn delete_and_select_are_refused_where_the_screen_is_not_addressable() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "fixture.screens";
+        let bytes = record_fixture(&["delete", "select"], 4);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        // Installed but never activated, and a mod id the registry lacks: no
+        // data surface and no reason disclosed.
+        let refusals = [
+            (NOT_FOUND, host.delete_record(id, "list", 0, "r1")),
+            (NOT_FOUND, host.select_record(id, "list", 0, "r1")),
+            (NOT_FOUND, host.delete_record("ghost.mod", "list", 0, "r1")),
+            (NOT_FOUND, host.select_record("ghost.mod", "list", 0, "r1")),
+        ];
+        for (reason, outcome) in refusals {
+            assert_eq!(outcome, Err(reason));
+        }
+        assert!(!records.exists());
+
+        let active = host.activate(id, installed.revision).unwrap();
+        // Only the one declared screen id is addressable.
+        assert_eq!(host.delete_record(id, "other", 0, "r1"), Err(NOT_FOUND));
+        assert_eq!(host.select_record(id, "other", 0, "r1"), Err(NOT_FOUND));
+        host.deactivate(id, active.revision).unwrap();
+        assert_eq!(host.delete_record(id, "list", 0, "r1"), Err(NOT_FOUND));
+        assert_eq!(host.select_record(id, "list", 0, "r1"), Err(NOT_FOUND));
+        assert!(!records.exists());
+
+        // A contribution package has no screen at all.
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        host.install(&path, 1, 0).unwrap();
+        assert_eq!(
+            host.delete_record("fixture.data", "list", 0, "r1"),
+            Err("E_NOT_SCREEN")
+        );
+        assert_eq!(
+            host.select_record("fixture.data", "list", 0, "r1"),
+            Err("E_NOT_SCREEN")
+        );
+    }
 }
