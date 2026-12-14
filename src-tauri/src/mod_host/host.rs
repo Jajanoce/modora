@@ -582,6 +582,73 @@ impl Host {
         })
     }
 
+    /// Removes one stored record under the same gates and fence as
+    /// `create_record`. The selection is cleared only when it named the removed
+    /// record, and the persisted id counter is never lowered, so a removed id is
+    /// never issued again.
+    #[allow(dead_code)] // removed by U5 (IPC)
+    pub(super) fn delete_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, screen_id)?;
+        if !screen.allows(Action::Delete) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        records::delete(&mut document, record_id)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record_id.to_owned(),
+            revision,
+        })
+    }
+
+    /// Stores one stored record id as the selection of this mod's own document,
+    /// under the same gates and fence as `create_record`. Nothing outside that
+    /// document takes part in a select.
+    #[allow(dead_code)] // removed by U5 (IPC)
+    pub(super) fn select_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, screen_id)?;
+        if !screen.allows(Action::Select) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        records::select(&mut document, record_id)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record_id.to_owned(),
+            revision,
+        })
+    }
+
     /// Current committed capabilities for re-consent comparison before an update.
     pub(super) fn current_capabilities(&self, id: &str) -> Option<Vec<String>> {
         self.state
@@ -3981,6 +4048,145 @@ mod tests {
         assert_eq!(
             fs::read(&records).unwrap(),
             records::serialize(&expected).unwrap()
+        );
+    }
+
+    // --- U4b: delete and select one record through the host ---
+
+    #[test]
+    fn a_delete_persists_and_removes_only_the_addressed_record() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let mut seeded = doc(0, &["r1", "r2", "r3"]);
+        seeded.records[1].values = defined();
+        seeded.selection = Some("r2".to_owned());
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+
+        // Deleting another record keeps the selection and every other record
+        // exactly as stored.
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        let mut expected = doc(seeded_revision + 1, &["r2", "r3"]);
+        expected.records[0].values = defined();
+        expected.selection = Some("r2".to_owned());
+        // Byte equality: the counter and the untouched record did not move.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+
+        // Deleting the selected record clears the selection with it.
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision + 1, "r2"),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: seeded_revision + 2
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.records.len(), 1);
+        assert_eq!(stored.records[0].id, "r3");
+        assert_eq!(stored.selection, None);
+        // Re-read the file itself, not just the loaded document.
+        assert_eq!(
+            records::parse(&fs::read(&records).unwrap(), 4).unwrap(),
+            stored
+        );
+        // A delete never moves the registry revision.
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_select_persists_only_the_selection_and_reselecting_still_stores() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let mut seeded = doc(0, &["r1", "r2"]);
+        seeded.records[1].values = defined();
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        // Only the selection moved: both records keep their stored values.
+        let mut expected = doc(seeded_revision + 1, &["r1", "r2"]);
+        expected.records[1].values = defined();
+        expected.selection = Some("r1".to_owned());
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+        assert_eq!(host.get_snapshot().revision, registry);
+
+        // Selecting the stored selection again is one ordinary save, not a
+        // no-op: the document revision still moves by one.
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision + 1, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 2
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.revision, seeded_revision + 2);
+        assert_eq!(stored.selection.as_deref(), Some("r1"));
+        assert_eq!(stored.records, expected.records);
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn delete_and_select_require_their_declared_action() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        let stored = fs::read(&records).unwrap();
+        assert_eq!(
+            host.delete_record(id, "list", 1, "r1"),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(
+            host.select_record(id, "list", 1, "r1"),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(loaded(host.load_records(id, "list")).revision, 1);
+        assert_eq!(host.get_snapshot().revision, registry);
+
+        // One declared action never stands in for the other.
+        let (_directory, _root, mut host) = record_host(&["delete"], 4);
+        let revision = host
+            .save_records(id, "list", 0, &doc(0, &["r1", "r2"]))
+            .unwrap();
+        assert_eq!(
+            host.select_record(id, "list", revision, "r1"),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(
+            host.delete_record(id, "list", revision, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: revision + 1
+            })
         );
     }
 }

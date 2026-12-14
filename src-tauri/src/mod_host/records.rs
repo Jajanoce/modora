@@ -238,7 +238,6 @@ pub(super) fn edit(
 /// Removes one record. The counter is never lowered, so the removed id is never
 /// issued again; a selection that named the removed record is cleared, and a
 /// selection of any other record is preserved.
-#[allow(dead_code)] // removed by U4b (host delete/select)
 pub(super) fn delete(document: &mut RecordsDocument, record_id: &str) -> Result<(), &'static str> {
     let index = document
         .records
@@ -255,7 +254,6 @@ pub(super) fn delete(document: &mut RecordsDocument, record_id: &str) -> Result<
 /// Stores one stored record id as the selection. An id the document does not
 /// hold is refused, so the selection always names a record; selecting the
 /// stored selection again is allowed and changes nothing.
-#[allow(dead_code)] // removed by U4b (host delete/select)
 pub(super) fn select(document: &mut RecordsDocument, record_id: &str) -> Result<(), &'static str> {
     if !document.records.iter().any(|record| record.id == record_id) {
         return Err(MISSING);
