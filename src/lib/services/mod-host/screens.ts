@@ -1,5 +1,21 @@
 import { mapModHostError, modHostErrorMessageKey } from './errors.ts';
-import type { ScreenDeclaration, ScreenRecord } from './types.ts';
+import type { ScreenDeclaration, ScreenField, ScreenRecord } from './types.ts';
+
+const MAX_STRING_BYTES = 2048;
+const MAX_TEXT_BYTES = 8192;
+const utf8 = new TextEncoder();
+
+/** Raw editor form state keyed by field id: text controls hold strings, checkboxes booleans. */
+export type ScreenFormState = Record<string, string | boolean>;
+
+/** Why one value is rejected for a declared field. `'required'` means the key is absent. */
+export type ScreenFieldIssue = 'required' | 'value';
+
+/** One rejected key in a values object; `'unknown'` marks a key the screen does not declare. */
+export interface ScreenValuesIssue {
+	fieldId: string;
+	issue: ScreenFieldIssue | 'unknown';
+}
 
 /** Row label: the declared titleField's non-empty string value, otherwise the record id. */
 export function screenRecordLabel(screen: Pick<ScreenDeclaration, 'titleField'>, record: ScreenRecord): string {
@@ -7,7 +23,126 @@ export function screenRecordLabel(screen: Pick<ScreenDeclaration, 'titleField'>,
 	return typeof value === 'string' && value.length > 0 ? value : record.id;
 }
 
-/** Message key for a loaded view's problem code; an unknown code falls back to the unknown message. */
-export function screenProblemMessageKey(problem: string | null) {
-	return problem === null ? null : modHostErrorMessageKey(mapModHostError(problem));
+/** Message key for a loaded view's non-null problem code; an unknown code falls back to the unknown message. */
+export function screenProblemMessageKey(problem: string) {
+	return modHostErrorMessageKey(mapModHostError(problem));
+}
+
+/** UTF-8 byte length of a string, matching Rust `str::len` used by the mod host limits. */
+export function utf8ByteLength(value: string): number {
+	return utf8.encode(value).length;
+}
+
+/**
+ * Judge one value against its declared field exactly like the mod host:
+ * required is key presence only, types are never coerced, integers must be safe
+ * integers inside [min, max], enum choices must be unique and include the
+ * value, and string/text lengths are UTF-8 bytes within both the declared
+ * maxLength and the host ceiling. `undefined` means the key is absent.
+ */
+export function screenFieldIssue(field: ScreenField, value: unknown): ScreenFieldIssue | null {
+	if (value === undefined) return field.required ? 'required' : null;
+	switch (field.type) {
+		case 'boolean':
+			return typeof value === 'boolean' ? null : 'value';
+		case 'integer':
+			return typeof value === 'number'
+				&& Number.isSafeInteger(value)
+				&& value >= field.min
+				&& value <= field.max
+				? null
+				: 'value';
+		case 'string':
+			return typeof value === 'string'
+				&& field.maxLength <= MAX_STRING_BYTES
+				&& utf8ByteLength(value) <= field.maxLength
+				? null
+				: 'value';
+		case 'text':
+			return typeof value === 'string'
+				&& field.maxLength <= MAX_TEXT_BYTES
+				&& utf8ByteLength(value) <= field.maxLength
+				? null
+				: 'value';
+		case 'enum':
+			return typeof value === 'string'
+				&& new Set(field.values).size === field.values.length
+				&& field.values.includes(value)
+				? null
+				: 'value';
+	}
+}
+
+function integerFormValue(text: string): number | string {
+	if (text.trim() === '') return text;
+	const value = Number(text);
+	return Number.isNaN(value) ? text : value;
+}
+
+/**
+ * Turn raw editor form state into the values object for a screen write.
+ * A cleared text-like field (empty string) is omitted, never stored as null and
+ * never replaced by its default; a boolean is always present. Unknown raw keys
+ * are ignored, and a non-empty bad integer string is kept so validation reports
+ * it instead of clearing the field.
+ */
+export function screenFormToValues(
+	fields: readonly ScreenField[],
+	raw: Readonly<Record<string, string | boolean | undefined>>,
+): Record<string, unknown> {
+	const values: Record<string, unknown> = {};
+	for (const field of fields) {
+		const entry = raw[field.id];
+		if (field.type === 'boolean') {
+			values[field.id] = entry === true;
+			continue;
+		}
+		const text = typeof entry === 'string' ? entry : '';
+		if (text === '') continue;
+		values[field.id] = field.type === 'integer' ? integerFormValue(text) : text;
+	}
+	return values;
+}
+
+/**
+ * Seed raw editor form state from a record's values (edit) or the view draft
+ * (create), keeping only declared fields. Strings keep their value, integers
+ * become decimal text, booleans are true only when the stored value is true,
+ * and missing or wrongly typed text-like values start empty.
+ */
+export function screenInitialValues(
+	screen: Pick<ScreenDeclaration, 'fields'>,
+	source: Readonly<Record<string, unknown>>,
+): ScreenFormState {
+	const raw: ScreenFormState = {};
+	for (const field of screen.fields) {
+		const value = source[field.id];
+		if (field.type === 'boolean') raw[field.id] = value === true;
+		else if (field.type === 'integer') {
+			raw[field.id] = typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+		} else raw[field.id] = typeof value === 'string' ? value : '';
+	}
+	return raw;
+}
+
+/**
+ * Judge a complete values object against a screen: declared fields in
+ * declaration order, then every undeclared key as an `'unknown'` issue. An
+ * absent optional field is fine; a missing required key is `'required'`.
+ */
+export function screenValuesIssues(
+	screen: Pick<ScreenDeclaration, 'fields'>,
+	values: Readonly<Record<string, unknown>>,
+): ScreenValuesIssue[] {
+	const issues: ScreenValuesIssue[] = [];
+	const declared = new Set<string>();
+	for (const field of screen.fields) {
+		declared.add(field.id);
+		const issue = screenFieldIssue(field, values[field.id]);
+		if (issue !== null) issues.push({ fieldId: field.id, issue });
+	}
+	for (const key of Object.keys(values)) {
+		if (!declared.has(key)) issues.push({ fieldId: key, issue: 'unknown' });
+	}
+	return issues;
 }

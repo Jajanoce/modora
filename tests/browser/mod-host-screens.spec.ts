@@ -45,11 +45,9 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 				fields: [{ type: 'string', id: titleField, label: 'Name', required: true, maxLength: 40, default: '' }],
 				actions: ['create', 'edit', 'delete', 'select'],
 			},
-			records,
 			selection: options.selection ?? null,
 			revision: 3,
 			draft: {},
-			problem: options.problem ?? null,
 		};
 		const mod = (id: string, kind: string, active: boolean) => ({
 			id, kind, active, version: '1.0.0', capabilities: kind === 'screens' ? ['ui.screens'] : [],
@@ -151,7 +149,10 @@ test('a screens mod lazily loads its declared screen and marks the selected reco
 	await expect(rows.nth(1)).toContainText('Beta');
 	const selected = rows.filter({ hasText: 'Beta' });
 	await expect(selected).toHaveAttribute('aria-current', 'true');
-	await expect(selected).toContainText('Selected');
+	const marker = selected.locator('span');
+	await expect(marker).toHaveClass('ui-badge');
+	await expect(marker).toHaveText('Selected');
+	await expect(selected).toHaveText('Beta Selected');
 	await expect(rows.filter({ hasText: 'Alpha' })).not.toHaveAttribute('aria-current', 'true');
 	expect(await screenRequests(page)).toEqual([['mod_host_screen_load', { id: 'local.screens' }]]);
 });

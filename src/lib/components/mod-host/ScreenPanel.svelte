@@ -68,7 +68,7 @@
 		<section aria-label={view.screen.title}>
 			<h4>{view.screen.title}</h4>
 			{#if view.problem !== null}
-				{@const problemKey = screenProblemMessageKey(view.problem) ?? 'mod_host_error_unknown'}
+				{@const problemKey = screenProblemMessageKey(view.problem)}
 				<p role="alert">{m.mod_host_screen_problem()}</p>
 				<p>{m[problemKey]()}</p>
 			{:else if view.records.length === 0}
@@ -79,7 +79,7 @@
 						<li aria-current={record.id === view.selection ? 'true' : undefined}>
 							{screenRecordLabel(view.screen, record)}
 							{#if record.id === view.selection}
-								<span>{m.mod_host_screen_selected()}</span>
+								{' '}<span class="ui-badge">{m.mod_host_screen_selected()}</span>
 							{/if}
 						</li>
 					{/each}

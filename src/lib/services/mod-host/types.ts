@@ -47,6 +47,10 @@ export interface ModView {
  * One declared editor field. Mirrors `Field` in src-tauri/src/mod_host/screen.rs:
  * a discriminated union by `type`, including the `text` variant that shares the
  * string shape with its own byte ceiling.
+ *
+ * `maxLength` counts UTF-8 bytes, not characters, in both the `string` and
+ * `text` variants (matching Rust `str::len`); the host rejects declarations
+ * above 2048 bytes for `string` and 8192 bytes for `text`.
  */
 export type ScreenField =
 	| { type: 'boolean'; id: string; label: string; required: boolean; default: boolean }
@@ -85,7 +89,9 @@ export interface ScreenView {
 
 /** Result of one screen write; the registry revision never moves here. */
 export interface RecordWrite {
+	/** Id of the record this write created or affected. */
 	id: string;
+	/** New revision of the records document, not the registry revision. */
 	revision: number;
 }
 
