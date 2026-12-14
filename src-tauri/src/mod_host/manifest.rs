@@ -11,6 +11,11 @@ const EXCLUSIVE: &str = "ui.bubble.visibility";
 const SCREENS: &str = "ui.screens";
 const MODES: [&str; 3] = ["observe", "hide-when-present", "show-normal"];
 const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
+/// One max-size v3 screen adds at most 32 fields of at most 7 JSON keys each
+/// (`id`, `label`, `required`, `type` plus `min`, `max`, `default` on an
+/// integer) on top of the original global 64-key budget shared by the header,
+/// `hostApi`, `settings` and `screen`.
+const SCREENS_MAX_KEYS: usize = super::strict_json::MAX_KEYS + 32 * 7;
 
 /// Manifest kind carried by a validated candidate and by the mod projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,7 +285,12 @@ pub(super) struct ScreensManifest {
 
 impl ScreensManifest {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
-        let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
+        let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_MAX_KEYS)
+            .map_err(|_| SCHEMA)?;
+        Self::from_value(json)
+    }
+
+    fn from_value(json: Value) -> Result<Self, &'static str> {
         let manifest: Self = serde_json::from_value(json).map_err(|_| SCHEMA)?;
         if manifest.schema_version != 3
             || manifest.kind != "screens"
@@ -377,12 +387,26 @@ impl ParsedManifest {
 /// process parser, v3 uses the screens parser, and any other `schemaVersion`
 /// stays a schema rejection.
 pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'static str> {
-    let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
+    // Bounded provisional parse at the widest manifest budget (288 keys: the
+    // original 64 plus 32 screen fields * 7 keys, with the same 64 KiB input,
+    // depth and string limits) so a v3 screens manifest reaches its own parser;
+    // v1/v2 still reparse under the exact global 64-key guard below.
+    let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_MAX_KEYS)
+        .map_err(|_| SCHEMA)?;
     match json.get("schemaVersion").and_then(Value::as_u64) {
         Some(1) => validate(bytes).map(ParsedManifest::Contribution),
         Some(2) => ProcessManifest::parse(bytes).map(ParsedManifest::Process),
-        Some(3) => ScreensManifest::parse(bytes).map(ParsedManifest::Screens),
+        Some(3) => ScreensManifest::from_value(json).map(ParsedManifest::Screens),
         _ => Err(SCHEMA),
+    }
+}
+
+#[cfg(test)]
+fn key_count(value: &Value) -> usize {
+    match value {
+        Value::Object(entries) => entries.len() + entries.values().map(key_count).sum::<usize>(),
+        Value::Array(values) => values.iter().map(key_count).sum(),
+        _ => 0,
     }
 }
 
@@ -390,6 +414,18 @@ pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'stati
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn add_settings(document: &mut Value, prefix: &str, count: usize, kind: &str) {
+        for index in 0..count {
+            let key = format!("{prefix}{index}");
+            document["settings"][key] = match kind {
+                "boolean" => json!({"type":"boolean","default":true}),
+                "integer" => json!({"type":"integer","min":0,"max":1,"default":0}),
+                "string" => json!({"type":"string","maxLength":4,"default":""}),
+                _ => unreachable!(),
+            };
+        }
+    }
 
     fn fixture() -> Value {
         json!({"schemaVersion":1,"id":"fixture.visibility","version":"1.0.0",
@@ -761,6 +797,48 @@ mod tests {
             Ok(ParsedManifest::Process(_))
         ));
     }
+
+    #[test]
+    fn v1_and_v2_keep_their_exact_64_key_cap_in_direct_and_candidate_parsers() {
+        // Data-only v1: 7 root + 2 hostApi + 4 mode setting = 13 keys;
+        // 17 boolean settings add 51 keys, so 64 is accepted and 67 rejected.
+        let mut v1 = fixture();
+        v1.as_object_mut().unwrap().remove("contribution");
+        v1["capabilities"] = json!([]);
+        v1["exclusive"] = json!([]);
+        add_settings(&mut v1, "b", 17, "boolean");
+        assert_eq!(key_count(&v1), 64);
+        let bytes = serde_json::to_vec(&v1).unwrap();
+        assert_eq!(validate(&bytes).map(|_| ()), Ok(()));
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Contribution(_))
+        ));
+        add_settings(&mut v1, "c", 1, "boolean");
+        assert_eq!(key_count(&v1), 67);
+        let bytes = serde_json::to_vec(&v1).unwrap();
+        assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+
+        // v2: 9 root + 2 hostApi + 6 platform + 3 setting = 20 keys;
+        // 8 integer and 1 string setting add 44 keys (64 accepted),
+        // and one more boolean setting brings it to 67 (rejected).
+        let mut v2 = process_fixture();
+        add_settings(&mut v2, "i", 8, "integer");
+        add_settings(&mut v2, "s", 1, "string");
+        assert_eq!(key_count(&v2), 64);
+        let bytes = serde_json::to_vec(&v2).unwrap();
+        assert!(ProcessManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Process(_))
+        ));
+        add_settings(&mut v2, "b", 1, "boolean");
+        assert_eq!(key_count(&v2), 67);
+        let bytes = serde_json::to_vec(&v2).unwrap();
+        assert_eq!(ProcessManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
 }
 
 #[cfg(test)]
@@ -902,5 +980,210 @@ mod screens_tests {
         let bytes = serde_json::to_vec(&screens_fixture()).unwrap();
         assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
         assert_eq!(ProcessManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    fn field(id: &str, kind: &str, required: Option<bool>) -> Value {
+        let mut field = match kind {
+            "string" => json!({"id":id,"label":"Field","type":"string","maxLength":8,"default":""}),
+            "integer" => json!({"id":id,"label":"Field","type":"integer","min":0,"max":8,"default":0}),
+            "boolean" => json!({"id":id,"label":"Field","type":"boolean","default":false}),
+            _ => unreachable!(),
+        };
+        if let Some(required) = required {
+            field["required"] = json!(required);
+        }
+        field
+    }
+
+    fn fields_document(fields: Vec<Value>) -> Value {
+        json!({"schemaVersion":3,"kind":"screens","id":"fixture.screens","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},
+            "capabilities":["ui.screens"],"settings":{},
+            "screen":{"id":"list","title":"Fixture","titleField":"f0","maxRecords":50,
+                "fields":fields,"actions":["create","edit","delete","select"]}})
+    }
+
+    fn min_fields(count: usize) -> Vec<Value> {
+        let mut fields = vec![field("f0", "string", None)];
+        fields.extend((1..count).map(|index| field(&format!("f{index}"), "boolean", None)));
+        fields
+    }
+
+    fn max_fields(count: usize) -> Vec<Value> {
+        let mut fields = vec![field("f0", "string", Some(true))];
+        fields.extend((1..count).map(|index| field(&format!("f{index}"), "integer", Some(true))));
+        fields
+    }
+
+    fn max_field_document() -> Value {
+        fields_document(max_fields(32))
+    }
+
+    fn settings(integer: usize, boolean: usize) -> Value {
+        let mut entries = serde_json::Map::new();
+        for index in 0..integer {
+            entries.insert(
+                format!("i{index}"),
+                json!({"type":"integer","min":0,"max":1,"default":0}),
+            );
+        }
+        for index in 0..boolean {
+            entries.insert(
+                format!("b{index}"),
+                json!({"type":"boolean","default":false}),
+            );
+        }
+        Value::Object(entries)
+    }
+
+    #[test]
+    fn screens_key_budget_covers_the_worst_valid_field_shape_and_stays_bounded() {
+        let min = fields_document(min_fields(32));
+        let max = max_field_document();
+        assert_eq!(key_count(&min), 145);
+        assert_eq!(key_count(&max), 239);
+        assert_eq!(64 + 32 * 7, 288);
+        for document in [&min, &max] {
+            let bytes = serde_json::to_vec(document).unwrap();
+            assert!(ScreensManifest::parse(&bytes).is_ok());
+            assert!(matches!(
+                validate_candidate(&bytes),
+                Ok(ParsedManifest::Screens(_))
+            ));
+        }
+        let mut at_limit = max.clone();
+        at_limit["settings"] = settings(8, 3);
+        assert_eq!(key_count(&at_limit), 288);
+        let bytes = serde_json::to_vec(&at_limit).unwrap();
+        assert!(ScreensManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Screens(_))
+        ));
+        let mut over_limit = max;
+        over_limit["settings"] = settings(10, 0);
+        assert_eq!(key_count(&over_limit), 289);
+        let bytes = serde_json::to_vec(&over_limit).unwrap();
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_with_32_fields_accept_the_schema_key_late_in_the_document() {
+        let document = max_field_document();
+        let screen = serde_json::to_string(&document["screen"]).unwrap();
+        let bytes = format!(
+            "{{\"kind\":\"screens\",\"id\":\"fixture.screens\",\"version\":\"1.0.0\",\"hostApi\":{{\"min\":\"1.0.0\",\"max\":\"1.0.0\"}},\"capabilities\":[\"ui.screens\"],\"settings\":{{}},\"screen\":{screen},\"schemaVersion\":3}}"
+        )
+        .into_bytes();
+        assert!(ScreensManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Screens(_))
+        ));
+    }
+
+    #[test]
+    fn screens_with_33_fields_are_rejected_inside_the_scoped_key_budget() {
+        for fields in [min_fields(33), max_fields(33)] {
+            let document = fields_document(fields);
+            assert!(key_count(&document) <= 288);
+            let bytes = serde_json::to_vec(&document).unwrap();
+            assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn screens_over_64_keys_still_reject_duplicates_and_unknown_keys() {
+        let document = max_field_document();
+        let valid = serde_json::to_string(&document).unwrap();
+        assert!(key_count(&document) > 64);
+        assert!(ScreensManifest::parse(valid.as_bytes()).is_ok());
+        assert!(validate_candidate(valid.as_bytes()).is_ok());
+
+        let duplicate_schema = valid.replacen(
+            "\"schemaVersion\":3",
+            "\"schemaVersion\":3,\"schemaVersion\":3",
+            1,
+        );
+        assert_ne!(duplicate_schema, valid);
+        for bytes in [duplicate_schema.as_bytes()] {
+            assert_eq!(ScreensManifest::parse(bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(bytes).err(), Some("E_SCHEMA"));
+        }
+
+        let duplicate_nested = valid.replacen(
+            "\"id\":\"f0\"",
+            "\"id\":\"f0\",\"\\u0069d\":\"f0\"",
+            1,
+        );
+        assert_ne!(duplicate_nested, valid);
+        for bytes in [duplicate_nested.as_bytes()] {
+            assert_eq!(ScreensManifest::parse(bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(bytes).err(), Some("E_SCHEMA"));
+        }
+
+        let mut unknown_root = document.clone();
+        unknown_root["unknown"] = json!(true);
+        let mut unknown_field = document;
+        unknown_field["screen"]["fields"][0]["hint"] = json!("extra");
+        for document in [unknown_root, unknown_field] {
+            assert!(key_count(&document) > 64);
+            let bytes = serde_json::to_vec(&document).unwrap();
+            assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn screens_with_32_fields_keep_exact_errors_and_do_not_mutate_input() {
+        let bytes = serde_json::to_vec(&max_field_document()).unwrap();
+        let original = bytes.clone();
+        assert!(ScreensManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Screens(_))
+        ));
+        assert_eq!(bytes, original);
+
+        let mut unsupported = max_field_document();
+        unsupported["hostApi"] = json!({"min":"2.0.0","max":"2.0.0"});
+        let bytes = serde_json::to_vec(&unsupported).unwrap();
+        let original = bytes.clone();
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_UNSUPPORTED_API"));
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_UNSUPPORTED_API"));
+        assert_eq!(bytes, original);
+
+        let mut capability = max_field_document();
+        capability["capabilities"] = json!(["bubble.visibility"]);
+        let bytes = serde_json::to_vec(&capability).unwrap();
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_CAPABILITY"));
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_CAPABILITY"));
+
+        let mut wrong = max_field_document();
+        wrong["screen"]["fields"][0]["type"] = json!("date");
+        let bytes = serde_json::to_vec(&wrong).unwrap();
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn scoped_screens_key_limit_is_the_derived_constant() {
+        assert_eq!(SCREENS_MAX_KEYS, 64 + 32 * 7);
+        assert_eq!(SCREENS_MAX_KEYS, 288);
+    }
+
+    #[test]
+    fn screens_import_accepts_a_32_field_manifest() {
+        let bytes = serde_json::to_vec(&max_field_document()).unwrap();
+        let package = tempfile::tempdir().unwrap();
+        let file = package.path().join("mod.json");
+        std::fs::write(&file, &bytes).unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let candidate = super::super::import::Candidate::read(&file).unwrap();
+        assert_eq!(candidate.manifest.kind(), ModKind::Screens);
+        assert_eq!(candidate.bytes, original);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
     }
 }
