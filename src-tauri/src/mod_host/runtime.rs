@@ -4851,4 +4851,345 @@ mod tests {
         assert_eq!(view["revision"], 5);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
     }
+
+    const PERFILES_ID: &str = "demo.perfiles";
+    const PERFILES_SCREEN: &str = "perfiles";
+    const RUTINAS_ID: &str = "demo.rutinas";
+    const RUTINAS_SCREEN: &str = "rutinas";
+
+    fn perfiles_screen() -> Value {
+        json!({
+            "id": PERFILES_SCREEN, "title": "Perfiles", "titleField": "nombre", "maxRecords": 2,
+            "fields": [
+                {"id": "nombre", "label": "Nombre", "required": false, "type": "string", "maxLength": 10, "default": "Nuevo"},
+                {"id": "nivel", "label": "Nivel", "required": false, "type": "integer", "min": 1, "max": 3, "default": 1},
+                {"id": "tema", "label": "Tema", "required": false, "type": "enum", "values": ["claro", "oscuro"], "default": "claro"},
+                {"id": "destacado", "label": "Destacado", "required": true, "type": "boolean", "default": false},
+            ],
+            "actions": ["create", "edit", "delete", "select"],
+        })
+    }
+
+    fn rutinas_screen() -> Value {
+        json!({
+            "id": RUTINAS_SCREEN, "title": "Rutinas", "titleField": "titulo", "maxRecords": 3,
+            "fields": [
+                {"id": "titulo", "label": "Titulo", "required": false, "type": "string", "maxLength": 24, "default": "Nueva rutina"},
+                {"id": "duracion", "label": "Duracion", "required": false, "type": "integer", "min": 5, "max": 120, "default": 30},
+                {"id": "descripcion", "label": "Descripcion", "required": true, "type": "text", "maxLength": 256, "default": ""},
+                {"id": "categoria", "label": "Categoria", "required": false, "type": "enum", "values": ["fuerza", "cardio", "movilidad"], "default": "fuerza"},
+                {"id": "completada", "label": "Completada", "required": false, "type": "boolean", "default": false},
+            ],
+            "actions": ["create", "edit", "select"],
+        })
+    }
+
+    fn screens_manifest(id: &str, screen: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "kind": "screens",
+            "id": id,
+            "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens"],
+            "settings": {},
+            "screen": screen,
+        }))
+        .unwrap()
+    }
+
+    fn install_and_activate(
+        state: &ModHostState,
+        directory: &Path,
+        file: &str,
+        id: &str,
+        screen: Value,
+        expected_revision: u64,
+    ) -> u64 {
+        let bytes = screens_manifest(id, screen);
+        let path = input(directory, file, &bytes);
+        let installed = install_fixture(state, &path, &bytes, expected_revision);
+        state
+            .activate(&main_caller(), id, installed)
+            .unwrap()
+            .revision
+    }
+
+    fn start_two_screen_packages(directory: &Path, root: &Path) -> (Arc<ModHostState>, u64) {
+        let (state, _) = start(root);
+        let revision = install_and_activate(
+            &state, directory, "perfiles.json", PERFILES_ID, perfiles_screen(), 0,
+        );
+        let revision = install_and_activate(
+            &state, directory, "rutinas.json", RUTINAS_ID, rutinas_screen(), revision,
+        );
+        (state, revision)
+    }
+
+    fn package_view(state: &ModHostState, id: &str, screen_id: &str) -> Value {
+        let view = state
+            .screen_load(&main_caller(), id, Some(screen_id))
+            .unwrap();
+        serde_json::to_value(view).unwrap()
+    }
+
+    fn perfiles_record(nombre: &str, tema: &str) -> Values {
+        fields(json!({"nombre": nombre, "nivel": 2, "tema": tema, "destacado": true}))
+    }
+
+    fn rutinas_record(titulo: &str, duracion: i64) -> Values {
+        fields(json!({
+            "titulo": titulo, "duracion": duracion, "descripcion": "series",
+            "categoria": "cardio", "completada": false,
+        }))
+    }
+
+    #[test]
+    fn two_screen_packages_drive_the_same_host_with_their_own_declarations() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, revision) = start_two_screen_packages(directory.path(), &root);
+
+        let perfiles = package_view(&state, PERFILES_ID, PERFILES_SCREEN);
+        assert_eq!(perfiles["screen"], perfiles_screen());
+        assert_eq!(
+            perfiles["draft"],
+            json!({"nombre": "Nuevo", "nivel": 1, "tema": "claro", "destacado": false})
+        );
+        assert_eq!(perfiles["records"], json!([]));
+        assert_eq!(perfiles["selection"], Value::Null);
+        assert_eq!(perfiles["revision"], 0);
+        assert_eq!(perfiles["problem"], Value::Null);
+
+        let rutinas = package_view(&state, RUTINAS_ID, RUTINAS_SCREEN);
+        assert_eq!(rutinas["screen"], rutinas_screen());
+        assert_eq!(
+            rutinas["draft"],
+            json!({
+                "titulo": "Nueva rutina", "duracion": 30, "descripcion": "",
+                "categoria": "fuerza", "completada": false,
+            })
+        );
+        assert_eq!(rutinas["records"], json!([]));
+        assert_eq!(rutinas["selection"], Value::Null);
+        assert_eq!(rutinas["revision"], 0);
+        assert_eq!(rutinas["problem"], Value::Null);
+        assert_ne!(perfiles["screen"], rutinas["screen"]);
+
+        for (id, expected) in [
+            (PERFILES_ID, perfiles.clone()),
+            (RUTINAS_ID, rutinas.clone()),
+        ] {
+            let resolved = state.screen_load(&main_caller(), id, None).unwrap();
+            assert_eq!(serde_json::to_value(resolved).unwrap(), expected);
+        }
+
+        let created = state
+            .screen_create(&main_caller(), PERFILES_ID, PERFILES_SCREEN, 0, perfiles_record("Ana", "claro"))
+            .unwrap();
+        assert_eq!(write_json(&created), json!({"id": "r1", "revision": 1}));
+        let perfiles = package_view(&state, PERFILES_ID, PERFILES_SCREEN);
+        assert_eq!(
+            perfiles["records"],
+            json!([{"id": "r1", "values": perfiles_record("Ana", "claro")}])
+        );
+        assert_eq!(perfiles["revision"], 1);
+        assert_eq!(perfiles["selection"], Value::Null);
+        assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
+
+        let created = state
+            .screen_create(&main_caller(), RUTINAS_ID, RUTINAS_SCREEN, 0, rutinas_record("Fuerza", 45))
+            .unwrap();
+        assert_eq!(write_json(&created), json!({"id": "r1", "revision": 1}));
+        let rutinas = package_view(&state, RUTINAS_ID, RUTINAS_SCREEN);
+        assert_eq!(
+            rutinas["records"],
+            json!([{"id": "r1", "values": rutinas_record("Fuerza", 45)}])
+        );
+        assert_eq!(rutinas["revision"], 1);
+        assert_eq!(rutinas["selection"], Value::Null);
+        assert_eq!(package_view(&state, PERFILES_ID, PERFILES_SCREEN), perfiles);
+
+        let created = state
+            .screen_create(&main_caller(), PERFILES_ID, PERFILES_SCREEN, 1, perfiles_record("Luis", "oscuro"))
+            .unwrap();
+        assert_eq!(write_json(&created), json!({"id": "r2", "revision": 2}));
+        let perfiles = package_view(&state, PERFILES_ID, PERFILES_SCREEN);
+        assert_eq!(
+            perfiles["records"],
+            json!([
+                {"id": "r1", "values": perfiles_record("Ana", "claro")},
+                {"id": "r2", "values": perfiles_record("Luis", "oscuro")},
+            ])
+        );
+        assert_eq!(perfiles["revision"], 2);
+        assert_eq!(perfiles["selection"], Value::Null);
+        assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
+
+        let edited = state
+            .screen_edit(&main_caller(), RUTINAS_ID, RUTINAS_SCREEN, 1, "r1", rutinas_record("Cardio", 25))
+            .unwrap();
+        assert_eq!(write_json(&edited), json!({"id": "r1", "revision": 2}));
+        let rutinas = package_view(&state, RUTINAS_ID, RUTINAS_SCREEN);
+        assert_eq!(
+            rutinas["records"],
+            json!([{"id": "r1", "values": rutinas_record("Cardio", 25)}])
+        );
+        assert_eq!(rutinas["revision"], 2);
+        assert_eq!(rutinas["selection"], Value::Null);
+        assert_eq!(package_view(&state, PERFILES_ID, PERFILES_SCREEN), perfiles);
+
+        let edited = state
+            .screen_edit(&main_caller(), PERFILES_ID, PERFILES_SCREEN, 2, "r1", perfiles_record("Eva", "oscuro"))
+            .unwrap();
+        assert_eq!(write_json(&edited), json!({"id": "r1", "revision": 3}));
+        let perfiles = package_view(&state, PERFILES_ID, PERFILES_SCREEN);
+        assert_eq!(
+            perfiles["records"],
+            json!([
+                {"id": "r1", "values": perfiles_record("Eva", "oscuro")},
+                {"id": "r2", "values": perfiles_record("Luis", "oscuro")},
+            ])
+        );
+        assert_eq!(perfiles["revision"], 3);
+        assert_eq!(perfiles["selection"], Value::Null);
+        assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
+
+        let rutinas_records = rutinas["records"].clone();
+        let selected = state
+            .screen_select(&main_caller(), RUTINAS_ID, RUTINAS_SCREEN, 2, "r1")
+            .unwrap();
+        assert_eq!(write_json(&selected), json!({"id": "r1", "revision": 3}));
+        let rutinas = package_view(&state, RUTINAS_ID, RUTINAS_SCREEN);
+        assert_eq!(rutinas["selection"], "r1");
+        assert_eq!(rutinas["revision"], 3);
+        assert_eq!(rutinas["records"], rutinas_records);
+        assert_eq!(package_view(&state, PERFILES_ID, PERFILES_SCREEN), perfiles);
+
+        let perfiles_records = perfiles["records"].clone();
+        let selected = state
+            .screen_select(&main_caller(), PERFILES_ID, PERFILES_SCREEN, 3, "r1")
+            .unwrap();
+        assert_eq!(write_json(&selected), json!({"id": "r1", "revision": 4}));
+        let perfiles = package_view(&state, PERFILES_ID, PERFILES_SCREEN);
+        assert_eq!(perfiles["selection"], "r1");
+        assert_eq!(perfiles["revision"], 4);
+        assert_eq!(perfiles["records"], perfiles_records);
+        assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
+
+        let deleted = state
+            .screen_delete(&main_caller(), PERFILES_ID, PERFILES_SCREEN, 4, "r1")
+            .unwrap();
+        assert_eq!(write_json(&deleted), json!({"id": "r1", "revision": 5}));
+        let perfiles = package_view(&state, PERFILES_ID, PERFILES_SCREEN);
+        assert_eq!(
+            perfiles["records"],
+            json!([{"id": "r2", "values": perfiles_record("Luis", "oscuro")}])
+        );
+        assert_eq!(perfiles["selection"], Value::Null);
+        assert_eq!(perfiles["revision"], 5);
+        assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
+
+        assert_eq!(
+            state
+                .screen_delete(&main_caller(), RUTINAS_ID, RUTINAS_SCREEN, 3, "r1")
+                .err(),
+            Some("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
+        assert_eq!(package_view(&state, PERFILES_ID, PERFILES_SCREEN), perfiles);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+    }
+
+    #[test]
+    fn two_screen_packages_keep_records_and_schemas_isolated() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (state, revision) = start_two_screen_packages(directory.path(), &root);
+        let created = state
+            .screen_create(&main_caller(), PERFILES_ID, PERFILES_SCREEN, 0, perfiles_record("Ana", "claro"))
+            .unwrap();
+        state
+            .screen_select(&main_caller(), PERFILES_ID, PERFILES_SCREEN, created.revision, &created.id)
+            .unwrap();
+        let created = state
+            .screen_create(&main_caller(), RUTINAS_ID, RUTINAS_SCREEN, 0, rutinas_record("Fuerza", 45))
+            .unwrap();
+        state
+            .screen_select(&main_caller(), RUTINAS_ID, RUTINAS_SCREEN, created.revision, &created.id)
+            .unwrap();
+        let perfiles = package_view(&state, PERFILES_ID, PERFILES_SCREEN);
+        let rutinas = package_view(&state, RUTINAS_ID, RUTINAS_SCREEN);
+        assert_eq!(perfiles["revision"], 2);
+        assert_eq!(perfiles["selection"], "r1");
+        assert_eq!(rutinas["revision"], 2);
+        assert_eq!(rutinas["selection"], "r1");
+
+        for (id, screen_id) in [
+            (PERFILES_ID, RUTINAS_SCREEN),
+            (RUTINAS_ID, PERFILES_SCREEN),
+        ] {
+            assert_eq!(
+                state.screen_load(&main_caller(), id, Some(screen_id)).err(),
+                Some("E_NOT_FOUND")
+            );
+        }
+        for (id, screen_id, values) in [
+            (PERFILES_ID, RUTINAS_SCREEN, perfiles_record("Ana", "claro")),
+            (RUTINAS_ID, PERFILES_SCREEN, rutinas_record("Fuerza", 45)),
+        ] {
+            let edit_values = values.clone();
+            for result in [
+                state.screen_create(&main_caller(), id, screen_id, 2, values),
+                state.screen_edit(&main_caller(), id, screen_id, 2, "r1", edit_values),
+                state.screen_delete(&main_caller(), id, screen_id, 2, "r1"),
+                state.screen_select(&main_caller(), id, screen_id, 2, "r1"),
+            ] {
+                assert_eq!(result.err(), Some("E_NOT_FOUND"));
+            }
+        }
+
+        for (id, screen_id, foreign, missing_required, bad_value) in [
+            (
+                PERFILES_ID,
+                PERFILES_SCREEN,
+                rutinas_record("Fuerza", 45),
+                fields(json!({"nombre": "Ana", "nivel": 2, "tema": "claro"})),
+                fields(json!({"nombre": "Ana", "nivel": 9, "tema": "claro", "destacado": true})),
+            ),
+            (
+                RUTINAS_ID,
+                RUTINAS_SCREEN,
+                perfiles_record("Ana", "claro"),
+                fields(json!({"titulo": "Fuerza", "duracion": 45, "categoria": "fuerza", "completada": false})),
+                fields(json!({"titulo": "Fuerza", "duracion": 1, "descripcion": "series", "categoria": "fuerza", "completada": false})),
+            ),
+        ] {
+            let edit_values = foreign.clone();
+            for (result, code) in [
+                (
+                    state.screen_create(&main_caller(), id, screen_id, 2, foreign),
+                    "E_RECORD_FIELD",
+                ),
+                (
+                    state.screen_edit(&main_caller(), id, screen_id, 2, "r1", edit_values),
+                    "E_RECORD_FIELD",
+                ),
+                (
+                    state.screen_create(&main_caller(), id, screen_id, 2, missing_required),
+                    "E_RECORD_REQUIRED",
+                ),
+                (
+                    state.screen_create(&main_caller(), id, screen_id, 2, bad_value),
+                    "E_RECORD_VALUE",
+                ),
+            ] {
+                assert_eq!(result.err(), Some(code));
+            }
+        }
+
+        assert_eq!(package_view(&state, PERFILES_ID, PERFILES_SCREEN), perfiles);
+        assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
+    }
 }
