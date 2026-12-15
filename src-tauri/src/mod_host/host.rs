@@ -33,6 +33,7 @@ const RECORD_VALUE: &str = "E_RECORD_VALUE";
 const REVISION: &str = "E_REVISION";
 const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
+const UNCERTAIN: &str = "E_UNCERTAIN";
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
 const SAFE_MODE: &str = "E_SAFE_MODE";
 const TRUST: &str = "E_TRUST";
@@ -699,9 +700,14 @@ impl Host {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn apply_companion_snapshot(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str) -> Result<(), &'static str> {
+        self.apply_companion_snapshot_with_takeover(id, screen_id, expected_revision, record_id, false)
+    }
+
     /// Persists one applied snapshot from the selected record of a validated v4
     /// package; refusals leave snapshot, records, revisions and settings untouched.
-    pub(super) fn apply_companion_snapshot(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str) -> Result<(), &'static str> {
+    pub(super) fn apply_companion_snapshot_with_takeover(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str, takeover: bool) -> Result<(), &'static str> {
         let screens = self.installed_companion_manifest(id, screen_id)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
         let document = self.record_document(id, &screens.screen)?;
@@ -710,19 +716,24 @@ impl Host {
         if document.selection.as_deref() != Some(record_id) { return Err(RECORD_SELECTION); }
         validate_record(&screens.screen, &record.values)?;
         let snapshot = build_companion_snapshot(id, &installed, &screens, record_id, document.revision, &record.values)?;
-        self.companion_owner_gate(id)?;
+        let previous = self.store.load_applied_snapshot();
+        self.companion_owner_gate(&previous, id, takeover)?;
         match self.store.write_applied_snapshot(&snapshot) {
             Ok(()) => Ok(()),
-            // R3-001: a failed publish may still have changed disk; derive state from that read.
-            Err(error) => { let _ = self.companion_owner_gate(id); Err(error) }
+            // R3-001: compare the re-read with the captured previous state.
+            Err(error) => {
+                let after = self.store.load_applied_snapshot();
+                Err(companion_apply_error(&previous, error, after))
+            }
         }
     }
 
-    /// One owner: Absent/same-owner writable, other owner CONFLICT, invalid state STORAGE (no takeover in T5a).
-    fn companion_owner_gate(&self, id: &str) -> Result<(), &'static str> {
-        match self.store.load_applied_snapshot() {
+    /// One owner: Absent/same-owner writable; a different owner needs deliberate
+    /// `takeover` (after every gate) and invalid stored state is always STORAGE.
+    fn companion_owner_gate(&self, state: &AppliedSnapshotState, id: &str, takeover: bool) -> Result<(), &'static str> {
+        match state {
             AppliedSnapshotState::Absent => Ok(()),
-            AppliedSnapshotState::Valid(current) if current.owner.id == id => Ok(()),
+            AppliedSnapshotState::Valid(current) if current.owner.id == id || takeover => Ok(()),
             AppliedSnapshotState::Valid(_) => Err(CONFLICT),
             _ => Err(STORAGE),
         }
@@ -731,9 +742,14 @@ impl Host {
     /// Explicit owner-agnostic Clear; refuses in safe mode and never touches records/settings/registry.
     pub(super) fn clear_companion_snapshot(&mut self) -> Result<(), &'static str> {
         if self.safe_mode { return Err(SAFE_MODE); }
-        let result = self.store.clear_applied_snapshot();
-        if result.is_err() { let _ = self.store.load_applied_snapshot(); } // R3-001: derive state from disk.
-        result
+        let previous = self.store.load_applied_snapshot();
+        match self.store.clear_applied_snapshot() {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let after = self.store.load_applied_snapshot();
+                Err(companion_clear_error(&previous, error, after))
+            }
+        }
     }
 
     /// Current committed capabilities for re-consent comparison before an update.
@@ -767,6 +783,12 @@ impl Host {
     pub(super) fn fail_after_rename(&self) {
         self.store.fail_after_rename();
     }
+
+    #[cfg(test)]
+    pub(super) fn fail_companion_snapshot_after_rename(&self) { self.store.fail_snapshot_after_rename(); }
+
+    #[cfg(test)]
+    pub(super) fn fail_companion_snapshot_clear_sync(&self) { self.store.fail_snapshot_clear_sync(); }
 
     #[cfg(test)]
     pub(super) fn leave_run_marker(&mut self) {
@@ -1415,6 +1437,14 @@ impl Host {
         }
         self.commit(next)
     }
+}
+
+fn companion_apply_error(previous: &AppliedSnapshotState, error: &'static str, after: AppliedSnapshotState) -> &'static str {
+    if after == *previous { error } else { UNCERTAIN }
+}
+
+fn companion_clear_error(previous: &AppliedSnapshotState, error: &'static str, after: AppliedSnapshotState) -> &'static str {
+    if after == AppliedSnapshotState::Absent || after != *previous { UNCERTAIN } else { error }
 }
 
 fn validate_record(screen: &Screen, values: &BTreeMap<String, Value>) -> Result<(), &'static str> {
@@ -4878,13 +4908,13 @@ mod t5a_tests {
         assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         host.store.fail_snapshot_after_rename();
-        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
-        assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err("E_UNCERTAIN"));
+        assert_eq!(serde_json::to_value(applied(&host)).unwrap()["source"]["revision"], revision);
         install_active(&mut host, dir.path(), OTHER, &other_bytes);
         let (_, other_revision) = add_record(&mut host, OTHER, values(json!({})), true);
         assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Err(CONFLICT));
         host.store.fail_snapshot_clear_sync();
-        assert_eq!(host.clear_companion_snapshot(), Err(STORAGE));
+        assert_eq!(host.clear_companion_snapshot(), Err("E_UNCERTAIN"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Ok(()));
         let before = snapshot_bytes(&root);
@@ -4924,5 +4954,132 @@ mod t5a_tests {
         host.select_record(ID, "list", created.revision, &created.id).unwrap();
         assert_eq!(snapshot_bytes(&v4_root), before);
         assert_eq!(applied(&host).source.record, "r1");
+    }
+}
+
+#[cfg(test)]
+mod t5b_tests {
+    use super::*;
+    use crate::mod_host::{import, store::AppliedSnapshotState};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse("1.0.0").unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"voice","label":"Voice","type":"enum","values":["voice-a","voice-b"],"default":"voice-a"},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"thinking","label":"Thinking","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"gesture","label":"Gesture","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"poses","label":"Poses","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        let doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"companion":{{"name":"name","personality":"personality","voice":"voice","avatar":"avatar","animations.thinking":"thinking","animations.idle":"idle","animations.gesture":"gesture","poses":"poses"}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision;
+        let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn values(overrides: Value) -> BTreeMap<String, Value> {
+        let mut map = json!({"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","thinking":"think_01","idle":["idle-1"],"gesture":[],"poses":["pose-1"],"ready":true}).as_object().unwrap().clone();
+        for (key, value) in overrides.as_object().unwrap() { if value.is_null() { map.remove(key); } else { map.insert(key.clone(), value.clone()); } }
+        map.into_iter().collect()
+    }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>, select: bool) -> (String, u64) {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        (made.id.clone(), if select { host.select_record(id, "list", made.revision, &made.id).unwrap().revision } else { made.revision })
+    }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+
+    #[test]
+    fn takeover_requires_all_gates_and_atomically_replaces_the_owner() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, id_rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false), Ok(()));
+        let owner_bytes = snapshot_bytes(&root);
+        let (_, mut other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        host.safe_mode = true; assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(SAFE_MODE)); host.safe_mode = false;
+        let package = root.join("packages").join(OTHER).join("1.0.0/mod.json"); let original = fs::read(&package).unwrap();
+        fs::write(&package, b"tampered").unwrap(); assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(DIGEST)); fs::write(&package, &original).unwrap();
+        let m = host.state.mods.get_mut(OTHER).unwrap(); m.capabilities = vec!["ui.screens".into()];
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(CAPABILITY));
+        let m = host.state.mods.get_mut(OTHER).unwrap(); m.capabilities = vec!["ui.screens".into(), "companion.profile".into()]; let digest = m.digest.clone();
+        host.state.revocations.entry(OTHER.into()).or_default().insert(digest);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(TRUST)); host.state.revocations.remove(OTHER);
+        fs::write(&package, b"not json").unwrap(); host.state.mods.get_mut(OTHER).unwrap().digest = import::sha256(b"not json");
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(SCHEMA));
+        fs::write(&package, &original).unwrap(); host.state.mods.get_mut(OTHER).unwrap().digest = import::sha256(&original);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev - 1, "r1", true), Err(REVISION));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "ghost", true), Err(RECORD_MISSING));
+        let (second, rev) = add_record(&mut host, OTHER, values(json!({})), false);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", rev, &second, true), Err(RECORD_SELECTION));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        let bad = json!({"schema":2,"revision":4,"nextId":3,"records":[{"id":"r1","values":{"name":"Aki"}},{"id":"r2","values":{"name":"B","ready":true}}],"selection":"r1"});
+        fs::write(root.join("data").join(OTHER).join("screens/list.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", 4, "r1", true), Err(RECORD_REQUIRED));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        let restored = host.edit_record(OTHER, "list", 4, "r1", values(json!({}))).unwrap();
+        let bad_value = host.edit_record(OTHER, "list", restored.revision, "r1", values(json!({"avatar":"a/b"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", bad_value.revision, "r1", true), Err("E_SNAPSHOT_VALUE"));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        other_rev = host.edit_record(OTHER, "list", bad_value.revision, "r1", values(json!({}))).unwrap().revision;
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Ok(()));
+        let taken = serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap();
+        assert_eq!(taken["owner"]["id"], OTHER);
+        assert_eq!(taken["source"]["record"], "r1");
+        assert_eq!(taken["source"]["revision"], other_rev);
+        assert_eq!(taken["roles"]["name"], "Aki");
+        assert!(!String::from_utf8(snapshot_bytes(&root)).unwrap().contains(ID));
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 1);
+        let edited = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Yuki"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false), Ok(()));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false), Err(CONFLICT));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true), Ok(()));
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], ID);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", true), Ok(()));
+        let before = snapshot_bytes(&root);
+        host.store.fail_snapshot_before_rename();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), before);
+        host.store.fail_snapshot_after_rename();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true), Err("E_UNCERTAIN"));
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], ID);
+    }
+}
+
+#[cfg(test)]
+mod t5b2_tests {
+    use super::*;
+    use crate::mod_host::{companion::{AppliedSnapshot, SnapshotOwner, SnapshotSource}, store::AppliedSnapshotState};
+    fn valid(owner: &str) -> AppliedSnapshotState {
+        AppliedSnapshotState::Valid(AppliedSnapshot {
+            schema: companion::SCHEMA_VERSION,
+            owner: SnapshotOwner { id: owner.into(), digest: "a".repeat(64), capabilities: vec!["ui.screens".into(), "companion.profile".into()], provenance: ApprovalKind::CuratedPin },
+            source: SnapshotSource { screen: "list".into(), record: "r1".into(), revision: 2 },
+            roles: BTreeMap::new(),
+        })
+    }
+    #[test]
+    fn uncertain_outcome_is_plain_only_when_disk_matches_previous() {
+        let old = valid("profile.screens"); let new = valid("other.screens"); let absent = AppliedSnapshotState::Absent;
+        for unknown in [AppliedSnapshotState::Empty, AppliedSnapshotState::Corrupt, AppliedSnapshotState::Unreadable, AppliedSnapshotState::Oversized, AppliedSnapshotState::UnknownKey, AppliedSnapshotState::InvalidSchema] {
+            assert_eq!(companion_apply_error(&absent, STORAGE, unknown.clone()), "E_UNCERTAIN");
+            assert_eq!(companion_apply_error(&old, STORAGE, unknown.clone()), "E_UNCERTAIN");
+            assert_eq!(companion_clear_error(&old, STORAGE, unknown), "E_UNCERTAIN");
+        }
+        assert_eq!(companion_apply_error(&absent, STORAGE, absent.clone()), STORAGE);
+        assert_eq!(companion_apply_error(&old, "E_SNAPSHOT_VALUE", old.clone()), "E_SNAPSHOT_VALUE");
+        assert_eq!(companion_apply_error(&old, STORAGE, absent.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_apply_error(&old, STORAGE, new.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_apply_error(&absent, STORAGE, new.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_clear_error(&old, STORAGE, old.clone()), STORAGE);
+        assert_eq!(companion_clear_error(&old, STORAGE, new.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_clear_error(&absent, STORAGE, absent.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_clear_error(&AppliedSnapshotState::Corrupt, STORAGE, AppliedSnapshotState::Corrupt), STORAGE);
     }
 }

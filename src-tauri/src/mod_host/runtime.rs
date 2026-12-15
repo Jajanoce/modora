@@ -682,6 +682,32 @@ impl ModHostState {
         self.mutate_host(|host| host.select_record(id, screen_id, expected_revision, record_id))
     }
 
+    pub(crate) fn companion_apply(
+        &self,
+        caller: &Caller,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+        takeover: bool,
+    ) -> Result<(), &'static str> {
+        caller.require_main()?;
+        self.mutate_host(|host| {
+            host.apply_companion_snapshot_with_takeover(
+                id,
+                screen_id,
+                expected_revision,
+                record_id,
+                takeover,
+            )
+        })
+    }
+
+    pub(crate) fn companion_clear(&self, caller: &Caller) -> Result<(), &'static str> {
+        caller.require_main()?;
+        self.mutate_host(|host| host.clear_companion_snapshot())
+    }
+
     pub(crate) fn inspect_import(
         &self,
         caller: &Caller,
@@ -903,6 +929,20 @@ impl ModHostState {
             if let Some(host) = guard.host.as_mut() {
                 host.fail_after_rename();
             }
+        }
+    }
+
+    #[cfg(test)]
+    fn fail_next_companion_write_after_rename(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(host) = guard.host.as_mut() { host.fail_companion_snapshot_after_rename(); }
+        }
+    }
+
+    #[cfg(test)]
+    fn fail_next_companion_clear_sync(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(host) = guard.host.as_mut() { host.fail_companion_snapshot_clear_sync(); }
         }
     }
 }
@@ -1217,6 +1257,31 @@ pub(crate) fn mod_host_screen_select(
     state
         .screen_select(&caller, &id, &screen_id, expected_revision, &record_id)
         .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_companion_apply(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    id: String,
+    screen_id: String,
+    expected_revision: u64,
+    record_id: String,
+    takeover: bool,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    state
+        .companion_apply(&caller, &id, &screen_id, expected_revision, &record_id, takeover)
+        .map_err(|error| error.to_owned())
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_companion_clear(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    state.companion_clear(&caller).map_err(|error| error.to_owned())
 }
 
 #[tauri::command]
@@ -5192,4 +5257,143 @@ mod tests {
         assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
     }
+
+    // T5B_BEGIN
+    const COMPANION_ID: &str = "fixture.companion";
+    const COMPANION_OTHER: &str = "fixture.other";
+    fn companion_manifest(id: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        let doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"companion":{{"name":"name","personality":"personality","avatar":"avatar","animations.idle":"idle"}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn companion_values(overrides: Value) -> Values {
+        let mut map = json!({"name":"Aki","personality":"Calm","avatar":"default-vita","idle":["idle-1"],"ready":true}).as_object().unwrap().clone();
+        for (key, value) in overrides.as_object().unwrap() { if value.is_null() { map.remove(key); } else { map.insert(key.clone(), value.clone()); } }
+        map
+    }
+    fn install_companion(state: &ModHostState, dir: &Path, id: &str, revision: u64) -> u64 {
+        let bytes = companion_manifest(id); let path = input(dir, &format!("{id}.json"), &bytes);
+        let installed = install_fixture(state, &path, &bytes, revision);
+        state.activate(&main_caller(), id, installed).unwrap().revision
+    }
+    fn companion_state(root: &Path, dir: &Path) -> (Arc<ModHostState>, Arc<RecordingSink>, u64) {
+        let (state, sink) = start(root); install_companion(&state, dir, COMPANION_ID, 0);
+        let made = state.screen_create(&main_caller(), COMPANION_ID, "list", 0, companion_values(json!({}))).unwrap();
+        let selected = state.screen_select(&main_caller(), COMPANION_ID, "list", made.revision, &made.id).unwrap();
+        (state, sink, selected.revision)
+    }
+    fn companion_snapshot_bytes(root: &Path) -> Option<Vec<u8>> { fs::read(root.join("companion/snapshot.json")).ok() }
+
+    #[test]
+    fn companion_commands_require_main_before_any_read_or_change() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path());
+        let doc = root.join("data").join(COMPANION_ID).join("screens/list.json"); let doc_before = fs::read(&doc).unwrap();
+        fs::write(root.join("packages").join(COMPANION_ID).join("1.0.0/mod.json"), b"damaged").unwrap();
+        let registry_before = state.snapshot(&main_caller()).unwrap(); sink.clear();
+        for label in ["overlay", "popup"] {
+            assert_eq!(state.companion_apply(&caller(label), COMPANION_ID, "list", revision, "r1", false).err(), Some("E_UNAUTHORIZED"));
+            assert_eq!(state.companion_apply(&caller(label), COMPANION_ID, "list", revision, "r1", true).err(), Some("E_UNAUTHORIZED"));
+            assert_eq!(state.companion_clear(&caller(label)).err(), Some("E_UNAUTHORIZED"));
+        }
+        let external = Url::parse("https://example.invalid/app").unwrap();
+        assert_eq!(Caller::from_parts("main", &external, &policy()).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(fs::read(&doc).unwrap(), doc_before);
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+
+    #[test]
+    fn companion_commands_propagate_errors_take_over_atomically_and_publish_nothing() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, id_rev) = companion_state(&root, dir.path());
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        install_companion(&state, dir.path(), COMPANION_OTHER, registry_rev);
+        let made = state.screen_create(&main_caller(), COMPANION_OTHER, "list", 0, companion_values(json!({}))).unwrap();
+        let mut other_rev = state.screen_select(&main_caller(), COMPANION_OTHER, "list", made.revision, &made.id).unwrap().revision;
+        let other_doc = root.join("data").join(COMPANION_OTHER).join("screens/list.json"); let other_before = fs::read(&other_doc).unwrap();
+        let settings = root.join("data").join(COMPANION_ID).join("settings.json"); let settings_before = fs::read(&settings).ok();
+        let registry_before = state.snapshot(&main_caller()).unwrap(); sink.clear();
+        for (result, code) in [
+            (state.companion_apply(&main_caller(), COMPANION_ID, "other", id_rev, "r1", false), "E_NOT_FOUND"),
+            (state.companion_apply(&main_caller(), COMPANION_ID, "list", id_rev - 1, "r1", false), "E_REVISION"),
+            (state.companion_apply(&main_caller(), COMPANION_ID, "list", id_rev, "ghost", false), "E_RECORD_MISSING"),
+        ] { assert_eq!(result.err(), Some(code)); }
+        let made2 = state.screen_create(&main_caller(), COMPANION_ID, "list", id_rev, companion_values(json!({}))).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", made2.revision, &made2.id, false).err(), Some("E_RECORD_SELECTION"));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(fs::read(&other_doc).unwrap(), other_before);
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", made2.revision, "r1", false), Ok(()));
+        let snapshot_id = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_id).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", false).err(), Some("E_CONFLICT"));
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_id);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev - 1, "r1", true).err(), Some("E_REVISION"));
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_id);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true), Ok(()));
+        let snapshot_other = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_other).unwrap()["owner"]["id"], COMPANION_OTHER);
+        assert_ne!(snapshot_other, snapshot_id);
+        let edited = state.screen_edit(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", companion_values(json!({"name":"Yuki"}))).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", edited.revision, "r1", false), Ok(()));
+        other_rev = edited.revision;
+        let doc_before_clear = fs::read(&other_doc).unwrap();
+        assert_eq!(state.companion_clear(&main_caller()), Ok(()));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.companion_clear(&main_caller()), Ok(()));
+        assert_eq!(fs::read(&other_doc).unwrap(), doc_before_clear);
+        assert_eq!(fs::read(&settings).ok(), settings_before);
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        let _ = other_rev;
+    }
+
+    #[test]
+    fn companion_commands_refuse_safe_mode_and_screen_operations_never_auto_apply() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path());
+        sink.clear();
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert!(state.screen_load(&main_caller(), COMPANION_ID, Some("list")).is_ok());
+        let made = state.screen_create(&main_caller(), COMPANION_ID, "list", revision, companion_values(json!({}))).unwrap();
+        let edited = state.screen_edit(&main_caller(), COMPANION_ID, "list", made.revision, "r1", companion_values(json!({"name":"New"}))).unwrap();
+        let selected = state.screen_select(&main_caller(), COMPANION_ID, "list", edited.revision, "r1").unwrap();
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", selected.revision, "r1", false), Ok(()));
+        let snapshot_before = companion_snapshot_bytes(&root).unwrap();
+        let deleted = state.screen_delete(&main_caller(), COMPANION_ID, "list", selected.revision, &made.id).unwrap();
+        assert!(state.screen_load(&main_caller(), COMPANION_ID, Some("list")).is_ok());
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_before);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        drop(state);
+        let doc = root.join("data").join(COMPANION_ID).join("screens/list.json"); let doc_before_safe = fs::read(&doc).unwrap();
+        let (state, sink_safe) = reopen_at(&root, true);
+        let registry_before = state.snapshot(&main_caller()).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", deleted.revision, "r1", false).err(), Some("E_SAFE_MODE"));
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", deleted.revision, "r1", true).err(), Some("E_SAFE_MODE"));
+        assert_eq!(state.companion_clear(&main_caller()).err(), Some("E_SAFE_MODE"));
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_before);
+        assert_eq!(fs::read(&doc).unwrap(), doc_before_safe);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_before.revision);
+        assert!(sink_safe.revisions().is_empty() && sink_safe.phases().is_empty() && sink_safe.intents().is_empty());
+    }
+    // T5B2_BEGIN
+    #[test]
+    fn companion_commands_propagate_uncertain_outcome_exactly_without_side_effects() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_before = state.snapshot(&main_caller()).unwrap();
+        state.fail_next_companion_write_after_rename();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false).err(), Some("E_UNCERTAIN"));
+        assert_eq!(serde_json::from_slice::<Value>(&companion_snapshot_bytes(&root).unwrap()).unwrap()["owner"]["id"], COMPANION_ID);
+        state.fail_next_companion_clear_sync();
+        assert_eq!(state.companion_clear(&main_caller()).err(), Some("E_UNCERTAIN"));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    // T5B2_END
+    // T5B_END
 }

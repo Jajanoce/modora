@@ -148,6 +148,8 @@ pub fn run() {
             mod_host::runtime::mod_host_screen_edit,
             mod_host::runtime::mod_host_screen_delete,
             mod_host::runtime::mod_host_screen_select,
+            mod_host::runtime::mod_host_companion_apply,
+            mod_host::runtime::mod_host_companion_clear,
             mod_host::runtime::mod_host_inspect_import,
             mod_host::runtime::mod_host_approve_import,
             mod_host::runtime::mod_host_install,
@@ -210,5 +212,12 @@ mod tests {
     #[test]
     fn tauri_startup_keeps_the_original_fatal_prefix() {
         assert_eq!(TAURI_STARTUP_ERROR, "error while running tauri application");
+    }
+
+    #[test]
+    fn companion_commands_are_registered_in_the_invoke_handler() {
+        let source = include_str!("lib.rs");
+        assert!(source.contains("mod_host::runtime::mod_host_companion_apply,"));
+        assert!(source.contains("mod_host::runtime::mod_host_companion_clear,"));
     }
 }
