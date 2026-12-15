@@ -5918,15 +5918,28 @@ mod t6a_tests {
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         assert_eq!(fs::read(root_a.join("companion/revision")).unwrap(), b"abc");
         let dir_c = tempfile::tempdir().unwrap(); let root_c = dir_c.path().join("host");
-        let (clear_host, valid_c, _) = owner_applied(dir_c.path(), &root_c, &bytes, pins.clone());
+        let (clear_host, _, _) = owner_applied(dir_c.path(), &root_c, &bytes, pins.clone());
         drop(clear_host);
         fs::write(root_c.join("companion/revision"), b"abc").unwrap();
         let mut clear_host = reopen(&root_c, pins.clone());
-        assert_eq!(clear_host.clear_companion_snapshot(), Err(STORAGE));
-        let revision = clear_host.get_snapshot().revision;
-        assert_eq!(clear_host.deactivate(ID, revision), Err(UNCERTAIN));
-        assert_eq!(snapshot_bytes(&root_c), valid_c);
+        assert_eq!(clear_host.clear_companion_snapshot(), Err(UNCERTAIN));
+        assert_eq!(clear_host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!root_c.join("companion/snapshot.json").exists());
         assert_eq!(fs::read(root_c.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(clear_host.effective_companion_revision(), Err(STORAGE));
+        let dir_d = tempfile::tempdir().unwrap(); let root_d = dir_d.path().join("host");
+        let (deactivate_host, _, _) = owner_applied(dir_d.path(), &root_d, &bytes, pins.clone());
+        drop(deactivate_host);
+        fs::write(root_d.join("companion/revision"), b"abc").unwrap();
+        let mut deactivate_host = reopen(&root_d, pins.clone());
+        let revision = deactivate_host.get_snapshot().revision;
+        assert_eq!(deactivate_host.deactivate(ID, revision), Err(UNCERTAIN));
+        assert_eq!(deactivate_host.get_snapshot().revision, revision + 1);
+        assert!(!deactivate_host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+        assert_eq!(deactivate_host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!root_d.join("companion/snapshot.json").exists());
+        assert_eq!(fs::read(root_d.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(deactivate_host.effective_companion_revision(), Err(STORAGE));
         let dir_p = tempfile::tempdir().unwrap(); let root_p = dir_p.path().join("host");
         let (mut purge_host, valid_p, _) = owner_applied(dir_p.path(), &root_p, &bytes, pins.clone());
         let revision = purge_host.get_snapshot().revision;
@@ -6249,5 +6262,27 @@ mod t6b_tests {
         assert_eq!(snapshot_bytes(&root), valid);
         assert_eq!(host.get_snapshot().revision, revision);
         assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+    }
+    #[test]
+    fn update_and_rollback_hooks_report_uncertain_removing_snapshot_when_counter_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let pins = vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins);
+        let valid = snapshot_bytes(&root);
+        fs::write(root.join("companion/revision"), b"abc").unwrap();
+        let input = write_input(dir.path(), "v11.json", &v2);
+        assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        assert_eq!(host.rollback(ID, revision), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, revision + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(host.effective_companion_revision(), Err(STORAGE));
     }
 }

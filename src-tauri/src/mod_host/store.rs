@@ -1340,10 +1340,12 @@ impl Store {
         self.clear_snapshot(false)
     }
 
-    /// Safe-mode open and purge only: removes the snapshot even when the
-    /// auxiliary counter cannot be bumped. The counter is never repaired: Apply
-    /// wrote it first, so it is always >= any applied revision, and a corrupt
-    /// counter keeps blocking Apply with `E_STORAGE`.
+    /// Strict clear removes the snapshot even when the auxiliary counter cannot
+    /// be bumped, returning `E_UNCERTAIN` after the removal; best-effort mode
+    /// (safe-mode open and purge only) stays silent. The counter is never
+    /// repaired: Apply wrote it first, so it is always >= any applied revision
+    /// (a later Apply cannot reuse a revision), while a corrupt counter keeps
+    /// blocking Apply and the effective-revision getter with `E_STORAGE`.
     pub(super) fn clear_applied_snapshot_best_effort(&self) -> Result<(), &'static str> {
         self.clear_snapshot(true)
     }
@@ -1373,6 +1375,7 @@ impl Store {
         let Some(directory) = self.open_companion_dir()? else {
             return Ok(());
         };
+        let mut bump_failed = false;
         match openat_nofollow(&directory, SNAPSHOT_FILE, libc::O_RDONLY | libc::O_NONBLOCK) {
             Ok(file) => {
                 if !file.metadata().map_err(|_| STORAGE)?.is_file() { return Err(STORAGE); }
@@ -1382,7 +1385,7 @@ impl Store {
                     let next = read_revision_counter_at(&directory)?.unwrap_or(0).max(current).checked_add(1).ok_or(STORAGE)?;
                     write_atomic_at_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)
                 })();
-                if !ignore_counter_error { bumped?; }
+                bump_failed = !ignore_counter_error && bumped.is_err();
                 match unlink_at(&directory, SNAPSHOT_FILE) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1393,7 +1396,8 @@ impl Store {
             Err(_) => return Err(STORAGE),
         }
         self.clear_sync_precheck()?;
-        directory.sync_all().map_err(|_| STORAGE)
+        directory.sync_all().map_err(|_| STORAGE)?;
+        if bump_failed { Err("E_UNCERTAIN") } else { Ok(()) }
     }
 
     #[cfg(not(unix))]
@@ -1403,6 +1407,7 @@ impl Store {
             return Ok(());
         }
         let path = directory.join(SNAPSHOT_FILE);
+        let mut bump_failed = false;
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => {
                 let bumped = (|| -> Result<(), &'static str> {
@@ -1410,7 +1415,7 @@ impl Store {
                     let next = read_revision_counter_path(&directory)?.unwrap_or(0).max(current).checked_add(1).ok_or(STORAGE)?;
                     write_atomic_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)
                 })();
-                if !ignore_counter_error { bumped?; }
+                bump_failed = !ignore_counter_error && bumped.is_err();
                 if let Err(error) = fs::remove_file(&path) {
                     if error.kind() != io::ErrorKind::NotFound { return Err(STORAGE); }
                 }
@@ -1420,7 +1425,8 @@ impl Store {
             Err(_) => return Err(STORAGE),
         }
         self.clear_sync_precheck()?;
-        sync_dir(&directory).map_err(|_| STORAGE)
+        sync_dir(&directory).map_err(|_| STORAGE)?;
+        if bump_failed { Err("E_UNCERTAIN") } else { Ok(()) }
     }
 
     /// Opens the host-owned companion directory from the verified private
@@ -2532,10 +2538,10 @@ mod tests {
             assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
             assert_eq!(fs::read(&counter_path).unwrap(), bad);
         }
-        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
-        assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
+        assert_eq!(store.clear_applied_snapshot(), Err("E_UNCERTAIN"));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
         assert_eq!(fs::read(&counter_path).unwrap(), b"99999999999999999999");
-        assert!(matches!(store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
         seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
         let outside = dir.path().join("outside");
         fs::write(&outside, b"2").unwrap();
@@ -4011,7 +4017,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_keeps_snapshot_when_counter_cannot_be_read_or_written() {
+    fn strict_clear_removes_snapshot_and_reports_uncertain_when_counter_cannot_be_read_or_written() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("v1");
         let store = Store::open(&root).unwrap();
@@ -4020,18 +4026,29 @@ mod tests {
         let companion = root.join("companion");
         let snapshot_path = companion.join("snapshot.json");
         let counter_path = companion.join("revision");
-        let before = fs::read(&snapshot_path).unwrap();
         fs::write(&counter_path, b"abc").unwrap();
-        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
-        assert_eq!(fs::read(&snapshot_path).unwrap(), before);
+        assert_eq!(store.clear_applied_snapshot(), Err("E_UNCERTAIN"));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
         assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
         assert_eq!(store.effective_companion_revision(), Err(STORAGE));
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
         fs::remove_file(&counter_path).unwrap();
         fs::create_dir(&counter_path).unwrap();
-        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
-        assert_eq!(fs::read(&snapshot_path).unwrap(), before);
+        assert_eq!(store.clear_applied_snapshot(), Err("E_UNCERTAIN"));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
         assert!(counter_path.is_dir());
         fs::remove_dir(&counter_path).unwrap();
+        fs::write(&counter_path, b"abc").unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        fs::remove_file(&snapshot_path).unwrap();
+        fs::create_dir(&snapshot_path).unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert!(snapshot_path.is_dir());
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
     }
 
     #[test]
@@ -4101,6 +4118,7 @@ mod t5a_tests {
         assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 1);
         assert_eq!(store.clear_applied_snapshot(), Ok(()));
         assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"2");
         assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 1);
         assert!(!root.join("data").exists());
     }
