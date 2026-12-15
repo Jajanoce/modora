@@ -1191,6 +1191,34 @@ impl Store {
         }
     }
 
+    /// Effective companion revision: monotonic max of the persisted counter and
+    /// a valid snapshot's applied revision. A missing counter reads as 0; a
+    /// corrupt or unreadable counter is `E_STORAGE`.
+    pub(super) fn effective_companion_revision(&self) -> Result<u64, &'static str> {
+        let counter = self.read_revision_counter()?.unwrap_or(0);
+        let snapshot = match self.load_applied_snapshot() {
+            AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision,
+            _ => 0,
+        };
+        Ok(counter.max(snapshot))
+    }
+
+    fn read_revision_counter(&self) -> Result<Option<u64>, &'static str> {
+        #[cfg(unix)]
+        {
+            match self.open_companion_dir()? {
+                Some(directory) => read_revision_counter_at(&directory),
+                None => Ok(None),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let directory = self.root.join(SNAPSHOT_DIR);
+            if !private_dir_exists(&directory)? { return Ok(None); }
+            read_revision_counter_path(&directory)
+        }
+    }
+
     /// Validates and encodes first, then atomically replaces the single
     /// host-owned applied snapshot; invalid snapshots never reach disk.
     pub(super) fn write_applied_snapshot(
@@ -1305,16 +1333,29 @@ impl Store {
         write_atomic_hooked(&directory, SNAPSHOT_FILE, &bytes, &before_rename, &after_rename)
     }
 
-    /// Removes the single host-owned snapshot; a missing file in an existing
+    /// Removes the single host-owned snapshot, bumping the persisted revision
+    /// counter first whenever an entry exists; a missing file in an existing
     /// companion directory still syncs it so a retry is durable.
     pub(super) fn clear_applied_snapshot(&self) -> Result<(), &'static str> {
+        self.clear_snapshot(false)
+    }
+
+    /// Safe-mode open and purge only: removes the snapshot even when the
+    /// auxiliary counter cannot be bumped. The counter is never repaired: Apply
+    /// wrote it first, so it is always >= any applied revision, and a corrupt
+    /// counter keeps blocking Apply with `E_STORAGE`.
+    pub(super) fn clear_applied_snapshot_best_effort(&self) -> Result<(), &'static str> {
+        self.clear_snapshot(true)
+    }
+
+    fn clear_snapshot(&self, ignore_counter_error: bool) -> Result<(), &'static str> {
         #[cfg(unix)]
         {
-            self.clear_snapshot_unix()
+            self.clear_snapshot_unix(ignore_counter_error)
         }
         #[cfg(not(unix))]
         {
-            self.clear_snapshot_path()
+            self.clear_snapshot_path(ignore_counter_error)
         }
     }
 
@@ -1328,7 +1369,7 @@ impl Store {
     }
 
     #[cfg(unix)]
-    fn clear_snapshot_unix(&self) -> Result<(), &'static str> {
+    fn clear_snapshot_unix(&self, ignore_counter_error: bool) -> Result<(), &'static str> {
         let Some(directory) = self.open_companion_dir()? else {
             return Ok(());
         };
@@ -1336,6 +1377,12 @@ impl Store {
             Ok(file) => {
                 if !file.metadata().map_err(|_| STORAGE)?.is_file() { return Err(STORAGE); }
                 drop(file);
+                let bumped = (|| -> Result<(), &'static str> {
+                    let current = match self.load_applied_snapshot() { AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision, _ => 0 };
+                    let next = read_revision_counter_at(&directory)?.unwrap_or(0).max(current).checked_add(1).ok_or(STORAGE)?;
+                    write_atomic_at_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)
+                })();
+                if !ignore_counter_error { bumped?; }
                 match unlink_at(&directory, SNAPSHOT_FILE) {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1350,7 +1397,7 @@ impl Store {
     }
 
     #[cfg(not(unix))]
-    fn clear_snapshot_path(&self) -> Result<(), &'static str> {
+    fn clear_snapshot_path(&self, ignore_counter_error: bool) -> Result<(), &'static str> {
         let directory = self.root.join(SNAPSHOT_DIR);
         if !private_dir_exists(&directory)? {
             return Ok(());
@@ -1358,6 +1405,12 @@ impl Store {
         let path = directory.join(SNAPSHOT_FILE);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => {
+                let bumped = (|| -> Result<(), &'static str> {
+                    let current = match self.load_applied_snapshot() { AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision, _ => 0 };
+                    let next = read_revision_counter_path(&directory)?.unwrap_or(0).max(current).checked_add(1).ok_or(STORAGE)?;
+                    write_atomic_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)
+                })();
+                if !ignore_counter_error { bumped?; }
                 if let Err(error) = fs::remove_file(&path) {
                     if error.kind() != io::ErrorKind::NotFound { return Err(STORAGE); }
                 }
@@ -2434,12 +2487,12 @@ mod tests {
         assert_eq!(store.write_applied_snapshot(&updated), Ok(()));
         assert_eq!(snapshot_revision(&store), 2);
         assert_eq!(store.clear_applied_snapshot(), Ok(()));
-        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"2");
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"3");
         drop(store);
         let store = reopen(&root);
         assert_eq!(store.write_applied_snapshot(&original), Ok(()));
-        assert_eq!(snapshot_revision(&store), 3);
-        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"3");
+        assert_eq!(snapshot_revision(&store), 4);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"4");
     }
 
     #[test]
@@ -2479,9 +2532,10 @@ mod tests {
             assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
             assert_eq!(fs::read(&counter_path).unwrap(), bad);
         }
-        assert_eq!(store.clear_applied_snapshot(), Ok(()));
-        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
         assert_eq!(fs::read(&counter_path).unwrap(), b"99999999999999999999");
+        assert!(matches!(store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
         seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
         let outside = dir.path().join("outside");
         fs::write(&outside, b"2").unwrap();
@@ -3898,6 +3952,115 @@ mod tests {
         assert_eq!(store.create_records_screens("fixture.two").err(), Some(STORAGE));
         assert!(!data.join("fixture.two").exists());
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn effective_companion_revision_uses_max_of_counter_and_valid_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.effective_companion_revision(), Ok(0));
+        let original = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&original), Ok(()));
+        assert_eq!(store.effective_companion_revision(), Ok(1));
+        let companion = root.join("companion");
+        let mut higher: serde_json::Value = serde_json::to_value(&original).unwrap();
+        higher["appliedRevision"] = json!(5);
+        seed_snapshot(&root, &serde_json::to_vec(&higher).unwrap());
+        fs::write(companion.join("revision"), b"2").unwrap();
+        assert_eq!(store.effective_companion_revision(), Ok(5));
+        fs::write(companion.join("revision"), b"9").unwrap();
+        assert_eq!(store.effective_companion_revision(), Ok(9));
+        fs::write(companion.join("revision"), b"abc").unwrap();
+        assert_eq!(store.effective_companion_revision(), Err(STORAGE));
+        fs::write(companion.join("revision"), b"9").unwrap();
+        drop(store);
+        let store = reopen(&root);
+        assert_eq!(store.effective_companion_revision(), Ok(9));
+    }
+
+    #[test]
+    fn clear_bumps_counter_only_when_it_removes_a_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let companion = root.join("companion");
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert!(!companion.exists());
+        assert_eq!(store.effective_companion_revision(), Ok(0));
+        let original = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&original), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"1");
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"2");
+        assert_eq!(store.effective_companion_revision(), Ok(2));
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"2");
+        let mut higher: serde_json::Value = serde_json::to_value(&original).unwrap();
+        higher["appliedRevision"] = json!(7);
+        seed_snapshot(&root, &serde_json::to_vec(&higher).unwrap());
+        assert_eq!(store.effective_companion_revision(), Ok(7));
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"8");
+        assert_eq!(store.effective_companion_revision(), Ok(8));
+        seed_snapshot(&root, b"{not json");
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"9");
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+
+    #[test]
+    fn clear_keeps_snapshot_when_counter_cannot_be_read_or_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let snapshot = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        let companion = root.join("companion");
+        let snapshot_path = companion.join("snapshot.json");
+        let counter_path = companion.join("revision");
+        let before = fs::read(&snapshot_path).unwrap();
+        fs::write(&counter_path, b"abc").unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(fs::read(&snapshot_path).unwrap(), before);
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
+        assert_eq!(store.effective_companion_revision(), Err(STORAGE));
+        fs::remove_file(&counter_path).unwrap();
+        fs::create_dir(&counter_path).unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(fs::read(&snapshot_path).unwrap(), before);
+        assert!(counter_path.is_dir());
+        fs::remove_dir(&counter_path).unwrap();
+    }
+
+    #[test]
+    fn best_effort_clear_removes_snapshot_ignoring_corrupt_or_unwritable_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let snapshot = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        let companion = root.join("companion");
+        let snapshot_path = companion.join("snapshot.json");
+        let counter_path = companion.join("revision");
+        fs::write(&counter_path, b"abc").unwrap();
+        assert_eq!(store.clear_applied_snapshot_best_effort(), Ok(()));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
+        assert_eq!(store.effective_companion_revision(), Err(STORAGE));
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        fs::remove_file(&counter_path).unwrap();
+        fs::create_dir(&counter_path).unwrap();
+        assert_eq!(store.clear_applied_snapshot_best_effort(), Ok(()));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
+        assert!(counter_path.is_dir());
+        fs::remove_dir(&counter_path).unwrap();
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        assert_eq!(store.clear_applied_snapshot_best_effort(), Ok(()));
+        let expected = (snapshot.applied_revision + 1).to_string().into_bytes();
+        assert_eq!(fs::read(&counter_path).unwrap(), expected);
     }
 }
 
