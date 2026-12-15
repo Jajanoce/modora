@@ -691,7 +691,7 @@ impl ModHostState {
         record_id: &str,
         takeover: bool,
         expected_owner: Option<&str>,
-        expected_fingerprint: Option<&str>,
+        expected_applied_revision: Option<u64>,
     ) -> Result<(), &'static str> {
         caller.require_main()?;
         self.mutate_host(|host| {
@@ -702,7 +702,7 @@ impl ModHostState {
                 record_id,
                 takeover,
                 expected_owner,
-                expected_fingerprint,
+                expected_applied_revision,
             )
         })
     }
@@ -1273,7 +1273,7 @@ pub(crate) fn mod_host_companion_apply(
     record_id: String,
     takeover: bool,
     expected_owner: Option<String>,
-    expected_fingerprint: Option<String>,
+    expected_applied_revision: Option<u64>,
 ) -> Result<(), String> {
     let caller = caller_for(&window, &state)?;
     state
@@ -1285,7 +1285,7 @@ pub(crate) fn mod_host_companion_apply(
             &record_id,
             takeover,
             expected_owner.as_deref(),
-            expected_fingerprint.as_deref(),
+            expected_applied_revision,
         )
         .map_err(|error| error.to_owned())
 }
@@ -5298,6 +5298,7 @@ mod tests {
         (state, sink, selected.revision)
     }
     fn companion_snapshot_bytes(root: &Path) -> Option<Vec<u8>> { fs::read(root.join("companion/snapshot.json")).ok() }
+    fn companion_snapshot_revision(bytes: &[u8]) -> u64 { serde_json::from_slice::<Value>(bytes).unwrap()["appliedRevision"].as_u64().unwrap() }
 
     #[test]
     fn companion_commands_require_main_before_any_read_or_change() {
@@ -5341,13 +5342,13 @@ mod tests {
         assert_eq!(fs::read(&other_doc).unwrap(), other_before);
         assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", made2.revision, "r1", false, None, None), Ok(()));
-        let snapshot_id = companion_snapshot_bytes(&root).unwrap(); let snapshot_id_fp = sha256(&snapshot_id);
+        let snapshot_id = companion_snapshot_bytes(&root).unwrap(); let snapshot_id_revision = companion_snapshot_revision(&snapshot_id);
         assert_eq!(serde_json::from_slice::<Value>(&snapshot_id).unwrap()["owner"]["id"], COMPANION_ID);
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", false, None, None).err(), Some("E_CONFLICT"));
         assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_id);
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev - 1, "r1", true, None, None).err(), Some("E_REVISION"));
         assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_id);
-        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(&snapshot_id_fp)), Ok(()));
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(snapshot_id_revision)), Ok(()));
         let snapshot_other = companion_snapshot_bytes(&root).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&snapshot_other).unwrap()["owner"]["id"], COMPANION_OTHER);
         assert_ne!(snapshot_other, snapshot_id);
@@ -5420,18 +5421,20 @@ mod tests {
         let other_rev = state.screen_select(&main_caller(), COMPANION_OTHER, "list", made.revision, &made.id).unwrap().revision;
         let other_doc = root.join("data").join(COMPANION_OTHER).join("screens/list.json"); let other_before = fs::read(&other_doc).unwrap();
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", id_rev, "r1", false, None, None), Ok(()));
-        let snapshot_id = companion_snapshot_bytes(&root).unwrap(); let snapshot_id_fp = sha256(&snapshot_id);
+        let snapshot_id = companion_snapshot_bytes(&root).unwrap(); let snapshot_id_revision = companion_snapshot_revision(&snapshot_id);
         let registry_before = state.snapshot(&main_caller()).unwrap(); sink.clear();
-        for (owner, fp) in [(Some(COMPANION_OTHER), Some(snapshot_id_fp.as_str())), (Some(COMPANION_ID), Some("00")), (Some(COMPANION_ID), None), (None, None)] {
-            assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, owner, fp).err(), Some("E_CONFLICT"));
+        for (owner, revision) in [(Some(COMPANION_OTHER), Some(snapshot_id_revision)), (Some(COMPANION_ID), Some(0)), (Some(COMPANION_ID), None), (None, None)] {
+            assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, owner, revision).err(), Some("E_CONFLICT"));
             assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_id);
         }
-        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(&snapshot_id_fp)), Ok(()));
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(snapshot_id_revision)), Ok(()));
         let snapshot_other = companion_snapshot_bytes(&root).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&snapshot_other).unwrap()["owner"]["id"], COMPANION_OTHER);
         assert_eq!(state.companion_clear(&main_caller()), Ok(()));
-        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(&snapshot_id_fp)).err(), Some("E_CONFLICT"));
-        assert_eq!(companion_snapshot_bytes(&root), None);
+        for (owner, revision) in [(Some(COMPANION_ID), Some(snapshot_id_revision)), (Some(COMPANION_ID), None), (None, Some(snapshot_id_revision))] {
+            assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, owner, revision).err(), Some("E_CONFLICT"));
+            assert_eq!(companion_snapshot_bytes(&root), None);
+        }
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, None, None), Ok(()));
         assert_eq!(fs::read(&other_doc).unwrap(), other_before);
         assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
@@ -5443,13 +5446,45 @@ mod tests {
         let (state, sink, revision) = companion_state(&root, dir.path());
         let registry_before = state.snapshot(&main_caller()).unwrap(); let doc = root.join("data").join(COMPANION_ID).join("screens/list.json"); let doc_before = fs::read(&doc).unwrap();
         sink.clear();
-        for (owner, fp) in [(Some(COMPANION_ID), None), (None, Some("00")), (Some(COMPANION_ID), Some("00"))] {
-            assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, owner, fp).err(), Some("E_CONFLICT"));
+        for (owner, applied_revision) in [(Some(COMPANION_ID), None), (None, Some(0)), (Some(COMPANION_ID), Some(0))] {
+            assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, owner, applied_revision).err(), Some("E_CONFLICT"));
             assert_eq!(companion_snapshot_bytes(&root), None);
             assert_eq!(fs::read(&doc).unwrap(), doc_before);
             assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
         }
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn companion_reapply_after_clear_gets_new_revision_and_stale_takeover_conflicts() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, id_rev) = companion_state(&root, dir.path());
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        install_companion(&state, dir.path(), COMPANION_OTHER, registry_rev);
+        let made = state.screen_create(&main_caller(), COMPANION_OTHER, "list", 0, companion_values(json!({}))).unwrap();
+        let other_rev = state.screen_select(&main_caller(), COMPANION_OTHER, "list", made.revision, &made.id).unwrap().revision;
+        let other_doc = root.join("data").join(COMPANION_OTHER).join("screens/list.json"); let other_before = fs::read(&other_doc).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", id_rev, "r1", false, None, None), Ok(()));
+        let first_bytes = companion_snapshot_bytes(&root).unwrap(); let r1 = companion_snapshot_revision(&first_bytes);
+        assert_eq!(state.companion_clear(&main_caller()), Ok(()));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", id_rev, "r1", false, None, None), Ok(()));
+        let second_bytes = companion_snapshot_bytes(&root).unwrap(); let r2 = companion_snapshot_revision(&second_bytes);
+        assert!(r2 > r1);
+        let first: Value = serde_json::from_slice(&first_bytes).unwrap();
+        let mut second: Value = serde_json::from_slice(&second_bytes).unwrap();
+        second["appliedRevision"] = first["appliedRevision"].clone();
+        assert_eq!(second, first);
+        let registry_before = state.snapshot(&main_caller()).unwrap(); sink.clear();
+        let counter_before = fs::read(root.join("companion/revision")).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(r1)).err(), Some("E_CONFLICT"));
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), second_bytes);
+        assert_eq!(fs::read(&other_doc).unwrap(), other_before);
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter_before);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(r2)), Ok(()));
+        assert_eq!(serde_json::from_slice::<Value>(&companion_snapshot_bytes(&root).unwrap()).unwrap()["owner"]["id"], COMPANION_OTHER);
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
     // T5B_END
