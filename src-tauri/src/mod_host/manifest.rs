@@ -17,7 +17,7 @@ const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 /// integer) on top of the original global 64-key budget shared by the header,
 /// `hostApi`, `settings` and `screen`.
 const SCREENS_MAX_KEYS: usize = super::strict_json::MAX_KEYS + 32 * 7;
-/// v4 adds the required `companion` object plus its five scalar role keys.
+/// v4 adds the optional `companion` object plus its five scalar role keys.
 const SCREENS_V4_MAX_KEYS: usize = SCREENS_MAX_KEYS + 6;
 
 /// Manifest kind carried by a validated candidate and by the mod projection.
@@ -60,6 +60,10 @@ fn version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Version, D::Err
 
 fn present_contribution<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Contribution>, D::Error> {
     Contribution::deserialize(d).map(Some)
+}
+
+fn present_companion<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Companion>, D::Error> {
+    Companion::deserialize(d).map(Some)
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -370,7 +374,7 @@ pub(super) struct ScreensManifest {
     host_api: ApiRange,
     pub(super) capabilities: Vec<String>,
     pub(super) settings: BTreeMap<String, Setting>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_companion")]
     pub(super) companion: Option<Companion>,
     pub(super) screen: Screen,
 }
@@ -415,7 +419,7 @@ impl ScreensManifest {
     }
 }
 
-/// v4 parser: the same one standard screen with a required companion map.
+/// v4 parser: the same one standard screen with an optional companion map.
 struct ScreensV4Manifest;
 
 impl ScreensV4Manifest {
@@ -430,10 +434,10 @@ impl ScreensV4Manifest {
             || manifest.host_api.min.cmp_precedence(&manifest.host_api.max).is_gt()
             || manifest.settings.values().any(|field| !field.accepts(&field.default_value()))
             || !manifest.screen.validate()
-            || !manifest
+            || manifest
                 .companion
                 .as_ref()
-                .is_some_and(|companion| companion.validate(&declared))
+                .is_some_and(|companion| !companion.validate(&declared))
         {
             return Err(SCHEMA);
         }
@@ -1337,6 +1341,24 @@ mod screens_tests {
     }
 
     #[test]
+    fn screens_v4_accepts_an_absent_companion_map_but_not_explicit_null() {
+        let mut absent = v4_fixture();
+        absent.as_object_mut().unwrap().remove("companion");
+        assert_eq!(check_screens(&absent), Ok(()));
+        let parsed = validate_candidate(&serde_json::to_vec(&absent).unwrap()).unwrap();
+        assert_eq!(parsed.kind(), ModKind::Screens);
+        assert_eq!(parsed.id(), "fixture.screens");
+        assert_eq!(
+            parsed.capabilities().to_vec(),
+            vec!["ui.screens".to_owned(), "companion.profile".to_owned()]
+        );
+        let mut explicit_null = v4_fixture();
+        explicit_null["companion"] = Value::Null;
+        assert_eq!(check_screens(&explicit_null), Err("E_SCHEMA"));
+        assert_eq!(check_screens(&v4_fixture()), Ok(()));
+    }
+
+    #[test]
     fn screens_v4_manifest_accepts_scalar_companion_and_companion_capability() {
         let bytes = serde_json::to_vec(&v4_fixture()).unwrap();
         let parsed = validate_candidate(&bytes).unwrap();
@@ -1382,15 +1404,13 @@ mod screens_tests {
             json!({"name":null}),
             json!({"name":7}),
             json!([]),
+            json!("name"),
             Value::Null,
         ] {
             let mut document = v4_fixture();
             document["companion"] = companion.clone();
             assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{companion}");
         }
-        let mut document = v4_fixture();
-        document.as_object_mut().unwrap().remove("companion");
-        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
         for key in ["contribution", "exclusive", "entry", "platforms", "unknown"] {
             let mut document = v4_fixture();
             document[key] = json!([]);
@@ -1449,9 +1469,15 @@ mod screens_tests {
             check_screens(&v3_companion_capability),
             Err("E_CAPABILITY")
         );
-        let mut v3_companion_key = screens_fixture();
-        v3_companion_key["companion"] = json!({"name":"name"});
-        assert_eq!(check_screens(&v3_companion_key), Err("E_SCHEMA"));
+        for companion in [json!({"name":"name"}), json!({}), Value::Null] {
+            let mut v3_companion_key = screens_fixture();
+            v3_companion_key["companion"] = companion.clone();
+            assert_eq!(
+                check_screens(&v3_companion_key),
+                Err("E_SCHEMA"),
+                "{companion}"
+            );
+        }
         assert_eq!(check_screens(&screens_fixture()), Ok(()));
         let v4 = serde_json::to_vec(&v4_fixture()).unwrap();
         let v3 = serde_json::to_vec(&screens_fixture()).unwrap();
