@@ -120,4 +120,67 @@ mod tests {
             Err("E_DIGEST")
         );
     }
+
+    const V3: &[u8] = br#"{"schemaVersion":3,"kind":"screens","id":"fixture.screens","version":"1.0.0","hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":["ui.screens"],"settings":{},"screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":50,"fields":[{"id":"name","label":"Name","type":"string","maxLength":80,"default":""}],"actions":["create","edit","delete","select"]}}"#;
+    const V4: &[u8] = br#"{"schemaVersion":4,"kind":"screens","id":"fixture.screens","version":"1.0.0","hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":["ui.screens","companion.profile"],"settings":{},"companion":{"name":"name"},"screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":50,"fields":[{"id":"name","label":"Name","type":"string","maxLength":80,"default":""}],"actions":["create","edit","delete","select"]}}"#;
+
+    #[test]
+    fn v3_approval_does_not_authorize_v4_without_new_capability_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let v3_path = dir.path().join("v3.json");
+        let v4_path = dir.path().join("v4.json");
+        fs::write(&v3_path, V3).unwrap();
+        fs::write(&v4_path, V4).unwrap();
+        let v3 = Candidate::read(&v3_path).unwrap();
+        let v4 = Candidate::read(&v4_path).unwrap();
+        assert_ne!(v3.digest, v4.digest);
+        assert_eq!(
+            v4.manifest.capabilities().to_vec(),
+            vec!["ui.screens".to_owned(), "companion.profile".to_owned()]
+        );
+        let prior = ["ui.screens".to_owned()];
+        assert_eq!(
+            require_trust(&v4, Some(&v3.digest), Some(&prior), true),
+            Err("E_DIGEST")
+        );
+        assert_eq!(
+            require_trust(&v4, Some(&v4.digest), Some(&prior), false),
+            Err("E_CAPABILITY")
+        );
+        assert_eq!(
+            require_trust(&v4, Some(&v4.digest), Some(&prior), true),
+            Ok(())
+        );
+        let stale = Approval {
+            digest: v3.digest.clone(),
+            source: "local".to_owned(),
+            imported_at: 1,
+        };
+        assert_eq!(
+            check(&v4, &[], Some(&stale), Some(&prior), true),
+            Err("E_DIGEST")
+        );
+        let fresh = Approval {
+            digest: v4.digest.clone(),
+            source: "local".to_owned(),
+            imported_at: 2,
+        };
+        assert_eq!(
+            check(&v4, &[], Some(&fresh), Some(&prior), false),
+            Err("E_CAPABILITY")
+        );
+        assert_eq!(
+            check(&v4, &[], Some(&fresh), Some(&prior), true),
+            Ok(ApprovalKind::LocalApproval)
+        );
+        let same = Approval {
+            digest: v3.digest.clone(),
+            source: "local".to_owned(),
+            imported_at: 3,
+        };
+        assert_eq!(
+            check(&v3, &[], Some(&same), Some(&prior), false),
+            Ok(ApprovalKind::LocalApproval)
+        );
+    }
 }
