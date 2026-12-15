@@ -17,8 +17,8 @@ const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 /// integer) on top of the original global 64-key budget shared by the header,
 /// `hostApi`, `settings` and `screen`.
 const SCREENS_MAX_KEYS: usize = super::strict_json::MAX_KEYS + 32 * 7;
-/// v4 adds the optional `companion` object plus its five scalar role keys.
-const SCREENS_V4_MAX_KEYS: usize = SCREENS_MAX_KEYS + 6;
+/// v4 adds the optional `companion` object plus its eight role keys.
+const SCREENS_V4_MAX_KEYS: usize = SCREENS_MAX_KEYS + 9;
 
 /// Manifest kind carried by a validated candidate and by the mod projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +281,9 @@ pub(super) enum CompanionRole {
     Voice,
     Avatar,
     AnimationsThinking,
+    AnimationsIdle,
+    AnimationsGesture,
+    Poses,
 }
 
 impl CompanionRole {
@@ -291,6 +294,9 @@ impl CompanionRole {
             "voice" => Some(Self::Voice),
             "avatar" => Some(Self::Avatar),
             "animations.thinking" => Some(Self::AnimationsThinking),
+            "animations.idle" => Some(Self::AnimationsIdle),
+            "animations.gesture" => Some(Self::AnimationsGesture),
+            "poses" => Some(Self::Poses),
             _ => None,
         }
     }
@@ -301,12 +307,13 @@ impl CompanionRole {
             Self::Voice | Self::Avatar | Self::AnimationsThinking => {
                 matches!(kind, "string" | "enum")
             }
+            Self::AnimationsIdle | Self::AnimationsGesture | Self::Poses => kind == "id-set",
         }
     }
 }
 
 /// Static role map: each role names one declared field id, and no field serves
-/// two roles. Reference-set roles arrive with their own unit.
+/// two roles. Reference-set roles only accept v4 `id-set` fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Companion {
     pub(super) roles: BTreeMap<CompanionRole, String>,
@@ -433,7 +440,7 @@ impl ScreensV4Manifest {
             || !valid_id(&manifest.id)
             || manifest.host_api.min.cmp_precedence(&manifest.host_api.max).is_gt()
             || manifest.settings.values().any(|field| !field.accepts(&field.default_value()))
-            || !manifest.screen.validate()
+            || !manifest.screen.validate_v4()
             || manifest
                 .companion
                 .as_ref()
@@ -522,8 +529,8 @@ impl ParsedManifest {
 /// process parser, v3 uses the screens parser, v4 uses the companion screens
 /// parser, and any other `schemaVersion` stays a schema rejection.
 pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'static str> {
-    // Bounded provisional parse at the widest manifest budget (294 keys: v4
-    // adds the companion object and its five scalar role keys to v3's 288,
+    // Bounded provisional parse at the widest manifest budget (297 keys: v4
+    // adds the optional companion object and its eight role keys to v3's 288,
     // with the same 64 KiB input, depth and string limits) so a v4 manifest
     // reaches its own parser; v1-v3 still reparse under their exact limits.
     let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_V4_MAX_KEYS)
@@ -1123,6 +1130,7 @@ mod screens_tests {
             "string" => json!({"id":id,"label":"Field","type":"string","maxLength":8,"default":""}),
             "integer" => json!({"id":id,"label":"Field","type":"integer","min":0,"max":8,"default":0}),
             "boolean" => json!({"id":id,"label":"Field","type":"boolean","default":false}),
+            "id-set" => json!({"id":id,"label":"Field","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]}),
             _ => unreachable!(),
         };
         if let Some(required) = required {
@@ -1489,27 +1497,125 @@ mod screens_tests {
 
     #[test]
     fn screens_v4_key_budget_is_narrowly_extended_and_bounded() {
-        let mut fields = vec![field("f0", "string", Some(true))];
-        for index in 1..5 {
-            fields.push(field(&format!("f{index}"), "string", Some(true)));
-        }
-        fields.extend((5..32).map(|index| {
+        let mut fields: Vec<Value> = (0..5)
+            .map(|index| field(&format!("f{index}"), "string", Some(true)))
+            .collect();
+        fields.extend((5..8).map(|index| field(&format!("f{index}"), "id-set", Some(true))));
+        fields.extend((8..32).map(|index| {
             field(&format!("f{index}"), "integer", Some(true))
         }));
         let mut document = fields_document(fields);
         document["schemaVersion"] = json!(4);
         document["capabilities"] = json!(["ui.screens", "companion.profile"]);
         document["companion"] = json!({"name":"f0","personality":"f1","voice":"f2",
-            "avatar":"f3","animations.thinking":"f4"});
+            "avatar":"f3","animations.thinking":"f4","animations.idle":"f5",
+            "animations.gesture":"f6","poses":"f7"});
         document["settings"] = settings(10, 1);
-        assert_eq!(key_count(&document), 64 + 32 * 7 + 6);
-        assert_eq!(key_count(&document), 294);
+        assert_eq!(key_count(&document), 64 + 32 * 7 + 9);
+        assert_eq!(key_count(&document), 297);
         let bytes = serde_json::to_vec(&document).unwrap();
         assert!(validate_candidate(&bytes).is_ok());
         let mut over = document;
         over["settings"]["extra"] = json!({"type":"boolean","default":false});
-        assert_eq!(key_count(&over), 297);
+        assert_eq!(key_count(&over), 300);
         let bytes = serde_json::to_vec(&over).unwrap();
         assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    fn v4_set_fixture() -> Value {
+        let mut document = v4_fixture();
+        document["companion"] = json!({"name":"name","personality":"notes",
+            "voice":"kind","avatar":"name-2","animations.thinking":"thinking",
+            "animations.idle":"idle","animations.gesture":"gestures","poses":"poses"});
+        document["screen"]["fields"].as_array_mut().unwrap().extend([
+            field("idle", "id-set", None),
+            field("gestures", "id-set", Some(false)),
+            field("poses", "id-set", None),
+        ]);
+        document
+    }
+
+    #[test]
+    fn screens_v4_accepts_scalar_and_reference_set_roles_and_omits_any() {
+        assert_eq!(check_screens(&v4_set_fixture()), Ok(()));
+        let mut absent = v4_set_fixture();
+        absent.as_object_mut().unwrap().remove("companion");
+        assert_eq!(check_screens(&absent), Ok(()));
+        for companion in [
+            json!({}),
+            json!({"animations.idle":"idle"}),
+            json!({"animations.gesture":"gestures"}),
+            json!({"poses":"poses"}),
+            json!({"animations.idle":"idle","poses":"poses"}),
+        ] {
+            let mut document = v4_set_fixture();
+            document["companion"] = companion.clone();
+            assert_eq!(check_screens(&document), Ok(()), "{companion}");
+        }
+    }
+
+    #[test]
+    fn screens_v4_enforces_reference_set_role_matrix_and_duplicates() {
+        for companion in [
+            json!({"animations.idle":"name"}),
+            json!({"animations.gesture":"kind"}),
+            json!({"poses":"notes"}),
+            json!({"name":"idle"}),
+            json!({"personality":"idle"}),
+            json!({"voice":"idle"}),
+            json!({"avatar":"idle"}),
+            json!({"animations.thinking":"idle"}),
+            json!({"animations.idle":"absent"}),
+            json!({"animations.idle":"idle","animations.gesture":"idle"}),
+            json!({"animations.idle":"idle","poses":"idle"}),
+            json!({"idle":"idle"}),
+            json!({"animations":{"idle":"idle"}}),
+            json!({"poses":null}),
+            json!({"poses":["poses"]}),
+        ] {
+            let mut document = v4_set_fixture();
+            document["companion"] = companion.clone();
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{companion}");
+        }
+        let valid = serde_json::to_string(&v4_set_fixture()).unwrap();
+        let duplicate = valid.replacen(
+            "\"poses\":\"poses\"",
+            "\"poses\":\"poses\",\"poses\":\"poses\"",
+            1,
+        );
+        assert_ne!(duplicate, valid);
+        assert_eq!(
+            validate_candidate(duplicate.as_bytes()).err(),
+            Some("E_SCHEMA")
+        );
+    }
+
+    #[test]
+    fn screens_v4_bounds_and_validates_id_set_declarations() {
+        for declaration in [
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":0,"maxItemLength":8,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":65,"maxItemLength":8,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":0,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":65,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":8}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":8,"default":["a"]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":8,"default":[],"extra":true}),
+        ] {
+            let mut document = v4_set_fixture();
+            document["screen"]["fields"][5] = declaration.clone();
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{declaration}");
+        }
+    }
+
+    #[test]
+    fn screens_v3_rejects_id_set_fields_with_prior_schema_error() {
+        let mut document = screens_fixture();
+        document["screen"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(field("ids", "id-set", None));
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        let bytes = serde_json::to_vec(&document).unwrap();
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
     }
 }

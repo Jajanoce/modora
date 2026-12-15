@@ -1121,4 +1121,97 @@ mod tests {
             Err("E_RECORD_LIMIT")
         );
     }
+
+    fn id_set_screen() -> screen::Screen {
+        let parsed = serde_json::from_value(json!({
+            "id": "list", "title": "List", "titleField": "name", "maxRecords": 4,
+            "fields": [
+                {"id":"name","label":"Name","type":"string","maxLength":8,"default":"draft"},
+                {"id":"ids","label":"Ids","required":true,"type":"id-set",
+                    "maxItems":2,"maxItemLength":8,"default":[]},
+                {"id":"optional","label":"Optional","type":"id-set",
+                    "maxItems":1,"maxItemLength":4,"default":[]}],
+            "actions": ["create", "edit"],
+        }));
+        assert!(
+            parsed.is_ok(),
+            "expected id-set screen declaration to parse before record save validation; got {parsed:?}"
+        );
+        parsed.unwrap()
+    }
+
+    #[test]
+    fn id_set_records_validate_saved_values_and_never_refill_a_cleared_field() {
+        let screen = id_set_screen();
+        // The declaration default [] seeds a draft only; a write never inherits it.
+        assert_eq!(screen.defaults()["ids"], json!([]));
+        assert_eq!(screen.defaults()["optional"], json!([]));
+        let mut document = empty();
+        assert_eq!(
+            create(&screen, &mut document, write(&[("name", json!("one"))])),
+            Err("E_RECORD_REQUIRED")
+        );
+        let id = create(
+            &screen,
+            &mut document,
+            write(&[("name", json!("one")), ("ids", json!([]))]),
+        )
+        .unwrap();
+        assert_eq!(document.records[0].values.get("optional"), None);
+        document.revision = 1;
+        let before = serialize(&document).unwrap();
+        for values in [
+            write(&[("name", json!("one")), ("ids", json!(["a", "b", "c"]))]),
+            write(&[
+                ("name", json!("one")),
+                ("ids", json!(["a", "b"])),
+                ("optional", json!(["12345"])),
+            ]),
+            write(&[("name", json!("one")), ("ids", json!("[\"a\"]"))]),
+            write(&[("name", json!("one")), ("ids", json!(["a", "a"]))]),
+            write(&[("name", json!("one")), ("ids", json!(null))]),
+            write(&[("name", json!("one")), ("ids", json!(["../a"]))]),
+            write(&[("name", json!("one")), ("ids", json!(["https://x"]))]),
+            write(&[("name", json!("one")), ("ids", json!(["<b>"]))]),
+            write(&[("name", json!("one")), ("ids", json!(["a b"]))]),
+            write(&[("name", json!("one")), ("ids", json!(["a\u{0}b"]))]),
+            write(&[
+                ("name", json!("one")),
+                ("ids", json!(["a"])),
+                ("optional", json!(["a", "b"])),
+            ]),
+        ] {
+            assert_eq!(
+                create(&screen, &mut document, values.clone()),
+                Err("E_RECORD_VALUE"),
+                "{values:?}"
+            );
+            assert_eq!(
+                edit(&screen, &mut document, &id, values),
+                Err("E_RECORD_VALUE")
+            );
+            assert_eq!(serialize(&document).unwrap(), before);
+        }
+        let accepted = write(&[
+            ("name", json!("one")),
+            ("ids", json!(["a", "b"])),
+            ("optional", json!(["1234"])),
+        ]);
+        assert_eq!(edit(&screen, &mut document, &id, accepted.clone()), Ok(()));
+        assert_eq!(document.records[0].values, accepted);
+        // Clearing omits the optional field instead of reinserting [] or a default.
+        let cleared = write(&[("name", json!("one")), ("ids", json!([]))]);
+        assert_eq!(edit(&screen, &mut document, &id, cleared.clone()), Ok(()));
+        assert_eq!(document.records[0].values.get("optional"), None);
+        assert_eq!(document.records[0].values["ids"], json!([]));
+        document.revision = 2;
+        let bytes = serialize(&document).unwrap();
+        assert_eq!(parse(&bytes, 4).unwrap().records[0].values, cleared);
+        // Record document schemas 1 and 2 stay compatible; the value is plain data.
+        let legacy = br#"{"schema":1,"revision":1,"records":[{"id":"r1","values":{"name":"one","ids":["a","b"]}}],"selection":null}"#;
+        let converted = parse(legacy, 4).unwrap();
+        assert_eq!(converted.schema, SCHEMA_VERSION);
+        assert_eq!(converted.records[0].values["ids"], json!(["a", "b"]));
+        assert_eq!(converted.next_id, 2);
+    }
 }
