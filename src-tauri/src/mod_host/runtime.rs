@@ -5437,5 +5437,20 @@ mod tests {
         assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
+    #[test]
+    fn companion_non_takeover_binding_args_conflict_without_side_effects() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path());
+        let registry_before = state.snapshot(&main_caller()).unwrap(); let doc = root.join("data").join(COMPANION_ID).join("screens/list.json"); let doc_before = fs::read(&doc).unwrap();
+        sink.clear();
+        for (owner, fp) in [(Some(COMPANION_ID), None), (None, Some("00")), (Some(COMPANION_ID), Some("00"))] {
+            assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, owner, fp).err(), Some("E_CONFLICT"));
+            assert_eq!(companion_snapshot_bytes(&root), None);
+            assert_eq!(fs::read(&doc).unwrap(), doc_before);
+            assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        }
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
     // T5B_END
 }
