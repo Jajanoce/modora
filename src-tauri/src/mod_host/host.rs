@@ -702,12 +702,12 @@ impl Host {
 
     #[cfg(test)]
     pub(super) fn apply_companion_snapshot(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str) -> Result<(), &'static str> {
-        self.apply_companion_snapshot_with_takeover(id, screen_id, expected_revision, record_id, false)
+        self.apply_companion_snapshot_with_takeover(id, screen_id, expected_revision, record_id, false, None, None)
     }
 
     /// Persists one applied snapshot from the selected record of a validated v4
     /// package; refusals leave snapshot, records, revisions and settings untouched.
-    pub(super) fn apply_companion_snapshot_with_takeover(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str, takeover: bool) -> Result<(), &'static str> {
+    pub(super) fn apply_companion_snapshot_with_takeover(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str, takeover: bool, expected_owner: Option<&str>, expected_fingerprint: Option<&str>) -> Result<(), &'static str> {
         let screens = self.installed_companion_manifest(id, screen_id)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
         let document = self.record_document(id, &screens.screen)?;
@@ -718,6 +718,9 @@ impl Host {
         let snapshot = build_companion_snapshot(id, &installed, &screens, record_id, document.revision, &record.values)?;
         let previous = self.store.load_applied_snapshot();
         self.companion_owner_gate(&previous, id, takeover)?;
+        if takeover && !companion_takeover_matches(&previous, expected_owner, expected_fingerprint) {
+            return Err(CONFLICT);
+        }
         match self.store.write_applied_snapshot(&snapshot) {
             Ok(()) => Ok(()),
             // R3-001: compare the re-read with the captured previous state.
@@ -1436,6 +1439,21 @@ impl Host {
             return Ok(self.snapshot());
         }
         self.commit(next)
+    }
+}
+
+pub(super) fn companion_fingerprint(snapshot: &AppliedSnapshot) -> Option<String> {
+    companion::serialize(snapshot).ok().map(|bytes| import::sha256(&bytes))
+}
+
+fn companion_takeover_matches(state: &AppliedSnapshotState, expected_owner: Option<&str>, expected_fingerprint: Option<&str>) -> bool {
+    match state {
+        AppliedSnapshotState::Absent => expected_owner.is_none() && expected_fingerprint.is_none(),
+        AppliedSnapshotState::Valid(current) => {
+            expected_owner == Some(current.owner.id.as_str())
+                && expected_fingerprint.is_some_and(|fp| companion_fingerprint(current).as_deref() == Some(fp))
+        }
+        _ => false,
     }
 }
 
@@ -4996,37 +5014,37 @@ mod t5b_tests {
         let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
         install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
         let (_, id_rev) = add_record(&mut host, ID, values(json!({})), true);
-        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false), Ok(()));
-        let owner_bytes = snapshot_bytes(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, None, None), Ok(()));
+        let owner_bytes = snapshot_bytes(&root); let owner_fp = import::sha256(&owner_bytes);
         let (_, mut other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false), Err(CONFLICT));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, None, None), Err(CONFLICT));
         assert_eq!(snapshot_bytes(&root), owner_bytes);
-        host.safe_mode = true; assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(SAFE_MODE)); host.safe_mode = false;
+        host.safe_mode = true; assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(SAFE_MODE)); host.safe_mode = false;
         let package = root.join("packages").join(OTHER).join("1.0.0/mod.json"); let original = fs::read(&package).unwrap();
-        fs::write(&package, b"tampered").unwrap(); assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(DIGEST)); fs::write(&package, &original).unwrap();
+        fs::write(&package, b"tampered").unwrap(); assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(DIGEST)); fs::write(&package, &original).unwrap();
         let m = host.state.mods.get_mut(OTHER).unwrap(); m.capabilities = vec!["ui.screens".into()];
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(CAPABILITY));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(CAPABILITY));
         let m = host.state.mods.get_mut(OTHER).unwrap(); m.capabilities = vec!["ui.screens".into(), "companion.profile".into()]; let digest = m.digest.clone();
         host.state.revocations.entry(OTHER.into()).or_default().insert(digest);
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(TRUST)); host.state.revocations.remove(OTHER);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(TRUST)); host.state.revocations.remove(OTHER);
         fs::write(&package, b"not json").unwrap(); host.state.mods.get_mut(OTHER).unwrap().digest = import::sha256(b"not json");
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Err(SCHEMA));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(SCHEMA));
         fs::write(&package, &original).unwrap(); host.state.mods.get_mut(OTHER).unwrap().digest = import::sha256(&original);
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev - 1, "r1", true), Err(REVISION));
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "ghost", true), Err(RECORD_MISSING));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev - 1, "r1", true, None, None), Err(REVISION));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "ghost", true, None, None), Err(RECORD_MISSING));
         let (second, rev) = add_record(&mut host, OTHER, values(json!({})), false);
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", rev, &second, true), Err(RECORD_SELECTION));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", rev, &second, true, None, None), Err(RECORD_SELECTION));
         assert_eq!(snapshot_bytes(&root), owner_bytes);
         let bad = json!({"schema":2,"revision":4,"nextId":3,"records":[{"id":"r1","values":{"name":"Aki"}},{"id":"r2","values":{"name":"B","ready":true}}],"selection":"r1"});
         fs::write(root.join("data").join(OTHER).join("screens/list.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", 4, "r1", true), Err(RECORD_REQUIRED));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", 4, "r1", true, None, None), Err(RECORD_REQUIRED));
         assert_eq!(snapshot_bytes(&root), owner_bytes);
         let restored = host.edit_record(OTHER, "list", 4, "r1", values(json!({}))).unwrap();
         let bad_value = host.edit_record(OTHER, "list", restored.revision, "r1", values(json!({"avatar":"a/b"}))).unwrap();
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", bad_value.revision, "r1", true), Err("E_SNAPSHOT_VALUE"));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", bad_value.revision, "r1", true, None, None), Err("E_SNAPSHOT_VALUE"));
         assert_eq!(snapshot_bytes(&root), owner_bytes);
         other_rev = host.edit_record(OTHER, "list", bad_value.revision, "r1", values(json!({}))).unwrap().revision;
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true), Ok(()));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(&owner_fp)), Ok(()));
         let taken = serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap();
         assert_eq!(taken["owner"]["id"], OTHER);
         assert_eq!(taken["source"]["record"], "r1");
@@ -5035,20 +5053,59 @@ mod t5b_tests {
         assert!(!String::from_utf8(snapshot_bytes(&root)).unwrap().contains(ID));
         assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 1);
         let edited = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Yuki"}))).unwrap();
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false), Ok(()));
-        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false), Err(CONFLICT));
-        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true), Ok(()));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false, None, None), Ok(()));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, None, None), Err(CONFLICT)); let takeover_bytes = snapshot_bytes(&root); let takeover_fp = import::sha256(&takeover_bytes);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(&takeover_fp)), Ok(()));
         assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], ID);
         assert_eq!(host.clear_companion_snapshot(), Ok(()));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
-        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", true), Ok(()));
-        let before = snapshot_bytes(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", true, None, None), Ok(()));
+        let before = snapshot_bytes(&root); let before_fp = import::sha256(&before);
         host.store.fail_snapshot_before_rename();
-        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true), Err(STORAGE));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(&before_fp)), Err(STORAGE));
         assert_eq!(snapshot_bytes(&root), before);
         host.store.fail_snapshot_after_rename();
-        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true), Err("E_UNCERTAIN"));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(&before_fp)), Err("E_UNCERTAIN"));
         assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], ID);
+    }
+    #[test]
+    fn takeover_binding_requires_matching_owner_and_fingerprint() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, id_rev) = add_record(&mut host, ID, values(json!({})), true);
+        let (_, mut other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some("00")), Err(CONFLICT));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, None, None), Ok(()));
+        let old_bytes = snapshot_bytes(&root); let old_fp = import::sha256(&old_bytes);
+        for (owner, fp) in [(None, None), (Some(OTHER), Some(old_fp.as_str())), (Some(ID), Some("00")), (Some(ID), None)] {
+            assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, owner, fp), Err(CONFLICT));
+            assert_eq!(snapshot_bytes(&root), old_bytes);
+        }
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, Some(ID), Some(&old_fp)), Err(CONFLICT));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(&old_fp)), Ok(()));
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], OTHER);
+        let other_snapshot = snapshot_bytes(&root); let other_fp = import::sha256(&other_snapshot);
+        other_rev = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Yuki"}))).unwrap().revision;
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, None, None), Ok(()));
+        let updated_bytes = snapshot_bytes(&root); let updated_fp = import::sha256(&updated_bytes);
+        assert_ne!(updated_fp, other_fp);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(&other_fp)), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), updated_bytes);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(ID), Some(&updated_fp)), Err(CONFLICT));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), updated_bytes);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(OTHER), Some(&updated_fp)), Ok(()));
+        let edited = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Next"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false, Some(ID), Some("bogus")), Ok(()));
+        let before = snapshot_bytes(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev - 1, "r1", true, None, None), Err(REVISION));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "ghost", true, None, None), Err(RECORD_MISSING));
+        assert_eq!(snapshot_bytes(&root), before);
+        fs::write(root.join("companion/snapshot.json"), b"{not json").unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(&updated_fp)), Err(STORAGE));
     }
 }
 
