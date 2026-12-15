@@ -155,6 +155,38 @@ pub(super) fn serialize(snapshot: &AppliedSnapshot) -> Result<Vec<u8>, &'static 
     Ok(bytes)
 }
 
+/// Reports whether a document that failed `parse` contains a key outside the
+/// closed snapshot schema; used only to classify a read failure.
+pub(super) fn has_unknown_key(bytes: &[u8]) -> bool {
+    let Ok(serde_json::Value::Object(root)) =
+        serde_json::from_slice::<serde_json::Value>(bytes)
+    else {
+        return false;
+    };
+    if root
+        .keys()
+        .any(|key| !matches!(key.as_str(), "schema" | "owner" | "source" | "roles"))
+    {
+        return true;
+    }
+    for (field, allowed) in [
+        ("owner", &["id", "digest", "capabilities", "provenance"][..]),
+        ("source", &["screen", "record", "revision"][..]),
+    ] {
+        if let Some(serde_json::Value::Object(map)) = root.get(field) {
+            if map.keys().any(|key| !allowed.contains(&key.as_str())) {
+                return true;
+            }
+        }
+    }
+    match root.get("roles") {
+        Some(serde_json::Value::Object(roles)) => {
+            roles.keys().any(|key| role_from_key(key).is_none())
+        }
+        _ => false,
+    }
+}
+
 impl AppliedSnapshot {
     pub(super) fn check(&self) -> Result<(), &'static str> {
         if self.schema != SCHEMA_VERSION {
