@@ -35,6 +35,8 @@ pub(super) struct AppliedSnapshot {
     pub(super) schema: u32,
     pub(super) owner: SnapshotOwner,
     pub(super) source: SnapshotSource,
+    #[serde(default)]
+    pub(super) applied_revision: u64,
     #[serde(deserialize_with = "deserialize_roles")]
     pub(super) roles: BTreeMap<CompanionRole, Option<RoleValue>>,
 }
@@ -165,7 +167,7 @@ pub(super) fn has_unknown_key(bytes: &[u8]) -> bool {
     };
     if root
         .keys()
-        .any(|key| !matches!(key.as_str(), "schema" | "owner" | "source" | "roles"))
+        .any(|key| !matches!(key.as_str(), "schema" | "owner" | "source" | "appliedRevision" | "roles"))
     {
         return true;
     }
@@ -283,6 +285,7 @@ mod tests {
                 record: "r3".into(),
                 revision: 7,
             },
+            applied_revision: 3,
             roles: BTreeMap::from([
                 (CompanionRole::Name, Some(RoleValue::Scalar("Aki".into()))),
                 (CompanionRole::Personality, None),
@@ -312,6 +315,7 @@ mod tests {
             "owner": {"id": "profile.screens", "digest": "a".repeat(64),
                 "capabilities": ["ui.screens", "companion.profile"], "provenance": "local"},
             "source": {"screen": "list", "record": "r3", "revision": 7},
+            "appliedRevision": 3,
             "roles": {"name": "Aki", "personality": null, "voice": "voice-1",
                 "avatar": "default-vita", "animations.thinking": "think_01",
                 "animations.idle": ["idle-1"], "animations.gesture": []}
@@ -325,6 +329,19 @@ mod tests {
         assert!(!document.to_string().contains("poses"));
         assert!(!document.to_string().contains("record\":{\"id"));
         assert!(!document.to_string().contains("/tmp"));
+    }
+
+    #[test]
+    fn legacy_snapshot_without_applied_revision_loads_as_zero() {
+        let mut document = encoded(&snapshot());
+        document.as_object_mut().unwrap().remove("appliedRevision");
+        let legacy = document.to_string();
+        let parsed = parse(legacy.as_bytes()).unwrap();
+        assert_eq!(parsed.applied_revision, 0);
+        let rewritten = serialize(&parsed).unwrap();
+        let document: serde_json::Value = serde_json::from_slice(&rewritten).unwrap();
+        assert_eq!(document["appliedRevision"], 0);
+        assert_eq!(parse(&rewritten).unwrap().applied_revision, 0);
     }
 
     #[test]

@@ -1488,6 +1488,7 @@ fn build_companion_snapshot(id: &str, installed: &Installed, screens: &manifest:
         schema: companion::SCHEMA_VERSION,
         owner: SnapshotOwner { id: id.to_owned(), digest: installed.digest.clone(), capabilities: installed.capabilities.clone(), provenance: installed.provenance.approval },
         source: SnapshotSource { screen: screens.screen.id().to_owned(), record: record_id.to_owned(), revision },
+        applied_revision: 0,
         roles,
     };
     companion::serialize(&snapshot)?; // Validate before the ownership gate or any write.
@@ -4859,7 +4860,7 @@ mod t5a_tests {
         let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
         assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Ok(()));
         let document = serde_json::to_value(applied(&host)).unwrap();
-        assert_eq!(document, json!({"schema":1,"owner":{"id":ID,"digest":import::sha256(&bytes),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":revision},"roles":{"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","animations.thinking":"think_01","animations.idle":["idle-1"],"animations.gesture":[],"poses":["pose-1"]}}));
+        assert_eq!(document, json!({"schema":1,"owner":{"id":ID,"digest":import::sha256(&bytes),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":revision},"appliedRevision":1,"roles":{"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","animations.thinking":"think_01","animations.idle":["idle-1"],"animations.gesture":[],"poses":["pose-1"]}}));
         assert!(!document.to_string().contains("hidden-value"));
         let blank = values(json!({"name":"  ","personality":"","voice":null,"avatar":"","thinking":"","idle":[],"gesture":null,"poses":null}));
         let edited = host.edit_record(ID, "list", revision, "r1", blank).unwrap();
@@ -4895,7 +4896,7 @@ mod t5a_tests {
         assert_eq!(updated.roles.get(&manifest::CompanionRole::Name), Some(&Some(companion::RoleValue::Scalar("Yuki".into()))));
         assert_ne!(snapshot_bytes(&root), first_bytes);
         host.safe_mode = true; assert_eq!(host.clear_companion_snapshot(), Err(SAFE_MODE)); assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_))); host.safe_mode = false;
-        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 2);
         install_active(&mut host, dir.path(), OTHER, &other_bytes);
         let (_, other_revision) = add_record(&mut host, OTHER, values(json!({})), true);
         let before_conflict = snapshot_bytes(&root);
@@ -5054,7 +5055,7 @@ mod t5b_tests {
         assert_eq!(taken["source"]["revision"], other_rev);
         assert_eq!(taken["roles"]["name"], "Aki");
         assert!(!String::from_utf8(snapshot_bytes(&root)).unwrap().contains(ID));
-        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 2);
         let edited = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Yuki"}))).unwrap();
         assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false, None, None), Ok(()));
         assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, None, None), Err(CONFLICT)); let takeover_bytes = snapshot_bytes(&root); let takeover_fp = import::sha256(&takeover_bytes);
@@ -5135,6 +5136,7 @@ mod t5b2_tests {
             schema: companion::SCHEMA_VERSION,
             owner: SnapshotOwner { id: owner.into(), digest: "a".repeat(64), capabilities: vec!["ui.screens".into(), "companion.profile".into()], provenance: ApprovalKind::CuratedPin },
             source: SnapshotSource { screen: "list".into(), record: "r1".into(), revision: 2 },
+            applied_revision: 0,
             roles: BTreeMap::new(),
         })
     }
