@@ -4,17 +4,29 @@ use std::fmt;
 
 pub(super) const MAX_BYTES: usize = 64 * 1024;
 const MAX_DEPTH: usize = 8;
-const MAX_KEYS: usize = 64;
+pub(super) const MAX_KEYS: usize = 64;
 const MAX_STRING_BYTES: usize = 2 * 1024;
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    parse_with_key_limit(bytes, MAX_KEYS)
+}
+
+/// Strict parse with an explicit total object-key ceiling. The bytes, nesting,
+/// decoded string and duplicate-key guards are identical to `parse`; only the
+/// v3 screens manifest parser passes the derived screen allowance.
+pub(super) fn parse_with_key_limit(
+    bytes: &[u8],
+    max_keys: usize,
+) -> Result<Value, serde_json::Error> {
     if bytes.len() > MAX_BYTES {
         return Err(de::Error::custom("manifest exceeds input limit"));
     }
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
+    let mut keys = 0;
     let value = Bounded {
         depth: 0,
-        keys: &mut 0,
+        keys: &mut keys,
+        max_keys,
     }
     .deserialize(&mut decoder)?;
     decoder.end()?;
@@ -24,6 +36,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Value, serde_json::Error> {
 struct Bounded<'a> {
     depth: usize,
     keys: &'a mut usize,
+    max_keys: usize,
 }
 
 impl Bounded<'_> {
@@ -31,6 +44,7 @@ impl Bounded<'_> {
         Bounded {
             depth: self.depth + 1,
             keys: self.keys,
+            max_keys: self.max_keys,
         }
     }
 
@@ -94,7 +108,7 @@ impl<'de> Visitor<'de> for Bounded<'_> {
         while let Some(key) = map.next_key::<String>()? {
             check_string::<A::Error>(&key)?;
             *self.keys += 1;
-            if *self.keys > MAX_KEYS {
+            if *self.keys > self.max_keys {
                 return Err(de::Error::custom("manifest key limit exceeded"));
             }
             if values.contains_key(&key) {
@@ -145,6 +159,25 @@ mod tests {
         let objects = |n: usize| format!("[{}]", vec![r#"{"x":null}"#; n].join(","));
         assert!(parse(objects(MAX_KEYS).as_bytes()).is_ok());
         assert!(parse(objects(MAX_KEYS + 1).as_bytes()).is_err());
+    }
+
+    #[test]
+    fn wider_key_limit_keeps_every_other_guard() {
+        let wider = MAX_KEYS + 32 * 7;
+        assert_eq!(MAX_KEYS, 64);
+        let objects = |n: usize| format!("[{}]", vec![r#"{"x":null}"#; n].join(","));
+        assert!(parse_with_key_limit(objects(wider).as_bytes(), wider).is_ok());
+        assert!(parse_with_key_limit(objects(wider + 1).as_bytes(), wider).is_err());
+        let mut padded = b"{}".to_vec();
+        padded.resize(MAX_BYTES + 1, b' ');
+        assert!(parse_with_key_limit(&padded, wider).is_err());
+        let nested = format!("{}0{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
+        assert!(parse_with_key_limit(nested.as_bytes(), wider).is_err());
+        let wide = "x".repeat(MAX_STRING_BYTES + 1);
+        assert!(parse_with_key_limit(format!("{{\"{wide}\":null}}").as_bytes(), wider).is_err());
+        assert!(parse_with_key_limit(br#"{"nested":{"id":0,"\u0069d":1}}"#, wider).is_err());
+        assert!(parse_with_key_limit(br#"{"a":[false,1,null,-1.5]}"#, wider).is_ok());
+        assert!(parse_with_key_limit(b"{} {}", wider).is_err());
     }
 
     #[test]

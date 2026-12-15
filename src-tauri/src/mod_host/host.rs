@@ -2,7 +2,9 @@ use super::{
     import::{self, Candidate},
     manifest::{self, Manifest, ModKind, ProcessManifest, Setting},
     process::runtime::ProcessView,
-    store::Store,
+    records::{self, RecordsDocument},
+    screen::{Action, Screen},
+    store::{RecordsLoad, Store},
     trust::{self, Approval, ApprovalKind, Pin, Provenance},
 };
 use semver::Version;
@@ -13,10 +15,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const ACTION_UNDECLARED: &str = "E_ACTION_UNDECLARED";
 const CONFLICT: &str = "E_CONFLICT";
+const DATA_INCOMPATIBLE: &str = "E_DATA_INCOMPATIBLE";
+const DIGEST: &str = "E_DIGEST";
 const NOT_FOUND: &str = "E_NOT_FOUND";
 const NOT_ACTIVE: &str = "E_NOT_ACTIVE";
 const NOT_PROCESS: &str = "E_NOT_PROCESS";
+const NOT_SCREEN: &str = "E_NOT_SCREEN";
+const REVISION: &str = "E_REVISION";
 const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
@@ -192,6 +199,15 @@ pub(super) struct LaunchInput {
     pub(super) digest: String,
 }
 
+/// Result of one record write: the record the host addressed and the document
+/// revision the write produced. The registry revision never moves here.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordWrite {
+    pub(super) id: String,
+    pub(super) revision: u64,
+}
+
 /// Single-writer lifecycle owner over committed host storage.
 pub(super) struct Host {
     store: Store,
@@ -285,7 +301,7 @@ impl Host {
                 Some(STORAGE)
             } else {
                 match self.store.package_bytes(id, &installed.version) {
-                    Ok(bytes) if import::sha256(&bytes) != installed.digest => Some("E_DIGEST"),
+                    Ok(bytes) if import::sha256(&bytes) != installed.digest => Some(DIGEST),
                     Ok(bytes) => match manifest::validate_candidate(&bytes) {
                         Err(error) => Some(error),
                         // A tampered record kind must not change what can run.
@@ -383,7 +399,11 @@ impl Host {
         }
         let process = match manifest::validate_candidate(&bytes).map_err(|_| NOT_ACTIVE)? {
             manifest::ParsedManifest::Process(process) => process,
-            manifest::ParsedManifest::Contribution(_) => return Err(NOT_ACTIVE),
+            // Only a v2 process manifest can supply a launch; a screens package
+            // has no executable and is never launched as a contribution either.
+            manifest::ParsedManifest::Contribution(_) | manifest::ParsedManifest::Screens(_) => {
+                return Err(NOT_ACTIVE)
+            }
         };
         if process.id != id
             || process.version.to_string() != installed.version
@@ -412,6 +432,248 @@ impl Host {
             &installed.settings,
         )?;
         Ok(input)
+    }
+
+    /// Revalidates the installed package and returns the one screen its manifest
+    /// declares, which is both the only addressable screen id and the source of
+    /// the record bound. An explicit `screen_id` must match the declared id; an
+    /// absent one resolves the one declared screen. The bytes are rechecked on
+    /// every call exactly as `verify_installed` checks them at open, so a
+    /// tampered package or registry digest can never serve records. A damaged
+    /// package names its own failure — unreadable bytes, a digest that does not
+    /// match the registry or a manifest that does not validate as the recorded
+    /// kind — while an unknown id, an inactive or disabled mod and an undeclared
+    /// screen id are the same non-disclosing answer.
+    fn installed_screen(&self, id: &str, screen_id: Option<&str>) -> Result<Screen, &'static str> {
+        // Safe mode is inspecting, not serving mod data: every record accessor,
+        // read or write, refuses before a byte is read. It is host-wide state
+        // and already public in the projection, so answering it before the id
+        // check discloses nothing about any one mod.
+        if self.safe_mode {
+            return Err(SAFE_MODE);
+        }
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        // Only a screens package has a screen at all, and its kind is already
+        // public in the projection, so naming this refusal discloses nothing.
+        if installed.kind != ModKind::Screens {
+            return Err(NOT_SCREEN);
+        }
+        if !self.claimed_active(id, installed) {
+            return Err(NOT_FOUND);
+        }
+        let bytes = self.store.package_bytes(id, &installed.version)?;
+        if import::sha256(&bytes) != installed.digest {
+            return Err(DIGEST);
+        }
+        let parsed = manifest::validate_candidate(&bytes).map_err(|_| SCHEMA)?;
+        // A tampered registry kind must not change which manifest is trusted.
+        if parsed.kind() != installed.kind {
+            return Err(SCHEMA);
+        }
+        match parsed {
+            manifest::ParsedManifest::Screens(screens)
+                if screen_id.is_none_or(|declared| screens.screen.id() == declared) =>
+            {
+                Ok(screens.screen)
+            }
+            _ => Err(NOT_FOUND),
+        }
+    }
+
+    /// One `installed_screen` validation for both the declaration and its stored
+    /// document: the IPC read needs both, and validating twice would re-read and
+    /// re-hash the package. The bound handed to the store is the screen's
+    /// declared `maxRecords`, so a document over a lowered bound is reported as
+    /// incompatible, never truncated.
+    pub(super) fn load_records_with_screen(
+        &self,
+        id: &str,
+        screen_id: Option<&str>,
+    ) -> Result<(Screen, RecordsLoad), &'static str> {
+        let screen = self.installed_screen(id, screen_id)?;
+        let load = self
+            .store
+            .load_records(id, screen.id(), screen.max_records())?;
+        Ok((screen, load))
+    }
+
+    /// The document alone, for the host tests that do not need the declaration.
+    /// The IPC read validates once through `load_records_with_screen`, so this
+    /// has no production caller and is not built outside tests.
+    #[cfg(test)]
+    pub(super) fn load_records(
+        &self,
+        id: &str,
+        screen_id: &str,
+    ) -> Result<RecordsLoad, &'static str> {
+        self.load_records_with_screen(id, Some(screen_id))
+            .map(|(_, load)| load)
+    }
+
+    /// Writes the next revision of one screen document. Documents carry their
+    /// own revision, so this never takes part in the registry `guard` and never
+    /// moves `State::revision`; a document the store refuses stays on disk.
+    #[allow(dead_code)] // test seeding only (no production caller)
+    pub(super) fn save_records(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        document: &RecordsDocument,
+    ) -> Result<u64, &'static str> {
+        let screen = self.installed_screen(id, Some(screen_id))?;
+        self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            document,
+        )
+    }
+
+    /// The current document of a validated screen. An absent file is the empty
+    /// pre-write state; an unreadable or incompatible one is refused, so no
+    /// write can silently replace a document it could not read.
+    fn record_document(&self, id: &str, screen: &Screen) -> Result<RecordsDocument, &'static str> {
+        match self
+            .store
+            .load_records(id, screen.id(), screen.max_records())?
+        {
+            RecordsLoad::Missing => Ok(records::empty()),
+            RecordsLoad::Loaded(document) => Ok(document),
+            RecordsLoad::Incompatible(_) => Err(DATA_INCOMPATIBLE),
+        }
+    }
+
+    /// Creates one record from exactly `values`. The validated manifest must
+    /// declare `create`, the expected revision must match the stored document
+    /// and every declared rule is judged before the one atomic write.
+    pub(super) fn create_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        values: BTreeMap<String, Value>,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, Some(screen_id))?;
+        if !screen.allows(Action::Create) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        // The store fences again under its lock; this earlier check keeps a
+        // stale write from being judged against a document it never saw.
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        let record = records::create(&screen, &mut document, values)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record,
+            revision,
+        })
+    }
+
+    /// Replaces the whole value set of one stored record, under the same gates
+    /// and fence as `create_record`.
+    pub(super) fn edit_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+        values: BTreeMap<String, Value>,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, Some(screen_id))?;
+        if !screen.allows(Action::Edit) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        records::edit(&screen, &mut document, record_id, values)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record_id.to_owned(),
+            revision,
+        })
+    }
+
+    /// Removes one stored record under the same gates and fence as
+    /// `create_record`. The selection is cleared only when it named the removed
+    /// record, and the persisted id counter is never lowered, so a removed id is
+    /// never issued again.
+    pub(super) fn delete_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, Some(screen_id))?;
+        if !screen.allows(Action::Delete) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        records::delete(&mut document, record_id)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record_id.to_owned(),
+            revision,
+        })
+    }
+
+    /// Stores one stored record id as the selection of this mod's own document,
+    /// under the same gates and fence as `create_record`. Nothing outside that
+    /// document takes part in a select.
+    pub(super) fn select_record(
+        &mut self,
+        id: &str,
+        screen_id: &str,
+        expected_revision: u64,
+        record_id: &str,
+    ) -> Result<RecordWrite, &'static str> {
+        let screen = self.installed_screen(id, Some(screen_id))?;
+        if !screen.allows(Action::Select) {
+            return Err(ACTION_UNDECLARED);
+        }
+        let mut document = self.record_document(id, &screen)?;
+        if document.revision != expected_revision {
+            return Err(REVISION);
+        }
+        records::select(&mut document, record_id)?;
+        let revision = self.store.save_records(
+            id,
+            screen.id(),
+            screen.max_records(),
+            expected_revision,
+            &document,
+        )?;
+        Ok(RecordWrite {
+            id: record_id.to_owned(),
+            revision,
+        })
     }
 
     /// Current committed capabilities for re-consent comparison before an update.
@@ -588,12 +850,18 @@ impl Host {
     fn place(&self, candidate: &Candidate) -> Result<(), &'static str> {
         let id = candidate.manifest.id();
         let version = candidate.manifest.version().to_string();
-        if candidate.manifest.process().is_some() {
-            let entry = candidate.entry.as_ref().ok_or("E_ENTRY")?;
-            self.store
-                .place_process_package(id, &version, &candidate.bytes, entry)
-        } else {
-            self.store.place_package(id, &version, &candidate.bytes)
+        match candidate.manifest.kind() {
+            // Only a process package carries an executable the host must verify.
+            ModKind::Process => {
+                let entry = candidate.entry.as_ref().ok_or("E_ENTRY")?;
+                self.store
+                    .place_process_package(id, &version, &candidate.bytes, entry)
+            }
+            // A screens package is its manifest only; there is no entry to verify
+            // and the registry keeps it as its own kind, never a contribution.
+            ModKind::Contribution | ModKind::Screens => {
+                self.store.place_package(id, &version, &candidate.bytes)
+            }
         }
     }
 
@@ -1162,6 +1430,8 @@ mod tests {
     use super::*;
     use crate::mod_host::{
         import,
+        records::{self, Record},
+        store::{retry_reopen_while_busy, RecordsLoad, REOPEN_BUSY_DEADLINE},
         trust::{ApprovalKind, Pin, Provenance},
     };
     use semver::Version;
@@ -1262,6 +1532,22 @@ mod tests {
         snapshot.mods.iter().find(|view| view.id == id).unwrap()
     }
 
+    /// Reopens a host whose previous instance this test just dropped. A child
+    /// forked by a concurrent test inherits `registry.lock` until it execs, so
+    /// an immediate reopen can observe `E_BUSY`; the retry documents the
+    /// deadline and reports real holders if it expires. Test-only: production
+    /// opens the store once per process and never reopens it.
+    fn reopen(root: &Path, pins: Vec<Pin>) -> Host {
+        retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open(root, pins.clone()))
+    }
+
+    /// Same as `reopen`, preserving the explicit safe-mode open.
+    fn reopen_in_safe_mode(root: &Path, pins: Vec<Pin>) -> Host {
+        retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || {
+            Host::open_in_safe_mode(root, pins.clone())
+        })
+    }
+
     #[test]
     fn approve_import_records_durable_host_owned_provenance() {
         let directory = tempfile::tempdir().unwrap();
@@ -1291,7 +1577,7 @@ mod tests {
         );
         drop(host);
 
-        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let mut host = reopen(&root, Vec::new());
         assert_eq!(host.get_snapshot(), installed);
 
         // The durable approval still binds 1.0.0's digest after restart.
@@ -1324,12 +1610,12 @@ mod tests {
         drop(host);
 
         let tampered = pin("fixture.data", "1.0.0", b"different bytes");
-        let mut host = Host::open(&root, vec![tampered]).unwrap();
+        let mut host = reopen(&root, vec![tampered]);
         assert_eq!(host.install(&path, 1, 0), Err("E_DIGEST"));
         assert!(host.get_snapshot().mods.is_empty());
         drop(host);
 
-        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let mut host = reopen(&root, vec![pin("fixture.data", "1.0.0", &bytes)]);
         let installed = host.install(&path, 7, 0).unwrap();
         assert_eq!(
             installed.mods[0].provenance.approval,
@@ -1366,7 +1652,7 @@ mod tests {
         drop(host);
 
         // Revoking curated trust is durable even when the pin is supplied again.
-        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let mut host = reopen(&root, vec![pin("fixture.data", "1.0.0", &bytes)]);
         assert_eq!(
             host.activate("fixture.data", revoked.revision),
             Err("E_TRUST")
@@ -1383,7 +1669,7 @@ mod tests {
         // A different curated version is not blocked by the old byte revocation.
         let next = manifest("fixture.data", "1.1.0", &[], json!({}));
         let next_path = input(directory.path(), "next.json", &next);
-        let mut host = Host::open(&root, vec![pin("fixture.data", "1.1.0", &next)]).unwrap();
+        let mut host = reopen(&root, vec![pin("fixture.data", "1.1.0", &next)]);
         let updated = host
             .update(&next_path, 3, revoked.revision + 2, false)
             .unwrap();
@@ -1573,7 +1859,7 @@ mod tests {
         );
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), updated);
     }
 
@@ -1602,7 +1888,7 @@ mod tests {
         drop(host);
 
         fs::write(&data, br#"{"mode":"observe"}"#).unwrap();
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), committed);
         assert_eq!(
             fs::read_to_string(&data).unwrap(),
@@ -1645,7 +1931,7 @@ mod tests {
         drop(host);
 
         // The rollback snapshot is persisted with the registry.
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), changed);
         let rolled = host.rollback("fixture.data", changed.revision).unwrap();
         assert_eq!(rolled.mods[0].version, "1.0.0");
@@ -1792,7 +2078,7 @@ mod tests {
         assert_eq!(fs::read(&mirror).unwrap(), br#"{"note":true}"#);
         drop(host);
 
-        let restarted = Host::open(&root, pins).unwrap();
+        let restarted = reopen(&root, pins);
         assert_eq!(restarted.get_snapshot(), removed);
         assert_eq!(fs::read(mirror).unwrap(), br#"{"note":true}"#);
     }
@@ -2023,7 +2309,7 @@ mod tests {
         drop(host);
 
         // Restart quarantines the unreferenced package before a fresh approval.
-        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let mut host = reopen(&root, Vec::new());
         let revision = host.get_snapshot().revision;
         host.approve_import(&corrected_path, 3, revision).unwrap();
         let installed = host.install(&corrected_path, 4, revision + 1).unwrap();
@@ -2067,7 +2353,7 @@ mod tests {
         assert_eq!(host.get_snapshot(), before);
         drop(host);
 
-        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let mut host = reopen(&root, Vec::new());
         let revision = host.get_snapshot().revision;
         assert_eq!(host.get_snapshot(), before);
         host.approve_import(&corrected_path, 5, revision).unwrap();
@@ -2100,7 +2386,7 @@ mod tests {
         assert!(!root.join("packages/fixture.data").exists());
         drop(host);
 
-        let host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        let host = reopen(&root, vec![pin("fixture.data", "1.0.0", &bytes)]);
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, active.revision);
         assert_eq!(snapshot.mods.len(), 1);
@@ -2135,7 +2421,7 @@ mod tests {
         assert_eq!(host.get_snapshot(), committed);
         drop(host);
 
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), committed);
         let recovered = host.install(&second_path, 3, committed.revision).unwrap();
         assert_eq!(recovered.revision, committed.revision + 1);
@@ -2167,7 +2453,7 @@ mod tests {
         host.install(&second_path, 4, visible.revision + 1).unwrap();
         drop(host);
 
-        let host = Host::open(&root, Vec::new()).unwrap();
+        let host = reopen(&root, Vec::new());
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, visible.revision + 2);
         assert_eq!(snapshot.mods.len(), 2);
@@ -2204,7 +2490,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, active.revision);
         let first_view = view(&snapshot, "fixture.first");
@@ -2232,7 +2518,7 @@ mod tests {
         assert!(active.mods[0].active);
         drop(host);
 
-        let mut host = Host::open_in_safe_mode(&root, pins.clone()).unwrap();
+        let mut host = reopen_in_safe_mode(&root, pins.clone());
         let snapshot = host.get_snapshot();
         assert_eq!(snapshot.revision, active.revision);
         assert_eq!(snapshot.mods.len(), 1);
@@ -2245,7 +2531,7 @@ mod tests {
         assert_eq!(host.get_snapshot(), snapshot);
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert!(host.get_snapshot().mods[0].active);
     }
 
@@ -2265,7 +2551,7 @@ mod tests {
 
         // The first unclean recovery is still normal: the user may have killed
         // the app once. The second consecutive one enters automatic safe mode.
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let first_recovery = host.get_snapshot();
         assert!(first_recovery.mods[0].active);
         assert_eq!(
@@ -2275,7 +2561,7 @@ mod tests {
         host.leave_run_marker();
         drop(host);
 
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let safe = host.get_snapshot();
         assert!(!safe.mods[0].active);
         assert_eq!(safe.bubble.owner, None);
@@ -2287,7 +2573,7 @@ mod tests {
         host.mark_clean().unwrap();
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         let restored = host.get_snapshot();
         assert!(restored.mods[0].active);
         assert_eq!(restored.bubble.owner.as_deref(), Some("fixture.bubble"));
@@ -2325,7 +2611,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         assert_eq!(disabled.bubble.owner, None);
         assert_eq!(
@@ -2345,7 +2631,7 @@ mod tests {
 
         // Repair the earlier-sorting package before any startup reconciliation.
         fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         let repaired = host.get_snapshot();
         assert_eq!(repaired.bubble.owner, challenged.bubble.owner);
         assert_eq!(repaired.bubble.mode, challenged.bubble.mode);
@@ -2386,7 +2672,7 @@ mod tests {
         let earlier_package = root.join("packages/fixture.a-owner/1.0.0/mod.json");
         fs::write(&earlier_package, b"{}").unwrap();
 
-        let host = Host::open(&root, pins.clone()).unwrap();
+        let host = reopen(&root, pins.clone());
         let settled = host.get_snapshot();
         assert_eq!(settled.revision, active.revision + 1);
         assert_eq!(settled.bubble, active.bubble);
@@ -2400,7 +2686,7 @@ mod tests {
 
         // Even after repair, the earlier ID cannot displace the durable owner.
         fs::write(earlier_package, earlier_bytes).unwrap();
-        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        let restarted = reopen(&root, pins).get_snapshot();
         assert_eq!(restarted.revision, settled.revision);
         assert_eq!(restarted.bubble, settled.bubble);
         assert!(view(&restarted, usable).active);
@@ -2437,7 +2723,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.0.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         let challenged = host
             .activate("fixture.b-challenger", disabled.revision)
@@ -2457,7 +2743,7 @@ mod tests {
         );
         drop(host);
 
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         let restarted = host.get_snapshot();
         assert_eq!(restarted.revision, updated.revision);
         assert!(!view(&restarted, "fixture.a-owner").active);
@@ -2527,7 +2813,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.1.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         assert_eq!(
             view(&disabled, "fixture.a-owner").disabled.as_deref(),
@@ -2576,7 +2862,7 @@ mod tests {
 
         // Only committed data is reconciled; nothing is committed for this id.
         assert_eq!(fs::read(&data).unwrap(), preserved);
-        let reopened = Host::open(&root, Vec::new()).unwrap();
+        let reopened = reopen(&root, Vec::new());
         assert!(reopened.get_snapshot().mods.is_empty());
     }
 
@@ -2625,13 +2911,13 @@ mod tests {
         drop(host);
 
         // A persistent fault must not fail startup or hide committed state.
-        let host = Host::open(&root, pins.clone()).unwrap();
+        let host = reopen(&root, pins.clone());
         assert_eq!(host.get_snapshot(), rolled);
         drop(host);
 
         // Healing storage repairs the derived mirror from the registry.
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
-        let host = Host::open(&root, pins).unwrap();
+        let host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), rolled);
         assert_eq!(
             fs::read_to_string(root.join("data/fixture.data/settings.json")).unwrap(),
@@ -2667,7 +2953,7 @@ mod tests {
 
         // The revoked 1.0.0 digest is durable, so its rollback must not carry
         // activation or the exclusive projection after a restart.
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         assert_eq!(host.get_snapshot(), reactivated);
         let rolled = host
             .rollback("fixture.bubble", reactivated.revision)
@@ -2682,7 +2968,7 @@ mod tests {
         );
         drop(host);
 
-        let mut host = Host::open(&root, pins).unwrap();
+        let mut host = reopen(&root, pins);
         assert_eq!(host.get_snapshot(), rolled);
         assert_eq!(host.get_snapshot().bubble.owner, None);
         assert_eq!(
@@ -2743,7 +3029,7 @@ mod tests {
         // An unrelated later revision must not strand the committed package.
         host.activate("fixture.second", both.revision).unwrap();
         drop(host);
-        let snapshot = Host::open(&root, Vec::new()).unwrap().get_snapshot();
+        let snapshot = reopen(&root, Vec::new()).get_snapshot();
         assert_eq!(snapshot.mods.len(), 2);
         assert_eq!(view(&snapshot, "fixture.first").disabled, None);
     }
@@ -2784,7 +3070,7 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         // From here every derived mirror write fails; the registry stays sound.
         fs::set_permissions(&data, fs::Permissions::from_mode(0o500)).unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         assert_eq!(
             view(&disabled, "fixture.a-owner").disabled.as_deref(),
@@ -2803,7 +3089,7 @@ mod tests {
         // Healing the mirror and repairing the old package revives neither.
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("packages/fixture.a-owner/1.0.0/mod.json"), &owner).unwrap();
-        let repaired = Host::open(&root, pins).unwrap().get_snapshot();
+        let repaired = reopen(&root, pins).get_snapshot();
         // Only the disabled flag changes: the release needs no settle commit.
         assert_eq!(repaired.revision, handed.revision);
         assert_eq!(repaired.bubble, handed.bubble);
@@ -2851,7 +3137,7 @@ mod tests {
             bubble_manifest("fixture.a-owner", "1.1.0", "show-normal"),
         )
         .unwrap();
-        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let mut host = reopen(&root, pins.clone());
         let disabled = host.get_snapshot();
         let handed = host
             .activate("fixture.b-challenger", disabled.revision)
@@ -2866,7 +3152,7 @@ mod tests {
         assert_eq!(rolled.bubble.owner.as_deref(), Some("fixture.b-challenger"));
         drop(host);
 
-        let restarted = Host::open(&root, pins).unwrap().get_snapshot();
+        let restarted = reopen(&root, pins).get_snapshot();
         assert_eq!(restarted, rolled);
     }
 
@@ -2929,7 +3215,7 @@ mod tests {
         assert!(host.launch_input("fixture.worker").is_ok());
         drop(host);
 
-        let host = Host::open_in_safe_mode(&root, Vec::new()).unwrap();
+        let host = reopen_in_safe_mode(&root, Vec::new());
         assert_eq!(host.launch_input("fixture.worker").err(), Some(SAFE_MODE));
         assert_eq!(host.get_snapshot().revision, active.revision);
     }
@@ -3080,5 +3366,1248 @@ mod tests {
         assert_eq!(removed.revision, active.revision + 1);
         assert!(removed.mods.is_empty());
         assert!(!package.exists());
+    }
+
+    // --- U2b-2: the host accessors over the per-screen records store ---
+
+    fn screens_fixture(id: &str, version: &str, max_records: u32) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "kind": "screens",
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": max_records,
+                "fields": [
+                    {"id": "name", "label": "Name", "type": "string", "maxLength": 80, "default": ""},
+                ],
+                "actions": ["create", "edit"],
+            },
+        }))
+        .unwrap()
+    }
+
+    fn doc(revision: u64, ids: &[&str]) -> RecordsDocument {
+        // One past the highest numeric suffix, so the fixture is a document the
+        // format accepts; tests that need another counter set it themselves.
+        let next_id = ids
+            .iter()
+            .filter_map(|id| id.strip_prefix('r'))
+            .filter_map(|digits| digits.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        RecordsDocument {
+            schema: records::SCHEMA_VERSION,
+            revision,
+            next_id,
+            selection: None,
+            records: ids
+                .iter()
+                .map(|id| Record {
+                    id: (*id).to_owned(),
+                    values: BTreeMap::new(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Unwraps a loaded document; every other outcome is a named failure.
+    fn loaded(outcome: Result<RecordsLoad, &'static str>) -> RecordsDocument {
+        match outcome {
+            Ok(RecordsLoad::Loaded(document)) => document,
+            Ok(RecordsLoad::Missing) => panic!("expected a stored document, found none"),
+            Ok(RecordsLoad::Incompatible(reason)) => panic!("expected a document, got {reason}"),
+            Err(error) => panic!("expected a document, got {error}"),
+        }
+    }
+
+    /// Installs and activates one screens fixture; its temp directory must
+    /// outlive the host.
+    fn screens_host(id: &str, max_records: u32) -> (tempfile::TempDir, PathBuf, Host) {
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = screens_fixture(id, "1.0.0", max_records);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        host.activate(id, installed.revision).unwrap();
+        (directory, root, host)
+    }
+
+    /// A screens fixture whose declared screen exercises every closed field
+    /// type, one required field and a chosen action set.
+    fn record_fixture(actions: &[&str], max_records: u32) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "kind": "screens",
+            "id": "fixture.screens",
+            "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": max_records,
+                "fields": [
+                    {"id": "name", "label": "Name", "type": "string", "maxLength": 8, "default": "draft"},
+                    {"id": "level", "label": "Level", "type": "integer", "min": 1, "max": 5, "default": 1},
+                    {"id": "kind", "label": "Kind", "type": "enum", "values": ["a", "b"], "default": "a"},
+                    {"id": "notes", "label": "Notes", "type": "text", "maxLength": 8192, "default": ""},
+                    {"id": "ready", "label": "Ready", "required": true, "type": "boolean", "default": false}
+                ],
+                "actions": actions,
+            },
+        }))
+        .unwrap()
+    }
+
+    /// Installs and activates the record fixture; its temp directory must
+    /// outlive the host.
+    fn record_host(actions: &[&str], max_records: u32) -> (tempfile::TempDir, PathBuf, Host) {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "fixture.screens";
+        let bytes = record_fixture(actions, max_records);
+        let path = input(directory.path(), "records.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        host.activate(id, installed.revision).unwrap();
+        (directory, root, host)
+    }
+
+    fn write(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect()
+    }
+
+    fn defined() -> BTreeMap<String, Value> {
+        write(&[
+            ("name", json!("one")),
+            ("level", json!(2)),
+            ("ready", json!(true)),
+        ])
+    }
+
+    #[test]
+    fn records_round_trip_through_the_host_without_moving_the_registry_revision() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = screens_host(id, 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        assert!(matches!(
+            host.load_records(id, "list"),
+            Ok(RecordsLoad::Missing)
+        ));
+        assert_eq!(
+            host.save_records(id, "list", 0, &doc(0, &["one", "two"])),
+            Ok(1)
+        );
+        assert_eq!(
+            loaded(host.load_records(id, "list")),
+            doc(1, &["one", "two"])
+        );
+        assert!(records.is_file());
+        // Records carry their own revision: no records write is a registry move.
+        let registry = host.get_snapshot().revision;
+        assert_eq!(host.save_records(id, "list", 1, &doc(1, &["one"])), Ok(2));
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn records_are_refused_for_an_unknown_undeclared_or_inactive_mod() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "fixture.screens";
+        let bytes = screens_fixture(id, "1.0.0", 4);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+
+        // Installed but never activated: no data surface, and no reason disclosed.
+        assert_eq!(host.load_records(id, "list").err(), Some(NOT_FOUND));
+        assert_eq!(
+            host.save_records(id, "list", 0, &doc(0, &[])),
+            Err(NOT_FOUND)
+        );
+        let active = host.activate(id, installed.revision).unwrap();
+        // Only the one screen id the installed manifest declares is addressable.
+        assert_eq!(host.load_records(id, "other").err(), Some(NOT_FOUND));
+        assert_eq!(
+            host.save_records(id, "other", 0, &doc(0, &[])),
+            Err(NOT_FOUND)
+        );
+        assert_eq!(
+            host.load_records("ghost.mod", "list").err(),
+            Some(NOT_FOUND)
+        );
+        let saved = host.save_records(id, "list", 0, &doc(0, &["one"])).unwrap();
+        // Deactivating keeps the document and withdraws the access again.
+        host.deactivate(id, active.revision).unwrap();
+        assert_eq!(host.load_records(id, "list").err(), Some(NOT_FOUND));
+        assert_eq!(
+            host.save_records(id, "list", saved, &doc(saved, &["two"])),
+            Err(NOT_FOUND)
+        );
+        let records = root.join("data/fixture.screens/screens/list.json");
+        assert!(records.is_file());
+    }
+
+    #[test]
+    fn records_are_refused_for_a_contribution_mod() {
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        host.install(&path, 1, 0).unwrap();
+
+        assert_eq!(
+            host.load_records("fixture.data", "list").err(),
+            Some("E_NOT_SCREEN")
+        );
+        assert_eq!(
+            host.save_records("fixture.data", "list", 0, &doc(0, &[])),
+            Err("E_NOT_SCREEN")
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn records_are_refused_for_a_process_mod() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, bytes) = process_fixture(directory.path(), json!({}));
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin("fixture.worker", "1.0.0", &bytes)]).unwrap();
+        host.install(&path, 1, 0).unwrap();
+
+        assert_eq!(
+            host.load_records("fixture.worker", "list").err(),
+            Some("E_NOT_SCREEN")
+        );
+        assert_eq!(
+            host.save_records("fixture.worker", "list", 0, &doc(0, &[])),
+            Err("E_NOT_SCREEN")
+        );
+    }
+
+    #[test]
+    fn every_call_revalidates_the_installed_package_bytes() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = screens_host(id, 4);
+        let saved = host.save_records(id, "list", 0, &doc(0, &["one"])).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+
+        // Same id and version, different bytes: the registry digest is now stale
+        // and the damaged package names that, instead of hiding it.
+        let package = root.join("packages/fixture.screens/1.0.0/mod.json");
+        fs::write(&package, screens_fixture(id, "1.0.0", 5)).unwrap();
+        assert_eq!(host.load_records(id, "list").err(), Some(DIGEST));
+        assert_eq!(
+            host.save_records(id, "list", saved, &doc(saved, &["two"])),
+            Err(DIGEST)
+        );
+        assert_eq!(fs::read(&records).unwrap(), stored);
+    }
+
+    #[test]
+    fn the_declared_screen_bound_governs_the_host_accessors() {
+        let id = "fixture.screens";
+        let (_directory, _root, mut host) = screens_host(id, 2);
+        assert_eq!(
+            host.save_records(id, "list", 0, &doc(0, &["a", "b", "c"])),
+            Err("E_RECORD_LIMIT")
+        );
+        assert_eq!(
+            host.save_records(id, "list", 0, &doc(0, &["a", "b"])),
+            Ok(1)
+        );
+        assert_eq!(loaded(host.load_records(id, "list")).records.len(), 2);
+    }
+
+    #[test]
+    fn records_survive_deactivation_uninstall_and_reinstall() {
+        let id = "fixture.screens";
+        let (directory, root, mut host) = screens_host(id, 4);
+        host.save_records(id, "list", 0, &doc(0, &["one"])).unwrap();
+        let active = host.get_snapshot().revision;
+        let deactivated = host.deactivate(id, active).unwrap();
+        let reactivated = host.activate(id, deactivated.revision).unwrap();
+        assert_eq!(loaded(host.load_records(id, "list")), doc(1, &["one"]));
+
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let kept = fs::read(&records).unwrap();
+        let removed = host.uninstall(id, reactivated.revision).unwrap();
+        assert_eq!(fs::read(&records).unwrap(), kept);
+        let bytes = screens_fixture(id, "1.0.0", 4);
+        let path = input(directory.path(), "again.json", &bytes);
+        let reinstalled = host.install(&path, 2, removed.revision).unwrap();
+        host.activate(id, reinstalled.revision).unwrap();
+        assert_eq!(loaded(host.load_records(id, "list")), doc(1, &["one"]));
+        // The surviving document keeps its own revision across the reinstall.
+        assert_eq!(
+            host.save_records(id, "list", 1, &doc(1, &["one", "two"])),
+            Ok(2)
+        );
+    }
+
+    #[test]
+    fn purge_deletes_records_only_when_confirmed() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = screens_host(id, 4);
+        host.save_records(id, "list", 0, &doc(0, &["one"])).unwrap();
+        let revision = host.get_snapshot().revision;
+        let removed = host.uninstall(id, revision).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+
+        assert_eq!(
+            host.purge(id, removed.revision, false),
+            Err("E_UNAUTHORIZED")
+        );
+        assert_eq!(host.get_snapshot().revision, removed.revision);
+        assert!(records.is_file());
+        host.purge(id, removed.revision, true).unwrap();
+        assert!(!root.join("data/fixture.screens").exists());
+    }
+
+    #[test]
+    fn records_are_isolated_between_two_screens_mods() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let (first, second) = ("fixture.screens.a", "fixture.screens.b");
+        let first_bytes = screens_fixture(first, "1.0.0", 4);
+        let second_bytes = screens_fixture(second, "1.0.0", 4);
+        let first_path = input(directory.path(), "a.json", &first_bytes);
+        let second_path = input(directory.path(), "b.json", &second_bytes);
+        let pins = vec![
+            pin(first, "1.0.0", &first_bytes),
+            pin(second, "1.0.0", &second_bytes),
+        ];
+        let mut host = Host::open(&root, pins).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let installed = host.install(&second_path, 2, installed.revision).unwrap();
+        let mut revision = installed.revision;
+        for id in [first, second] {
+            revision = host.activate(id, revision).unwrap().revision;
+        }
+
+        // The same declared screen id on both packages, two separate documents.
+        for (id, record) in [(first, "a"), (second, "b")] {
+            host.save_records(id, "list", 0, &doc(0, &[record]))
+                .unwrap();
+        }
+        assert_eq!(loaded(host.load_records(first, "list")), doc(1, &["a"]));
+        assert_eq!(loaded(host.load_records(second, "list")), doc(1, &["b"]));
+    }
+
+    #[test]
+    fn a_lowered_declared_bound_refuses_the_save_without_rewriting() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.screens";
+        let bytes = screens_fixture(id, "1.0.0", 3);
+        let lowered = screens_fixture(id, "1.1.0", 2);
+        let path = input(directory.path(), "v1.json", &bytes);
+        let next = input(directory.path(), "v2.json", &lowered);
+        let pins = vec![pin(id, "1.0.0", &bytes), pin(id, "1.1.0", &lowered)];
+        let mut host = Host::open(&root, pins).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let active = host.activate(id, installed.revision).unwrap();
+        host.save_records(id, "list", 0, &doc(0, &["a", "b", "c"]))
+            .unwrap();
+        let updated = host.update(&next, 2, active.revision, false).unwrap();
+        assert_eq!(updated.revision, active.revision + 1);
+
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+        // The stored document exceeds the new bound: reported, never repaired.
+        assert!(matches!(
+            host.load_records(id, "list"),
+            Ok(RecordsLoad::Incompatible("E_RECORD_LIMIT"))
+        ));
+        // A document that does fit still may not replace the incompatible one.
+        assert_eq!(
+            host.save_records(id, "list", 1, &doc(1, &["a", "b"])),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(fs::read(&records).unwrap(), stored);
+    }
+
+    #[test]
+    fn safe_mode_refuses_every_screen_record_accessor_without_a_change() {
+        let id = "fixture.screens";
+        let actions = ["create", "edit", "delete", "select"];
+        let (_directory, root, mut host) = record_host(&actions, 4);
+        let written = host.create_record(id, "list", 0, defined()).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+        let registry = host.get_snapshot().revision;
+        drop(host);
+
+        // Safe mode is host-wide state, so every record accessor refuses before
+        // it reads a package or a document.
+        let bytes = record_fixture(&actions, 4);
+        let mut host = reopen_in_safe_mode(&root, vec![pin(id, "1.0.0", &bytes)]);
+        assert_eq!(host.load_records(id, "list").err(), Some("E_SAFE_MODE"));
+        assert_eq!(
+            host.save_records(
+                id,
+                "list",
+                written.revision,
+                &doc(written.revision, &["r1"])
+            ),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.create_record(id, "list", written.revision, defined()),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.edit_record(id, "list", written.revision, "r1", defined()),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.delete_record(id, "list", written.revision, "r1"),
+            Err("E_SAFE_MODE")
+        );
+        assert_eq!(
+            host.select_record(id, "list", written.revision, "r1"),
+            Err("E_SAFE_MODE")
+        );
+        // No refusal changed the document or moved the registry revision.
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(host.get_snapshot().revision, registry);
+        drop(host);
+
+        // The same document is still served once safe mode is over.
+        let host = reopen(&root, Vec::new());
+        let served = loaded(host.load_records(id, "list"));
+        assert_eq!(served.revision, written.revision);
+        assert_eq!(served.records.len(), 1);
+        assert_eq!(served.records[0].id, "r1");
+    }
+
+    #[test]
+    fn a_damaged_package_reports_its_own_error_code() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create"], 4);
+        let written = host.create_record(id, "list", 0, defined()).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+        let registry = host.get_snapshot().revision;
+        let package = root.join("packages/fixture.screens/1.0.0/mod.json");
+        let installed = fs::read(&package).unwrap();
+
+        // Bytes that cannot be read at all.
+        fs::remove_file(&package).unwrap();
+        assert_eq!(host.load_records(id, "list").err(), Some("E_STORAGE"));
+
+        // Bytes that no longer match the registered digest.
+        fs::write(&package, record_fixture(&["create"], 5)).unwrap();
+        assert_eq!(host.load_records(id, "list").err(), Some("E_DIGEST"));
+
+        // A manifest that does not validate, reachable only because the digest
+        // matches the damaged bytes.
+        let invalid = b"{}".to_vec();
+        fs::write(&package, &invalid).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&invalid);
+        assert_eq!(host.load_records(id, "list").err(), Some("E_SCHEMA"));
+
+        // A manifest that validates as another kind than the registry recorded.
+        let other = manifest(id, "1.0.0", &[], json!({}));
+        fs::write(&package, &other).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&other);
+        assert_eq!(host.load_records(id, "list").err(), Some("E_SCHEMA"));
+
+        // Every refusal left the stored document and the registry alone, and a
+        // repaired package serves it again.
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(host.get_snapshot().revision, registry);
+        fs::write(&package, &installed).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&installed);
+        assert_eq!(
+            loaded(host.load_records(id, "list")).revision,
+            written.revision
+        );
+    }
+
+    #[test]
+    fn the_optional_screen_read_skips_only_the_declared_id_check() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create"], 4);
+        let written = host.create_record(id, "list", 0, defined()).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let stored = fs::read(&records).unwrap();
+        let registry = host.get_snapshot().revision;
+
+        // No screen id resolves the one declared screen; a wrong explicit id is
+        // still refused.
+        let (screen, load) = host.load_records_with_screen(id, None).unwrap();
+        assert_eq!(screen.id(), "list");
+        assert!(
+            matches!(load, RecordsLoad::Loaded(document) if document.revision == written.revision)
+        );
+        assert_eq!(
+            host.load_records_with_screen(id, Some("other")).err(),
+            Some(NOT_FOUND)
+        );
+
+        // Damaged packages name their own failure through the same optional path.
+        let package = root.join("packages/fixture.screens/1.0.0/mod.json");
+        let installed = fs::read(&package).unwrap();
+        fs::remove_file(&package).unwrap();
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(STORAGE));
+        fs::write(&package, record_fixture(&["create"], 5)).unwrap();
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(DIGEST));
+        let invalid = b"{}".to_vec();
+        fs::write(&package, &invalid).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&invalid);
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(SCHEMA));
+        let other = manifest(id, "1.0.0", &[], json!({}));
+        fs::write(&package, &other).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&other);
+        assert_eq!(host.load_records_with_screen(id, None).err(), Some(SCHEMA));
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(host.get_snapshot().revision, registry);
+
+        // A repaired package serves the declared screen's document again.
+        fs::write(&package, &installed).unwrap();
+        host.state.mods.get_mut(id).unwrap().digest = import::sha256(&installed);
+        let (screen, load) = host.load_records_with_screen(id, None).unwrap();
+        assert_eq!(screen.id(), "list");
+        assert!(
+            matches!(load, RecordsLoad::Loaded(document) if document.revision == written.revision)
+        );
+    }
+
+    // --- U3: create and edit one record ---
+
+    #[test]
+    fn a_create_and_an_edit_persist_only_the_defined_values() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        // The write is on disk, carries no key the caller did not send and did
+        // not merge a declared default in for any field it omitted.
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.revision, 1);
+        assert_eq!(
+            stored.records,
+            [Record {
+                id: "r1".to_owned(),
+                values: defined()
+            }]
+        );
+        assert!(stored.records[0].values.get("kind").is_none());
+
+        // A full replace: `level` was defined and the edit leaves it out, so it
+        // stays undefined after the reload instead of recovering its default.
+        assert_eq!(
+            host.edit_record(
+                id,
+                "list",
+                1,
+                "r1",
+                write(&[("name", json!("two")), ("ready", json!(false))])
+            ),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 2
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.revision, 2);
+        assert_eq!(
+            stored.records[0].values,
+            write(&[("name", json!("two")), ("ready", json!(false))])
+        );
+        assert!(stored.records[0].values.get("level").is_none());
+        // Re-read the file itself, not just the loaded document.
+        assert_eq!(
+            records::parse(&fs::read(&records).unwrap(), 4).unwrap(),
+            stored
+        );
+        // Records never move the registry revision.
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_refused_write_changes_neither_the_document_nor_its_revision() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 3);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        // Three records fill the declared bound exactly.
+        for revision in 0..3 {
+            assert_eq!(
+                host.create_record(id, "list", revision, defined()),
+                Ok(RecordWrite {
+                    id: format!("r{}", revision + 1),
+                    revision: revision + 1
+                })
+            );
+        }
+        let stored = fs::read(&records).unwrap();
+        let refusals = [
+            // One record past the bound, with a valid payload and revision.
+            (
+                "E_RECORD_LIMIT",
+                host.create_record(id, "list", 3, defined()),
+            ),
+            // A stale expected revision, on both writes.
+            ("E_REVISION", host.create_record(id, "list", 2, defined())),
+            (
+                "E_REVISION",
+                host.edit_record(id, "list", 1, "r1", defined()),
+            ),
+            // An unknown record id.
+            (
+                "E_RECORD_MISSING",
+                host.edit_record(id, "list", 3, "r9", defined()),
+            ),
+            // An unknown field key, an invalid value, an explicit null, a
+            // value past a constraint, a text past its ceiling and a write that
+            // leaves a required field out.
+            (
+                "E_RECORD_FIELD",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[
+                        ("name", json!("one")),
+                        ("ready", json!(true)),
+                        ("absent", json!(1)),
+                    ]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[
+                        ("name", json!("one")),
+                        ("level", json!(9)),
+                        ("ready", json!(true)),
+                    ]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[("name", json!("123456789")), ("ready", json!(true))]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[
+                        ("name", json!("one")),
+                        ("notes", json!("x".repeat(8193))),
+                        ("ready", json!(true)),
+                    ]),
+                ),
+            ),
+            (
+                "E_RECORD_VALUE",
+                host.create_record(
+                    id,
+                    "list",
+                    3,
+                    write(&[("name", Value::Null), ("ready", json!(true))]),
+                ),
+            ),
+            (
+                "E_RECORD_REQUIRED",
+                host.create_record(id, "list", 3, write(&[("name", json!("one"))])),
+            ),
+            (
+                "E_RECORD_REQUIRED",
+                host.edit_record(id, "list", 3, "r1", write(&[("name", json!("one"))])),
+            ),
+        ];
+        for (reason, outcome) in refusals {
+            assert_eq!(outcome, Err(reason), "{reason}");
+            assert_eq!(fs::read(&records).unwrap(), stored, "{reason}");
+        }
+        assert_eq!(loaded(host.load_records(id, "list")).revision, 3);
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn generated_ids_come_from_the_stored_counter_and_never_repeat() {
+        let id = "fixture.screens";
+        let (_directory, _root, mut host) = record_host(&["create", "edit"], 5);
+        // A document written earlier whose counter is past its highest id: the
+        // gap and the non-numeric id do not decide the next id any more.
+        let mut seeded = doc(0, &["a", "r2"]);
+        seeded.next_id = 5;
+        assert_eq!(host.save_records(id, "list", 0, &seeded), Ok(1));
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()),
+            Ok(RecordWrite {
+                id: "r5".to_owned(),
+                revision: 2
+            })
+        );
+        assert_eq!(
+            host.create_record(id, "list", 2, defined()).unwrap().id,
+            "r6"
+        );
+        // An edit moves neither an id nor the counter.
+        assert_eq!(
+            host.edit_record(id, "list", 3, "a", defined()),
+            Ok(RecordWrite {
+                id: "a".to_owned(),
+                revision: 4
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        let ids: Vec<&str> = stored
+            .records
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "r2", "r5", "r6"]);
+        assert_eq!(stored.next_id, 7);
+
+        // A stored `r007` claims the suffix 7, so the counter must be past it and
+        // the next create starts there, not one past the highest plain suffix.
+        let (_directory, _root, mut host) = record_host(&["create"], 3);
+        let mut seeded = doc(0, &["r2", "r007"]);
+        seeded.next_id = 9;
+        assert_eq!(host.save_records(id, "list", 0, &seeded), Ok(1));
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()).unwrap().id,
+            "r9"
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        let ids: Vec<&str> = stored
+            .records
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect();
+        assert_eq!(ids, ["r2", "r007", "r9"]);
+        assert_eq!(stored.next_id, 10);
+    }
+
+    #[test]
+    fn create_and_edit_require_their_declared_action() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["select"], 4);
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(
+            host.edit_record(id, "list", 0, "r1", defined()),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert!(!root.join("data/fixture.screens/screens/list.json").exists());
+        // One declared action never stands in for the other.
+        let (_directory, _root, mut host) = record_host(&["create"], 4);
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        assert_eq!(
+            host.edit_record(id, "list", 1, "r1", defined()),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(loaded(host.load_records(id, "list")).revision, 1);
+    }
+
+    #[test]
+    fn writes_are_refused_where_the_screen_is_not_addressable() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "fixture.screens";
+        let bytes = record_fixture(&["create", "edit"], 4);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        // Installed but never activated: no data surface and no reason disclosed.
+        assert_eq!(host.create_record(id, "list", 0, defined()), Err(NOT_FOUND));
+        assert_eq!(
+            host.create_record("ghost.mod", "list", 0, defined()),
+            Err(NOT_FOUND)
+        );
+        let active = host.activate(id, installed.revision).unwrap();
+        // Only the one declared screen id is addressable.
+        assert_eq!(
+            host.edit_record(id, "other", 0, "r1", defined()),
+            Err(NOT_FOUND)
+        );
+        host.deactivate(id, active.revision).unwrap();
+        assert_eq!(
+            host.edit_record(id, "list", 0, "r1", defined()),
+            Err(NOT_FOUND)
+        );
+
+        // A contribution package has no screen at all.
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        host.install(&path, 1, 0).unwrap();
+        assert_eq!(
+            host.create_record("fixture.data", "list", 0, defined()),
+            Err("E_NOT_SCREEN")
+        );
+    }
+
+    #[test]
+    fn an_incompatible_document_is_never_replaced_by_a_write() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 2);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        host.create_record(id, "list", 0, defined()).unwrap();
+        // Damage the document behind the store's back: every later write reports
+        // it and never silently replaces it.
+        let damaged = b"{".to_vec();
+        fs::write(&records, &damaged).unwrap();
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(
+            host.edit_record(id, "list", 1, "r1", defined()),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(fs::read(&records).unwrap(), damaged);
+    }
+
+    #[test]
+    fn an_edit_replaces_only_its_record_and_keeps_the_rest_byte_identical() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create", "edit"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let mut seeded = doc(0, &["r1", "r2"]);
+        // A key the screen no longer declares survives an unrelated edit.
+        seeded.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+        assert_eq!(
+            host.edit_record(
+                id,
+                "list",
+                seeded_revision,
+                "r2",
+                write(&[("name", json!("two")), ("ready", json!(true))])
+            ),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        let mut expected = doc(seeded_revision + 1, &["r1", "r2"]);
+        expected.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        expected.records[1].values = write(&[("name", json!("two")), ("ready", json!(true))]);
+        // Byte equality, not only field equality: exactly one record moved.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+    }
+
+    // --- U4b: delete and select one record through the host ---
+
+    #[test]
+    fn a_delete_persists_and_removes_only_the_addressed_record() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let mut seeded = doc(0, &["r1", "r2", "r3"]);
+        seeded.records[1].values = defined();
+        seeded.selection = Some("r2".to_owned());
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+
+        // Deleting another record keeps the selection and every other record
+        // exactly as stored.
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        let mut expected = doc(seeded_revision + 1, &["r2", "r3"]);
+        expected.records[0].values = defined();
+        expected.selection = Some("r2".to_owned());
+        // Byte equality: the counter and the untouched record did not move.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+
+        // Deleting the selected record clears the selection with it.
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision + 1, "r2"),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: seeded_revision + 2
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.records.len(), 1);
+        assert_eq!(stored.records[0].id, "r3");
+        assert_eq!(stored.selection, None);
+        // Re-read the file itself, not just the loaded document.
+        assert_eq!(
+            records::parse(&fs::read(&records).unwrap(), 4).unwrap(),
+            stored
+        );
+        // A delete never moves the registry revision.
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_select_persists_only_the_selection_and_reselecting_still_stores() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let mut seeded = doc(0, &["r1", "r2"]);
+        seeded.records[1].values = defined();
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        // Only the selection moved: both records keep their stored values.
+        let mut expected = doc(seeded_revision + 1, &["r1", "r2"]);
+        expected.records[1].values = defined();
+        expected.selection = Some("r1".to_owned());
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+        assert_eq!(host.get_snapshot().revision, registry);
+
+        // Selecting the stored selection again is one ordinary save, not a
+        // no-op: the document revision still moves by one.
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision + 1, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 2
+            })
+        );
+        let stored = loaded(host.load_records(id, "list"));
+        assert_eq!(stored.revision, seeded_revision + 2);
+        assert_eq!(stored.selection.as_deref(), Some("r1"));
+        assert_eq!(stored.records, expected.records);
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn delete_and_select_require_their_declared_action() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["create"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        let stored = fs::read(&records).unwrap();
+        assert_eq!(
+            host.delete_record(id, "list", 1, "r1"),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(
+            host.select_record(id, "list", 1, "r1"),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(fs::read(&records).unwrap(), stored);
+        assert_eq!(loaded(host.load_records(id, "list")).revision, 1);
+        assert_eq!(host.get_snapshot().revision, registry);
+
+        // One declared action never stands in for the other.
+        let (_directory, _root, mut host) = record_host(&["delete"], 4);
+        let revision = host
+            .save_records(id, "list", 0, &doc(0, &["r1", "r2"]))
+            .unwrap();
+        assert_eq!(
+            host.select_record(id, "list", revision, "r1"),
+            Err("E_ACTION_UNDECLARED")
+        );
+        assert_eq!(
+            host.delete_record(id, "list", revision, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: revision + 1
+            })
+        );
+    }
+
+    // --- U4c: refused delete/select, incompatible documents and id reuse ---
+
+    #[test]
+    fn a_refused_delete_or_select_changes_neither_the_document_nor_its_revision() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 4);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let mut seeded = doc(0, &["r1", "r2", "r3"]);
+        seeded.records[1].values = defined();
+        seeded.selection = Some("r2".to_owned());
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+        let stored = fs::read(&records).unwrap();
+        let before = loaded(host.load_records(id, "list"));
+        assert_eq!(before.revision, seeded_revision);
+        let refusals = [
+            // A stale expected revision, on both writes.
+            (
+                "E_REVISION",
+                host.delete_record(id, "list", seeded_revision - 1, "r1"),
+            ),
+            (
+                "E_REVISION",
+                host.select_record(id, "list", seeded_revision + 1, "r1"),
+            ),
+            // An unknown record id, on both writes.
+            (
+                "E_RECORD_MISSING",
+                host.delete_record(id, "list", seeded_revision, "r9"),
+            ),
+            (
+                "E_RECORD_MISSING",
+                host.select_record(id, "list", seeded_revision, "r9"),
+            ),
+        ];
+        for (reason, outcome) in refusals {
+            assert_eq!(outcome, Err(reason), "{reason}");
+            // Byte equality of the file plus the document read back again.
+            assert_eq!(fs::read(&records).unwrap(), stored, "{reason}");
+            let kept = loaded(host.load_records(id, "list"));
+            assert_eq!(kept, before, "{reason}");
+            assert_eq!(kept.revision, seeded_revision, "{reason}");
+        }
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_delete_or_select_never_replaces_an_incompatible_document() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 2);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let registry = host.get_snapshot().revision;
+        let seeded_revision = host
+            .save_records(id, "list", 0, &doc(0, &["r1", "r2"]))
+            .unwrap();
+        // Damage the document behind the store's back: both writes report it and
+        // never silently replace what they could not read.
+        let damaged = b"{".to_vec();
+        fs::write(&records, &damaged).unwrap();
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision, "r1"),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision, "r1"),
+            Err("E_DATA_INCOMPATIBLE")
+        );
+        assert_eq!(fs::read(&records).unwrap(), damaged);
+        assert_eq!(host.get_snapshot().revision, registry);
+    }
+
+    #[test]
+    fn a_delete_or_select_keeps_every_other_record_byte_identical() {
+        let id = "fixture.screens";
+        let (_directory, root, mut host) = record_host(&["delete", "select"], 5);
+        let records = root.join("data/fixture.screens/screens/list.json");
+        let mut seeded = doc(0, &["r1", "r2", "r3"]);
+        // A key the screen no longer declares survives a delete and a select of
+        // another record untouched.
+        seeded.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        seeded.records[1].values = defined();
+        seeded.records[2].values = write(&[("name", json!("three")), ("legacy", json!("kept"))]);
+        let seeded_revision = host.save_records(id, "list", 0, &seeded).unwrap();
+
+        assert_eq!(
+            host.delete_record(id, "list", seeded_revision, "r2"),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: seeded_revision + 1
+            })
+        );
+        let mut expected = doc(seeded_revision + 1, &["r1", "r3"]);
+        expected.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        expected.records[1].values = write(&[("name", json!("three")), ("legacy", json!("kept"))]);
+        // Byte equality: exactly the addressed record left the document and the
+        // counter kept its value past the removed id.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+
+        assert_eq!(
+            host.select_record(id, "list", seeded_revision + 1, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: seeded_revision + 2
+            })
+        );
+        let mut expected = doc(seeded_revision + 2, &["r1", "r3"]);
+        expected.records[0].values = write(&[("name", json!("one")), ("legacy", json!("keep"))]);
+        expected.records[1].values = write(&[("name", json!("three")), ("legacy", json!("kept"))]);
+        expected.selection = Some("r1".to_owned());
+        // Byte equality again: only the selection moved.
+        assert_eq!(
+            fs::read(&records).unwrap(),
+            records::serialize(&expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_removed_id_is_never_issued_again_by_the_host() {
+        let id = "fixture.screens";
+        let (_directory, _root, mut host) = record_host(&["create", "delete"], 4);
+        assert_eq!(
+            host.create_record(id, "list", 0, defined()),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 1
+            })
+        );
+        assert_eq!(
+            host.create_record(id, "list", 1, defined()),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: 2
+            })
+        );
+        // Deleting the last record never rewinds the persisted counter to its id.
+        assert_eq!(
+            host.delete_record(id, "list", 2, "r2"),
+            Ok(RecordWrite {
+                id: "r2".to_owned(),
+                revision: 3
+            })
+        );
+        assert_eq!(loaded(host.load_records(id, "list")).next_id, 3);
+        assert_eq!(
+            host.create_record(id, "list", 3, defined()),
+            Ok(RecordWrite {
+                id: "r3".to_owned(),
+                revision: 4
+            })
+        );
+
+        // Deleting the first record frees no id either, across the reload.
+        assert_eq!(
+            host.delete_record(id, "list", 4, "r1"),
+            Ok(RecordWrite {
+                id: "r1".to_owned(),
+                revision: 5
+            })
+        );
+        let kept = loaded(host.load_records(id, "list"));
+        assert_eq!(kept.next_id, 4);
+        assert_eq!(kept.records.len(), 1);
+        assert_eq!(kept.records[0].id, "r3");
+        assert_eq!(
+            host.create_record(id, "list", 5, defined()),
+            Ok(RecordWrite {
+                id: "r4".to_owned(),
+                revision: 6
+            })
+        );
+        let ids: Vec<String> = loaded(host.load_records(id, "list"))
+            .records
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        assert_eq!(ids, ["r3", "r4"]);
+    }
+
+    #[test]
+    fn delete_and_select_are_refused_where_the_screen_is_not_addressable() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "fixture.screens";
+        let bytes = record_fixture(&["delete", "select"], 4);
+        let path = input(directory.path(), "screens.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let records = root.join("data/fixture.screens/screens/list.json");
+        // Installed but never activated, and a mod id the registry lacks: no
+        // data surface and no reason disclosed.
+        let refusals = [
+            (NOT_FOUND, host.delete_record(id, "list", 0, "r1")),
+            (NOT_FOUND, host.select_record(id, "list", 0, "r1")),
+            (NOT_FOUND, host.delete_record("ghost.mod", "list", 0, "r1")),
+            (NOT_FOUND, host.select_record("ghost.mod", "list", 0, "r1")),
+        ];
+        for (reason, outcome) in refusals {
+            assert_eq!(outcome, Err(reason));
+        }
+        assert!(!records.exists());
+
+        let active = host.activate(id, installed.revision).unwrap();
+        // Only the one declared screen id is addressable.
+        assert_eq!(host.delete_record(id, "other", 0, "r1"), Err(NOT_FOUND));
+        assert_eq!(host.select_record(id, "other", 0, "r1"), Err(NOT_FOUND));
+        host.deactivate(id, active.revision).unwrap();
+        assert_eq!(host.delete_record(id, "list", 0, "r1"), Err(NOT_FOUND));
+        assert_eq!(host.select_record(id, "list", 0, "r1"), Err(NOT_FOUND));
+        assert!(!records.exists());
+
+        // A contribution package has no screen at all.
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = manifest("fixture.data", "1.0.0", &[], json!({}));
+        let path = input(directory.path(), "input.json", &bytes);
+        let root = directory.path().join("host");
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &bytes)]).unwrap();
+        host.install(&path, 1, 0).unwrap();
+        assert_eq!(
+            host.delete_record("fixture.data", "list", 0, "r1"),
+            Err("E_NOT_SCREEN")
+        );
+        assert_eq!(
+            host.select_record("fixture.data", "list", 0, "r1"),
+            Err("E_NOT_SCREEN")
+        );
     }
 }
