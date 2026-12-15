@@ -5390,7 +5390,7 @@ mod tests {
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", deleted.revision, "r1", false, None, None).err(), Some("E_SAFE_MODE"));
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", deleted.revision, "r1", true, None, None).err(), Some("E_SAFE_MODE"));
         assert_eq!(state.companion_clear(&main_caller()).err(), Some("E_SAFE_MODE"));
-        assert_eq!(companion_snapshot_bytes(&root).unwrap(), snapshot_before);
+        assert_eq!(companion_snapshot_bytes(&root), None);
         assert_eq!(fs::read(&doc).unwrap(), doc_before_safe);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_before.revision);
         assert!(sink_safe.revisions().is_empty() && sink_safe.phases().is_empty() && sink_safe.intents().is_empty());

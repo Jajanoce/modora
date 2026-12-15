@@ -216,6 +216,14 @@ pub(crate) struct RecordWrite {
     pub(super) revision: u64,
 }
 
+/// Outcome of revalidating the persisted applied snapshot at startup.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RestoreOutcome {
+    Base,
+    BaseWithWarning(&'static str),
+    Restored(AppliedSnapshot),
+}
+
 /// Single-writer lifecycle owner over committed host storage.
 pub(super) struct Host {
     store: Store,
@@ -260,6 +268,11 @@ impl Host {
             #[cfg(test)]
             clean_on_drop: true,
         };
+        // Safe mode must not resurrect a stale projection: clear it before any
+        // claim reconciliation or run marker; a clear failure fails closed.
+        if safe_mode {
+            host.store.clear_applied_snapshot()?;
+        }
         host.disabled = host.verify_installed();
         host.reconcile_exclusive_claims()?;
         // Only a fully opened host records a run in progress. Open failures stay
@@ -758,6 +771,44 @@ impl Host {
         }
     }
 
+    /// Eagerly clears only a valid snapshot owned by `id`; absent, other-owner
+    /// and unreadable state are left untouched.
+    fn invalidate_companion_snapshot_owned(&self, id: &str) -> Result<(), &'static str> {
+        match self.store.load_applied_snapshot() {
+            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id == id => {
+                self.store.clear_applied_snapshot()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Startup restore: safe mode, absence and unreadable state never read
+    /// records or touch the registry; only a revalidated owner snapshot restores.
+    #[allow(dead_code)] // T8 wires the startup read.
+    pub(super) fn restore_companion_snapshot(&self) -> RestoreOutcome {
+        if self.safe_mode { return RestoreOutcome::Base; }
+        let snapshot = match self.store.load_applied_snapshot() {
+            AppliedSnapshotState::Absent => return RestoreOutcome::Base,
+            AppliedSnapshotState::Valid(snapshot) => snapshot,
+            AppliedSnapshotState::Empty => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_EMPTY"),
+            AppliedSnapshotState::Corrupt => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_JSON"),
+            AppliedSnapshotState::Unreadable => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_UNREADABLE"),
+            AppliedSnapshotState::Oversized => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_LIMIT"),
+            AppliedSnapshotState::UnknownKey => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_UNKNOWN_KEY"),
+            AppliedSnapshotState::InvalidSchema => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_SCHEMA"),
+        };
+        let valid = self.state.mods.get(&snapshot.owner.id).is_some_and(|installed| {
+            self.installed_companion_manifest(&snapshot.owner.id, &snapshot.source.screen).is_ok()
+                && snapshot.owner.digest == installed.digest
+                && same_capabilities(&snapshot.owner.capabilities, &installed.capabilities)
+        });
+        if !valid {
+            let _ = self.store.clear_applied_snapshot();
+            return RestoreOutcome::Base;
+        }
+        RestoreOutcome::Restored(snapshot)
+    }
+
     /// Current committed capabilities for re-consent comparison before an update.
     pub(super) fn current_capabilities(&self, id: &str) -> Option<Vec<String>> {
         self.state
@@ -1049,6 +1100,7 @@ impl Host {
         );
         self.commit_with_settings(next, &id, &settings)?;
         self.disabled.remove(&id);
+        self.invalidate_companion_snapshot_owned(&id).map_err(|_| UNCERTAIN)?;
         Ok(self.snapshot())
     }
 
@@ -1211,7 +1263,9 @@ impl Host {
         if let Some(record) = next.mods.get_mut(id) {
             record.active = true;
         }
-        self.commit(next)
+        let snapshot = self.commit(next)?;
+        self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
+        Ok(snapshot)
     }
 
     pub(super) fn deactivate(
@@ -1234,6 +1288,7 @@ impl Host {
         self.guard(expected_revision)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
         if !installed.active {
+            self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
             return Ok(self.snapshot());
         }
         // I6b: stop and reap the running process and release its leases here,
@@ -1243,7 +1298,9 @@ impl Host {
         if let Some(record) = next.mods.get_mut(id) {
             record.active = false;
         }
-        self.commit(next)
+        let snapshot = self.commit(next)?;
+        self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
+        Ok(snapshot)
     }
 
     #[cfg(test)]
@@ -1363,6 +1420,7 @@ impl Host {
                 if let Some(path) = detached {
                     let _ = self.store.discard(&path);
                 }
+                self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
                 Ok(snapshot)
             }
             Err(error) => {
@@ -1392,6 +1450,7 @@ impl Host {
         if !manifest::valid_id(id) {
             return Err(STORAGE);
         }
+        self.invalidate_companion_snapshot_owned(id)?;
         self.store.remove_data(id)?;
         Ok(self.snapshot())
     }
@@ -1439,10 +1498,21 @@ impl Host {
             changed = true;
         }
         if !changed {
+            self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
             return Ok(self.snapshot());
         }
-        self.commit(next)
+        let snapshot = self.commit(next)?;
+        self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
+        Ok(snapshot)
     }
+}
+
+fn same_capabilities(left: &[String], right: &[String]) -> bool {
+    let mut left = left.to_vec();
+    let mut right = right.to_vec();
+    left.sort();
+    right.sort();
+    left == right
 }
 
 fn companion_takeover_matches(state: &AppliedSnapshotState, expected_owner: Option<&str>, expected_applied_revision: Option<u64>) -> bool {
@@ -5205,5 +5275,338 @@ mod t5b2_tests {
         assert_eq!(companion_clear_error(&old, STORAGE, new.clone()), "E_UNCERTAIN");
         assert_eq!(companion_clear_error(&absent, STORAGE, absent.clone()), "E_UNCERTAIN");
         assert_eq!(companion_clear_error(&AppliedSnapshotState::Corrupt, STORAGE, AppliedSnapshotState::Corrupt), STORAGE);
+    }
+}
+
+#[cfg(test)]
+mod t6a_tests {
+    use super::*;
+    use crate::mod_host::{companion::AppliedSnapshot, import, store::{retry_reopen_while_busy, AppliedSnapshotState, REOPEN_BUSY_DEADLINE}};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse("1.0.0").unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        let doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"companion":{{"name":"name","personality":"personality","avatar":"avatar","animations.idle":"idle"}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision; let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn values(overrides: Value) -> BTreeMap<String, Value> {
+        let mut map = json!({"name":"Aki","personality":"Calm","avatar":"default-vita","idle":["idle-1"],"ready":true}).as_object().unwrap().clone();
+        for (key, value) in overrides.as_object().unwrap() { if value.is_null() { map.remove(key); } else { map.insert(key.clone(), value.clone()); } }
+        map.into_iter().collect()
+    }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>, select: bool) -> (String, u64) {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        (made.id.clone(), if select { host.select_record(id, "list", made.revision, &made.id).unwrap().revision } else { made.revision })
+    }
+    fn applied(host: &Host) -> AppliedSnapshot { match host.store.load_applied_snapshot() { AppliedSnapshotState::Valid(s) => s, other => panic!("expected valid snapshot: {other:?}") } }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+    fn seed_snapshot(root: &Path, bytes: &[u8]) { let dir = root.join("companion"); if !dir.exists() { let mut b = std::fs::DirBuilder::new(); #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); } b.create(&dir).unwrap(); } fs::write(dir.join("snapshot.json"), bytes).unwrap(); }
+    fn reopen(root: &Path, pins: Vec<Pin>) -> Host { retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open(root, pins.clone())) }
+    fn reopen_safe(root: &Path, pins: Vec<Pin>) -> Host { retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open_in_safe_mode(root, pins.clone())) }
+    #[test]
+    fn safe_mode_startup_clears_snapshot_and_restore_stays_base() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root); let counter = fs::read(root.join("companion/revision")).unwrap();
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let settings_path = root.join("data").join(ID).join("settings.json"); let settings = fs::read(&settings_path).ok();
+        let registry_rev = host.get_snapshot().revision; drop(host);
+        let package = root.join("packages").join(ID).join("1.0.0/mod.json");
+        fs::write(&package, b"tampered").unwrap();
+        let mut host = reopen_safe(&root, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Err(SAFE_MODE));
+        assert_eq!(host.clear_companion_snapshot(), Err(SAFE_MODE));
+        assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&settings_path).ok(), settings);
+        assert_eq!(host.get_snapshot().revision, registry_rev);
+        drop(host);
+        fs::write(&package, &bytes).unwrap();
+        let host = reopen(&root, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        drop(host);
+        fs::write(&package, b"tampered").unwrap();
+        let host = reopen_safe(&root, pins);
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(snapshot_bytes(&root), valid);
+    }
+    #[test]
+    fn automatic_unclean_start_safe_mode_clears_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let applied_revision = applied(&host).applied_revision;
+        let counter = fs::read(root.join("companion/revision")).unwrap();
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        host.leave_run_marker(); drop(host);
+        let mut host = reopen(&root, pins.clone());
+        let snapshot = applied(&host);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(snapshot.clone()));
+        assert_eq!(snapshot.applied_revision, applied_revision);
+        host.leave_run_marker(); drop(host);
+        let mut host = reopen(&root, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Err(SAFE_MODE));
+        assert_eq!(host.clear_companion_snapshot(), Err(SAFE_MODE));
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(host.get_snapshot().revision, 2);
+        host.mark_clean().unwrap(); drop(host);
+        let host = reopen(&root, pins.clone());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        drop(host);
+        fs::create_dir(root.join("companion/snapshot.json")).unwrap();
+        assert_eq!(Host::open_in_safe_mode(&root, pins).err(), Some(STORAGE));
+    }
+    #[test]
+    fn lifecycle_deactivate_clears_owner_snapshot_only() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let first_revision = applied(&host).applied_revision; let valid = snapshot_bytes(&root);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let deactivated = host.deactivate(ID, active).unwrap();
+        assert_eq!(deactivated.revision, active + 1);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        seed_snapshot(&root, &valid);
+        let activated = host.activate(ID, deactivated.revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        match host.load_records(ID, "list").unwrap() { RecordsLoad::Loaded(doc) => assert_eq!(doc.revision, rev), _ => panic!("records missing") }
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(applied(&host).applied_revision, first_revision + 1);
+        let owner_bytes = snapshot_bytes(&root);
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.deactivate(OTHER, other_revision).unwrap();
+        assert_eq!(activated.revision, deactivated.revision + 1);
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+    }
+    #[test]
+    fn lifecycle_revoke_clears_owner_snapshot_only() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let registry = host.get_snapshot().revision;
+        let revoked = host.revoke(ID, registry).unwrap();
+        assert_eq!(revoked.revision, registry + 1);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        let path = dir.path().join(format!("{ID}.json"));
+        let approved = host.approve_import(&path, 9, revoked.revision).unwrap();
+        host.activate(ID, approved.revision).unwrap();
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let owner_bytes = snapshot_bytes(&root);
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.revoke(OTHER, other_revision).unwrap();
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        assert_eq!(applied(&host).owner.id, ID);
+    }
+    #[test]
+    fn lifecycle_uninstall_clears_owner_snapshot_only() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let owner_bytes = snapshot_bytes(&root);
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.uninstall(OTHER, other_revision).unwrap();
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        drop(host);
+        let host = reopen(&root, pins);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+    }
+    #[test]
+    fn purge_clears_only_the_owner_snapshot_and_preserves_gates() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        let after_id = host.get_snapshot().revision;
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.uninstall(OTHER, other_revision).unwrap();
+        let revision = host.get_snapshot().revision;
+        let data_id = root.join("data").join(ID); let data_other = root.join("data").join(OTHER);
+        assert!(data_id.exists() && data_other.exists() && after_id < revision);
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.purge(ID, revision, false), Err(UNAUTHORIZED));
+        assert!(data_id.exists()); assert_eq!(snapshot_bytes(&root), valid);
+        host.purge(OTHER, revision, true).unwrap();
+        assert!(!data_other.exists()); assert_eq!(snapshot_bytes(&root), valid);
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.purge(ID, revision, true), Err(STORAGE));
+        assert!(data_id.exists()); assert_eq!(host.get_snapshot().revision, revision);
+        seed_snapshot(&root, &valid);
+        host.purge(ID, revision, true).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!data_id.exists());
+        seed_snapshot(&root, b"{not json");
+        host.purge(ID, revision, true).unwrap();
+        assert_eq!(snapshot_bytes(&root), b"{not json".to_vec());
+    }
+    #[test]
+    fn restore_revalidates_owner_state_and_warns_without_clearing_unreadable() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let snapshot = applied(&host); let valid = snapshot_bytes(&root);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let registry_path = root.join("registry.json"); let registry = fs::read(&registry_path).unwrap();
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(snapshot.clone()));
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&registry_path).unwrap(), registry);
+        let mut reversed: Value = serde_json::from_slice(&valid).unwrap();
+        reversed["owner"]["capabilities"] = json!(["companion.profile", "ui.screens"]);
+        let reversed_bytes = serde_json::to_vec(&reversed).unwrap(); seed_snapshot(&root, &reversed_bytes);
+        match host.restore_companion_snapshot() { RestoreOutcome::Restored(s) => assert_eq!(s.owner.capabilities, vec!["companion.profile".to_string(), "ui.screens".to_string()]), other => panic!("expected restored: {other:?}") }
+        assert_eq!(snapshot_bytes(&root), reversed_bytes);
+        let mut wrong_digest: Value = serde_json::from_slice(&valid).unwrap();
+        wrong_digest["owner"]["digest"] = json!("b".repeat(64));
+        seed_snapshot(&root, &serde_json::to_vec(&wrong_digest).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, &valid);
+        host.state.mods.get_mut(ID).unwrap().capabilities = vec!["ui.screens".into()];
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        host.state.mods.get_mut(ID).unwrap().capabilities = vec!["ui.screens".into(), "companion.profile".into()];
+        let revision = host.get_snapshot().revision;
+        host.deactivate(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let revision = host.get_snapshot().revision;
+        host.activate(ID, revision).unwrap();
+        let revision = host.get_snapshot().revision;
+        host.revoke(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, b"{not json");
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_JSON"));
+        assert_eq!(snapshot_bytes(&root), b"{not json".to_vec());
+        let oversized = vec![b'a'; companion::MAX_BYTES + 1];
+        seed_snapshot(&root, &oversized);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_LIMIT"));
+        assert_eq!(snapshot_bytes(&root), oversized);
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let mut fresh = Host::open(&root2, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut fresh, dir2.path(), ID, &bytes);
+        add_record(&mut fresh, ID, values(json!({})), true);
+        assert_eq!(fresh.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fresh.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert!(!root2.join("companion/snapshot.json").exists());
+    }
+    #[test]
+    fn post_commit_clear_failure_returns_uncertain_and_keeps_commit() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.deactivate(ID, active), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert!(!host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+        seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.uninstall(ID, revision), Err(UNCERTAIN));
+        assert!(host.get_snapshot().mods.is_empty());
+        assert_eq!(host.get_snapshot().revision, revision + 1);
+        assert!(root.join("data").join(ID).join("screens/list.json").exists());
+    }
+    #[test]
+    fn refused_lifecycle_operations_leave_the_snapshot_intact() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        assert_eq!(host.deactivate("ghost.mod", active), Err(NOT_FOUND));
+        assert_eq!(host.deactivate(ID, active - 1), Err(CONFLICT));
+        assert_eq!(host.deactivate_checked(ID, active, || Err(STORAGE)), Err(STORAGE));
+        assert_eq!(host.revoke("ghost.mod", active), Err(NOT_FOUND));
+        assert_eq!(host.revoke(ID, active - 1), Err(CONFLICT));
+        assert_eq!(host.revoke_checked(ID, active, || Err(STORAGE)), Err(STORAGE));
+        assert_eq!(host.uninstall(ID, active - 1), Err(CONFLICT));
+        assert_eq!(host.uninstall_checked(ID, active, || Err(STORAGE)), Err(STORAGE));
+        assert_eq!(host.purge(ID, active, false), Err(UNAUTHORIZED));
+        assert_eq!(host.purge(ID, active, true), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.get_snapshot().revision, active);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+    }
+    #[test]
+    fn other_mod_lifecycle_never_clears_the_owner_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        host.install(&dir.path().join(format!("{ID}.json")), 7, revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
     }
 }
