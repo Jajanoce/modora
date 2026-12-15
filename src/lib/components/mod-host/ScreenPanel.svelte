@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import ScreenRecordForm from '$lib/components/mod-host/ScreenRecordForm.svelte';
 	import { createModHostClient, type ModHostResult } from '$lib/services/mod-host/client';
 	import { modHostErrorMessageKey } from '$lib/services/mod-host/errors';
@@ -16,7 +16,7 @@
 		id: string;
 	}
 	interface Editor {
-		token: number;
+		instance: number;
 		recordId: string | null;
 		initial: ScreenFormState;
 	}
@@ -28,28 +28,37 @@
 	let error = $state('');
 	let loadedId: string | null = null;
 	let activeId = '';
-	let requestId = 0;
+	let loadTicket = 0;
+	let panelGeneration = 0;
 	let editor = $state.raw<Editor | null>(null);
-	let writing = $state(false);
 	let saveError = $state('');
 	let actionError = $state('');
-	let reviewed = $state.raw<{ recordId: string; revision: number } | null>(null);
-	let editorSeq = 0;
-	let writeSeq = 0;
-	let pendingWrite = 0;
+	let pendingDelete = $state.raw<{ recordId: string; revision: number } | null>(null);
+	// activeWrite owns the write IPC in flight; awaitingRefresh keeps writes locked
+	// until the latest load applies the refreshed view. feedbackEpoch and editor
+	// instance tokens only decide which stale callbacks may still touch the UI.
+	let editorInstanceSeq = 0;
+	let nextWriteId = 0;
+	let activeWrite = $state(0);
+	let awaitingRefresh = $state(false);
+	let feedbackEpoch = 0;
 	const canCreate = $derived(view?.screen.actions.includes('create') ?? false);
 	const canEdit = $derived(view?.screen.actions.includes('edit') ?? false);
 	const canDelete = $derived(view?.screen.actions.includes('delete') ?? false);
 	const canSelect = $derived(view?.screen.actions.includes('select') ?? false);
+	const writePending = $derived(activeWrite !== 0);
+	const writesLocked = $derived(writePending || awaitingRefresh);
+	const actionsLocked = $derived(writesLocked || loading);
 
 	async function load(target: string, reload = false, quiet = false) {
 		if (!reload && (loading || loadedId === target)) return;
-		const ticket = ++requestId;
+		const ticket = ++loadTicket;
+		const generation = panelGeneration;
 		if (!quiet) loading = true;
 		error = '';
-		reviewed = null;
+		pendingDelete = null;
 		const result = await client.screenLoad(target);
-		if (ticket !== requestId) return;
+		if (ticket !== loadTicket || generation !== panelGeneration) return;
 		loading = false;
 		if (result.status === 'ok') {
 			loadedId = target;
@@ -59,26 +68,30 @@
 			view = null;
 			error = m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]();
 		}
+		awaitingRefresh = false;
 	}
 
-	function clearEditor() {
+	/** Reset the mounted form and its save error without touching write feedback. */
+	function resetEditorState() {
 		editor = null;
 		saveError = '';
 	}
 
-	function closeEditor() {
-		writeSeq++;
-		clearEditor();
+	/** Dismiss the editor from Cancel, invalidating feedback from an earlier write. */
+	function cancelEditor() {
+		if (actionsLocked) return;
+		feedbackEpoch++;
+		resetEditorState();
 	}
 
 	function openEditor(record: ScreenRecord | null) {
-		if (!view || view.problem !== null || writing) return;
-		writeSeq++;
-		reviewed = null;
+		if (!view || view.problem !== null || actionsLocked) return;
+		feedbackEpoch++;
+		pendingDelete = null;
 		actionError = '';
 		saveError = '';
 		editor = {
-			token: ++editorSeq,
+			instance: ++editorInstanceSeq,
 			recordId: record?.id ?? null,
 			initial: screenInitialValues(view.screen, record ? record.values : view.draft),
 		};
@@ -89,32 +102,31 @@
 		onSuccess: () => void,
 		onError: (message: string) => void,
 	) {
-		if (!view || writing || view.problem !== null) return;
+		if (!view || actionsLocked || view.problem !== null) return;
+		const generation = panelGeneration;
 		const targetId = id;
 		const screenId = view.screen.id;
 		const expectedRevision = view.revision;
-		const token = ++writeSeq;
-		pendingWrite = token;
-		writing = true;
+		const writeId = ++nextWriteId;
+		const feedback = ++feedbackEpoch;
+		activeWrite = writeId;
 		const result = await call(targetId, screenId, expectedRevision);
-		const current = token === writeSeq && targetId === id;
-		if (pendingWrite === token && targetId === id) {
-			pendingWrite = 0;
-			writing = false;
+		if (generation !== panelGeneration || targetId !== id) return;
+		const feedbackCurrent = feedback === feedbackEpoch;
+		if (result.status === 'ok') {
+			awaitingRefresh = true;
+			activeWrite = 0;
+			if (feedbackCurrent) onSuccess();
+			if (targetId === id) await load(targetId, true, true);
+		} else {
+			activeWrite = 0;
+			if (feedbackCurrent) onError(m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]());
 		}
-		if (current) {
-			if (result.status === 'ok') onSuccess();
-			else {
-				onError(m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]());
-				return;
-			}
-		}
-		if (result.status === 'ok' && targetId === id) await load(targetId, true, true);
 	}
 
 	function save(values: Record<string, unknown>) {
-		if (!view || !editor || writing || view.problem !== null) return;
-		const token = editor.token;
+		if (!view || !editor || actionsLocked || view.problem !== null) return;
+		const instance = editor.instance;
 		const recordId = editor.recordId;
 		saveError = '';
 		actionError = '';
@@ -122,13 +134,13 @@
 			(targetId, screenId, expectedRevision) => recordId === null
 				? client.screenCreate(targetId, screenId, expectedRevision, values)
 				: client.screenEdit(targetId, screenId, expectedRevision, recordId, values),
-			() => { if (editor?.token === token) clearEditor(); },
-			(message) => { if (editor?.token === token) saveError = message; },
+			() => { if (editor?.instance === instance) resetEditorState(); },
+			(message) => { if (editor?.instance === instance) saveError = message; },
 		);
 	}
 
 	function select(record: ScreenRecord) {
-		if (!view || !canSelect || writing || view.problem !== null) return;
+		if (!view || !canSelect || actionsLocked || view.problem !== null) return;
 		const recordId = record.id;
 		actionError = '';
 		void runWrite(
@@ -138,29 +150,29 @@
 		);
 	}
 
-	function reviewDelete(record: ScreenRecord) {
-		if (!view || !canDelete || writing || view.problem !== null) return;
+	function requestDelete(record: ScreenRecord) {
+		if (!view || !canDelete || actionsLocked || view.problem !== null) return;
 		actionError = '';
-		reviewed = { recordId: record.id, revision: view.revision };
+		pendingDelete = { recordId: record.id, revision: view.revision };
 	}
 
 	function confirmDelete(record: ScreenRecord) {
-		if (!view || !canDelete || writing || view.problem !== null) return;
-		if (!reviewed || reviewed.recordId !== record.id || reviewed.revision !== view.revision) return;
-		reviewed = null;
+		if (!view || !canDelete || actionsLocked || view.problem !== null) return;
+		if (!pendingDelete || pendingDelete.recordId !== record.id || pendingDelete.revision !== view.revision) return;
+		pendingDelete = null;
 		actionError = '';
 		const recordId = record.id;
 		void runWrite(
 			(targetId, screenId, expectedRevision) => client.screenDelete(targetId, screenId, expectedRevision, recordId),
-			() => { if (editor?.recordId === recordId) clearEditor(); },
+			() => { if (editor?.recordId === recordId) resetEditorState(); },
 			(message) => { actionError = message; },
 		);
 	}
 
 	function reload() {
-		writeSeq++;
-		clearEditor();
-		reviewed = null;
+		feedbackEpoch++;
+		resetEditorState();
+		pendingDelete = null;
 		actionError = '';
 		void load(id, true);
 	}
@@ -171,20 +183,26 @@
 		untrack(() => {
 			if (target !== activeId) {
 				activeId = target;
-				requestId++;
+				panelGeneration++;
+				loadTicket++;
 				loadedId = null;
 				view = null;
 				loading = false;
 				error = '';
-				writeSeq++;
-				pendingWrite = 0;
-				writing = false;
-				reviewed = null;
+				feedbackEpoch++;
+				activeWrite = 0;
+				awaitingRefresh = false;
+				pendingDelete = null;
 				actionError = '';
-				clearEditor();
+				resetEditorState();
 			}
 			if (isOpen) void load(target);
 		});
+	});
+
+	onDestroy(() => {
+		panelGeneration++;
+		loadTicket++;
 	});
 </script>
 
@@ -213,22 +231,22 @@
 									{' '}<span class="ui-badge">{m.mod_host_screen_selected()}</span>
 								{/if}
 								{#if canEdit}
-									{' '}<button type="button" class="btn btn-sm btn-secondary" disabled={writing}
+									{' '}<button type="button" class="btn btn-sm btn-secondary" disabled={actionsLocked}
 										onclick={() => openEditor(record)}>{m.mod_host_screen_edit()}</button>
 								{/if}
 								{#if canSelect}
-									{' '}<button type="button" class="btn btn-sm btn-secondary" disabled={writing}
+									{' '}<button type="button" class="btn btn-sm btn-secondary" disabled={actionsLocked}
 										onclick={() => select(record)}>{m.mod_host_screen_select()}</button>
 								{/if}
 								{#if canDelete}
-									{' '}<button type="button" class="btn btn-sm btn-secondary" disabled={writing}
-										onclick={() => reviewDelete(record)}>{m.mod_host_screen_delete()}</button>
+									{' '}<button type="button" class="btn btn-sm btn-secondary" disabled={actionsLocked}
+										onclick={() => requestDelete(record)}>{m.mod_host_screen_delete()}</button>
 								{/if}
-								{#if canDelete && reviewed?.recordId === record.id && reviewed.revision === view.revision}
+								{#if canDelete && pendingDelete?.recordId === record.id && pendingDelete.revision === view.revision}
 									<p class="hint">{m.mod_host_screen_delete_prompt({ label: screenRecordLabel(view.screen, record) })}</p>
-									<button type="button" class="btn btn-sm btn-secondary" disabled={writing}
-										onclick={() => { reviewed = null; }}>{m.mod_host_screen_cancel()}</button>
-									<button type="button" class="btn btn-sm btn-danger" disabled={writing}
+									<button type="button" class="btn btn-sm btn-secondary" disabled={actionsLocked}
+										onclick={() => { pendingDelete = null; }}>{m.mod_host_screen_cancel()}</button>
+									<button type="button" class="btn btn-sm btn-danger" disabled={actionsLocked}
 										onclick={() => confirmDelete(record)}>{m.mod_host_screen_delete_confirm()}</button>
 								{/if}
 							</li>
@@ -237,13 +255,13 @@
 				{/if}
 				{#if actionError}<p role="alert">{actionError}</p>{/if}
 				{#if canCreate}
-					<button type="button" class="btn btn-sm btn-secondary" disabled={writing}
+					<button type="button" class="btn btn-sm btn-secondary" disabled={actionsLocked}
 						onclick={() => openEditor(null)}>{m.mod_host_screen_new()}</button>
 				{/if}
 				{#if editor}
-					{#key editor.token}
-						<ScreenRecordForm fields={view.screen.fields} initial={editor.initial} pending={writing} error={saveError}
-							save={(values) => { void save(values); }} cancel={closeEditor} />
+					{#key editor.instance}
+						<ScreenRecordForm fields={view.screen.fields} initial={editor.initial} pending={actionsLocked} error={saveError}
+							save={(values) => { void save(values); }} cancel={cancelEditor} />
 					{/key}
 				{/if}
 			{/if}

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
+	classifyScreenIssues,
 	screenFieldIssue,
 	screenFormToValues,
 	screenInitialValues,
@@ -195,4 +196,20 @@ test('screenValuesIssues reports every issue in field order including unknown ke
 	);
 	const clearedRequired = screenFormToValues(fields, { ready: true, name: '' });
 	assert.deepEqual(screenValuesIssues(editorScreen, clearedRequired), [{ fieldId: 'name', issue: 'required' }]);
+});
+
+test('classifyScreenIssues separates field errors and reports an injected unknown issue', () => {
+	assert.deepEqual(classifyScreenIssues([]), { fieldIssues: {}, hasUnknown: false });
+	assert.deepEqual(classifyScreenIssues([{ fieldId: 'ghost', issue: 'unknown' }]), {
+		fieldIssues: {},
+		hasUnknown: true,
+	});
+	assert.deepEqual(
+		classifyScreenIssues([
+			{ fieldId: 'name', issue: 'required' },
+			{ fieldId: 'ghost', issue: 'unknown' },
+			{ fieldId: 'level', issue: 'value' },
+		]),
+		{ fieldIssues: { name: 'required', level: 'value' }, hasUnknown: true },
+	);
 });

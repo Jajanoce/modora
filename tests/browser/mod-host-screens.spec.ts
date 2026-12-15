@@ -22,7 +22,7 @@ type ScriptedResponse = {
 type ScreenStub = {
 	requests: [string, Record<string, unknown> | undefined][];
 	hangNext: boolean;
-	release?: () => void;
+	pendingReleases: (() => void)[];
 	modId: string;
 	active: boolean;
 	error?: string;
@@ -77,6 +77,7 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 		const stub: ScreenStub = {
 			requests: [],
 			hangNext: false,
+			pendingReleases: [],
 			modId: 'local.screens',
 			active: options.active ?? true,
 			error: options.loadError,
@@ -120,7 +121,7 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 						if (scripted?.hang ?? stub.hangNext) {
 							stub.hangNext = false;
 							return new Promise((resolve) => {
-								stub.release = () => { stub.release = undefined; resolve(pending); };
+								stub.pendingReleases.push(() => resolve(pending));
 							});
 						}
 						return pending;
@@ -191,9 +192,13 @@ const patchStub = (page: Page, patch: Partial<ScreenStub>) => page.evaluate((pat
 	Object.assign((window as unknown as { screenStub: ScreenStub }).screenStub, patch);
 }, patch);
 
+async function waitForPendingLoads(page: Page, count: number) {
+	await page.waitForFunction((expected) => (window as unknown as { screenStub: ScreenStub }).screenStub.pendingReleases.length === expected, count);
+}
+
 async function releasePending(page: Page) {
-	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.release === 'function');
-	await page.evaluate(() => (window as unknown as { screenStub: ScreenStub }).screenStub.release?.());
+	await page.waitForFunction(() => (window as unknown as { screenStub: ScreenStub }).screenStub.pendingReleases.length > 0);
+	await page.evaluate(() => (window as unknown as { screenStub: ScreenStub }).screenStub.pendingReleases.shift()?.());
 }
 
 async function releaseWrite(page: Page) {
@@ -589,19 +594,25 @@ test('host write errors keep the editor open with input, and Reload closes it', 
 	expect(await screenRequests(page)).toHaveLength(2);
 });
 
-test('double clicking Save sends a single write', async ({ page }) => {
+test('double clicking Save sends a single write and stays locked until the refresh applies', async ({ page }) => {
 	const card = await openMods(page);
 	await openPanel(card);
 	await card.getByRole('button', { name: 'New', exact: true }).click();
 	const form = card.locator('form');
 	await form.getByLabel('Name').fill('Once');
-	await patchStub(page, { hangWrite: true });
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
 	const save = form.getByRole('button', { name: 'Save', exact: true });
 	await save.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
 	await expect(save).toBeDisabled();
 	expect(await screenWrites(page)).toHaveLength(1);
 	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	await expect(card.locator('form')).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await releasePending(page);
 	await expect(card.getByRole('listitem')).toContainText(['Once']);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
 	expect(await screenWrites(page)).toHaveLength(1);
 });
 
@@ -673,13 +684,13 @@ for (const [actions, hidden, shown] of [
 	});
 }
 
-test('row actions and Save are disabled while a write is pending and a double click sends one call', async ({ page }) => {
+test('row actions and Save are disabled while a write and refresh are pending and a double click sends one call', async ({ page }) => {
 	const card = await openMods(page);
 	await openPanel(card);
 	await card.getByRole('button', { name: 'New', exact: true }).click();
 	const form = card.locator('form');
 	await form.getByLabel('Name').fill('Keep me');
-	await patchStub(page, { hangWrite: true });
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
 	const select = row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true });
 	await select.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
 	await expect(select).toBeDisabled();
@@ -688,8 +699,14 @@ test('row actions and Save are disabled while a write is pending and a double cl
 	await expect(card.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 	expect(await screenWrites(page)).toHaveLength(1);
 	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	await expect(row(card, 'Alpha')).not.toHaveAttribute('aria-current', 'true');
+	await expect(select).toBeDisabled();
+	await expect(card.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+	await releasePending(page);
 	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
 	await expect(form.getByLabel('Name')).toHaveValue('Keep me');
+	await expect(card.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
 	expect(await screenWrites(page)).toEqual([
 		['mod_host_screen_select', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1' }],
 	]);
@@ -808,4 +825,159 @@ test('a reload during a pending write still reloads after the write completes', 
 	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
 	expect(await screenRequests(page)).toHaveLength(3);
 	expect(await screenWrites(page)).toHaveLength(1);
+});
+
+test('a reload during a pending write closes the editor and suppresses its stale error', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Stale draft');
+	await patchStub(page, { nextWrites: [{ error: 'E_RECORD_LIMIT', hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'Reload screen', exact: true })).toBeVisible();
+	await releaseWrite(page);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	await expect(card.getByRole('alert')).toHaveCount(0);
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(2);
+});
+
+test('a delayed post-write refresh keeps writes disabled until the refreshed view applies', async ({ page }) => {
+	const card = await openMods(page, { selection: 'r1' });
+	await openPanel(card);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	await patchStub(page, { nextResponses: [{ hang: true }] });
+	await row(card, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await waitForPendingLoads(page, 1);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	await expect(row(card, 'Beta')).not.toHaveAttribute('aria-current', 'true');
+	const selectAlpha = row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true });
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true })).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
+	await expect(selectAlpha).toBeDisabled();
+	await selectAlpha.evaluate((button) => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+	expect(await screenWrites(page)).toHaveLength(1);
+	await releasePending(page);
+	await expect(row(card, 'Beta')).toHaveAttribute('aria-current', 'true');
+	await expect(row(card, 'Alpha')).not.toHaveAttribute('aria-current', 'true');
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true })).toBeEnabled();
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	await row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true }).click();
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_select', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r2' }],
+		['mod_host_screen_select', { id: 'local.screens', screenId: 'list', expectedRevision: 4, recordId: 'r1' }],
+	]);
+});
+
+test('a manual reload that supersedes a quiet refresh unlocks when the newest load applies', async ({ page }) => {
+	const card = await openMods(page, { selection: 'r1' });
+	await openPanel(card);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	await patchStub(page, {
+		nextResponses: [
+			{ hang: true },
+			{ records: [{ id: 'r9', values: { name: 'Refreshed' } }] },
+		],
+	});
+	await row(card, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await waitForPendingLoads(page, 1);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Refreshed']);
+	await expect(card.getByRole('listitem')).toHaveCount(1);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	await releasePending(page);
+	await expect(card.getByRole('listitem')).toContainText(['Refreshed']);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	expect(await screenRequests(page)).toHaveLength(3);
+});
+
+test('a stale quiet completion cannot take the view while a newer reload is pending', async ({ page }) => {
+	const card = await openMods(page, { selection: 'r1' });
+	await openPanel(card);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	await patchStub(page, {
+		nextResponses: [
+			{ hang: true },
+			{ hang: true, records: [{ id: 'r9', values: { name: 'Refreshed' } }] },
+		],
+	});
+	await row(card, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await waitForPendingLoads(page, 1);
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await waitForPendingLoads(page, 2);
+	await expect(card.getByRole('status')).toHaveText('Loading screen…');
+	await releasePending(page);
+	await expect(card.getByRole('status')).toHaveText('Loading screen…');
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toHaveCount(0);
+	await releasePending(page);
+	await expect(card.getByRole('listitem')).toContainText(['Refreshed']);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	expect(await screenRequests(page)).toHaveLength(3);
+});
+
+test('a failed post-write refresh clears the stale view until Reload succeeds', async ({ page }) => {
+	const card = await openMods(page, { selection: 'r1' });
+	await openPanel(card);
+	await expect(card.getByRole('listitem')).toHaveCount(2);
+	await patchStub(page, { nextResponses: [{ error: 'E_STORAGE' }] });
+	await row(card, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await expect(card.getByRole('alert')).toHaveText('The Mod Host could not access its storage.');
+	await expect(card.getByRole('listitem')).toHaveCount(0);
+	await expect(card.getByRole('heading', { name: 'Profiles', exact: true })).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toHaveCount(0);
+	await patchStub(page, { records: [{ id: 'r4', values: { name: 'Back' } }] });
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Back']);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	await expect(card.getByRole('alert')).toHaveCount(0);
+	expect(await screenRequests(page)).toHaveLength(3);
+});
+
+test('an old mod id pending write cannot refresh the new panel after unmount', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await expect(card.getByRole('listitem')).toHaveCount(2);
+	await patchStub(page, { hangWrite: true });
+	await row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await page.evaluate(() => { (window as unknown as { screenStub: ScreenStub }).screenStub.modId = 'local.other-screens'; });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const next = page.getByRole('region', { name: 'local.other-screens', exact: true });
+	await expect(next.getByRole('heading', { name: 'local.other-screens', exact: true })).toBeVisible();
+	await releaseWrite(page);
+	await openPanel(next);
+	await expect(next.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await row(next, 'Beta').getByRole('button', { name: 'Select', exact: true }).click();
+	await expect(row(next, 'Beta')).toHaveAttribute('aria-current', 'true');
+	expect(await screenRequests(page)).toEqual([
+		['mod_host_screen_load', { id: 'local.screens' }],
+		['mod_host_screen_load', { id: 'local.other-screens' }],
+		['mod_host_screen_load', { id: 'local.other-screens' }],
+	]);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_select', { id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1' }],
+		['mod_host_screen_select', { id: 'local.other-screens', screenId: 'list', expectedRevision: 4, recordId: 'r2' }],
+	]);
+});
+
+test('closing the disclosure does not cancel a pending write refresh', async ({ page }) => {
+	const card = await openMods(page);
+	const summary = await openPanel(card);
+	await patchStub(page, { hangWrite: true });
+	await row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await summary.click();
+	await expect(card.getByRole('heading', { name: 'Profiles', exact: true })).toBeHidden();
+	await releaseWrite(page);
+	await page.waitForFunction(() => (window as unknown as { screenStub: ScreenStub }).screenStub.requests
+		.filter(([name]) => name === 'mod_host_screen_load').length === 2);
+	await summary.click();
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	await expect(row(card, 'Beta')).not.toHaveAttribute('aria-current', 'true');
 });

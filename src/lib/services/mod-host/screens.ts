@@ -17,6 +17,12 @@ export interface ScreenValuesIssue {
 	issue: ScreenFieldIssue | 'unknown';
 }
 
+/** Per-field form errors plus whether any undeclared key was rejected. */
+export interface ScreenIssueSummary {
+	fieldIssues: Record<string, ScreenFieldIssue>;
+	hasUnknown: boolean;
+}
+
 /** Row label: the declared titleField's non-empty string value, otherwise the record id. */
 export function screenRecordLabel(screen: Pick<ScreenDeclaration, 'titleField'>, record: ScreenRecord): string {
 	const value = record.values[screen.titleField];
@@ -145,4 +151,19 @@ export function screenValuesIssues(
 		if (!declared.has(key)) issues.push({ fieldId: key, issue: 'unknown' });
 	}
 	return issues;
+}
+
+/**
+ * Split validation issues into per-field form errors and an unknown-key flag,
+ * so an undeclared value blocks the write with a visible E_RECORD_FIELD error
+ * instead of failing silently.
+ */
+export function classifyScreenIssues(issues: readonly ScreenValuesIssue[]): ScreenIssueSummary {
+	const fieldIssues: Record<string, ScreenFieldIssue> = {};
+	let hasUnknown = false;
+	for (const item of issues) {
+		if (item.issue === 'unknown') hasUnknown = true;
+		else fieldIssues[item.fieldId] = item.issue;
+	}
+	return { fieldIssues, hasUnknown };
 }
