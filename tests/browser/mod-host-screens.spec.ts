@@ -188,6 +188,26 @@ const screenWrites = (page: Page) => page.evaluate(() =>
 
 const row = (card: Locator, label: string) => card.getByRole('listitem').filter({ hasText: label });
 
+const panelState = (card: Locator) => card.evaluate((region) => {
+	const buttons = [...region.querySelectorAll('button')];
+	const byText = (text: string) => buttons.find((button) => button.textContent?.trim() === text) as HTMLButtonElement | undefined;
+	const firstRow = region.querySelector('li');
+	const rowButton = (text: string) => firstRow
+		? ([...firstRow.querySelectorAll('button')].find((button) => button.textContent?.trim() === text) as HTMLButtonElement | undefined)
+		: undefined;
+	return {
+		formCount: region.querySelectorAll('form').length,
+		formInputValues: [...region.querySelectorAll('form input, form textarea, form select')]
+			.map((control) => (control as HTMLInputElement).value),
+		newDisabled: byText('New')?.disabled ?? null,
+		editDisabled: rowButton('Edit')?.disabled ?? null,
+		deleteDisabled: rowButton('Delete')?.disabled ?? null,
+		selectDisabled: rowButton('Select')?.disabled ?? null,
+		reloadDisabled: byText('Reload screen')?.disabled ?? null,
+		alerts: [...region.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent?.trim() ?? ''),
+	};
+});
+
 const patchStub = (page: Page, patch: Partial<ScreenStub>) => page.evaluate((patch) => {
 	Object.assign((window as unknown as { screenStub: ScreenStub }).screenStub, patch);
 }, patch);
@@ -1012,7 +1032,7 @@ test('Cancel closes the editor while a write and its post-write refresh are dela
 	expect(await screenWrites(page)).toHaveLength(1);
 });
 
-test('a cancelled editor stays closed and a late refresh cannot overwrite a newer reload', async ({ page }) => {
+test('a cancelled editor keeps Reload locked until the post-write refresh applies and stays closed', async ({ page }) => {
 	const card = await openMods(page);
 	await openPanel(card);
 	await card.getByRole('button', { name: 'New', exact: true }).click();
@@ -1032,16 +1052,26 @@ test('a cancelled editor stays closed and a late refresh cannot overwrite a newe
 	await expect(card.locator('form')).toHaveCount(0);
 	await releaseWrite(page);
 	await waitForPendingLoads(page, 1);
-	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(2);
+	await releasePending(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await expect(card.getByRole('listitem')).toContainText(['Late quiet']);
 	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
 	await expect(card.getByRole('listitem')).toContainText(['Newest']);
 	await expect(card.locator('form')).toHaveCount(0);
-	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
-	await releasePending(page);
-	await expect(card.getByRole('listitem')).toContainText(['Newest']);
-	await expect(card.locator('form')).toHaveCount(0);
-	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
 	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(3);
 });
 
 test('an unmounted panel pending save write cannot reload or reopen the new panel', async ({ page }) => {
@@ -1069,4 +1099,162 @@ test('an unmounted panel pending save write cannot reload or reopen the new pane
 	expect(await screenWrites(page)).toEqual([
 		['mod_host_screen_create', { id: 'local.screens', screenId: 'list', expectedRevision: 3, values: { name: 'Old draft' } }],
 	]);
+});
+
+test('Cancel during a pending save closes only the editor and keeps Reload locked through write and follow-up load', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Canceled save');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	const cancel = form.getByRole('button', { name: 'Cancel', exact: true });
+	await expect(cancel).toBeEnabled();
+	await cancel.click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(1);
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(2);
+	await releasePending(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'Canceled save']);
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(2);
+});
+
+test('a canceled save host rejection surfaces in the panel alert without reopening the editor', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Rejected after cancel');
+	await patchStub(page, { nextWrites: [{ error: 'E_RECORD_LIMIT', hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect((await panelState(card)).alerts).toEqual([]);
+	await releaseWrite(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: ['The screen reached its record or size limit. Remove a record or shorten the text, then try again.'],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(1);
+});
+
+test('a canceled save from an old mod id cannot reload, show its error, or reopen the new panel', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Old canceled');
+	await patchStub(page, { nextWrites: [{ error: 'E_STORAGE', hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	await page.evaluate(() => { (window as unknown as { screenStub: ScreenStub }).screenStub.modId = 'local.other-screens'; });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const next = page.getByRole('region', { name: 'local.other-screens', exact: true });
+	await expect(next.getByRole('heading', { name: 'local.other-screens', exact: true })).toBeVisible();
+	await openPanel(next);
+	await expect(next.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await releaseWrite(page);
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+	expect(await panelState(next)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	expect(await screenRequests(page)).toEqual([
+		['mod_host_screen_load', { id: 'local.screens' }],
+		['mod_host_screen_load', { id: 'local.other-screens' }],
+	]);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', { id: 'local.screens', screenId: 'list', expectedRevision: 3, values: { name: 'Old canceled' } }],
+	]);
+});
+
+test('an earlier stale quiet refresh cannot release Reload while a later cancelled save is pending', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	let form = card.locator('form');
+	await form.getByLabel('Name').fill('First');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }, {}] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'First']);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	form = card.locator('form');
+	await form.getByLabel('Name').fill('Second');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	await releasePending(page);
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(2);
+	expect(await screenRequests(page)).toHaveLength(3);
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(2);
+	expect(await screenRequests(page)).toHaveLength(4);
+	await releasePending(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'First', 'Second']);
+	expect(await screenWrites(page)).toHaveLength(2);
+	expect(await screenRequests(page)).toHaveLength(4);
 });

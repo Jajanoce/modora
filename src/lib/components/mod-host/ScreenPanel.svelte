@@ -35,11 +35,17 @@
 	let actionError = $state('');
 	let pendingDelete = $state.raw<{ recordId: string; revision: number } | null>(null);
 	// writePending owns the write IPC in flight; awaitingRefresh keeps writes locked
-	// until the latest load applies the refreshed view. feedbackEpoch and editor
-	// instance tokens only decide which stale callbacks may still touch the UI.
+	// until the latest load applies the refreshed view. Cancel during either closes
+	// only the editor; canceledWriteId is owned by that write and holds Reload until
+	// its write and refresh settle. feedbackEpoch and editor instance tokens only
+	// decide which stale callbacks may still touch the UI.
 	let editorInstanceSeq = 0;
 	let writePending = $state(false);
 	let awaitingRefresh = $state(false);
+	let writeSeq = 0;
+	let activeWriteId = 0;
+	let canceledWriteId: number | null = $state(null);
+	const canceledWrite = $derived(canceledWriteId !== null);
 	let feedbackEpoch = 0;
 	const canCreate = $derived(view?.screen.actions.includes('create') ?? false);
 	const canEdit = $derived(view?.screen.actions.includes('edit') ?? false);
@@ -75,9 +81,9 @@
 		saveError = '';
 	}
 
-	/** Dismiss the editor from Cancel, invalidating feedback from an earlier write. */
+	/** Dismiss the editor from Cancel without aborting a write; late save errors route to the panel alert. */
 	function cancelEditor() {
-		feedbackEpoch++;
+		if (writesLocked && activeWriteId !== 0) canceledWriteId = activeWriteId;
 		resetEditorState();
 	}
 
@@ -100,6 +106,8 @@
 		onError: (message: string) => void,
 	) {
 		if (!view || actionsLocked || view.problem !== null) return;
+		const writeId = ++writeSeq;
+		activeWriteId = writeId;
 		const generation = panelGeneration;
 		const targetId = id;
 		const screenId = view.screen.id;
@@ -113,9 +121,13 @@
 			writePending = false;
 			await load(targetId, true, true);
 			if (generation !== panelGeneration) return;
+			if (activeWriteId === writeId) activeWriteId = 0;
+			if (canceledWriteId === writeId) canceledWriteId = null;
 			if (feedback === feedbackEpoch) onSuccess();
 		} else {
 			writePending = false;
+			if (activeWriteId === writeId) activeWriteId = 0;
+			if (canceledWriteId === writeId) canceledWriteId = null;
 			if (feedback === feedbackEpoch) onError(m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]());
 		}
 	}
@@ -131,7 +143,10 @@
 				? client.screenCreate(targetId, screenId, expectedRevision, values)
 				: client.screenEdit(targetId, screenId, expectedRevision, recordId, values),
 			() => { if (editor?.instance === instance) resetEditorState(); },
-			(message) => { if (editor?.instance === instance) saveError = message; },
+			(message) => {
+				if (editor?.instance === instance) saveError = message;
+				else actionError = message;
+			},
 		);
 	}
 
@@ -166,6 +181,7 @@
 	}
 
 	function reload() {
+		if (canceledWrite) return;
 		feedbackEpoch++;
 		resetEditorState();
 		pendingDelete = null;
@@ -188,6 +204,8 @@
 				feedbackEpoch++;
 				writePending = false;
 				awaitingRefresh = false;
+				activeWriteId = 0;
+				canceledWriteId = null;
 				pendingDelete = null;
 				actionError = '';
 				resetEditorState();
@@ -264,6 +282,6 @@
 		</section>
 	{/if}
 	{#if !loading && (error || view)}
-		<button type="button" class="btn btn-sm btn-secondary" onclick={reload}>{m.mod_host_screen_reload()}</button>
+		<button type="button" class="btn btn-sm btn-secondary" disabled={canceledWrite} onclick={reload}>{m.mod_host_screen_reload()}</button>
 	{/if}
 </details>
