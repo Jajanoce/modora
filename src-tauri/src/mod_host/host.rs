@@ -771,14 +771,14 @@ impl Host {
         }
     }
 
-    /// Eagerly clears only a valid snapshot owned by `id`; absent, other-owner
-    /// and unreadable state are left untouched.
+    /// Eagerly clears only a valid snapshot owned by `id`; absent and other-owner
+    /// state are untouched, while every non-attributable state is `E_UNCERTAIN`.
     fn invalidate_companion_snapshot_owned(&self, id: &str) -> Result<(), &'static str> {
         match self.store.load_applied_snapshot() {
-            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id == id => {
-                self.store.clear_applied_snapshot()
-            }
-            _ => Ok(()),
+            AppliedSnapshotState::Absent => Ok(()),
+            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id != id => Ok(()),
+            AppliedSnapshotState::Valid(_) => self.store.clear_applied_snapshot(),
+            _ => Err(UNCERTAIN),
         }
     }
 
@@ -5312,6 +5312,10 @@ mod t6a_tests {
     fn seed_snapshot(root: &Path, bytes: &[u8]) { let dir = root.join("companion"); if !dir.exists() { let mut b = std::fs::DirBuilder::new(); #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); } b.create(&dir).unwrap(); } fs::write(dir.join("snapshot.json"), bytes).unwrap(); }
     fn reopen(root: &Path, pins: Vec<Pin>) -> Host { retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open(root, pins.clone())) }
     fn reopen_safe(root: &Path, pins: Vec<Pin>) -> Host { retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open_in_safe_mode(root, pins.clone())) }
+    fn active_fixture(dir: &Path, root: &Path, bytes: &[u8]) -> Host { let mut host = Host::open(root, vec![pin(ID, bytes)]).unwrap(); install_active(&mut host, dir, ID, bytes); host }
+    fn bad_states() -> Vec<(&'static str, Vec<u8>)> { vec![("empty", vec![]), ("corrupt", b"{not json".to_vec()), ("unknown-key", b"{\"schema\":1,\"unknown\":true}".to_vec()), ("invalid-schema", b"{\"schema\":2}".to_vec()), ("oversized", vec![b'a'; companion::MAX_BYTES + 1]), ("unreadable", vec![])] }
+    fn seed_bad(root: &Path, state: &str, bytes: &[u8]) { seed_snapshot(root, b""); if state == "unreadable" { fs::remove_file(root.join("companion/snapshot.json")).unwrap(); fs::create_dir(root.join("companion/snapshot.json")).unwrap(); } else { seed_snapshot(root, bytes); } }
+    fn untouched_bad(root: &Path, state: &str, bytes: &[u8]) { if state == "unreadable" { assert!(root.join("companion/snapshot.json").is_dir()); } else { assert_eq!(snapshot_bytes(root), bytes); } }
     #[test]
     fn safe_mode_startup_clears_snapshot_and_restore_stays_base() {
         let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
@@ -5486,7 +5490,7 @@ mod t6a_tests {
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         assert!(!data_id.exists());
         seed_snapshot(&root, b"{not json");
-        host.purge(ID, revision, true).unwrap();
+        assert_eq!(host.purge(ID, revision, true), Err(UNCERTAIN));
         assert_eq!(snapshot_bytes(&root), b"{not json".to_vec());
     }
     #[test]
@@ -5608,5 +5612,80 @@ mod t6a_tests {
         let revision = host.get_snapshot().revision;
         host.install(&dir.path().join(format!("{ID}.json")), 7, revision).unwrap();
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+    #[test]
+    fn non_attributable_snapshot_makes_deactivate_revoke_uninstall_uncertain() {
+        let bytes = v4_manifest(ID);
+        for (state, bad) in bad_states() {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.deactivate(ID, revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, revision + 1);
+            assert!(!host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.revoke(ID, revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, revision + 1);
+            assert!(!host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.uninstall(ID, revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, revision + 1);
+            assert!(host.get_snapshot().mods.is_empty());
+            assert_eq!(fs::read(&records).unwrap(), records_before);
+            untouched_bad(&root, state, &bad);
+        }
+    }
+    #[test]
+    fn non_attributable_snapshot_makes_install_activate_purge_uncertain() {
+        let bytes = v4_manifest(ID);
+        for (state, bad) in bad_states() {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+            let input = dir.path().join(format!("{ID}.json")); fs::write(&input, &bytes).unwrap();
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.install(&input, 1, 0), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, 1);
+            assert!(host.get_snapshot().mods.iter().any(|m| m.id == ID && !m.active));
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+            let input = dir.path().join(format!("{ID}.json")); fs::write(&input, &bytes).unwrap();
+            let installed = host.install(&input, 1, 0).unwrap();
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.activate(ID, installed.revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, installed.revision + 1);
+            assert!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+            let data = root.join("data").join(ID);
+            let revision = host.get_snapshot().revision;
+            host.uninstall(ID, revision).unwrap();
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.purge(ID, revision, true), Err(UNCERTAIN));
+            assert!(data.exists()); assert_eq!(fs::read(&records).unwrap(), records_before);
+            assert_eq!(host.get_snapshot().revision, revision);
+            untouched_bad(&root, state, &bad);
+        }
     }
 }
