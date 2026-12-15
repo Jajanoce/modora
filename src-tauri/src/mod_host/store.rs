@@ -36,6 +36,10 @@ pub(super) struct Store {
     fail_snapshot_before_rename: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     fail_snapshot_after_rename: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_snapshot_clear_sync: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    snapshot_clear_syncs: std::sync::atomic::AtomicU32,
 }
 
 impl Store {
@@ -87,6 +91,10 @@ impl Store {
             fail_snapshot_before_rename: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             fail_snapshot_after_rename: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_snapshot_clear_sync: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            snapshot_clear_syncs: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -427,6 +435,9 @@ impl Store {
         self.fail_snapshot_after_rename
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+
+    #[cfg(test)]
+    pub(super) fn fail_snapshot_clear_sync(&self) { self.fail_snapshot_clear_sync.store(true, std::sync::atomic::Ordering::SeqCst); }
 
     pub(super) fn package_dir_exists(&self, id: &str) -> Result<bool, &'static str> {
         match fs::symlink_metadata(self.root.join("packages").join(id)) {
@@ -1276,8 +1287,8 @@ impl Store {
         write_atomic_hooked(&directory, SNAPSHOT_FILE, bytes, &before_rename, &after_rename)
     }
 
-    /// Removes the single host-owned snapshot file; an absent file or directory
-    /// is already clear. Symlinks and wrong private modes are refused like reads.
+    /// Removes the single host-owned snapshot; a missing file in an existing
+    /// companion directory still syncs it so a retry is durable.
     pub(super) fn clear_applied_snapshot(&self) -> Result<(), &'static str> {
         #[cfg(unix)]
         {
@@ -1289,6 +1300,15 @@ impl Store {
         }
     }
 
+    fn clear_sync_precheck(&self) -> Result<(), &'static str> {
+        #[cfg(test)]
+        {
+            self.snapshot_clear_syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_snapshot_clear_sync.swap(false, std::sync::atomic::Ordering::SeqCst) { return Err(STORAGE); }
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     fn clear_snapshot_unix(&self) -> Result<(), &'static str> {
         let Some(directory) = self.open_companion_dir()? else {
@@ -1296,19 +1316,19 @@ impl Store {
         };
         match openat_nofollow(&directory, SNAPSHOT_FILE, libc::O_RDONLY | libc::O_NONBLOCK) {
             Ok(file) => {
-                if !file.metadata().map_err(|_| STORAGE)?.is_file() {
-                    return Err(STORAGE);
-                }
+                if !file.metadata().map_err(|_| STORAGE)?.is_file() { return Err(STORAGE); }
                 drop(file);
                 match unlink_at(&directory, SNAPSHOT_FILE) {
-                    Ok(()) => directory.sync_all().map_err(|_| STORAGE),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                    Err(_) => Err(STORAGE),
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(STORAGE),
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(STORAGE),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
         }
+        self.clear_sync_precheck()?;
+        directory.sync_all().map_err(|_| STORAGE)
     }
 
     #[cfg(not(unix))]
@@ -1320,13 +1340,16 @@ impl Store {
         let path = directory.join(SNAPSHOT_FILE);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => {
-                fs::remove_file(&path).map_err(|_| STORAGE)?;
-                sync_dir(&directory).map_err(|_| STORAGE)
+                if let Err(error) = fs::remove_file(&path) {
+                    if error.kind() != io::ErrorKind::NotFound { return Err(STORAGE); }
+                }
             }
-            Ok(_) => Err(STORAGE),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(STORAGE),
+            Ok(_) => return Err(STORAGE),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
         }
+        self.clear_sync_precheck()?;
+        sync_dir(&directory).map_err(|_| STORAGE)
     }
 
     /// Opens the host-owned companion directory from the verified private
@@ -3706,5 +3729,46 @@ mod tests {
         assert_eq!(store.create_records_screens("fixture.two").err(), Some(STORAGE));
         assert!(!data.join("fixture.two").exists());
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod t5a_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    fn snapshot() -> AppliedSnapshot {
+        AppliedSnapshot {
+            schema: companion::SCHEMA_VERSION,
+            owner: companion::SnapshotOwner { id: "profile.screens".into(), digest: "a".repeat(64), capabilities: vec!["ui.screens".into(), "companion.profile".into()], provenance: crate::mod_host::trust::ApprovalKind::CuratedPin },
+            source: companion::SnapshotSource { screen: "list".into(), record: "r3".into(), revision: 7 },
+            roles: BTreeMap::new(),
+        }
+    }
+    #[test]
+    fn clear_retries_directory_sync_when_file_is_already_missing() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("v1"); let store = Store::open(&root).unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Ok(())); assert!(!root.join("companion").exists());
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 0);
+        assert_eq!(store.write_applied_snapshot(&snapshot()), Ok(()));
+        fs::remove_file(root.join("companion/snapshot.json")).unwrap();
+        store.fail_snapshot_clear_sync.store(true, Ordering::SeqCst);
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 1);
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn clear_after_unlink_sync_failure_retries_the_directory_sync() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("v1"); let store = Store::open(&root).unwrap();
+        assert_eq!(store.write_applied_snapshot(&snapshot()), Ok(()));
+        store.fail_snapshot_clear_sync.store(true, Ordering::SeqCst);
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 1);
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 0);
+        assert!(!root.join("data").exists());
     }
 }

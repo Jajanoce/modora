@@ -1,10 +1,11 @@
 use super::{
+    companion::{self, AppliedSnapshot, RoleValue, SnapshotOwner, SnapshotSource},
     import::{self, Candidate},
-    manifest::{self, Manifest, ModKind, ProcessManifest, Setting},
+    manifest::{self, CompanionRole, Manifest, ModKind, ProcessManifest, Setting},
     process::runtime::ProcessView,
     records::{self, RecordsDocument},
     screen::{Action, Screen},
-    store::{RecordsLoad, Store},
+    store::{AppliedSnapshotState, RecordsLoad, Store},
     trust::{self, Approval, ApprovalKind, Pin, Provenance},
 };
 use semver::Version;
@@ -16,6 +17,7 @@ use std::{
 };
 
 const ACTION_UNDECLARED: &str = "E_ACTION_UNDECLARED";
+const CAPABILITY: &str = "E_CAPABILITY";
 const CONFLICT: &str = "E_CONFLICT";
 const DATA_INCOMPATIBLE: &str = "E_DATA_INCOMPATIBLE";
 const DIGEST: &str = "E_DIGEST";
@@ -23,6 +25,11 @@ const NOT_FOUND: &str = "E_NOT_FOUND";
 const NOT_ACTIVE: &str = "E_NOT_ACTIVE";
 const NOT_PROCESS: &str = "E_NOT_PROCESS";
 const NOT_SCREEN: &str = "E_NOT_SCREEN";
+const RECORD_FIELD: &str = "E_RECORD_FIELD";
+const RECORD_MISSING: &str = "E_RECORD_MISSING";
+const RECORD_REQUIRED: &str = "E_RECORD_REQUIRED";
+const RECORD_SELECTION: &str = "E_RECORD_SELECTION";
+const RECORD_VALUE: &str = "E_RECORD_VALUE";
 const REVISION: &str = "E_REVISION";
 const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
@@ -445,6 +452,10 @@ impl Host {
     /// kind — while an unknown id, an inactive or disabled mod and an undeclared
     /// screen id are the same non-disclosing answer.
     fn installed_screen(&self, id: &str, screen_id: Option<&str>) -> Result<Screen, &'static str> {
+        self.installed_screens(id, screen_id).map(|screens| screens.screen)
+    }
+
+    fn installed_screens(&self, id: &str, screen_id: Option<&str>) -> Result<manifest::ScreensManifest, &'static str> {
         // Safe mode is inspecting, not serving mod data: every record accessor,
         // read or write, refuses before a byte is read. It is host-wide state
         // and already public in the projection, so answering it before the id
@@ -474,10 +485,22 @@ impl Host {
             manifest::ParsedManifest::Screens(screens)
                 if screen_id.is_none_or(|declared| screens.screen.id() == declared) =>
             {
-                Ok(screens.screen)
+                Ok(screens)
             }
             _ => Err(NOT_FOUND),
         }
+    }
+
+    /// Same order/errors as `installed_screen`, plus the exact v4 capability pair and grant.
+    fn installed_companion_manifest(&self, id: &str, screen_id: &str) -> Result<manifest::ScreensManifest, &'static str> {
+        let screens = self.installed_screens(id, Some(screen_id))?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        let both = screens.capabilities.len() == 2
+            && screens.capabilities.iter().any(|cap| cap == "ui.screens")
+            && screens.capabilities.iter().any(|cap| cap == "companion.profile");
+        if !both || screens.capabilities != installed.capabilities { return Err(CAPABILITY); }
+        self.check_grant(id, &installed.digest, installed.provenance.approval)?;
+        Ok(screens)
     }
 
     /// One `installed_screen` validation for both the declaration and its stored
@@ -674,6 +697,43 @@ impl Host {
             id: record_id.to_owned(),
             revision,
         })
+    }
+
+    /// Persists one applied snapshot from the selected record of a validated v4
+    /// package; refusals leave snapshot, records, revisions and settings untouched.
+    pub(super) fn apply_companion_snapshot(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str) -> Result<(), &'static str> {
+        let screens = self.installed_companion_manifest(id, screen_id)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
+        let document = self.record_document(id, &screens.screen)?;
+        if document.revision != expected_revision { return Err(REVISION); }
+        let record = document.records.iter().find(|record| record.id == record_id).ok_or(RECORD_MISSING)?;
+        if document.selection.as_deref() != Some(record_id) { return Err(RECORD_SELECTION); }
+        validate_record(&screens.screen, &record.values)?;
+        let snapshot = build_companion_snapshot(id, &installed, &screens, record_id, document.revision, &record.values)?;
+        self.companion_owner_gate(id)?;
+        match self.store.write_applied_snapshot(&snapshot) {
+            Ok(()) => Ok(()),
+            // R3-001: a failed publish may still have changed disk; derive state from that read.
+            Err(error) => { let _ = self.companion_owner_gate(id); Err(error) }
+        }
+    }
+
+    /// One owner: Absent/same-owner writable, other owner CONFLICT, invalid state STORAGE (no takeover in T5a).
+    fn companion_owner_gate(&self, id: &str) -> Result<(), &'static str> {
+        match self.store.load_applied_snapshot() {
+            AppliedSnapshotState::Absent => Ok(()),
+            AppliedSnapshotState::Valid(current) if current.owner.id == id => Ok(()),
+            AppliedSnapshotState::Valid(_) => Err(CONFLICT),
+            _ => Err(STORAGE),
+        }
+    }
+
+    /// Explicit owner-agnostic Clear; refuses in safe mode and never touches records/settings/registry.
+    pub(super) fn clear_companion_snapshot(&mut self) -> Result<(), &'static str> {
+        if self.safe_mode { return Err(SAFE_MODE); }
+        let result = self.store.clear_applied_snapshot();
+        if result.is_err() { let _ = self.store.load_applied_snapshot(); } // R3-001: derive state from disk.
+        result
     }
 
     /// Current committed capabilities for re-consent comparison before an update.
@@ -1355,6 +1415,41 @@ impl Host {
         }
         self.commit(next)
     }
+}
+
+fn validate_record(screen: &Screen, values: &BTreeMap<String, Value>) -> Result<(), &'static str> {
+    for (key, value) in values {
+        if !screen.field(key).ok_or(RECORD_FIELD)?.accepts(value) { return Err(RECORD_VALUE); }
+    }
+    if screen.missing_required(values) { return Err(RECORD_REQUIRED); }
+    Ok(())
+}
+
+fn build_companion_snapshot(id: &str, installed: &Installed, screens: &manifest::ScreensManifest, record_id: &str, revision: u64, values: &BTreeMap<String, Value>) -> Result<AppliedSnapshot, &'static str> {
+    let mut roles = BTreeMap::new();
+    if let Some(companion) = &screens.companion {
+        for (role, field) in &companion.roles {
+            let value = match values.get(field) { None => None, Some(value) => role_value(*role, value)? };
+            roles.insert(*role, value);
+        }
+    }
+    let snapshot = AppliedSnapshot {
+        schema: companion::SCHEMA_VERSION,
+        owner: SnapshotOwner { id: id.to_owned(), digest: installed.digest.clone(), capabilities: installed.capabilities.clone(), provenance: installed.provenance.approval },
+        source: SnapshotSource { screen: screens.screen.id().to_owned(), record: record_id.to_owned(), revision },
+        roles,
+    };
+    companion::serialize(&snapshot)?; // Validate before the ownership gate or any write.
+    Ok(snapshot)
+}
+
+fn role_value(role: CompanionRole, value: &Value) -> Result<Option<RoleValue>, &'static str> {
+    if matches!(role, CompanionRole::AnimationsIdle | CompanionRole::AnimationsGesture | CompanionRole::Poses) {
+        let ids = value.as_array().ok_or(RECORD_VALUE)?.iter().map(|item| item.as_str().map(str::to_owned).ok_or(RECORD_VALUE)).collect::<Result<Vec<_>, _>>()?;
+        return Ok(Some(RoleValue::IdSet(ids)));
+    }
+    let text = value.as_str().ok_or(RECORD_VALUE)?;
+    if text.trim().is_empty() { Ok(None) } else { Ok(Some(RoleValue::Scalar(text.to_owned()))) }
 }
 
 #[cfg(test)]
@@ -4609,5 +4704,225 @@ mod tests {
             host.select_record("fixture.data", "list", 0, "r1"),
             Err("E_NOT_SCREEN")
         );
+    }
+}
+
+#[cfg(test)]
+mod t5a_tests {
+    use super::*;
+    use crate::mod_host::{companion::AppliedSnapshot, import, store::AppliedSnapshotState};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse("1.0.0").unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str, roles: Option<Value>) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"voice","label":"Voice","type":"enum","values":["voice-a","voice-b"],"default":"voice-a"},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"thinking","label":"Thinking","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"gesture","label":"Gesture","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"poses","label":"Poses","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false},{"id":"secret","label":"Secret","type":"string","maxLength":64,"default":""}]"#;
+        let mut doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        if let Some(roles) = roles { doc["companion"] = roles; }
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn all_roles() -> Value { json!({"name":"name","personality":"personality","voice":"voice","avatar":"avatar","animations.thinking":"thinking","animations.idle":"idle","animations.gesture":"gesture","poses":"poses"}) }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision;
+        let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn values(overrides: Value) -> BTreeMap<String, Value> {
+        let mut map = json!({"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","thinking":"think_01","idle":["idle-1"],"gesture":[],"poses":["pose-1"],"ready":true,"secret":"hidden-value"}).as_object().unwrap().clone();
+        for (key, value) in overrides.as_object().unwrap() { if value.is_null() { map.remove(key); } else { map.insert(key.clone(), value.clone()); } }
+        map.into_iter().collect()
+    }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>, select: bool) -> (String, u64) {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        (made.id.clone(), if select { host.select_record(id, "list", made.revision, &made.id).unwrap().revision } else { made.revision })
+    }
+    fn applied(host: &Host) -> AppliedSnapshot { match host.store.load_applied_snapshot() { AppliedSnapshotState::Valid(s) => s, other => panic!("expected valid snapshot: {other:?}") } }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+    fn seed_snapshot(root: &Path, bytes: &[u8]) {
+        let dir = root.join("companion");
+        if !dir.exists() { let mut b = fs::DirBuilder::new(); #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); } b.create(&dir).unwrap(); }
+        fs::write(dir.join("snapshot.json"), bytes).unwrap();
+    }
+    #[test]
+    fn apply_refuses_gates_without_writing() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let input = dir.path().join("input.json"); fs::write(&input, &bytes).unwrap();
+        let installed = host.install(&input, 1, 0).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", 0, "r1"), Err(NOT_FOUND));
+        host.activate(ID, installed.revision).unwrap();
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "other", revision, "r1"), Err(NOT_FOUND));
+        assert_eq!(host.apply_companion_snapshot("ghost.mod", "list", revision, "r1"), Err(NOT_FOUND));
+        host.safe_mode = true; assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(SAFE_MODE)); host.safe_mode = false;
+        let package = root.join("packages").join(ID).join("1.0.0/mod.json"); let original = fs::read(&package).unwrap();
+        fs::remove_file(&package).unwrap(); assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
+        fs::write(&package, b"tampered").unwrap(); assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(DIGEST));
+        fs::write(&package, b"not json").unwrap(); host.state.mods.get_mut(ID).unwrap().digest = import::sha256(b"not json");
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(SCHEMA));
+        fs::write(&package, &original).unwrap();
+        let m = host.state.mods.get_mut(ID).unwrap(); m.digest = import::sha256(&original); m.capabilities = vec!["ui.screens".into()];
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(CAPABILITY));
+        let m = host.state.mods.get_mut(ID).unwrap(); m.capabilities = vec!["ui.screens".into(), "companion.profile".into()]; let digest = m.digest.clone();
+        host.state.revocations.entry(ID.into()).or_default().insert(digest);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(TRUST));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let other = tempfile::tempdir().unwrap();
+        let data = serde_json::to_vec(&json!({"schemaVersion":1,"id":"fixture.data","version":"1.0.0","hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":[],"exclusive":[],"settings":{}})).unwrap();
+        let mut other_host = Host::open(&other.path().join("host"), vec![pin("fixture.data", &data)]).unwrap();
+        install_active(&mut other_host, other.path(), "fixture.data", &data);
+        assert_eq!(other_host.apply_companion_snapshot("fixture.data", "list", 0, "r1"), Err(NOT_SCREEN));
+    }
+    #[test]
+    fn apply_refuses_stale_selection_and_invalid_records() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision - 1, "r1"), Err(REVISION));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "ghost"), Err(RECORD_MISSING));
+        let (second, revision) = add_record(&mut host, ID, values(json!({})), false);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, &second), Err(RECORD_SELECTION));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        for (record_values, code) in [(json!({"ready":true,"ghost":true}), RECORD_FIELD), (json!({"name":5,"ready":true}), RECORD_VALUE), (json!({"name":"Aki"}), RECORD_REQUIRED)] {
+            let document = json!({"schema":2,"revision":3,"nextId":2,"records":[{"id":"r1","values":record_values}],"selection":"r1"});
+            let stored = root.join("data").join(ID).join("screens/list.json");
+            fs::write(&stored, serde_json::to_vec(&document).unwrap()).unwrap(); let before = fs::read(&stored).unwrap();
+            assert_eq!(host.apply_companion_snapshot(ID, "list", 3, "r1"), Err(code));
+            assert_eq!(fs::read(&stored).unwrap(), before);
+            assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        }
+    }
+    #[test]
+    fn apply_derives_roles_keeps_unset_and_unmapped_distinct_and_omits_raw_fields() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let other_bytes = v4_manifest(OTHER, Some(json!({"name":"name"})));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Ok(()));
+        let document = serde_json::to_value(applied(&host)).unwrap();
+        assert_eq!(document, json!({"schema":1,"owner":{"id":ID,"digest":import::sha256(&bytes),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":revision},"roles":{"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","animations.thinking":"think_01","animations.idle":["idle-1"],"animations.gesture":[],"poses":["pose-1"]}}));
+        assert!(!document.to_string().contains("hidden-value"));
+        let blank = values(json!({"name":"  ","personality":"","voice":null,"avatar":"","thinking":"","idle":[],"gesture":null,"poses":null}));
+        let edited = host.edit_record(ID, "list", revision, "r1", blank).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", edited.revision, "r1"), Ok(()));
+        assert_eq!(serde_json::to_value(applied(&host)).unwrap()["roles"], json!({"name":null,"personality":null,"voice":null,"avatar":null,"animations.thinking":null,"animations.idle":[],"animations.gesture":null,"poses":null}));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        let bad = host.edit_record(ID, "list", edited.revision, "r1", values(json!({"avatar":"a/b"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", bad.revision, "r1"), Err("E_SNAPSHOT_VALUE")); assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, revision) = add_record(&mut host, OTHER, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", revision, "r1"), Ok(()));
+        let document = serde_json::to_value(applied(&host)).unwrap();
+        assert_eq!((&document["roles"], &document["owner"]["id"]), (&json!({"name":"Aki"}), &json!(OTHER)));
+    }
+    #[test]
+    fn apply_same_owner_updates_atomically_and_other_owner_conflicts_until_clear() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles())); let other_bytes = v4_manifest(OTHER, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        let records_path = root.join("data").join(ID).join("screens/list.json");
+        let records_before = fs::read(&records_path).unwrap(); let registry_before = host.get_snapshot(); let settings_path = root.join("data").join(ID).join("settings.json"); let settings_before = fs::read(&settings_path).ok();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Ok(()));
+        assert_eq!(host.get_snapshot(), registry_before);
+        assert_eq!(fs::read(&records_path).unwrap(), records_before);
+        assert_eq!(fs::read(&settings_path).ok(), settings_before);
+        let first_bytes = snapshot_bytes(&root);
+        let edited = host.edit_record(ID, "list", revision, "r1", values(json!({"name":"Yuki"}))).unwrap(); let records_after_edit = fs::read(&records_path).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", edited.revision, "r1"), Ok(()));
+        let updated = applied(&host);
+        assert_eq!(updated.source.revision, edited.revision);
+        assert_eq!(updated.roles.get(&manifest::CompanionRole::Name), Some(&Some(companion::RoleValue::Scalar("Yuki".into()))));
+        assert_ne!(snapshot_bytes(&root), first_bytes);
+        host.safe_mode = true; assert_eq!(host.clear_companion_snapshot(), Err(SAFE_MODE)); assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_))); host.safe_mode = false;
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 1);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_revision) = add_record(&mut host, OTHER, values(json!({})), true);
+        let before_conflict = snapshot_bytes(&root);
+        let other_records = root.join("data").join(OTHER).join("screens/list.json"); let other_before = fs::read(&other_records).unwrap();
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), before_conflict);
+        assert_eq!(fs::read(&other_records).unwrap(), other_before);
+        assert_eq!(applied(&host).owner.id, ID);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(fs::read(&records_path).unwrap(), records_after_edit);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Ok(()));
+        assert_eq!(applied(&host).owner.id, OTHER);
+    }
+    #[test]
+    fn apply_refuses_invalid_snapshot_and_reads_disk_after_write_or_clear_errors() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles())); let other_bytes = v4_manifest(OTHER, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        for bad in [b"".as_slice(), b"{not json", b"{\"schema\":2}"] {
+            seed_snapshot(&root, bad);
+            assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
+            assert_eq!(fs::read(root.join("companion/snapshot.json")).unwrap(), bad);
+        }
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        host.store.fail_snapshot_before_rename();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        host.store.fail_snapshot_after_rename();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
+        assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_revision) = add_record(&mut host, OTHER, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Err(CONFLICT));
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.clear_companion_snapshot(), Err(STORAGE));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Ok(()));
+        let before = snapshot_bytes(&root);
+        host.store.fail_snapshot_before_rename();
+        let edited = host.edit_record(OTHER, "list", other_revision, "r1", values(json!({"name":"Next"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", edited.revision, "r1"), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), before);
+    }
+    #[test]
+    fn screen_commands_never_auto_apply_and_preserve_v3_v4_behavior() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v3 = serde_json::to_vec(&json!({"schemaVersion":3,"kind":"screens","id":ID,"version":"1.0.0","hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":["ui.screens"],"settings":{},"screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}],"actions":["create","edit","delete","select"]}})).unwrap();
+        let mut host = Host::open(&root, vec![pin(ID, &v3)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &v3);
+        let vals = BTreeMap::from([("name".to_string(), json!("one")), ("ready".to_string(), json!(true))]);
+        let made = host.create_record(ID, "list", 0, vals.clone()).unwrap();
+        assert_eq!((made.id.as_str(), made.revision), ("r1", 1));
+        let vals2 = BTreeMap::from([("name".to_string(), json!("two")), ("ready".to_string(), json!(true))]);
+        assert_eq!(host.edit_record(ID, "list", 1, "r1", vals2).unwrap().revision, 2);
+        let selected = host.select_record(ID, "list", 2, "r1").unwrap();
+        assert!(matches!(host.load_records_with_screen(ID, Some("list")).unwrap().1, RecordsLoad::Loaded(ref d) if d.revision == 3));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", selected.revision, "r1"), Err(CAPABILITY));
+        assert_eq!(host.delete_record(ID, "list", 3, "r1").unwrap().revision, 4);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        drop(host);
+        let v4_dir = tempfile::tempdir().unwrap(); let v4_root = v4_dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let mut host = Host::open(&v4_root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, v4_dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert!(matches!(host.load_records_with_screen(ID, Some("list")).unwrap().1, RecordsLoad::Loaded(ref d) if d.revision == revision));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Ok(()));
+        let before = snapshot_bytes(&v4_root);
+        let edited = host.edit_record(ID, "list", revision, "r1", values(json!({"name":"New"}))).unwrap();
+        let created = host.create_record(ID, "list", edited.revision, values(json!({"name":"Two"}))).unwrap();
+        host.select_record(ID, "list", created.revision, &created.id).unwrap();
+        assert_eq!(snapshot_bytes(&v4_root), before);
+        assert_eq!(applied(&host).source.record, "r1");
     }
 }
