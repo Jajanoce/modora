@@ -34,19 +34,17 @@
 	let saveError = $state('');
 	let actionError = $state('');
 	let pendingDelete = $state.raw<{ recordId: string; revision: number } | null>(null);
-	// activeWrite owns the write IPC in flight; awaitingRefresh keeps writes locked
+	// writePending owns the write IPC in flight; awaitingRefresh keeps writes locked
 	// until the latest load applies the refreshed view. feedbackEpoch and editor
 	// instance tokens only decide which stale callbacks may still touch the UI.
 	let editorInstanceSeq = 0;
-	let nextWriteId = 0;
-	let activeWrite = $state(0);
+	let writePending = $state(false);
 	let awaitingRefresh = $state(false);
 	let feedbackEpoch = 0;
 	const canCreate = $derived(view?.screen.actions.includes('create') ?? false);
 	const canEdit = $derived(view?.screen.actions.includes('edit') ?? false);
 	const canDelete = $derived(view?.screen.actions.includes('delete') ?? false);
 	const canSelect = $derived(view?.screen.actions.includes('select') ?? false);
-	const writePending = $derived(activeWrite !== 0);
 	const writesLocked = $derived(writePending || awaitingRefresh);
 	const actionsLocked = $derived(writesLocked || loading);
 
@@ -79,7 +77,6 @@
 
 	/** Dismiss the editor from Cancel, invalidating feedback from an earlier write. */
 	function cancelEditor() {
-		if (actionsLocked) return;
 		feedbackEpoch++;
 		resetEditorState();
 	}
@@ -107,20 +104,19 @@
 		const targetId = id;
 		const screenId = view.screen.id;
 		const expectedRevision = view.revision;
-		const writeId = ++nextWriteId;
 		const feedback = ++feedbackEpoch;
-		activeWrite = writeId;
+		writePending = true;
 		const result = await call(targetId, screenId, expectedRevision);
-		if (generation !== panelGeneration || targetId !== id) return;
-		const feedbackCurrent = feedback === feedbackEpoch;
+		if (generation !== panelGeneration) return;
 		if (result.status === 'ok') {
 			awaitingRefresh = true;
-			activeWrite = 0;
-			if (feedbackCurrent) onSuccess();
-			if (targetId === id) await load(targetId, true, true);
+			writePending = false;
+			await load(targetId, true, true);
+			if (generation !== panelGeneration) return;
+			if (feedback === feedbackEpoch) onSuccess();
 		} else {
-			activeWrite = 0;
-			if (feedbackCurrent) onError(m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]());
+			writePending = false;
+			if (feedback === feedbackEpoch) onError(m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]());
 		}
 	}
 
@@ -190,7 +186,7 @@
 				loading = false;
 				error = '';
 				feedbackEpoch++;
-				activeWrite = 0;
+				writePending = false;
 				awaitingRefresh = false;
 				pendingDelete = null;
 				actionError = '';

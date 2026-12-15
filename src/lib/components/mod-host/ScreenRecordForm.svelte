@@ -94,5 +94,5 @@
 	{#if unknownIssue}<p role="alert">{m[modHostErrorMessageKey('E_RECORD_FIELD')]()}</p>{/if}
 	{#if error}<p role="alert">{error}</p>{/if}
 	<button type="submit" class="btn btn-sm btn-secondary" disabled={pending}>{m.mod_host_screen_save()}</button>
-	<button type="button" class="btn btn-sm btn-secondary" disabled={pending} onclick={cancel}>{m.mod_host_screen_cancel()}</button>
+	<button type="button" class="btn btn-sm btn-secondary" onclick={cancel}>{m.mod_host_screen_cancel()}</button>
 </form>

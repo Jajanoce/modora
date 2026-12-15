@@ -607,11 +607,12 @@ test('double clicking Save sends a single write and stays locked until the refre
 	expect(await screenWrites(page)).toHaveLength(1);
 	await releaseWrite(page);
 	await waitForPendingLoads(page, 1);
-	await expect(card.locator('form')).toHaveCount(0);
+	expect(await card.locator('form').count()).toBe(1);
 	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
 	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
 	await releasePending(page);
 	await expect(card.getByRole('listitem')).toContainText(['Once']);
+	await expect(card.locator('form')).toHaveCount(0);
 	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
 	expect(await screenWrites(page)).toHaveLength(1);
 });
@@ -980,4 +981,92 @@ test('closing the disclosure does not cancel a pending write refresh', async ({ 
 	await summary.click();
 	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
 	await expect(row(card, 'Beta')).not.toHaveAttribute('aria-current', 'true');
+});
+
+test('Cancel closes the editor while a write and its post-write refresh are delayed and keeps actions locked', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Saved');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	const pendingEditor = await card.evaluate((region) => {
+		const forms = region.querySelectorAll('form');
+		const cancel = forms[0]?.querySelector('button[type="button"]');
+		return { formCount: forms.length, cancelDisabled: cancel instanceof HTMLButtonElement ? cancel.disabled : null };
+	});
+	expect(pendingEditor).toEqual({ formCount: 1, cancelDisabled: false });
+	await card.locator('form').getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toHaveLength(1);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true })).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true })).toBeDisabled();
+	await releasePending(page);
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'Saved']);
+	await expect(card.locator('form')).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	expect(await screenWrites(page)).toHaveLength(1);
+});
+
+test('a cancelled editor stays closed and a late refresh cannot overwrite a newer reload', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Late');
+	await patchStub(page, {
+		hangWrite: true,
+		nextResponses: [
+			{ hang: true, records: [{ id: 'r1', values: { name: 'Late quiet' } }] },
+			{ records: [{ id: 'r9', values: { name: 'Newest' } }] },
+		],
+	});
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	const cancel = form.getByRole('button', { name: 'Cancel', exact: true });
+	await expect(cancel).toBeEnabled();
+	await cancel.click();
+	await expect(card.locator('form')).toHaveCount(0);
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Newest']);
+	await expect(card.locator('form')).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	await releasePending(page);
+	await expect(card.getByRole('listitem')).toContainText(['Newest']);
+	await expect(card.locator('form')).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	expect(await screenWrites(page)).toHaveLength(1);
+});
+
+test('an unmounted panel pending save write cannot reload or reopen the new panel', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Old draft');
+	await patchStub(page, { hangWrite: true });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await page.evaluate(() => { (window as unknown as { screenStub: ScreenStub }).screenStub.modId = 'local.other-screens'; });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const next = page.getByRole('region', { name: 'local.other-screens', exact: true });
+	await expect(next.getByRole('heading', { name: 'local.other-screens', exact: true })).toBeVisible();
+	await releaseWrite(page);
+	await openPanel(next);
+	await expect(next.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'Old draft']);
+	await expect(next.locator('form')).toHaveCount(0);
+	await expect(next.getByRole('alert')).toHaveCount(0);
+	expect(await screenRequests(page)).toEqual([
+		['mod_host_screen_load', { id: 'local.screens' }],
+		['mod_host_screen_load', { id: 'local.other-screens' }],
+	]);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', { id: 'local.screens', screenId: 'list', expectedRevision: 3, values: { name: 'Old draft' } }],
+	]);
 });
