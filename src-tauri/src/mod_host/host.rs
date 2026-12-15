@@ -782,6 +782,15 @@ impl Host {
         }
     }
 
+    /// Clears only an owner snapshot when the post-commit identity differs from
+    /// the `digest`/`capabilities` captured before the commit.
+    fn invalidate_companion_snapshot_if_changed(&self, id: &str, digest: &str, capabilities: &[String]) -> Result<(), &'static str> {
+        if self.state.mods.get(id).is_none_or(|after| after.digest != digest || !same_capabilities(&after.capabilities, capabilities)) {
+            self.invalidate_companion_snapshot_owned(id)?;
+        }
+        Ok(())
+    }
+
     /// Startup restore: safe mode, absence and unreadable state never read
     /// records or touch the registry; only a revalidated owner snapshot restores.
     #[allow(dead_code)] // T8 wires the startup read.
@@ -1199,9 +1208,18 @@ impl Host {
                 previous: Some(previous),
             },
         );
-        self.commit_with_settings(next, &id, &settings)?;
-        self.disabled.remove(&id);
-        Ok(self.snapshot())
+        let before = self.state.mods.get(&id).ok_or(NOT_FOUND)?;
+        let (before_digest, before_capabilities) = (before.digest.clone(), before.capabilities.clone());
+        let committed = self.commit_with_settings(next, &id, &settings);
+        let invalidated = self.invalidate_companion_snapshot_if_changed(&id, &before_digest, &before_capabilities);
+        match committed {
+            Ok(_) => {
+                self.disabled.remove(&id);
+                invalidated.map_err(|_| UNCERTAIN)?;
+                Ok(self.snapshot())
+            }
+            Err(error) => match invalidated { Ok(()) => Err(error), Err(_) => Err(UNCERTAIN) },
+        }
     }
 
     pub(super) fn set_settings(
@@ -1379,9 +1397,18 @@ impl Host {
                 previous: Some(replaced),
             },
         );
-        self.commit_with_settings(next, id, &settings)?;
-        self.disabled.remove(id);
-        Ok(self.snapshot())
+        let before = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        let (before_digest, before_capabilities) = (before.digest.clone(), before.capabilities.clone());
+        let committed = self.commit_with_settings(next, id, &settings);
+        let invalidated = self.invalidate_companion_snapshot_if_changed(id, &before_digest, &before_capabilities);
+        match committed {
+            Ok(_) => {
+                self.disabled.remove(id);
+                invalidated.map_err(|_| UNCERTAIN)?;
+                Ok(self.snapshot())
+            }
+            Err(error) => match invalidated { Ok(()) => Err(error), Err(_) => Err(UNCERTAIN) },
+        }
     }
 
     /// Removes installed package files but retains per-mod data.
@@ -5687,5 +5714,227 @@ mod t6a_tests {
             assert_eq!(host.get_snapshot().revision, revision);
             untouched_bad(&root, state, &bad);
         }
+    }
+}
+
+#[cfg(test)]
+mod t6b_tests {
+    use super::*;
+    use crate::mod_host::{companion::AppliedSnapshot, import, store::AppliedSnapshotState};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, version: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse(version).unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str, version: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        let doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"{version}","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"companion":{{"name":"name","personality":"personality","avatar":"avatar","animations.idle":"idle"}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn v3_manifest(id: &str, version: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        serde_json::to_vec(&json!({"schemaVersion":3,"kind":"screens","id":id,"version":version,"hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":["ui.screens"],"settings":{},"screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":serde_json::from_str::<Value>(fields).unwrap(),"actions":["create","edit","delete","select"]}})).unwrap()
+    }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision; let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn write_input(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf { let path = dir.join(name); fs::write(&path, bytes).unwrap(); path }
+    fn values() -> BTreeMap<String, Value> { json!({"name":"Aki","personality":"Calm","avatar":"default-vita","idle":["idle-1"],"ready":true}).as_object().unwrap().clone().into_iter().collect() }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>) -> u64 {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        host.select_record(id, "list", made.revision, &made.id).unwrap().revision
+    }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+    fn applied(host: &Host) -> AppliedSnapshot { match host.store.load_applied_snapshot() { AppliedSnapshotState::Valid(s) => s, other => panic!("expected valid snapshot: {other:?}") } }
+    fn seed_snapshot(root: &Path, bytes: &[u8]) { let dir = root.join("companion"); if !dir.exists() { let mut b = std::fs::DirBuilder::new(); #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); } b.create(&dir).unwrap(); } fs::write(dir.join("snapshot.json"), bytes).unwrap(); }
+    fn seed_bad(root: &Path, state: &str, bytes: &[u8]) { seed_snapshot(root, b""); if state == "unreadable" { fs::remove_file(root.join("companion/snapshot.json")).unwrap(); fs::create_dir(root.join("companion/snapshot.json")).unwrap(); } else { seed_snapshot(root, bytes); } }
+    fn untouched_bad(root: &Path, state: &str, bytes: &[u8]) { if state == "unreadable" { assert!(root.join("companion/snapshot.json").is_dir()); } else { assert_eq!(snapshot_bytes(root), bytes); } }
+    fn owner_host(dir: &Path, root: &Path, bytes: &[u8], pins: Vec<Pin>) -> (Host, u64, u64) {
+        let mut host = Host::open(root, pins).unwrap();
+        let active = install_active(&mut host, dir, ID, bytes);
+        let rev = add_record(&mut host, ID, values());
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        (host, active, rev)
+    }
+    #[test]
+    fn update_and_rollback_of_owner_clear_snapshot_and_preserve_data() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let (mut host, active, rev) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)]);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let settings_path = root.join("data").join(ID).join("settings.json"); let settings = fs::read(&settings_path).ok();
+        let input = write_input(dir.path(), "v11.json", &v2);
+        let updated = host.update(&input, 3, active, false).unwrap();
+        assert_eq!(updated.revision, active + 1); assert_eq!(updated.mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&settings_path).ok(), settings);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let rolled = host.rollback(ID, updated.revision).unwrap();
+        assert_eq!(rolled.revision, updated.revision + 1); assert_eq!(rolled.mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&settings_path).ok(), settings);
+    }
+    #[test]
+    fn update_changing_capabilities_clears_owner_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v3 = v3_manifest(ID, "1.0.0"); let v4 = v4_manifest(ID, "1.1.0");
+        let mut host = Host::open(&root, vec![pin(ID, "1.0.0", &v3), pin(ID, "1.1.0", &v4)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &v3);
+        let vals = BTreeMap::from([("name".to_string(), json!("Aki")), ("ready".to_string(), json!(true))]);
+        let made = host.create_record(ID, "list", 0, vals).unwrap(); host.select_record(ID, "list", made.revision, &made.id).unwrap();
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let legacy = json!({"schema":1,"owner":{"id":ID,"digest":import::sha256(&v3),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":1},"roles":{}});
+        seed_snapshot(&root, &serde_json::to_vec(&legacy).unwrap());
+        let input = write_input(dir.path(), "v11.json", &v4);
+        let updated = host.update(&input, 3, active, true).unwrap();
+        assert_eq!(updated.mods.iter().find(|m| m.id == ID).unwrap().capabilities, vec!["ui.screens".to_string(), "companion.profile".to_string()]);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+    }
+    #[test]
+    fn update_and_rollback_of_other_mod_leave_owner_snapshot_untouched() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let ov1 = v4_manifest(OTHER, "1.0.0"); let ov2 = v4_manifest(OTHER, "1.1.0");
+        let pins = vec![pin(ID, "1.0.0", &v1), pin(OTHER, "1.0.0", &ov1), pin(OTHER, "1.1.0", &ov2)];
+        let (mut host, _, _) = owner_host(dir.path(), &root, &v1, pins);
+        let valid = snapshot_bytes(&root);
+        let other_active = install_active(&mut host, dir.path(), OTHER, &ov1);
+        assert_eq!(snapshot_bytes(&root), valid);
+        let input = write_input(dir.path(), "other11.json", &ov2);
+        let updated = host.update(&input, 4, other_active, false).unwrap();
+        assert_eq!(snapshot_bytes(&root), valid);
+        host.rollback(OTHER, updated.revision).unwrap();
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+    }
+    #[test]
+    fn refused_update_and_rollback_leave_snapshot_untouched() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0"); let older = v4_manifest(ID, "0.9.0"); let unpinned = v4_manifest(ID, "1.2.0");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)]);
+        let valid = snapshot_bytes(&root);
+        let input = write_input(dir.path(), "v11.json", &v2); let older_input = write_input(dir.path(), "v09.json", &older); let unpinned_input = write_input(dir.path(), "v12.json", &unpinned);
+        assert_eq!(host.rollback(ID, active), Err(ROLLBACK));
+        assert_eq!(host.update(&input, 3, active - 1, false), Err(CONFLICT));
+        assert_eq!(host.update_checked(&input, 3, active, Some(&"0".repeat(64)), false, |_| Ok(())), Err("E_DIGEST"));
+        assert_eq!(host.update(&older_input, 3, active, false), Err(CONFLICT));
+        assert_eq!(host.update(&unpinned_input, 3, active, false), Err(TRUST));
+        assert_eq!(host.rollback(ID, active - 1), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.get_snapshot().revision, active);
+        let updated = host.update(&input, 3, active, false).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.rollback(ID, updated.revision - 1), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), valid);
+        fs::write(root.join("packages").join(ID).join("1.0.0/mod.json"), b"bad").unwrap();
+        assert_eq!(host.rollback(ID, updated.revision), Err("E_DIGEST"));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.get_snapshot().revision, updated.revision);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+    }
+    #[test]
+    fn non_attributable_snapshot_makes_update_and_rollback_uncertain() {
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let pins = || vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        for (state, bad) in [("corrupt", b"{not json".to_vec()), ("unreadable", Vec::new())] {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+            seed_bad(&root, state, &bad);
+            let input = write_input(dir.path(), "v11.json", &v2);
+            assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, active + 1);
+            assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+            let input = write_input(dir.path(), "v11.json", &v2);
+            let updated = host.update(&input, 3, active, false).unwrap();
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.rollback(ID, updated.revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, updated.revision + 1);
+            assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+            untouched_bad(&root, state, &bad);
+        }
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        host.store.fail_snapshot_clear_sync();
+        let input = write_input(dir.path(), "v11.json", &v2);
+        assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+    }
+    #[test]
+    fn commit_failure_with_visible_change_clears_and_keeps_original_error() {
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0"); let pins = || vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let valid = snapshot_bytes(&root); let input = write_input(dir.path(), "v11.json", &v2);
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(host.update(&input, 3, active, false), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.get_snapshot().revision, active);
+        drop(host);
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let input = write_input(dir.path(), "v11.json", &v2);
+        host.fail_after_rename();
+        assert_eq!(host.update(&input, 3, active, false), Err("E_SAFE_MODE"));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        drop(host);
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let input = write_input(dir.path(), "v11.json", &v2);
+        host.fail_after_rename(); host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        drop(host);
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let valid = snapshot_bytes(&root); let input = write_input(dir.path(), "v11.json", &v2);
+        let updated = host.update(&input, 3, active, false).unwrap();
+        seed_snapshot(&root, &valid);
+        host.fail_after_rename();
+        assert_eq!(host.rollback(ID, updated.revision), Err("E_SAFE_MODE"));
+        assert_eq!(host.get_snapshot().revision, updated.revision + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+    #[test]
+    fn reinstall_clear_and_other_reinstall_preserve() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let ov1 = v4_manifest(OTHER, "1.0.0");
+        let (mut host, _, _) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1), pin(OTHER, "1.0.0", &ov1)]);
+        let valid = snapshot_bytes(&root);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let other_active = install_active(&mut host, dir.path(), OTHER, &ov1);
+        host.uninstall(OTHER, other_active).unwrap(); assert_eq!(snapshot_bytes(&root), valid);
+        let revision = host.get_snapshot().revision;
+        host.install(&dir.path().join(format!("{OTHER}.json")), 8, revision).unwrap(); assert_eq!(snapshot_bytes(&root), valid);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap(); seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        host.install(&dir.path().join(format!("{ID}.json")), 9, revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+    }
+    #[test]
+    fn identity_helper_keeps_unchanged_and_clears_changed() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0");
+        let (host, _, _) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1)]);
+        let valid = snapshot_bytes(&root);
+        let installed = host.state.mods.get(ID).unwrap(); let (digest, caps) = (installed.digest.clone(), installed.capabilities.clone());
+        assert_eq!(host.invalidate_companion_snapshot_if_changed(ID, &digest, &caps), Ok(()));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.invalidate_companion_snapshot_if_changed(ID, &"0".repeat(64), &caps), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.invalidate_companion_snapshot_if_changed(ID, &digest, &["ui.screens".to_string()]), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
     }
 }
