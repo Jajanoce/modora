@@ -7,7 +7,7 @@
 //! published as revision-only invalidations.
 
 use super::{
-    host::{BubbleView, Host, RecordWrite, Snapshot},
+    host::{BubbleView, DocumentGeneration, DocumentReady, Host, RecordWrite, Snapshot, TurnToken, TurnWindow},
     import::Candidate,
     manifest::{ModKind, Setting},
     process::runtime::{
@@ -149,6 +149,22 @@ impl Caller {
         } else {
             Err(UNAUTHORIZED)
         }
+    }
+}
+
+fn caller_turn_window(caller: Caller) -> Result<TurnWindow, &'static str> {
+    match caller.role {
+        Role::Main => Ok(TurnWindow::Main),
+        Role::Overlay => Ok(TurnWindow::Overlay),
+        Role::Other => Err(UNAUTHORIZED),
+    }
+}
+
+fn turn_window_for_label(label: &str) -> Option<TurnWindow> {
+    match label {
+        "main" => Some(TurnWindow::Main),
+        "overlay" => Some(TurnWindow::Overlay),
+        _ => None,
     }
 }
 
@@ -712,6 +728,48 @@ impl ModHostState {
         self.mutate_host(|host| host.clear_companion_snapshot())
     }
 
+    pub(crate) fn companion_document_started(&self, label: &str) {
+        if let Some(window) = turn_window_for_label(label) {
+            let _ = self.mutate_host(|host| host.begin_document(window));
+        }
+    }
+
+    pub(crate) fn companion_document_finished(&self, label: &str, url: &Url) -> Result<DocumentReady, &'static str> {
+        let window = turn_window_for_label(label).ok_or(UNAUTHORIZED)?;
+        if !self.policy.allows(url) {
+            let _ = self.mutate_host(|host| host.begin_document(window));
+            return Err(UNAUTHORIZED);
+        }
+        self.mutate_host(|host| host.finish_document(window))
+    }
+
+    pub(crate) fn companion_document_failed(&self, label: &str, generation: DocumentGeneration) -> Result<bool, &'static str> {
+        let window = turn_window_for_label(label).ok_or(UNAUTHORIZED)?;
+        self.mutate_host(|host| host.fail_document(window, generation))
+    }
+
+    pub(crate) fn companion_document_destroyed(&self, label: &str) {
+        if let Some(window) = turn_window_for_label(label) {
+            let _ = self.mutate_host(|host| host.destroy_document(window));
+        }
+    }
+
+    pub(crate) fn companion_turn_start(&self, caller: &Caller, credential: &str) -> Result<String, &'static str> {
+        let window = caller_turn_window(*caller)?;
+        if credential.len() > 128 {
+            return Err(UNAUTHORIZED);
+        }
+        self.mutate_host(|host| host.start_turn_authenticated(window, credential).map(TurnToken::encode))
+    }
+
+    pub(crate) fn companion_turn_end(&self, caller: &Caller, credential: &str, token: &str) -> Result<(), &'static str> {
+        let window = caller_turn_window(*caller)?;
+        if credential.len() > 128 || token.len() > 20 {
+            return Err(UNAUTHORIZED);
+        }
+        self.mutate_host(|host| host.end_turn_authenticated(window, credential, token))
+    }
+
     pub(crate) fn inspect_import(
         &self,
         caller: &Caller,
@@ -907,8 +965,9 @@ impl ModHostState {
         }
         if let Ok(mut guard) = self.inner.lock() {
             let confirmed = guard.process.shutdown();
-            if let Some(host) = guard.host.as_ref() {
+            if let Some(host) = guard.host.as_mut() {
                 host.finish(confirmed);
+                host.abandon_all_documents();
             }
         }
     }
@@ -1517,7 +1576,7 @@ pub(crate) fn mod_host_process_status(
 #[cfg(test)]
 mod tests {
     use super::super::companion::PendingCompanionChoice;
-    use super::super::host::{TurnEndOutcome, TurnToken, TurnWindow, LOCAL_SOURCE};
+    use super::super::host::{DocumentGeneration, DocumentReady, TurnEndOutcome, TurnToken, TurnWindow, LOCAL_SOURCE};
     use super::super::import::sha256;
     use super::super::store::{retry_reopen_while_busy, REOPEN_BUSY_DEADLINE};
     use super::*;
@@ -5309,6 +5368,9 @@ mod tests {
     fn pending_choice(state: &ModHostState) -> Option<PendingCompanionChoice> {
         state.inner.lock().unwrap().host.as_ref().unwrap().pending_companion_choice().cloned()
     }
+    fn ready_document(state: &ModHostState, label: &str) -> DocumentReady {
+        state.companion_document_finished(label, &trusted_url()).unwrap()
+    }
 
     #[test]
     fn companion_commands_require_main_before_any_read_or_change() {
@@ -5585,6 +5647,134 @@ mod tests {
         assert_eq!(pending_choice(&state), None);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn companion_document_credentials_fence_boundaries_across_reload_and_windows() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let main_doc = ready_document(&state, "main"); let overlay_doc = ready_document(&state, "overlay");
+        let debug = format!("{main_doc:?}");
+        assert!(debug.contains("redacted")); assert!(!debug.contains(&main_doc.credential));
+        assert_eq!(main_doc.credential.len(), 32);
+        assert!(main_doc.credential.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(main_doc.credential, overlay_doc.credential);
+        let main_token = state.companion_turn_start(&main_caller(), &main_doc.credential).unwrap();
+        let overlay_token = state.companion_turn_start(&caller("overlay"), &overlay_doc.credential).unwrap();
+        assert_ne!(main_token, overlay_token);
+        assert_eq!(state.companion_turn_start(&caller("overlay"), &main_doc.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_start(&caller("settings"), &main_doc.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&main_caller(), &overlay_doc.credential, &main_token), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        state.companion_document_started("main");
+        assert_eq!(state.companion_turn_start(&main_caller(), &main_doc.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&main_caller(), &main_doc.credential, &main_token), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        let main_doc2 = ready_document(&state, "main");
+        assert_eq!(main_doc2.credential.len(), 32); assert_ne!(main_doc2.credential, main_doc.credential);
+        assert!(main_doc2.generation > main_doc.generation);
+        assert_eq!(state.companion_turn_start(&main_caller(), &main_doc.credential), Err("E_UNAUTHORIZED"));
+        let main_token2 = state.companion_turn_start(&main_caller(), &main_doc2.credential).unwrap();
+        assert_ne!(main_token2, main_token);
+        assert_eq!(state.companion_turn_end(&main_caller(), &main_doc2.credential, &overlay_token), Ok(()));
+        assert_eq!(pending_choice(&state), pending);
+        assert_eq!(state.companion_document_failed("main", main_doc.generation), Ok(false));
+        assert_eq!(state.companion_turn_end(&main_caller(), &main_doc2.credential, &main_token2), Ok(()));
+        assert_eq!(pending_choice(&state), pending);
+        assert_eq!(state.companion_turn_end(&caller("overlay"), &overlay_doc.credential, &overlay_token), Ok(()));
+        assert_eq!(pending_choice(&state), None);
+        let bytes = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(companion_snapshot_revision(&bytes), 1);
+        let main_doc3 = ready_document(&state, "main"); assert_ne!(main_doc3.credential, main_doc2.credential);
+        assert_eq!(state.companion_document_failed("main", main_doc3.generation), Ok(true));
+        assert_eq!(state.companion_turn_start(&main_caller(), &main_doc3.credential), Err("E_UNAUTHORIZED"));
+        let main_doc4 = ready_document(&state, "main"); assert_ne!(main_doc4.credential, main_doc3.credential);
+        assert!(state.companion_turn_start(&main_caller(), &main_doc4.credential).is_ok());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn companion_document_abandonment_and_shutdown_cancel_pending_without_write() {
+        for destroy in [false, true] {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (state, _, revision) = companion_state(&root, dir.path());
+            let doc = ready_document(&state, "main");
+            assert!(state.companion_turn_start(&main_caller(), &doc.credential).is_ok());
+            assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+            assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(_))));
+            if destroy { state.companion_document_destroyed("main"); } else { state.companion_document_started("main"); }
+            assert_eq!(pending_choice(&state), None);
+            assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
+            assert_eq!(state.companion_turn_start(&main_caller(), &doc.credential), Err("E_UNAUTHORIZED"));
+        }
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, _, revision) = companion_state(&root, dir.path());
+        let main_doc = ready_document(&state, "main"); let overlay_doc = ready_document(&state, "overlay");
+        let main_token = state.companion_turn_start(&main_caller(), &main_doc.credential).unwrap();
+        let overlay_token = state.companion_turn_start(&caller("overlay"), &overlay_doc.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        state.companion_document_destroyed("main");
+        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(_)))); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.companion_turn_end(&main_caller(), &main_doc.credential, &main_token), Err("E_UNAUTHORIZED"));
+        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(_))));
+        assert_eq!(state.companion_turn_end(&caller("overlay"), &overlay_doc.credential, &overlay_token), Ok(()));
+        assert_eq!(pending_choice(&state), None); assert!(companion_snapshot_bytes(&root).is_some());
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, _, revision) = companion_state(&root, dir.path());
+        let doc = ready_document(&state, "main");
+        assert!(state.companion_turn_start(&main_caller(), &doc.credential).is_ok());
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        state.shutdown();
+        assert_eq!(pending_choice(&state), None);
+        assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
+        assert_eq!(state.companion_turn_start(&main_caller(), &doc.credential), Err("E_UNAUTHORIZED"));
+    }
+    #[test]
+    fn companion_document_finished_rejects_untrusted_and_other_windows() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, _) = companion_state(&root, dir.path()); sink.clear();
+        let doc = ready_document(&state, "main");
+        assert_eq!(state.companion_document_finished("settings", &trusted_url()), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_finished("main", &Url::parse("https://example.invalid/app").unwrap()), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_start(&main_caller(), &doc.credential), Err("E_UNAUTHORIZED"));
+        state.companion_document_started("settings"); state.companion_document_destroyed("settings");
+        assert_eq!(state.companion_document_failed("settings", doc.generation), Err("E_UNAUTHORIZED"));
+        let fresh = ready_document(&state, "main");
+        assert_ne!(fresh.credential, doc.credential); assert!(fresh.generation > doc.generation);
+    }
+    #[test]
+    fn concurrent_authenticated_window_ends_commit_pending_once_under_slot_lock() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let main_doc = ready_document(&state, "main"); let overlay_doc = ready_document(&state, "overlay");
+        let main_token = state.companion_turn_start(&main_caller(), &main_doc.credential).unwrap();
+        let overlay_token = state.companion_turn_start(&caller("overlay"), &overlay_doc.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let barrier = Arc::new(Barrier::new(3));
+        let mut handles = Vec::new();
+        for (window_caller, credential, token) in [(main_caller(), main_doc.credential.clone(), main_token.clone()), (caller("overlay"), overlay_doc.credential.clone(), overlay_token.clone())] {
+            let state = Arc::clone(&state); let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                state.companion_turn_end(&window_caller, &credential, &token)
+            }));
+        }
+        barrier.wait();
+        for handle in handles { assert_eq!(handle.join().unwrap(), Ok(())); }
+        let bytes = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(companion_snapshot_revision(&bytes), 1);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+        assert_eq!(pending_choice(&state), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        assert_eq!(state.companion_turn_end(&main_caller(), &main_doc.credential, &main_token), Ok(()));
+        assert_eq!(state.companion_turn_end(&caller("overlay"), &overlay_doc.credential, &overlay_token), Ok(()));
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), bytes);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
     }
     // T5B_END
 }

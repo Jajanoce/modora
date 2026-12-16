@@ -237,6 +237,43 @@ pub(super) enum TurnWindow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TurnToken(u64);
 
+impl TurnToken {
+    pub(super) fn encode(self) -> String {
+        self.0.to_string()
+    }
+
+    pub(super) fn decode(encoded: &str) -> Option<Self> {
+        if encoded.is_empty()
+            || encoded.len() > 20
+            || encoded.starts_with('0')
+            || !encoded.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        encoded.parse::<u64>().ok().map(Self)
+    }
+}
+
+/// Per-window document generation; refreshed on every page lifecycle transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct DocumentGeneration(u64);
+
+/// Fresh per-document credential issued for trusted local window completion.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DocumentReady {
+    pub(super) generation: DocumentGeneration,
+    pub(super) credential: String,
+}
+
+impl std::fmt::Debug for DocumentReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentReady")
+            .field("generation", &self.generation)
+            .field("credential", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Result of ending a turn token; A2 consumes last-active boundary readiness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TurnEndOutcome {
@@ -262,35 +299,114 @@ impl TurnWindow {
 }
 
 #[derive(Default)]
+struct WindowTurnState {
+    generation: u64,
+    credential: Option<String>,
+    turn: Option<TurnToken>,
+}
+
+#[derive(Default)]
 struct TurnRegistry {
     next_token: u64,
-    slots: [Option<TurnToken>; 2],
+    windows: [WindowTurnState; 2],
 }
 
 impl TurnRegistry {
     fn is_active(&self) -> bool {
-        self.slots.iter().any(Option::is_some)
+        self.windows.iter().any(|window| window.turn.is_some())
     }
 
     fn start(&mut self, window: TurnWindow) -> Result<TurnToken, &'static str> {
         let next = self.next_token.checked_add(1).ok_or(STORAGE)?;
         let token = TurnToken(next);
         self.next_token = next;
-        self.slots[window.slot()] = Some(token);
+        self.windows[window.slot()].turn = Some(token);
         Ok(token)
     }
 
     fn end(&mut self, window: TurnWindow, token: TurnToken) -> TurnEndOutcome {
-        let slot = window.slot();
-        if self.slots[slot] != Some(token) {
+        let state = &mut self.windows[window.slot()];
+        if state.turn != Some(token) {
             return TurnEndOutcome::NoOp;
         }
-        self.slots[slot] = None;
+        state.turn = None;
         if self.is_active() {
             TurnEndOutcome::StillActive
         } else {
             TurnEndOutcome::LastActiveEnded
         }
+    }
+
+    fn next_generation(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
+        let state = &mut self.windows[window.slot()];
+        let next = state.generation.checked_add(1).ok_or(STORAGE)?;
+        state.generation = next;
+        state.credential = None;
+        state.turn = None;
+        Ok(DocumentGeneration(next))
+    }
+
+    fn set_credential(&mut self, window: TurnWindow, credential: String) {
+        self.windows[window.slot()].credential = Some(credential);
+    }
+
+    fn credential(&self, window: TurnWindow) -> Option<&str> {
+        self.windows[window.slot()].credential.as_deref()
+    }
+
+    fn generation(&self, window: TurnWindow) -> DocumentGeneration {
+        DocumentGeneration(self.windows[window.slot()].generation)
+    }
+
+    fn clear_all(&mut self) {
+        for window in &mut self.windows {
+            window.credential = None;
+            window.turn = None;
+        }
+    }
+}
+
+fn read_credential_bytes(mut source: impl std::io::Read, bytes: &mut [u8]) -> Result<(), &'static str> {
+    source.read_exact(bytes).map_err(|_| STORAGE)
+}
+
+fn fresh_document_credential() -> Result<String, &'static str> {
+    let mut bytes = [0u8; 16];
+    #[cfg(unix)]
+    {
+        let mut source = std::fs::File::open("/dev/urandom").map_err(|_| STORAGE)?;
+        read_credential_bytes(&mut source, &mut bytes)?;
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: `bytes` is a valid writable buffer for `bytes.len()` bytes; null algorithm with
+        // BCRYPT_USE_SYSTEM_PREFERRED_RNG asks Windows for the system CSPRNG.
+        let status = unsafe {
+            bcrypt::BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                bcrypt::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(STORAGE);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        return Err(STORAGE);
+    }
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(windows)]
+mod bcrypt {
+    use std::ffi::c_void;
+    pub(super) const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
+    extern "system" {
+        pub(super) fn BCryptGenRandom(algorithm: *mut c_void, buffer: *mut u8, length: u32, flags: u32) -> i32;
     }
 }
 
@@ -375,6 +491,59 @@ impl Host {
 
     pub(super) fn turn_active(&self) -> bool {
         self.turns.is_active()
+    }
+
+    fn cancel_pending_if_turns_idle(&mut self) {
+        if !self.turns.is_active() {
+            self.pending_choice = None;
+        }
+    }
+
+    pub(super) fn begin_document(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
+        let generation = self.turns.next_generation(window)?;
+        self.cancel_pending_if_turns_idle();
+        Ok(generation)
+    }
+
+    pub(super) fn finish_document(&mut self, window: TurnWindow) -> Result<DocumentReady, &'static str> {
+        let generation = self.begin_document(window)?;
+        let credential = fresh_document_credential()?;
+        self.turns.set_credential(window, credential.clone());
+        Ok(DocumentReady { generation, credential })
+    }
+
+    pub(super) fn fail_document(&mut self, window: TurnWindow, generation: DocumentGeneration) -> Result<bool, &'static str> {
+        if self.turns.generation(window) != generation {
+            return Ok(false);
+        }
+        self.begin_document(window)?;
+        Ok(true)
+    }
+
+    pub(super) fn destroy_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
+        self.begin_document(window)?;
+        Ok(())
+    }
+
+    pub(super) fn start_turn_authenticated(&mut self, window: TurnWindow, credential: &str) -> Result<TurnToken, &'static str> {
+        if self.turns.credential(window) != Some(credential) {
+            return Err(UNAUTHORIZED);
+        }
+        self.turns.start(window)
+    }
+
+    pub(super) fn end_turn_authenticated(&mut self, window: TurnWindow, credential: &str, token: &str) -> Result<(), &'static str> {
+        if self.turns.credential(window) != Some(credential) {
+            return Err(UNAUTHORIZED);
+        }
+        let token = TurnToken::decode(token).ok_or(UNAUTHORIZED)?;
+        self.end_turn(window, token)?;
+        Ok(())
+    }
+
+    pub(super) fn abandon_all_documents(&mut self) {
+        self.turns.clear_all();
+        self.pending_choice = None;
     }
 
     /// Internal pending-choice read seam; pending lives in host memory only.
@@ -6708,6 +6877,31 @@ mod t6a_tests {
         assert_eq!(host3.effective_companion_revision(), Ok(2));
         assert_eq!(host3.end_turn(TurnWindow::Main, turn3), Ok(TurnEndOutcome::NoOp));
         assert_eq!(host3.effective_companion_revision(), Ok(2));
+    }
+    #[test]
+    fn turn_token_encoding_is_canonical_and_lossless() {
+        assert_eq!(TurnToken(u64::MAX).encode(), u64::MAX.to_string());
+        assert_eq!(TurnToken::decode(&u64::MAX.to_string()), Some(TurnToken(u64::MAX)));
+        let large = (1u64 << 53) + 7;
+        assert_eq!(TurnToken::decode(&TurnToken(large).encode()), Some(TurnToken(large)));
+        for bad in ["", "0", "01", "+1", "-1", " 1", "1 ", "18446744073709551616", "abc"] {
+            assert_eq!(TurnToken::decode(bad), None, "{bad:?}");
+        }
+        assert_eq!(TurnToken::decode("1"), Some(TurnToken(1)));
+    }
+    #[test]
+    fn credential_entropy_failure_preserves_storage_error() {
+        struct Failing;
+        impl std::io::Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::Other, "entropy unavailable"))
+            }
+        }
+        let mut bytes = [0u8; 16];
+        assert_eq!(read_credential_bytes(std::io::Cursor::new(b"short".as_slice()), &mut bytes), Err(STORAGE));
+        assert_eq!(read_credential_bytes(Failing, &mut bytes), Err(STORAGE));
+        assert_eq!(read_credential_bytes(std::io::Cursor::new([7u8; 16]), &mut bytes), Ok(()));
+        assert_eq!(bytes, [7u8; 16]);
     }
 }
 
