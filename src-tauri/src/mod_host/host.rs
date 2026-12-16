@@ -1,5 +1,5 @@
 use super::{
-    companion::{self, AppliedSnapshot, RoleValue, SnapshotOwner, SnapshotSource},
+    companion::{self, AppliedSnapshot, PendingCompanionChoice, RoleValue, SnapshotOwner, SnapshotSource},
     import::{self, Candidate},
     manifest::{self, CompanionRole, Manifest, ModKind, ProcessManifest, Setting},
     process::runtime::ProcessView,
@@ -232,6 +232,8 @@ pub(super) struct Host {
     safe_mode: bool,
     writable: bool,
     disabled: BTreeMap<String, &'static str>,
+    pending_choice: Option<PendingCompanionChoice>,
+    turn_active: bool,
     #[cfg(test)]
     clean_on_drop: bool,
 }
@@ -265,6 +267,8 @@ impl Host {
             safe_mode,
             writable: true,
             disabled: BTreeMap::new(),
+            pending_choice: None,
+            turn_active: false,
             #[cfg(test)]
             clean_on_drop: true,
         };
@@ -280,6 +284,46 @@ impl Host {
         // nonfatal to Core and do not manufacture an unclean-start count.
         host.store.begin_run(unclean_starts)?;
         Ok(host)
+    }
+
+    /// Minimal internal turn-active seam for T7-2; T7-3 replaces it with the
+    /// trusted boundary input. Toggling never commits or drains a pending choice.
+    #[allow(dead_code)] // T7-3 wires the real boundary input.
+    pub(super) fn set_turn_active(&mut self, active: bool) {
+        self.turn_active = active;
+    }
+
+    /// Internal pending-choice read seam; pending lives in host memory only.
+    #[allow(dead_code)] // T7-3/T8 consume the pending state.
+    pub(super) fn pending_companion_choice(&self) -> Option<&PendingCompanionChoice> {
+        self.pending_choice.as_ref()
+    }
+
+    /// Explicit internal cancel: drops the pending choice, never the snapshot.
+    #[allow(dead_code)] // T7-3/UI wiring consumes cancel.
+    pub(super) fn cancel_pending_companion_choice(&mut self) -> bool {
+        self.pending_choice.take().is_some()
+    }
+
+    /// Owner-scoped pending invalidation for `id`; `include_clear` also drops an
+    /// owner-agnostic pending Clear.
+    fn invalidate_pending_companion_choice(&mut self, id: &str, include_clear: bool) {
+        let clear = match &self.pending_choice {
+            Some(PendingCompanionChoice::Apply(snapshot)) => snapshot.owner.id == id,
+            Some(PendingCompanionChoice::Clear) => include_clear,
+            None => false,
+        };
+        if clear { self.pending_choice = None; }
+    }
+
+    fn invalidate_pending_companion_choice_if_changed(&mut self, id: &str, digest: &str, capabilities: &[String]) {
+        if self.state.mods.get(id).is_none_or(|after| after.digest != digest || !same_capabilities(&after.capabilities, capabilities)) {
+            self.invalidate_pending_companion_choice(id, true);
+        }
+    }
+
+    fn invalidate_pending_if_visible(&mut self, id: &str, previous_revision: u64, include_clear: bool, visible: impl FnOnce(&State) -> bool) {
+        if self.state.revision == previous_revision + 1 && visible(&self.state) { self.invalidate_pending_companion_choice(id, include_clear); }
     }
 
     /// A persisted activation on an unusable mod is not an effective claim, but
@@ -738,8 +782,12 @@ impl Host {
         if takeover && !companion_takeover_matches(&previous, expected_owner, expected_applied_revision) {
             return Err(CONFLICT);
         }
+        if self.turn_active {
+            self.pending_choice = Some(PendingCompanionChoice::Apply(snapshot));
+            return Ok(());
+        }
         match self.store.write_applied_snapshot(&snapshot) {
-            Ok(()) => Ok(()),
+            Ok(()) => { self.pending_choice = None; Ok(()) }
             // R3-001: compare the re-read with the captured previous state.
             Err(error) => {
                 let after = self.store.load_applied_snapshot();
@@ -762,9 +810,13 @@ impl Host {
     /// Explicit owner-agnostic Clear; refuses in safe mode and never touches records/settings/registry.
     pub(super) fn clear_companion_snapshot(&mut self) -> Result<(), &'static str> {
         if self.safe_mode { return Err(SAFE_MODE); }
+        if self.turn_active {
+            self.pending_choice = Some(PendingCompanionChoice::Clear);
+            return Ok(());
+        }
         let previous = self.store.load_applied_snapshot();
         match self.store.clear_applied_snapshot() {
-            Ok(()) => Ok(()),
+            Ok(()) => { self.pending_choice = None; Ok(()) }
             Err(error) => {
                 let after = self.store.load_applied_snapshot();
                 Err(companion_clear_error(&previous, error, after))
@@ -1126,7 +1178,9 @@ impl Host {
                 previous: None,
             },
         );
-        self.commit_with_settings(next, &id, &settings)?;
+        let committed = self.commit_with_settings(next, &id, &settings);
+        self.invalidate_pending_if_visible(&id, expected_revision, false, |state| state.mods.get(id.as_str()).is_some_and(|record| !record.active && record.digest == candidate.digest));
+        committed?;
         self.disabled.remove(&id);
         self.invalidate_companion_snapshot_owned(&id).map_err(|_| UNCERTAIN)?;
         Ok(self.snapshot())
@@ -1231,6 +1285,7 @@ impl Host {
         let (before_digest, before_capabilities) = (before.digest.clone(), before.capabilities.clone());
         let committed = self.commit_with_settings(next, &id, &settings);
         let invalidated = self.invalidate_companion_snapshot_if_changed(&id, &before_digest, &before_capabilities);
+        self.invalidate_pending_companion_choice_if_changed(&id, &before_digest, &before_capabilities);
         match committed {
             Ok(_) => {
                 self.disabled.remove(&id);
@@ -1300,7 +1355,9 @@ impl Host {
         if let Some(record) = next.mods.get_mut(id) {
             record.active = true;
         }
-        let snapshot = self.commit(next)?;
+        let committed = self.commit(next);
+        self.invalidate_pending_if_visible(id, expected_revision, false, |state| state.mods.get(id).is_some_and(|record| record.active));
+        let snapshot = committed?;
         self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
         Ok(snapshot)
     }
@@ -1325,6 +1382,7 @@ impl Host {
         self.guard(expected_revision)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
         if !installed.active {
+            self.invalidate_pending_companion_choice(id, true);
             self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
             return Ok(self.snapshot());
         }
@@ -1335,7 +1393,9 @@ impl Host {
         if let Some(record) = next.mods.get_mut(id) {
             record.active = false;
         }
-        let snapshot = self.commit(next)?;
+        let committed = self.commit(next);
+        self.invalidate_pending_if_visible(id, expected_revision, true, |state| state.mods.get(id).is_some_and(|record| !record.active));
+        let snapshot = committed?;
         self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
         Ok(snapshot)
     }
@@ -1424,6 +1484,7 @@ impl Host {
         let (before_digest, before_capabilities) = (before.digest.clone(), before.capabilities.clone());
         let committed = self.commit_with_settings(next, id, &settings);
         let invalidated = self.invalidate_companion_snapshot_if_changed(id, &before_digest, &before_capabilities);
+        self.invalidate_pending_companion_choice_if_changed(id, &before_digest, &before_capabilities);
         match committed {
             Ok(_) => {
                 self.disabled.remove(id);
@@ -1470,6 +1531,7 @@ impl Host {
                 if let Some(path) = detached {
                     let _ = self.store.discard(&path);
                 }
+                self.invalidate_pending_companion_choice(id, true);
                 self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
                 Ok(snapshot)
             }
@@ -1477,6 +1539,7 @@ impl Host {
                 if let Some(path) = detached {
                     let _ = self.store.reattach_packages(id, &path);
                 }
+                self.invalidate_pending_if_visible(id, expected_revision, true, |state| !state.mods.contains_key(id));
                 Err(error)
             }
         }
@@ -1502,6 +1565,7 @@ impl Host {
         }
         self.invalidate_companion_snapshot_owned_best_effort(id)?;
         self.store.remove_data(id)?;
+        self.invalidate_pending_companion_choice(id, true);
         Ok(self.snapshot())
     }
 
@@ -1544,14 +1608,21 @@ impl Host {
             }
         }
         let digests = next.revocations.entry(id.to_owned()).or_default();
-        if digests.insert(digest) {
+        if digests.insert(digest.clone()) {
             changed = true;
         }
         if !changed {
+            self.invalidate_pending_companion_choice(id, true);
             self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
             return Ok(self.snapshot());
         }
-        let snapshot = self.commit(next)?;
+        let committed = self.commit(next);
+        self.invalidate_pending_if_visible(id, expected_revision, true, |state| {
+            state.approvals.get(id).is_none()
+                && state.mods.get(id).is_none_or(|record| !record.active)
+                && state.revocations.get(id).is_some_and(|digests| digests.contains(&digest))
+        });
+        let snapshot = committed?;
         self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
         Ok(snapshot)
     }
@@ -5981,6 +6052,217 @@ mod t6a_tests {
         healthy.purge(ID, revision, true).unwrap();
         assert_eq!(fs::read(root_h.join("companion/revision")).unwrap(), expected);
     }
+    fn dual_active() -> (tempfile::TempDir, PathBuf, Host, u64, u64) {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        (dir, root, host, rev, other_rev)
+    }
+    #[test]
+    fn active_turn_choices_are_pending_without_writing_snapshot_or_registry() {
+        let (_dir, root, mut host, rev, other_rev) = dual_active();
+        let registry = host.get_snapshot().revision;
+        let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID && s.source.record == "r1"));
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == OTHER));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.get_snapshot().revision, registry);
+        assert_eq!(fs::read(&records).unwrap(), records_before);
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+    }
+    #[test]
+    fn invalid_active_turn_candidates_preserve_actual_snapshot_and_pending() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let (mut host, valid, rev) = owner_applied(dir.path(), &root, &bytes, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let effective = host.effective_companion_revision().unwrap();
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let pending = host.pending_companion_choice().cloned();
+        assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        for (result, code) in [
+            (host.apply_companion_snapshot(ID, "list", rev - 1, "r1"), REVISION),
+            (host.apply_companion_snapshot(ID, "list", rev, "ghost"), RECORD_MISSING),
+            (host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, None, None), CONFLICT),
+            (host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective + 1)), CONFLICT),
+            (host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev - 1, "r1", true, Some(ID), Some(effective)), REVISION),
+        ] {
+            assert_eq!(result.err(), Some(code));
+            assert_eq!(host.pending_companion_choice().cloned(), pending);
+            assert_eq!(snapshot_bytes(&root), valid);
+            assert_eq!(host.effective_companion_revision(), Ok(effective));
+        }
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == OTHER));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.effective_companion_revision(), Ok(effective));
+    }
+    #[test]
+    fn active_turn_cancel_no_boundary_drain_and_no_restart_restore() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(host.cancel_pending_companion_choice(), true);
+        assert_eq!(host.pending_companion_choice(), None);
+        assert_eq!(host.cancel_pending_companion_choice(), false);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        host.set_turn_active(false);
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        drop(host);
+        let mut host = reopen(&root, pins);
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+    }
+    #[test]
+    fn idle_apply_and_clear_commit_immediately_and_supersede_pending() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        host.set_turn_active(true);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        host.set_turn_active(false);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.effective_companion_revision(), Ok(2));
+    }
+    #[test]
+    fn lifecycle_invalidation_clears_applicable_pending_even_without_persisted_snapshot() {
+        let (_dir, root, mut host, rev, _) = dual_active();
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let pending = host.pending_companion_choice().cloned();
+        let revision = host.get_snapshot().revision;
+        host.deactivate(OTHER, revision).unwrap();
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        let revision = host.get_snapshot().revision;
+        host.deactivate(ID, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        let (_dir, root, mut host, rev, _) = dual_active();
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let revision = host.get_snapshot().revision;
+        host.revoke(OTHER, revision).unwrap();
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        let revision = host.get_snapshot().revision;
+        host.revoke(ID, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        let (_dir, root, mut host, rev, _) = dual_active();
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        let (_dir, root, mut host, _, _) = dual_active();
+        host.set_turn_active(true);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        let revision = host.get_snapshot().revision;
+        host.deactivate(OTHER, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+    }
+    fn pending_lifecycle_fixture(clear: bool) -> (tempfile::TempDir, PathBuf, Host, u64) {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let bytes = v4_manifest(ID);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap(); install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true); host.set_turn_active(true);
+        if clear { assert_eq!(host.clear_companion_snapshot(), Ok(())); } else { assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(())); }
+        let revision = host.get_snapshot().revision;
+        (dir, root, host, revision)
+    }
+    #[test]
+    fn adopted_post_rename_lifecycle_effects_invalidate_pending_and_pre_rename_failures_preserve_it() {
+        #[derive(Clone, Copy)] enum Op { Deactivate, Revoke, Uninstall }
+        for op in [Op::Deactivate, Op::Revoke, Op::Uninstall] {
+            for clear in [false, true] {
+                for post_rename in [false, true] {
+                    let (_dir, root, mut host, revision) = pending_lifecycle_fixture(clear); let state_before = host.get_snapshot(); let pending_before = host.pending_companion_choice().cloned();
+                    if post_rename { host.fail_after_rename(); } else { fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap(); }
+                    let result = match op { Op::Deactivate => host.deactivate(ID, revision), Op::Revoke => host.revoke(ID, revision), Op::Uninstall => host.uninstall(ID, revision) };
+                    if post_rename {
+                        assert_eq!(result, Err("E_SAFE_MODE")); let visible = host.get_snapshot(); assert_eq!(visible.revision, revision + 1);
+                        match op {
+                            Op::Deactivate => assert!(!visible.mods.iter().find(|m| m.id == ID).unwrap().active),
+                            Op::Revoke => { assert!(!visible.mods.iter().find(|m| m.id == ID).unwrap().active); assert!(host.state.revocations.get(ID).is_some_and(|digests| !digests.is_empty())); }
+                            Op::Uninstall => assert!(visible.mods.is_empty()),
+                        }
+                        assert_eq!(host.pending_companion_choice(), None);
+                    } else {
+                        assert_eq!(result, Err(STORAGE)); assert_eq!(host.get_snapshot(), state_before); assert_eq!(host.pending_companion_choice().cloned(), pending_before);
+                    }
+                    assert!(!root.join("companion").exists()); assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+                }
+            }
+        }
+    }
+    #[test]
+    fn install_and_activate_post_rename_effects_keep_their_pending_rules() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let bytes = v4_manifest(ID); let path = dir.path().join("input.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap(); let installed = host.install(&path, 1, 0).unwrap();
+        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
+        assert_eq!(host.activate(ID, installed.revision), Err("E_SAFE_MODE")); assert_eq!(host.get_snapshot().revision, installed.revision + 1);
+        assert!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active); assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert!(!root.join("companion").exists());
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let path = dir.path().join("input.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap(); let state = host.get_snapshot();
+        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(host.activate(ID, installed.revision), Err(STORAGE));
+        assert_eq!(host.get_snapshot(), state);
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let path = dir.path().join("new.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, Vec::new()).unwrap(); let approved = host.approve_import(&path, 1, 0).unwrap();
+        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
+        assert_eq!(host.install(&path, 2, approved.revision), Err("E_SAFE_MODE")); assert_eq!(host.get_snapshot().revision, approved.revision + 1);
+        assert!(host.get_snapshot().mods.iter().any(|m| m.id == ID && !m.active)); assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert!(!root.join("companion").exists());
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let path = dir.path().join("new.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let approved = host.approve_import(&path, 1, 0).unwrap(); let state = host.get_snapshot();
+        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(host.install(&path, 2, approved.revision), Err(STORAGE));
+        assert_eq!(host.get_snapshot(), state);
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+    }
 }
 
 #[cfg(test)]
@@ -6284,5 +6566,28 @@ mod t6b_tests {
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"abc");
         assert_eq!(host.effective_companion_revision(), Err(STORAGE));
+    }
+    #[test]
+    fn update_and_rollback_clear_owner_pending_without_persisted_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let pins = vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        let mut host = Host::open(&root, pins).unwrap();
+        install_active(&mut host, dir.path(), ID, &v1);
+        let rev = add_record(&mut host, ID, values());
+        host.set_turn_active(true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        let input = write_input(dir.path(), "v11.json", &v2);
+        let updated = host.update(&input, 3, host.get_snapshot().revision, false).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(updated.mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        let rolled = host.rollback(ID, updated.revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(rolled.mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
     }
 }

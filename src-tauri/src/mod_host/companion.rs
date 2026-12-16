@@ -60,6 +60,13 @@ pub(super) struct SnapshotSource {
     pub(super) revision: u64,
 }
 
+/// In-memory pending choice for the next turn boundary; never persisted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PendingCompanionChoice {
+    Apply(AppliedSnapshot),
+    Clear,
+}
+
 /// Typed mapped role value: text or opaque id, or a bounded reference set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]

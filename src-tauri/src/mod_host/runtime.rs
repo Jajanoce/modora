@@ -1516,6 +1516,7 @@ pub(crate) fn mod_host_process_status(
 
 #[cfg(test)]
 mod tests {
+    use super::super::companion::PendingCompanionChoice;
     use super::super::host::LOCAL_SOURCE;
     use super::super::import::sha256;
     use super::super::store::{retry_reopen_while_busy, REOPEN_BUSY_DEADLINE};
@@ -5299,6 +5300,13 @@ mod tests {
     }
     fn companion_snapshot_bytes(root: &Path) -> Option<Vec<u8>> { fs::read(root.join("companion/snapshot.json")).ok() }
     fn companion_snapshot_revision(bytes: &[u8]) -> u64 { serde_json::from_slice::<Value>(bytes).unwrap()["appliedRevision"].as_u64().unwrap() }
+    fn set_turn_active(state: &ModHostState, active: bool) {
+        let mut guard = state.inner.lock().unwrap();
+        guard.host.as_mut().unwrap().set_turn_active(active);
+    }
+    fn pending_choice(state: &ModHostState) -> Option<PendingCompanionChoice> {
+        state.inner.lock().unwrap().host.as_ref().unwrap().pending_companion_choice().cloned()
+    }
 
     #[test]
     fn companion_commands_require_main_before_any_read_or_change() {
@@ -5485,6 +5493,59 @@ mod tests {
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_OTHER, "list", other_rev, "r1", true, Some(COMPANION_ID), Some(r2)), Ok(()));
         assert_eq!(serde_json::from_slice::<Value>(&companion_snapshot_bytes(&root).unwrap()).unwrap()["owner"]["id"], COMPANION_OTHER);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn companion_pending_choices_serialize_on_the_slot_lock_and_never_publish() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        set_turn_active(&state, true);
+        assert_eq!(state.companion_apply(&caller("overlay"), COMPANION_ID, "list", revision, "r1", false, None, None).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_clear(&caller("overlay")).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), None);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == COMPANION_ID));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(state.companion_clear(&main_caller()), Ok(()));
+        assert_eq!(pending_choice(&state), Some(PendingCompanionChoice::Clear));
+        set_turn_active(&state, false);
+        assert_eq!(pending_choice(&state), Some(PendingCompanionChoice::Clear));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        drop(state);
+        let (state, sink) = reopen_at(&root, false);
+        assert_eq!(pending_choice(&state), None);
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn concurrent_active_turn_applies_and_stale_fences_serialize_on_the_slot_lock() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        set_turn_active(&state, true);
+        let barrier = Arc::new(Barrier::new(5));
+        let mut handles = Vec::new();
+        for stale in [false, true, false, true] {
+            let state = Arc::clone(&state); let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let expected = if stale { revision - 1 } else { revision };
+                (stale, state.companion_apply(&main_caller(), COMPANION_ID, "list", expected, "r1", false, None, None))
+            }));
+        }
+        barrier.wait();
+        for handle in handles {
+            let (stale, result) = handle.join().unwrap();
+            assert_eq!(result.err(), if stale { Some("E_REVISION") } else { None });
+        }
+        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == COMPANION_ID));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
     // T5B_END
