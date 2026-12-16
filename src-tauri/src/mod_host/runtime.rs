@@ -5303,7 +5303,7 @@ mod tests {
     fn start_turn(state: &ModHostState, window: TurnWindow) -> TurnToken {
         state.inner.lock().unwrap().host.as_mut().unwrap().start_turn(window).unwrap()
     }
-    fn end_turn(state: &ModHostState, window: TurnWindow, token: TurnToken) -> TurnEndOutcome {
+    fn end_turn(state: &ModHostState, window: TurnWindow, token: TurnToken) -> Result<TurnEndOutcome, &'static str> {
         state.inner.lock().unwrap().host.as_mut().unwrap().end_turn(window, token)
     }
     fn pending_choice(state: &ModHostState) -> Option<PendingCompanionChoice> {
@@ -5512,9 +5512,10 @@ mod tests {
         assert!(!root.join("companion").exists());
         assert_eq!(state.companion_clear(&main_caller()), Ok(()));
         assert_eq!(pending_choice(&state), Some(PendingCompanionChoice::Clear));
-        assert_eq!(end_turn(&state, TurnWindow::Main, turn), TurnEndOutcome::LastActiveEnded);
-        assert_eq!(pending_choice(&state), Some(PendingCompanionChoice::Clear));
+        assert_eq!(end_turn(&state, TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(pending_choice(&state), None);
         assert_eq!(companion_snapshot_bytes(&root), None);
+        assert!(!root.join("companion").exists());
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
         drop(state);
@@ -5547,6 +5548,41 @@ mod tests {
         assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == COMPANION_ID));
         assert_eq!(companion_snapshot_bytes(&root), None);
         assert!(!root.join("companion").exists());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn concurrent_last_turn_end_drains_pending_apply_once_on_slot_lock() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let turn = start_turn(&state, TurnWindow::Main);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        let barrier = Arc::new(Barrier::new(5));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let state = Arc::clone(&state); let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                end_turn(&state, TurnWindow::Main, turn)
+            }));
+        }
+        barrier.wait();
+        let (mut last, mut noop) = (0, 0);
+        for handle in handles {
+            match handle.join().unwrap() {
+                Ok(TurnEndOutcome::LastActiveEnded) => last += 1,
+                Ok(TurnEndOutcome::NoOp) => noop += 1,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!((last, noop), (1, 3));
+        let bytes = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(companion_snapshot_revision(&bytes), 1);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+        assert_eq!(pending_choice(&state), None);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
