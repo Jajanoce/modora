@@ -191,6 +191,55 @@ test('pagehide suspends new work until persisted pageshow reactivates with a fre
 	await lease!.end(); assert.deepEqual(ends, [{ action: 'end', credential: 'c2', token: 't2' }]);
 });
 
+test('two-second deadlines release unresolved imports, challenge, confirm and Start', { timeout: 1000 }, async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const lateChallenge = deferred<unknown>(); const confirms: string[] = []; let n = 0;
+	const h = harness(async (_c, { request }) => request.action === 'challenge' ? (++n === 1 ? lateChallenge.promise : challenge(`p${n}`)) : request.action === 'confirm' ? (confirms.push(request.proof), confirm('c2')) : request.action === 'start' ? { action: 'start', token: 'tok' } : { action: 'end' });
+	h.signal.attachDocumentLifecycle(() => {}); await flush(); const w = h.signal.startTurn(); await flush(); t.mock.timers.tick(2000); await flush();
+	assert.equal(await w, null); assert.deepEqual(h.calls.map((c) => c.request.action), ['challenge']); lateChallenge.resolve(challenge('p1')); await flush(); assert.deepEqual(confirms, []);
+	const lateConfirm = deferred<unknown>(); let m = 0;
+	const h2 = harness(async (_c, { request }) => request.action === 'challenge' ? (++m === 1 ? challenge('p2') : challenge('p3')) : request.action === 'confirm' ? (request.proof === 'p2' ? lateConfirm.promise : confirm('c2')) : request.action === 'start' ? { action: 'start', token: 'tok2' } : { action: 'end' });
+	h2.signal.attachDocumentLifecycle(() => {}); await flush(); const w2 = h2.signal.startTurn(); await flush(); t.mock.timers.tick(2000); await flush(); assert.equal(await w2, null); lateConfirm.resolve(confirm('late')); await flush();
+	assert.equal(h2.calls.some((c) => c.request.action === 'start'), false, 'late confirm installs nothing');
+	const fresh = await h2.signal.startTurn(); assert.ok(fresh); assert.ok(h2.calls.some((c) => c.request.action === 'start' && c.request.credential === 'c2')); await fresh!.end();
+	let ipc = 0; const never = deferred<CompanionTurnInvoke>(); const s3 = createCompanionTurnSignal({ loadInvoke: () => never.promise }); const w3 = s3.startTurn(); await flush(); t.mock.timers.tick(2000); await flush();
+	assert.equal(await w3, null); never.resolve(async () => { ipc++; return challenge('x'); }); await flush(); assert.equal(ipc, 0);
+	const blocked = deferred<unknown>(); const acReg = new AbortController();
+	const h4 = harness(async (_c, { request }) => request.action === 'challenge' ? blocked.promise : request.action === 'confirm' ? confirm('c4') : { action: 'start', token: 't4' });
+	h4.signal.attachDocumentLifecycle(() => {}); await flush(); const w4 = h4.signal.startTurn(acReg.signal); await flush(); acReg.abort('Stopped'); assert.equal(await w4, null); assert.deepEqual(h4.calls.map((c) => c.request.action), ['challenge']);
+	t.mock.timers.tick(2000); await flush(); blocked.resolve(challenge('late-reg')); await flush(); assert.equal(h4.calls.some((c) => c.request.action === 'start'), false);
+});
+test('Start and End waits release by deadline or abort and late valid Start closes once', { timeout: 1000 }, async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const late = deferred<unknown>(); let starts = 0;
+	const h = harness(async (_c, { request }) => request.action === 'challenge' ? challenge('p') : request.action === 'confirm' ? confirm('c') : request.action === 'start' ? (++starts === 1 ? late.promise : { action: 'start', token: 'tok' }) : { action: 'end' });
+	h.signal.attachDocumentLifecycle(() => {}); await flush(); const ac = new AbortController(); const waiting = h.signal.startTurn(ac.signal); await flush(); ac.abort('Stopped'); assert.equal(await waiting, null);
+	assert.equal(h.calls.some((c) => c.request.action === 'end'), false); late.resolve({ action: 'start', token: 'late-tok' }); await flush();
+	assert.deepEqual(h.calls.filter((c) => c.request.action === 'end').map((c) => c.request), [{ action: 'end', credential: 'c', token: 'late-tok' }]);
+	const late2 = deferred<unknown>(); let starts2 = 0;
+	const h2 = harness(async (_c, { request }) => request.action === 'challenge' ? challenge('p') : request.action === 'confirm' ? confirm('c') : request.action === 'start' ? (++starts2 === 1 ? late2.promise : { action: 'start', token: 'tok2' }) : { action: 'end' });
+	h2.signal.attachDocumentLifecycle(() => {}); await flush(); const w2 = h2.signal.startTurn(); await flush(); t.mock.timers.tick(2000); await flush(); assert.equal(await w2, null); late2.resolve({ action: 'start', token: 'late2' }); await flush();
+	assert.ok(h2.calls.some((c) => c.request.action === 'end' && c.request.token === 'late2'));
+	const end = deferred<unknown>(); let ends = 0;
+	const h3 = harness(async (_c, { request }) => request.action === 'challenge' ? challenge('p') : request.action === 'confirm' ? confirm('c') : request.action === 'start' ? { action: 'start', token: 't3' } : (ends++, end.promise));
+	h3.signal.attachDocumentLifecycle(() => {}); await flush(); const lease3 = await h3.signal.startTurn(); assert.ok(lease3); const e3 = lease3!.end(); await flush(); t.mock.timers.tick(2000); await flush(); await e3; assert.equal(ends, 1); end.reject(new Error('late reject')); await flush();
+	const ac3 = new AbortController(); let ends2 = 0;
+	const h4 = harness(async (_c, { request }) => request.action === 'challenge' ? challenge('p') : request.action === 'confirm' ? confirm('c') : request.action === 'start' ? { action: 'start', token: 't4' } : (ends2++, new Promise(() => {})));
+	h4.signal.attachDocumentLifecycle(() => {}); await flush(); const lease4 = await h4.signal.startTurn(); assert.ok(lease4); const e4 = lease4!.end(ac3.signal); await flush(); ac3.abort('Stopped'); await e4; assert.equal(ends2, 1);
+});
+test('late Start cleanup never crosses pagehide or rotated credentials and observes rejects', { timeout: 1000 }, async () => {
+	const pending = deferred<unknown>();
+	const h = harness(async (_c, { request }) => request.action === 'challenge' ? challenge('p') : request.action === 'confirm' ? confirm('c') : request.action === 'start' ? pending.promise : { action: 'end' });
+	h.signal.attachDocumentLifecycle(() => {}); await flush(); const w = h.signal.startTurn(); await flush(); h.page.fire('pagehide'); pending.resolve({ action: 'start', token: 'old' }); await flush(); assert.equal(await w, null); assert.equal(h.calls.some((c) => c.request.action === 'end'), false);
+	const oldStart = deferred<unknown>(); let starts = 0, confirms = 0;
+	const h2 = harness(async (_c, { request }) => request.action === 'challenge' ? challenge(`p${confirms}`) : request.action === 'confirm' ? confirm(`c${++confirms}`) : request.action === 'start' ? (++starts === 1 ? oldStart.promise : starts === 2 ? Promise.reject('E_UNAUTHORIZED') : { action: 'start', token: `t${starts}` }) : { action: 'end' });
+	h2.signal.attachDocumentLifecycle(() => {}); await flush(); const ac = new AbortController(); const a = h2.signal.startTurn(ac.signal); await flush(); ac.abort('Stopped'); assert.equal(await a, null);
+	const b = await h2.signal.startTurn(); assert.ok(b); oldStart.resolve({ action: 'start', token: 'old-late' }); await flush(); assert.equal(h2.calls.some((c) => c.request.action === 'end'), false);
+	assert.ok(h2.calls.some((c) => c.request.action === 'start' && c.request.credential === 'c2')); await b!.end(); assert.deepEqual(h2.calls.filter((c) => c.request.action === 'end').map((c) => c.request), [{ action: 'end', credential: 'c2', token: 't3' }]);
+	const rejected = deferred<unknown>(); const ac2 = new AbortController(); let s3 = 0;
+	const h3 = harness(async (_c, { request }) => request.action === 'challenge' ? challenge('p') : request.action === 'confirm' ? confirm('c') : request.action === 'start' ? (++s3 === 1 ? rejected.promise : { action: 'start', token: 't' }) : { action: 'end' });
+	h3.signal.attachDocumentLifecycle(() => {}); await flush(); const w3 = h3.signal.startTurn(ac2.signal); await flush(); ac2.abort('Stopped'); assert.equal(await w3, null); rejected.reject('E_NETWORK'); await flush(); assert.equal(h3.calls.some((c) => c.request.action === 'end'), false);
+});
 test('unavailable/SSR environments make no calls or listener side effects', async () => {
 	let listeners = 0; let loads = 0; let invoked = 0;
 	const page = { addEventListener(_type: string, _fn: (event: { persisted?: boolean }) => void) { listeners++; }, removeEventListener() {} };

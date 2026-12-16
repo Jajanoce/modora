@@ -45,9 +45,9 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		setLoading: (value: boolean) => { chatStore.isLoading = value; },
 		setError: (value: string | null) => { chatStore.error = value; }
 	};
-	type SignalImpl = { attachDocumentLifecycle(retire?: () => void): () => void; startTurn(): Promise<{ end(): Promise<void> } | null> };
+	type SignalImpl = { attachDocumentLifecycle(retire?: () => void): () => void; startTurn(signal?: AbortSignal): Promise<{ end(signal?: AbortSignal): Promise<void> } | null> };
 	const turnSignal = { attached: null as (() => void) | null, attachCalls: 0, impl: { attachDocumentLifecycle(retire?: () => void) { turnSignal.attached = retire ?? null; turnSignal.attachCalls++; return () => {}; }, startTurn: async () => null } as SignalImpl };
-	const companionTurnSignal = { attachDocumentLifecycle: (retire?: () => void) => turnSignal.impl.attachDocumentLifecycle(retire), startTurn: () => turnSignal.impl.startTurn() };
+	const companionTurnSignal = { attachDocumentLifecycle: (retire?: () => void) => turnSignal.impl.attachDocumentLifecycle(retire), startTurn: (signal?: AbortSignal) => turnSignal.impl.startTurn(signal) };
 	const fixtures = {
 		chatStore,
 		companionTurnSignal,
@@ -1494,6 +1494,46 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			const ends = calls.filter((call) => call.action === 'end').map((call) => call.token);
 			assert.deepEqual(ends, ['t2']); assert.equal(calls.filter((call) => call.action === 'confirm').length, 2); assert.equal(calls.filter((call) => call.action === 'start').length, 2);
 			assert.equal(latest, 'Fresh.'); assert.equal(chatStore.error, null);
+		});
+		await t.test('End wait releases loading on Stop even if native never answers', { timeout: 1500 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const flushSignal = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+			const { createCompanionTurnSignal } = await import('../platform/companion-turn-signal.ts');
+			const calls: string[] = []; let endStarted!: () => void; const waitingEnd = new Promise<void>((resolve) => (endStarted = resolve));
+			const real = createCompanionTurnSignal({ available: () => true, loadInvoke: async () => async (_command, { request }) => {
+				calls.push(request.action);
+				if (request.action === 'challenge') return { action: 'challenge', sequence: '1', proof: 'p' };
+				if (request.action === 'confirm') return { action: 'confirm', credential: 'c' };
+				if (request.action === 'start') return { action: 'start', token: 't' };
+				endStarted(); return new Promise(() => {});
+			} });
+			turnSignal.impl = real; real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Done.') + 'data: [DONE]\n\n'));
+			const turn = sendCompanionMessage('Hello', [], hooks);
+			await waitingEnd; assert.equal(chatStore.isLoading, true, 'loading waits for End');
+			cancelActiveTurn(); await turn;
+			assert.equal(chatStore.isLoading, false, 'Stop releases loading during End wait');
+			assert.equal(calls.filter((action) => action === 'end').length, 1); assert.equal(chatStore.error, null);
+		});
+		await t.test('Stop releases chat during an unanswered Start and model waits for the gate', { timeout: 1000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn(); chatStore.isLoading = false;
+			const flushSignal = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
+			const { createCompanionTurnSignal } = await import('../platform/companion-turn-signal.ts');
+			const makeNative = () => {
+				let release!: (value: unknown) => void; const pending = new Promise<unknown>((resolve) => (release = resolve)); const actions: string[] = [];
+				const real = createCompanionTurnSignal({ available: () => true, loadInvoke: async () => async (_command, { request }) => { actions.push(request.action); return request.action === 'start' ? pending : { challenge: { action: 'challenge', sequence: '1', proof: 'p' }, confirm: { action: 'confirm', credential: 'c' }, end: { action: 'end' } }[request.action]; } });
+				return { real, actions, release };
+			};
+			let fetches = 0; let allowFetch = false;
+			t.mock.method(globalThis, 'fetch', async () => { fetches++; return new Response(sse(allowFetch ? 'Done.' : 'Early.') + 'data: [DONE]\n\n'); });
+			const first = makeNative(); turnSignal.impl = first.real; first.real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			const turn = sendCompanionMessage('Hello', [], hooks, { turnTimeoutMs: 500 }); await flushSignal(); assert.ok(first.actions.includes('start')); assert.equal(fetches, 0, 'model waits for unresolved Start');
+			cancelActiveTurn(); await turn;
+			assert.equal(chatStore.isLoading, false, 'Stop releases loading before Start settles'); assert.equal(fetches, 0); assert.deepEqual(hints, ['Stopped']); assert.equal(chatStore.error, null);
+			const second = makeNative(); turnSignal.impl = second.real; second.real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			const next = sendCompanionMessage('Again', [], hooks, { turnTimeoutMs: 500 }); await flushSignal(); assert.ok(second.actions.includes('start')); assert.equal(fetches, 0, 'normal model start waits for gate');
+			allowFetch = true; second.release({ action: 'start', token: 'tok' }); await next;
+			assert.equal(fetches, 1); assert.equal(chatStore.isLoading, false); assert.equal(chatStore.error, null); assert.equal(second.actions.filter((action) => action === 'end').length, 1);
 		});
 	} finally {
 		buffer?.reset();

@@ -207,7 +207,7 @@ export async function sendCompanionMessage(
 		const llm = resolveActiveLLM();
 		if (!llm) throw new Error(missingLLMMessage());
 		const { provider } = llm;
-		try { signalLease = await companionTurnSignal.startTurn(); } catch {}
+		try { signalLease = await companionTurnSignal.startTurn(signal); } catch {}
 		if (signal.aborted) throw signal.reason;
 
 		const contextSize = consciousnessSettings.contextSize || undefined;
@@ -472,8 +472,8 @@ export async function sendCompanionMessage(
 		vrmStore.setThinking(false);
 	} finally {
 		if (retryHint && chatHintStore.hint === retryHint) chatHintStore.clearHint();
+		if (signalLease) await signalLease.end(signal).catch(() => {});
 		guard.dispose();
-		if (signalLease) await signalLease.end().catch(() => {});
 		chatStore.setLoading(false);
 	}
 }
