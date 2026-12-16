@@ -18,7 +18,7 @@ use super::{
     store::RecordsLoad,
     trust,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -761,6 +761,17 @@ impl ModHostState {
         self.mutate_host(|host| host.confirm_document(window, proof, now))
     }
 
+    fn companion_document_challenge_in_lock<F: Fn() -> Instant>(&self, caller: &Caller, clock: &F) -> Result<DocumentChallenge, &'static str> {
+        let window = caller_turn_window(*caller)?;
+        self.mutate_host(|host| host.challenge_document(window, clock()))
+    }
+
+    fn companion_document_confirm_in_lock<F: Fn() -> Instant>(&self, caller: &Caller, proof: &str, clock: &F) -> Result<DocumentReady, &'static str> {
+        let window = caller_turn_window(*caller)?;
+        if proof.len() != 32 { return Err(UNAUTHORIZED); }
+        self.mutate_host(|host| host.confirm_document(window, proof, clock()))
+    }
+
     pub(crate) fn companion_turn_start(&self, caller: &Caller, credential: &str) -> Result<String, &'static str> {
         let window = caller_turn_window(*caller)?;
         if credential.len() > 128 {
@@ -1161,6 +1172,119 @@ fn now() -> u64 {
 
 fn caller_for(window: &tauri::WebviewWindow, state: &ModHostState) -> Result<Caller, String> {
     Caller::authenticate(window, state.policy()).map_err(|error| error.to_owned())
+}
+
+pub(crate) enum CompanionTurnBoundaryRequest {
+    Challenge,
+    Confirm { proof: String },
+    Start { credential: String },
+    End { credential: String, token: String },
+}
+
+impl<'de> Deserialize<'de> for CompanionTurnBoundaryRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RequestVisitor;
+        impl<'de> serde::de::Visitor<'de> for RequestVisitor {
+            type Value = CompanionTurnBoundaryRequest;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("companion turn boundary request")
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                use serde::de::Error as _;
+                let mut action: Option<String> = None;
+                let mut proof: Option<String> = None;
+                let mut credential: Option<String> = None;
+                let mut token: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "action" => {
+                            if action.is_some() { return Err(A::Error::duplicate_field("action")); }
+                            action = Some(map.next_value()?);
+                        }
+                        "proof" => {
+                            if proof.is_some() { return Err(A::Error::duplicate_field("proof")); }
+                            proof = Some(map.next_value()?);
+                        }
+                        "credential" => {
+                            if credential.is_some() { return Err(A::Error::duplicate_field("credential")); }
+                            credential = Some(map.next_value()?);
+                        }
+                        "token" => {
+                            if token.is_some() { return Err(A::Error::duplicate_field("token")); }
+                            token = Some(map.next_value()?);
+                        }
+                        _ => return Err(A::Error::custom("invalid field")),
+                    }
+                }
+                let action = action.ok_or_else(|| A::Error::missing_field("action"))?;
+                match (action.as_str(), proof, credential, token) {
+                    ("challenge", None, None, None) => Ok(CompanionTurnBoundaryRequest::Challenge),
+                    ("confirm", Some(proof), None, None) => Ok(CompanionTurnBoundaryRequest::Confirm { proof }),
+                    ("start", None, Some(credential), None) => Ok(CompanionTurnBoundaryRequest::Start { credential }),
+                    ("end", None, Some(credential), Some(token)) => Ok(CompanionTurnBoundaryRequest::End { credential, token }),
+                    ("confirm", None, None, None) => Err(A::Error::missing_field("proof")),
+                    ("start", None, None, None) => Err(A::Error::missing_field("credential")),
+                    ("end", None, None, None) => Err(A::Error::missing_field("credential")),
+                    ("end", None, Some(_), None) => Err(A::Error::missing_field("token")),
+                    _ => Err(A::Error::custom("invalid request")),
+                }
+            }
+        }
+        deserializer.deserialize_map(RequestVisitor)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub(crate) enum CompanionTurnBoundaryResponse {
+    Challenge { sequence: String, proof: String },
+    Confirm { credential: String },
+    Start { token: String },
+    End {},
+}
+
+fn dispatch_companion_turn_boundary_with_clock<F: Fn() -> Instant>(
+    state: &ModHostState,
+    caller: Caller,
+    request: CompanionTurnBoundaryRequest,
+    clock: F,
+) -> Result<CompanionTurnBoundaryResponse, &'static str> {
+    match request {
+        CompanionTurnBoundaryRequest::Challenge => state
+            .companion_document_challenge_in_lock(&caller, &clock)
+            .map(|challenge| CompanionTurnBoundaryResponse::Challenge {
+                sequence: challenge.sequence,
+                proof: challenge.proof,
+            }),
+        CompanionTurnBoundaryRequest::Confirm { proof } => state
+            .companion_document_confirm_in_lock(&caller, &proof, &clock)
+            .map(|ready| CompanionTurnBoundaryResponse::Confirm {
+                credential: ready.credential,
+            }),
+        CompanionTurnBoundaryRequest::Start { credential } => state
+            .companion_turn_start(&caller, &credential)
+            .map(|token| CompanionTurnBoundaryResponse::Start { token }),
+        CompanionTurnBoundaryRequest::End { credential, token } => state
+            .companion_turn_end(&caller, &credential, &token)
+            .map(|()| CompanionTurnBoundaryResponse::End {}),
+    }
+}
+
+#[tauri::command]
+pub(crate) fn companion_turn_boundary(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    request: CompanionTurnBoundaryRequest,
+) -> Result<CompanionTurnBoundaryResponse, String> {
+    let caller = caller_for(&window, &state)?;
+    dispatch_companion_turn_boundary_with_clock(&state, caller, request, Instant::now)
+        .map_err(str::to_owned)
 }
 
 fn report_conversation_state(
@@ -5387,6 +5511,21 @@ mod tests {
         let challenge = challenge_document(state, caller, now);
         state.companion_document_confirm(caller, &challenge.proof, now).unwrap()
     }
+    fn boundary_request(state: &ModHostState, caller: Caller, request: CompanionTurnBoundaryRequest, now: Instant) -> Result<CompanionTurnBoundaryResponse, &'static str> {
+        dispatch_companion_turn_boundary_with_clock(state, caller, request, || now)
+    }
+    fn boundary_proof(state: &ModHostState, caller: Caller, now: Instant) -> String {
+        let response = boundary_request(state, caller, CompanionTurnBoundaryRequest::Challenge, now).unwrap();
+        serde_json::to_value(response).unwrap()["proof"].as_str().unwrap().to_owned()
+    }
+    fn boundary_confirm(state: &ModHostState, caller: Caller, proof: &str, now: Instant) -> String {
+        let request = CompanionTurnBoundaryRequest::Confirm { proof: proof.to_owned() };
+        serde_json::to_value(boundary_request(state, caller, request, now).unwrap()).unwrap()["credential"].as_str().unwrap().to_owned()
+    }
+    fn boundary_token(state: &ModHostState, caller: Caller, credential: &str, now: Instant) -> String {
+        let request = CompanionTurnBoundaryRequest::Start { credential: credential.to_owned() };
+        serde_json::to_value(boundary_request(state, caller, request, now).unwrap()).unwrap()["token"].as_str().unwrap().to_owned()
+    }
 
     #[test]
     fn companion_commands_require_main_before_any_read_or_change() {
@@ -6081,6 +6220,163 @@ mod tests {
         assert_eq!(fs::read(root2.join("companion/revision")).unwrap(), b"1");
         assert_eq!(state2.snapshot(&main_caller()).unwrap().revision, rev2);
         assert!(sink2.revisions().is_empty() && sink2.phases().is_empty() && sink2.intents().is_empty());
+    }
+    #[test]
+    fn companion_boundary_request_is_strict_bounded_and_returns_only_wire_fields() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, _) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        for bad in [
+            json!({"action":"challenge","label":"main"}),
+            json!({"action":"challenge","unexpected":null}),
+            json!({"action":"confirm","proof":"0".repeat(32),"sequence":"1"}),
+            json!({"action":"confirm","proof":"0".repeat(32),"label":"main"}),
+            json!({"action":"confirm","proof":"0".repeat(32),"time":1}),
+            json!({"action":"start","credential":"0".repeat(32),"url":"tauri://localhost"}),
+            json!({"action":"end","credential":"0".repeat(32),"token":"1","window":"main"}),
+            json!({"action":"cancel"}),
+            json!({"action":"confirm"}),
+            json!({"action":"end","credential":"0".repeat(32)}),
+        ] { assert!(serde_json::from_value::<CompanionTurnBoundaryRequest>(bad).is_err()); }
+        let large = "a".repeat(129);
+        for request in [
+            CompanionTurnBoundaryRequest::Confirm { proof: "a".repeat(31) },
+            CompanionTurnBoundaryRequest::Start { credential: large.clone() },
+            CompanionTurnBoundaryRequest::End { credential: large.clone(), token: "1".to_owned() },
+            CompanionTurnBoundaryRequest::End { credential: "a".repeat(32), token: "1".repeat(21) },
+        ] { assert_eq!(boundary_request(&state, main_caller(), request, now).err(), Some("E_UNAUTHORIZED")); }
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        let parsed: CompanionTurnBoundaryRequest = serde_json::from_value(json!({"action":"challenge"})).unwrap();
+        let value = serde_json::to_value(boundary_request(&state, main_caller(), parsed, now).unwrap()).unwrap();
+        assert_eq!(value["action"], "challenge"); assert_eq!(value.as_object().unwrap().len(), 3);
+        let proof = value["proof"].as_str().unwrap().to_owned(); assert_eq!(proof.len(), 32); assert!(proof.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let sequence = value["sequence"].as_str().unwrap().to_owned(); let parsed_sequence = sequence.parse::<u64>().unwrap(); assert_eq!(parsed_sequence.to_string(), sequence);
+        let parsed: CompanionTurnBoundaryRequest = serde_json::from_value(json!({"action":"confirm","proof":proof})).unwrap();
+        let value = serde_json::to_value(boundary_request(&state, main_caller(), parsed, now).unwrap()).unwrap();
+        assert_eq!(value["action"], "confirm"); assert_eq!(value.as_object().unwrap().len(), 2);
+        let credential = value["credential"].as_str().unwrap().to_owned(); assert_eq!(credential.len(), 32);
+        let parsed: CompanionTurnBoundaryRequest = serde_json::from_value(json!({"action":"start","credential":credential})).unwrap();
+        let value = serde_json::to_value(boundary_request(&state, main_caller(), parsed, now).unwrap()).unwrap();
+        assert_eq!(value["action"], "start"); assert_eq!(value.as_object().unwrap().len(), 2);
+        let token = value["token"].as_str().unwrap().to_owned(); let parsed_token = token.parse::<u64>().unwrap(); assert_eq!(parsed_token.to_string(), token);
+        let parsed: CompanionTurnBoundaryRequest = serde_json::from_value(json!({"action":"end","credential":credential,"token":token})).unwrap();
+        let value = serde_json::to_value(boundary_request(&state, main_caller(), parsed, now).unwrap()).unwrap();
+        assert_eq!(value["action"], "end"); assert_eq!(value.as_object().unwrap().len(), 1);
+        let parsed: CompanionTurnBoundaryRequest = serde_json::from_value(json!({"action":"end","credential":credential,"token":token})).unwrap();
+        assert!(boundary_request(&state, main_caller(), parsed, now).is_ok());
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn companion_boundary_authenticates_windows_and_rejects_stale_duplicate_and_foreign_actions() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let other = Caller::from_parts("settings", &trusted_url(), &policy()).unwrap();
+        for request in [
+            CompanionTurnBoundaryRequest::Challenge,
+            CompanionTurnBoundaryRequest::Confirm { proof: "0".repeat(32) },
+            CompanionTurnBoundaryRequest::Start { credential: "0".repeat(32) },
+            CompanionTurnBoundaryRequest::End { credential: "0".repeat(32), token: "1".to_owned() },
+        ] { assert_eq!(boundary_request(&state, other, request, now).err(), Some("E_UNAUTHORIZED")); }
+        let external = Url::parse("https://example.invalid/app").unwrap();
+        for label in ["main", "overlay"] { assert_eq!(Caller::from_parts(label, &external, &policy()).err(), Some("E_UNAUTHORIZED")); }
+        assert_eq!(state.companion_apply(&caller("overlay"), COMPANION_ID, "list", revision, "r1", false, None, None).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_clear(&caller("overlay")).err(), Some("E_UNAUTHORIZED"));
+        let older = boundary_proof(&state, main_caller(), now); let newer = boundary_proof(&state, main_caller(), now);
+        assert_eq!(boundary_request(&state, caller("overlay"), CompanionTurnBoundaryRequest::Confirm { proof: newer.clone() }, now).err(), Some("E_UNAUTHORIZED"));
+        let credential = boundary_confirm(&state, main_caller(), &newer, now);
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::Confirm { proof: older }, now).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::Confirm { proof: newer }, now).err(), Some("E_UNAUTHORIZED"));
+        let token = boundary_token(&state, main_caller(), &credential, now);
+        assert_eq!(boundary_request(&state, caller("overlay"), CompanionTurnBoundaryRequest::Start { credential: credential.clone() }, now).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(boundary_request(&state, caller("overlay"), CompanionTurnBoundaryRequest::End { credential: credential.clone(), token: token.clone() }, now).err(), Some("E_UNAUTHORIZED"));
+        assert!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::End { credential: credential.clone(), token: token.clone() }, now).is_ok());
+        assert!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::End { credential: credential.clone(), token: token.clone() }, now).is_ok());
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        let overlay_proof = boundary_proof(&state, caller("overlay"), now);
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::Confirm { proof: overlay_proof.clone() }, now).err(), Some("E_UNAUTHORIZED"));
+        let overlay_credential = boundary_confirm(&state, caller("overlay"), &overlay_proof, now);
+        let overlay_token = boundary_token(&state, caller("overlay"), &overlay_credential, now);
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::Start { credential: overlay_credential.clone() }, now).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::End { credential: overlay_credential.clone(), token: overlay_token.clone() }, now).err(), Some("E_UNAUTHORIZED"));
+        assert!(boundary_request(&state, caller("overlay"), CompanionTurnBoundaryRequest::End { credential: overlay_credential, token: overlay_token }, now).is_ok());
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn companion_boundary_destroyed_invalidates_without_write_while_hide_is_no_op() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let credential = boundary_confirm(&state, main_caller(), &boundary_proof(&state, main_caller(), now), now);
+        let token = boundary_token(&state, main_caller(), &credential, now);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        assert_eq!(state.companion_turn_end(&main_caller(), &credential, OTHER_TURN_TOKEN), Ok(()));
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        let outstanding = boundary_proof(&state, main_caller(), now);
+        state.companion_document_destroyed("main");
+        assert_eq!(pending_choice(&state), None); assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::Confirm { proof: outstanding }, now).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::Start { credential: credential.clone() }, now).err(), Some("E_UNAUTHORIZED"));
+        assert_eq!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::End { credential: credential.clone(), token }, now).err(), Some("E_UNAUTHORIZED"));
+        let fresh = boundary_confirm(&state, main_caller(), &boundary_proof(&state, main_caller(), now), now);
+        assert_ne!(fresh, credential);
+        assert!(boundary_request(&state, main_caller(), CompanionTurnBoundaryRequest::Start { credential: fresh }, now).is_ok());
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn companion_boundary_confirm_samples_clock_inside_inner_lock_after_waiting() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let old = boundary_confirm(&state, main_caller(), &boundary_proof(&state, main_caller(), now), now);
+        let _ = boundary_token(&state, main_caller(), &old, now);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        let proof = boundary_proof(&state, main_caller(), now);
+        let advanced = Arc::new(AtomicBool::new(false));
+        let (entered_tx, entered_rx) = mpsc::channel(); let (sampled_tx, sampled_rx) = mpsc::channel(); let (done_tx, done_rx) = mpsc::channel();
+        let worker_state = Arc::clone(&state); let worker_advanced = Arc::clone(&advanced); let worker_proof = proof.clone();
+        let guard = state.inner.lock().unwrap();
+        let handle = thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            let result = dispatch_companion_turn_boundary_with_clock(&worker_state, main_caller(), CompanionTurnBoundaryRequest::Confirm { proof: worker_proof }, || {
+                let _ = sampled_tx.send(());
+                if worker_advanced.load(Ordering::SeqCst) { now + Duration::from_secs(10) } else { now }
+            }).map(|_| ()).map_err(str::to_owned);
+            done_tx.send(result).unwrap();
+        });
+        entered_rx.recv().unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(sampled_rx.try_recv().is_err());
+        advanced.store(true, Ordering::SeqCst);
+        drop(guard);
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap().err(), Some("E_UNAUTHORIZED".to_owned()));
+        handle.join().unwrap();
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&main_caller(), &old, OTHER_TURN_TOKEN), Ok(()));
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        let fresh = boundary_confirm(&state, main_caller(), &proof, now);
+        assert_ne!(fresh, old);
+        assert_eq!(pending_choice(&state), None); assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
     // T5B_END
 }

@@ -70,7 +70,14 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri::plugin::Builder::<_, ()>::new("companion-turn")
+                .invoke_handler(tauri::generate_handler![
+                    mod_host::runtime::companion_turn_boundary
+                ])
+                .build(),
+        );
 
     // Updates ship as signed installers, so the updater is desktop-only.
     #[cfg(desktop)]
@@ -109,6 +116,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(state) = window.app_handle().try_state::<ModHostState>() {
+                    state.companion_document_destroyed(window.label());
+                }
+            }
             let kind = match event {
                 tauri::WindowEvent::CloseRequested { .. } => WindowEventKind::CloseRequested,
                 tauri::WindowEvent::Destroyed => WindowEventKind::Destroyed,
@@ -219,5 +231,22 @@ mod tests {
         let source = include_str!("lib.rs");
         assert!(source.contains("mod_host::runtime::mod_host_companion_apply,"));
         assert!(source.contains("mod_host::runtime::mod_host_companion_clear,"));
+    }
+
+    #[test]
+    fn companion_turn_capability_is_local_and_scoped_to_one_plugin_permission() {
+        let capability = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/companion-turn.json");
+        let document: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(capability).expect("companion turn capability"),
+        )
+        .unwrap();
+        assert_eq!(document["identifier"], "companion-turn");
+        assert_eq!(document["local"], true);
+        assert_eq!(document["windows"], serde_json::json!(["main", "overlay"]));
+        assert_eq!(
+            document["permissions"],
+            serde_json::json!(["companion-turn:allow-companion-turn-boundary"])
+        );
+        assert!(document.get("remote").is_none());
     }
 }
