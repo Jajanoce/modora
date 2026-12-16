@@ -45,8 +45,12 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		setLoading: (value: boolean) => { chatStore.isLoading = value; },
 		setError: (value: string | null) => { chatStore.error = value; }
 	};
+	type SignalImpl = { attachDocumentLifecycle(retire?: () => void): () => void; startTurn(): Promise<{ end(): Promise<void> } | null> };
+	const turnSignal = { attached: null as (() => void) | null, attachCalls: 0, impl: { attachDocumentLifecycle(retire?: () => void) { turnSignal.attached = retire ?? null; turnSignal.attachCalls++; return () => {}; }, startTurn: async () => null } as SignalImpl };
+	const companionTurnSignal = { attachDocumentLifecycle: (retire?: () => void) => turnSignal.impl.attachDocumentLifecycle(retire), startTurn: () => turnSignal.impl.startTurn() };
 	const fixtures = {
 		chatStore,
+		companionTurnSignal,
 		characterStore: { state: createDefaultCharacterState(), isReady: false },
 		personaStore: { activeCard: { id: 'test', name: 'Utsuwa', systemPrompt: 'Friendly', extensions: {} } },
 		settingsStore: { getProviderConfig: () => ({ apiKey: 'test-key', baseUrl: 'https://provider.invalid/v1/' }) },
@@ -111,6 +115,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		'src/lib/engine/memory-session': 'export const getWorkingMemory = () => ({}); export const ensureSession = async () => null;',
 		'src/lib/services/storage/keepsakes': 'export const keepImage = (...args) => globalThis.__utsuwaChatIntegration.keepImage(...args);',
 		'src/lib/services/platform': 'export const isTauri = () => globalThis.__utsuwaChatIntegration.isTauri();',
+		'src/lib/services/platform/companion-turn-signal': 'export const companionTurnSignal = globalThis.__utsuwaChatIntegration.companionTurnSignal;',
 		'src/lib/services/chat/companion-turn': 'export const processCompanionTurn = (...args) => globalThis.__utsuwaChatIntegration.processCompanionTurn(...args);',
 		// The chat route's SSRF guard resolves the provider host; keep it offline.
 		'node:dns/promises': "export const lookup = async () => [{ address: '203.0.113.10', family: 4 }];"
@@ -1447,6 +1452,48 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			assert.equal(fixtures.chatDraftStore.draft, 'Look at this');
 			assert.equal(fixtures.chatDraftStore.pending.length, 1);
 			assert.equal(messages.length, 0);
+		});
+		await t.test('turn signal starts after early gates and ends once on success, error, abort and fallback', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			let starts = 0, ends = 0, atFetch = -1, mode = 'ok', entered!: () => void;
+			const started = new Promise<void>((resolve) => (entered = resolve));
+			t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => { if (mode === 'hang') { entered(); return hangingStream(init.signal, sse('Old')); } atFetch = starts; return new Response(sse(mode === 'ok' ? 'Hello.' : 'Fine.') + 'data: [DONE]\n\n'); });
+			turnSignal.impl = { attachDocumentLifecycle: () => () => {}, startTurn: async () => { starts++; return { end: async () => { ends++; } }; } };
+			await sendCompanionMessage('   ', [], hooks); chatStore.isLoading = true; await sendCompanionMessage('busy', [], hooks); chatStore.isLoading = false; chatEnabled = false; await sendCompanionMessage('off', [], hooks); chatEnabled = true;
+			assert.deepEqual([starts, ends], [0, 0], 'early returns do not start');
+			await sendCompanionMessage('Hi', [], hooks); assert.deepEqual([starts, ends, atFetch], [1, 1, 1], 'Start precedes model interaction');
+			resetTurn(); mode = 'fine'; const settings = fixtures.settingsStore, original = settings.getProviderConfig; settings.getProviderConfig = () => ({ apiKey: 'test-key', baseUrl: 42 as unknown as string });
+			try { await sendCompanionMessage('Bad', [], hooks); } finally { settings.getProviderConfig = original; }
+			assert.equal(ends, 2, 'End runs on error'); assert.ok(chatStore.error);
+			resetTurn(); mode = 'hang'; const turn = sendCompanionMessage('Stop', [], hooks); await started; cancelActiveTurn(); await turn;
+			assert.equal(ends, 3, 'End runs on abort'); assert.deepEqual(hints, ['Stopped']);
+			resetTurn(); mode = 'fine'; let fallbackStarts = 0; turnSignal.impl = { attachDocumentLifecycle: () => () => {}, startTurn: async () => { fallbackStarts++; return null; } };
+			await sendCompanionMessage('Fallback', [], hooks); assert.deepEqual([fallbackStarts, ends, chatStore.error, latest], [1, 3, null, 'Fine.']);
+		});
+		await t.test('pagehide cancels active chat and persisted restore uses fresh handshake/token without old End', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const flushSignal = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+			const { createCompanionTurnSignal } = await import('../platform/companion-turn-signal.ts');
+			const listeners = new Map<string, Set<(event: { persisted?: boolean }) => void>>();
+			const page = { addEventListener(type: string, fn: (event: { persisted?: boolean }) => void) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type)!.add(fn); }, removeEventListener(type: string, fn: (event: { persisted?: boolean }) => void) { listeners.get(type)?.delete(fn); }, fire(type: string, event: { persisted?: boolean } = {}) { for (const fn of [...(listeners.get(type) ?? [])]) fn(event); } };
+			const calls: { action: string; token?: string }[] = []; let proof = 0, cred = 0, token = 0, block = true, entered!: () => void;
+			const started = new Promise<void>((resolve) => (entered = resolve));
+			const real = createCompanionTurnSignal({ pageTarget: page, available: () => true, loadInvoke: async () => async (_command, { request }) => {
+				calls.push({ action: request.action, token: 'token' in request ? request.token : undefined });
+				if (request.action === 'challenge') return { action: 'challenge', sequence: String(++proof), proof: `p${proof}` };
+				if (request.action === 'confirm') return { action: 'confirm', credential: `c${++cred}` };
+				if (request.action === 'start') return { action: 'start', token: `t${++token}` };
+				return { action: 'end' };
+			} });
+			assert.equal(turnSignal.attachCalls, 1, 'shared chat module registers lifecycle once at load');
+			turnSignal.impl = real; real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => { if (block) { entered(); return hangingStream(init.signal, sse('Old')); } return new Response(sse('Fresh.') + 'data: [DONE]\n\n'); });
+			const oldTurn = sendCompanionMessage('Old', [], hooks); await started; page.fire('pagehide'); await oldTurn;
+			assert.equal(turns.length, 0, 'old BFCached turn does not resume/process');
+			block = false; page.fire('pageshow', { persisted: true }); await flushSignal(); await sendCompanionMessage('New', [], hooks);
+			const ends = calls.filter((call) => call.action === 'end').map((call) => call.token);
+			assert.deepEqual(ends, ['t2']); assert.equal(calls.filter((call) => call.action === 'confirm').length, 2); assert.equal(calls.filter((call) => call.action === 'start').length, 2);
+			assert.equal(latest, 'Fresh.'); assert.equal(chatStore.error, null);
 		});
 	} finally {
 		buffer?.reset();

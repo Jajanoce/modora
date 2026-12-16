@@ -35,6 +35,7 @@ import { TurnStream } from '$lib/services/chat/turn-stream';
 import { pseudoCallFromTool } from '$lib/services/tts/speech-compiler';
 import { buildSpeechTools, shouldUseSpeechTools } from '$lib/services/tts/tool-definitions';
 import { env as publicEnv } from '$env/dynamic/public';
+import { companionTurnSignal, type CompanionTurnLease } from '$lib/services/platform/companion-turn-signal';
 import { isMcpHardeningEnabled, parseToolNameList } from '$lib/services/mcp/protocol';
 import { mcpStore } from '$lib/stores/mcp.svelte';
 import { chatHintStore } from '$lib/stores/chat-hint.svelte';
@@ -136,6 +137,8 @@ export function cancelActiveTurn() {
 	activeTurn?.abort(new Error('Stopped'));
 }
 
+companionTurnSignal.attachDocumentLifecycle(cancelActiveTurn);
+
 export async function sendCompanionMessage(
 	content: string,
 	images: PreparedImage[],
@@ -189,6 +192,7 @@ export async function sendCompanionMessage(
 	// The last "retrying" toast, cleared when the turn settles so it can't
 	// linger next to the reply or the final error.
 	let retryHint: string | null = null;
+	let signalLease: CompanionTurnLease | null = null;
 
 	// Only touch relationship-time state once the character has loaded, or an
 	// early message would mutate the default state that load then discards.
@@ -203,6 +207,8 @@ export async function sendCompanionMessage(
 		const llm = resolveActiveLLM();
 		if (!llm) throw new Error(missingLLMMessage());
 		const { provider } = llm;
+		try { signalLease = await companionTurnSignal.startTurn(); } catch {}
+		if (signal.aborted) throw signal.reason;
 
 		const contextSize = consciousnessSettings.contextSize || undefined;
 
@@ -467,6 +473,7 @@ export async function sendCompanionMessage(
 	} finally {
 		if (retryHint && chatHintStore.hint === retryHint) chatHintStore.clearHint();
 		guard.dispose();
+		if (signalLease) await signalLease.end().catch(() => {});
 		chatStore.setLoading(false);
 	}
 }
