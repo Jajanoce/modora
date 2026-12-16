@@ -301,6 +301,7 @@ impl TurnWindow {
 #[derive(Default)]
 struct WindowTurnState {
     generation: u64,
+    pending_finish: Option<u64>,
     credential: Option<String>,
     turn: Option<TurnToken>,
 }
@@ -308,6 +309,7 @@ struct WindowTurnState {
 #[derive(Default)]
 struct TurnRegistry {
     next_token: u64,
+    next_generation: u64,
     windows: [WindowTurnState; 2],
 }
 
@@ -337,13 +339,38 @@ impl TurnRegistry {
         }
     }
 
-    fn next_generation(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
+    fn start_document(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
+        let next = self.next_generation.checked_add(1).ok_or(STORAGE)?;
+        self.next_generation = next;
         let state = &mut self.windows[window.slot()];
-        let next = state.generation.checked_add(1).ok_or(STORAGE)?;
         state.generation = next;
+        state.pending_finish = Some(next);
         state.credential = None;
         state.turn = None;
         Ok(DocumentGeneration(next))
+    }
+
+    fn is_outstanding(&self, window: TurnWindow, ticket: DocumentGeneration) -> bool {
+        let state = &self.windows[window.slot()];
+        state.generation == ticket.0 && state.pending_finish == Some(ticket.0)
+    }
+
+    fn take_finish(&mut self, window: TurnWindow, ticket: DocumentGeneration) -> Result<(), &'static str> {
+        if !self.is_outstanding(window, ticket) { return Err(UNAUTHORIZED); }
+        self.windows[window.slot()].pending_finish = None;
+        Ok(())
+    }
+
+    fn invalidate_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
+        let next = self.next_generation.checked_add(1);
+        let state = &mut self.windows[window.slot()];
+        state.pending_finish = None;
+        state.credential = None;
+        state.turn = None;
+        match next {
+            Some(next) => { self.next_generation = next; state.generation = next; Ok(()) }
+            None => Err(STORAGE),
+        }
     }
 
     fn set_credential(&mut self, window: TurnWindow, credential: String) {
@@ -360,6 +387,7 @@ impl TurnRegistry {
 
     fn clear_all(&mut self) {
         for window in &mut self.windows {
+            window.pending_finish = None;
             window.credential = None;
             window.turn = None;
         }
@@ -499,30 +527,35 @@ impl Host {
         }
     }
 
-    pub(super) fn begin_document(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
-        let generation = self.turns.next_generation(window)?;
+    pub(super) fn start_document(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
+        let ticket = self.turns.start_document(window)?;
         self.cancel_pending_if_turns_idle();
-        Ok(generation)
+        Ok(ticket)
     }
 
-    pub(super) fn finish_document(&mut self, window: TurnWindow) -> Result<DocumentReady, &'static str> {
-        let generation = self.begin_document(window)?;
+    pub(super) fn finish_document(&mut self, window: TurnWindow, ticket: DocumentGeneration, trusted: bool) -> Result<DocumentReady, &'static str> {
+        if !self.turns.is_outstanding(window, ticket) { return Err(UNAUTHORIZED); }
+        if !trusted { self.invalidate_document(window)?; return Err(UNAUTHORIZED); }
+        self.turns.take_finish(window, ticket)?;
         let credential = fresh_document_credential()?;
         self.turns.set_credential(window, credential.clone());
-        Ok(DocumentReady { generation, credential })
+        Ok(DocumentReady { generation: ticket, credential })
+    }
+
+    fn invalidate_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
+        self.turns.invalidate_document(window)?;
+        self.cancel_pending_if_turns_idle();
+        Ok(())
     }
 
     pub(super) fn fail_document(&mut self, window: TurnWindow, generation: DocumentGeneration) -> Result<bool, &'static str> {
-        if self.turns.generation(window) != generation {
-            return Ok(false);
-        }
-        self.begin_document(window)?;
+        if self.turns.generation(window) != generation { return Ok(false); }
+        self.invalidate_document(window)?;
         Ok(true)
     }
 
     pub(super) fn destroy_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
-        self.begin_document(window)?;
-        Ok(())
+        self.invalidate_document(window)
     }
 
     pub(super) fn start_turn_authenticated(&mut self, window: TurnWindow, credential: &str) -> Result<TurnToken, &'static str> {

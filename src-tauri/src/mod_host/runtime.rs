@@ -728,19 +728,15 @@ impl ModHostState {
         self.mutate_host(|host| host.clear_companion_snapshot())
     }
 
-    pub(crate) fn companion_document_started(&self, label: &str) {
-        if let Some(window) = turn_window_for_label(label) {
-            let _ = self.mutate_host(|host| host.begin_document(window));
-        }
+    pub(crate) fn companion_document_started(&self, label: &str) -> Result<DocumentGeneration, &'static str> {
+        let window = turn_window_for_label(label).ok_or(UNAUTHORIZED)?;
+        self.mutate_host(|host| host.start_document(window))
     }
 
-    pub(crate) fn companion_document_finished(&self, label: &str, url: &Url) -> Result<DocumentReady, &'static str> {
+    pub(crate) fn companion_document_finished(&self, label: &str, url: &Url, ticket: DocumentGeneration) -> Result<DocumentReady, &'static str> {
         let window = turn_window_for_label(label).ok_or(UNAUTHORIZED)?;
-        if !self.policy.allows(url) {
-            let _ = self.mutate_host(|host| host.begin_document(window));
-            return Err(UNAUTHORIZED);
-        }
-        self.mutate_host(|host| host.finish_document(window))
+        let trusted = self.policy.allows(url);
+        self.mutate_host(|host| host.finish_document(window, ticket, trusted))
     }
 
     pub(crate) fn companion_document_failed(&self, label: &str, generation: DocumentGeneration) -> Result<bool, &'static str> {
@@ -5369,7 +5365,8 @@ mod tests {
         state.inner.lock().unwrap().host.as_ref().unwrap().pending_companion_choice().cloned()
     }
     fn ready_document(state: &ModHostState, label: &str) -> DocumentReady {
-        state.companion_document_finished(label, &trusted_url()).unwrap()
+        let ticket = state.companion_document_started(label).unwrap();
+        state.companion_document_finished(label, &trusted_url(), ticket).unwrap()
     }
 
     #[test]
@@ -5667,11 +5664,11 @@ mod tests {
         assert_eq!(state.companion_turn_end(&main_caller(), &overlay_doc.credential, &main_token), Err("E_UNAUTHORIZED"));
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
         let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
-        state.companion_document_started("main");
+        let main_ticket = state.companion_document_started("main").unwrap();
         assert_eq!(state.companion_turn_start(&main_caller(), &main_doc.credential), Err("E_UNAUTHORIZED"));
         assert_eq!(state.companion_turn_end(&main_caller(), &main_doc.credential, &main_token), Err("E_UNAUTHORIZED"));
         assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
-        let main_doc2 = ready_document(&state, "main");
+        let main_doc2 = state.companion_document_finished("main", &trusted_url(), main_ticket).unwrap();
         assert_eq!(main_doc2.credential.len(), 32); assert_ne!(main_doc2.credential, main_doc.credential);
         assert!(main_doc2.generation > main_doc.generation);
         assert_eq!(state.companion_turn_start(&main_caller(), &main_doc.credential), Err("E_UNAUTHORIZED"));
@@ -5704,7 +5701,7 @@ mod tests {
             assert!(state.companion_turn_start(&main_caller(), &doc.credential).is_ok());
             assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
             assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(_))));
-            if destroy { state.companion_document_destroyed("main"); } else { state.companion_document_started("main"); }
+            if destroy { state.companion_document_destroyed("main"); } else { let _ = state.companion_document_started("main").unwrap(); }
             assert_eq!(pending_choice(&state), None);
             assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
             assert_eq!(state.companion_turn_start(&main_caller(), &doc.credential), Err("E_UNAUTHORIZED"));
@@ -5726,23 +5723,61 @@ mod tests {
         let doc = ready_document(&state, "main");
         assert!(state.companion_turn_start(&main_caller(), &doc.credential).is_ok());
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let outstanding = state.companion_document_started("overlay").unwrap();
         state.shutdown();
         assert_eq!(pending_choice(&state), None);
         assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
         assert_eq!(state.companion_turn_start(&main_caller(), &doc.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_finished("overlay", &trusted_url(), outstanding), Err("E_UNAUTHORIZED"));
     }
     #[test]
     fn companion_document_finished_rejects_untrusted_and_other_windows() {
         let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
         let (state, sink, _) = companion_state(&root, dir.path()); sink.clear();
         let doc = ready_document(&state, "main");
-        assert_eq!(state.companion_document_finished("settings", &trusted_url()), Err("E_UNAUTHORIZED"));
-        assert_eq!(state.companion_document_finished("main", &Url::parse("https://example.invalid/app").unwrap()), Err("E_UNAUTHORIZED"));
+        let main_ticket = state.companion_document_started("main").unwrap();
+        assert_eq!(state.companion_document_finished("settings", &trusted_url(), main_ticket), Err("E_UNAUTHORIZED"));
+        let overlay_ticket = state.companion_document_started("overlay").unwrap();
+        assert_ne!(main_ticket, overlay_ticket);
+        assert_eq!(state.companion_document_finished("main", &trusted_url(), overlay_ticket), Err("E_UNAUTHORIZED"));
+        let untrusted = Url::parse("https://example.invalid/app").unwrap();
+        assert_eq!(state.companion_document_finished("main", &untrusted, main_ticket), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_finished("main", &trusted_url(), main_ticket), Err("E_UNAUTHORIZED"));
+        assert!(state.companion_document_finished("overlay", &trusted_url(), overlay_ticket).is_ok());
         assert_eq!(state.companion_turn_start(&main_caller(), &doc.credential), Err("E_UNAUTHORIZED"));
-        state.companion_document_started("settings"); state.companion_document_destroyed("settings");
+        assert_eq!(state.companion_document_started("settings"), Err("E_UNAUTHORIZED"));
+        state.companion_document_destroyed("settings");
         assert_eq!(state.companion_document_failed("settings", doc.generation), Err("E_UNAUTHORIZED"));
+        let killed = state.companion_document_started("overlay").unwrap();
+        state.companion_document_destroyed("overlay");
+        assert_eq!(state.companion_document_finished("overlay", &trusted_url(), killed), Err("E_UNAUTHORIZED"));
         let fresh = ready_document(&state, "main");
         assert_ne!(fresh.credential, doc.credential); assert!(fresh.generation > doc.generation);
+    }
+    #[test]
+    fn delayed_first_finish_and_duplicate_completion_are_rejected_without_changes() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let first = state.companion_document_started("main").unwrap();
+        let second = state.companion_document_started("main").unwrap();
+        let ready = state.companion_document_finished("main", &trusted_url(), second).unwrap();
+        let token = state.companion_turn_start(&main_caller(), &ready.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        assert_eq!(state.companion_document_finished("main", &trusted_url(), first), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_finished("main", &trusted_url(), second), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), pending);
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&main_caller(), &ready.credential, &token), Ok(()));
+        assert_eq!(pending_choice(&state), None);
+        let bytes = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(companion_snapshot_revision(&bytes), 1);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
     #[test]
     fn concurrent_authenticated_window_ends_commit_pending_once_under_slot_lock() {
