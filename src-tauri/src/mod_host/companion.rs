@@ -60,10 +60,27 @@ pub(super) struct SnapshotSource {
     pub(super) revision: u64,
 }
 
+/// Applied snapshot baseline observed when a pending Apply was queued.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AppliedBaseline {
+    Absent,
+    Valid { owner: String, applied_revision: u64 },
+}
+
+/// In-memory pending Apply: validated snapshot plus baseline and takeover fence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingApply {
+    pub(super) snapshot: AppliedSnapshot,
+    pub(super) baseline: AppliedBaseline,
+    pub(super) takeover: bool,
+    pub(super) expected_owner: Option<String>,
+    pub(super) expected_applied_revision: Option<u64>,
+}
+
 /// In-memory pending choice for the next turn boundary; never persisted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PendingCompanionChoice {
-    Apply(AppliedSnapshot),
+    Apply(PendingApply),
     Clear,
 }
 

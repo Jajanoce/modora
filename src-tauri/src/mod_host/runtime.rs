@@ -1517,7 +1517,7 @@ pub(crate) fn mod_host_process_status(
 #[cfg(test)]
 mod tests {
     use super::super::companion::PendingCompanionChoice;
-    use super::super::host::LOCAL_SOURCE;
+    use super::super::host::{TurnEndOutcome, TurnToken, TurnWindow, LOCAL_SOURCE};
     use super::super::import::sha256;
     use super::super::store::{retry_reopen_while_busy, REOPEN_BUSY_DEADLINE};
     use super::*;
@@ -5300,9 +5300,11 @@ mod tests {
     }
     fn companion_snapshot_bytes(root: &Path) -> Option<Vec<u8>> { fs::read(root.join("companion/snapshot.json")).ok() }
     fn companion_snapshot_revision(bytes: &[u8]) -> u64 { serde_json::from_slice::<Value>(bytes).unwrap()["appliedRevision"].as_u64().unwrap() }
-    fn set_turn_active(state: &ModHostState, active: bool) {
-        let mut guard = state.inner.lock().unwrap();
-        guard.host.as_mut().unwrap().set_turn_active(active);
+    fn start_turn(state: &ModHostState, window: TurnWindow) -> TurnToken {
+        state.inner.lock().unwrap().host.as_mut().unwrap().start_turn(window).unwrap()
+    }
+    fn end_turn(state: &ModHostState, window: TurnWindow, token: TurnToken) -> TurnEndOutcome {
+        state.inner.lock().unwrap().host.as_mut().unwrap().end_turn(window, token)
     }
     fn pending_choice(state: &ModHostState) -> Option<PendingCompanionChoice> {
         state.inner.lock().unwrap().host.as_ref().unwrap().pending_companion_choice().cloned()
@@ -5500,17 +5502,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
         let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
         let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
-        set_turn_active(&state, true);
+        let turn = start_turn(&state, TurnWindow::Main);
         assert_eq!(state.companion_apply(&caller("overlay"), COMPANION_ID, "list", revision, "r1", false, None, None).err(), Some("E_UNAUTHORIZED"));
         assert_eq!(state.companion_clear(&caller("overlay")).err(), Some("E_UNAUTHORIZED"));
         assert_eq!(pending_choice(&state), None);
         assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
-        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == COMPANION_ID));
+        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == COMPANION_ID));
         assert_eq!(companion_snapshot_bytes(&root), None);
         assert!(!root.join("companion").exists());
         assert_eq!(state.companion_clear(&main_caller()), Ok(()));
         assert_eq!(pending_choice(&state), Some(PendingCompanionChoice::Clear));
-        set_turn_active(&state, false);
+        assert_eq!(end_turn(&state, TurnWindow::Main, turn), TurnEndOutcome::LastActiveEnded);
         assert_eq!(pending_choice(&state), Some(PendingCompanionChoice::Clear));
         assert_eq!(companion_snapshot_bytes(&root), None);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
@@ -5526,7 +5528,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
         let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
         let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
-        set_turn_active(&state, true);
+        let _turn = start_turn(&state, TurnWindow::Main);
         let barrier = Arc::new(Barrier::new(5));
         let mut handles = Vec::new();
         for stale in [false, true, false, true] {
@@ -5542,7 +5544,7 @@ mod tests {
             let (stale, result) = handle.join().unwrap();
             assert_eq!(result.err(), if stale { Some("E_REVISION") } else { None });
         }
-        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == COMPANION_ID));
+        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == COMPANION_ID));
         assert_eq!(companion_snapshot_bytes(&root), None);
         assert!(!root.join("companion").exists());
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);

@@ -1,5 +1,5 @@
 use super::{
-    companion::{self, AppliedSnapshot, PendingCompanionChoice, RoleValue, SnapshotOwner, SnapshotSource},
+    companion::{self, AppliedBaseline, AppliedSnapshot, PendingApply, PendingCompanionChoice, RoleValue, SnapshotOwner, SnapshotSource},
     import::{self, Candidate},
     manifest::{self, CompanionRole, Manifest, ModKind, ProcessManifest, Setting},
     process::runtime::ProcessView,
@@ -224,6 +224,76 @@ pub(super) enum RestoreOutcome {
     Restored(AppliedSnapshot),
 }
 
+/// Distinct logical turn windows; T7-3b derives this from authenticated callers,
+/// never from serialized user input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnWindow {
+    Main,
+    Overlay,
+}
+
+/// Host-issued per-Host non-reusable turn token; T7-3b binds lifetime to the
+/// trusted webview lifecycle (tokens alone do not fence reload or late start).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TurnToken(u64);
+
+/// Result of ending a turn token; A2 consumes last-active boundary readiness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnEndOutcome {
+    NoOp,
+    StillActive,
+    LastActiveEnded,
+}
+
+impl TurnEndOutcome {
+    #[allow(dead_code)] // T7-3a2 consumes boundary readiness.
+    pub(super) fn last_active_ended(self) -> bool {
+        matches!(self, Self::LastActiveEnded)
+    }
+}
+
+impl TurnWindow {
+    fn slot(self) -> usize {
+        match self {
+            Self::Main => 0,
+            Self::Overlay => 1,
+        }
+    }
+}
+
+#[derive(Default)]
+struct TurnRegistry {
+    next_token: u64,
+    slots: [Option<TurnToken>; 2],
+}
+
+impl TurnRegistry {
+    fn is_active(&self) -> bool {
+        self.slots.iter().any(Option::is_some)
+    }
+
+    fn start(&mut self, window: TurnWindow) -> Result<TurnToken, &'static str> {
+        let next = self.next_token.checked_add(1).ok_or(STORAGE)?;
+        let token = TurnToken(next);
+        self.next_token = next;
+        self.slots[window.slot()] = Some(token);
+        Ok(token)
+    }
+
+    fn end(&mut self, window: TurnWindow, token: TurnToken) -> TurnEndOutcome {
+        let slot = window.slot();
+        if self.slots[slot] != Some(token) {
+            return TurnEndOutcome::NoOp;
+        }
+        self.slots[slot] = None;
+        if self.is_active() {
+            TurnEndOutcome::StillActive
+        } else {
+            TurnEndOutcome::LastActiveEnded
+        }
+    }
+}
+
 /// Single-writer lifecycle owner over committed host storage.
 pub(super) struct Host {
     store: Store,
@@ -233,7 +303,7 @@ pub(super) struct Host {
     writable: bool,
     disabled: BTreeMap<String, &'static str>,
     pending_choice: Option<PendingCompanionChoice>,
-    turn_active: bool,
+    turns: TurnRegistry,
     #[cfg(test)]
     clean_on_drop: bool,
 }
@@ -268,7 +338,7 @@ impl Host {
             writable: true,
             disabled: BTreeMap::new(),
             pending_choice: None,
-            turn_active: false,
+            turns: TurnRegistry::default(),
             #[cfg(test)]
             clean_on_drop: true,
         };
@@ -286,21 +356,31 @@ impl Host {
         Ok(host)
     }
 
-    /// Minimal internal turn-active seam for T7-2; T7-3 replaces it with the
-    /// trusted boundary input. Toggling never commits or drains a pending choice.
-    #[allow(dead_code)] // T7-3 wires the real boundary input.
-    pub(super) fn set_turn_active(&mut self, active: bool) {
-        self.turn_active = active;
+    /// Temporary internal turn API for T7-3a1; T7-3b maps authenticated
+    /// caller windows and trusted webview lifecycle onto it. No boundary
+    /// commit, discard or drain happens here.
+    #[allow(dead_code)] // T7-3b wires the trusted-window turn signal.
+    pub(super) fn start_turn(&mut self, window: TurnWindow) -> Result<TurnToken, &'static str> {
+        self.turns.start(window)
+    }
+
+    #[allow(dead_code)] // T7-3b wires the trusted-window turn signal.
+    pub(super) fn end_turn(&mut self, window: TurnWindow, token: TurnToken) -> TurnEndOutcome {
+        self.turns.end(window, token)
+    }
+
+    pub(super) fn turn_active(&self) -> bool {
+        self.turns.is_active()
     }
 
     /// Internal pending-choice read seam; pending lives in host memory only.
-    #[allow(dead_code)] // T7-3/T8 consume the pending state.
+    #[allow(dead_code)] // T7-3a2/T8 consume the pending state.
     pub(super) fn pending_companion_choice(&self) -> Option<&PendingCompanionChoice> {
         self.pending_choice.as_ref()
     }
 
     /// Explicit internal cancel: drops the pending choice, never the snapshot.
-    #[allow(dead_code)] // T7-3/UI wiring consumes cancel.
+    #[allow(dead_code)] // T7-3a2/UI wiring consumes cancel.
     pub(super) fn cancel_pending_companion_choice(&mut self) -> bool {
         self.pending_choice.take().is_some()
     }
@@ -309,7 +389,7 @@ impl Host {
     /// owner-agnostic pending Clear.
     fn invalidate_pending_companion_choice(&mut self, id: &str, include_clear: bool) {
         let clear = match &self.pending_choice {
-            Some(PendingCompanionChoice::Apply(snapshot)) => snapshot.owner.id == id,
+            Some(PendingCompanionChoice::Apply(pending)) => pending.snapshot.owner.id == id,
             Some(PendingCompanionChoice::Clear) => include_clear,
             None => false,
         };
@@ -782,8 +862,19 @@ impl Host {
         if takeover && !companion_takeover_matches(&previous, expected_owner, expected_applied_revision) {
             return Err(CONFLICT);
         }
-        if self.turn_active {
-            self.pending_choice = Some(PendingCompanionChoice::Apply(snapshot));
+        if self.turn_active() {
+            let baseline = match &previous {
+                AppliedSnapshotState::Absent => AppliedBaseline::Absent,
+                AppliedSnapshotState::Valid(snapshot) => AppliedBaseline::Valid { owner: snapshot.owner.id.clone(), applied_revision: snapshot.applied_revision },
+                _ => return Err(STORAGE),
+            };
+            self.pending_choice = Some(PendingCompanionChoice::Apply(PendingApply {
+                snapshot,
+                baseline,
+                takeover,
+                expected_owner: expected_owner.map(str::to_owned),
+                expected_applied_revision,
+            }));
             return Ok(());
         }
         match self.store.write_applied_snapshot(&snapshot) {
@@ -810,7 +901,7 @@ impl Host {
     /// Explicit owner-agnostic Clear; refuses in safe mode and never touches records/settings/registry.
     pub(super) fn clear_companion_snapshot(&mut self) -> Result<(), &'static str> {
         if self.safe_mode { return Err(SAFE_MODE); }
-        if self.turn_active {
+        if self.turn_active() {
             self.pending_choice = Some(PendingCompanionChoice::Clear);
             return Ok(());
         }
@@ -6067,17 +6158,17 @@ mod t6a_tests {
         let (_dir, root, mut host, rev, other_rev) = dual_active();
         let registry = host.get_snapshot().revision;
         let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
-        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID && s.source.record == "r1"));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID && pending.snapshot.source.record == "r1"));
         assert!(!root.join("companion").exists());
         assert_eq!(host.effective_companion_revision(), Ok(0));
         assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_rev, "r1"), Ok(()));
-        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == OTHER));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == OTHER));
         assert_eq!(host.clear_companion_snapshot(), Ok(()));
         assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
-        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
         assert!(!root.join("companion").exists());
         assert_eq!(host.get_snapshot().revision, registry);
         assert_eq!(fs::read(&records).unwrap(), records_before);
@@ -6091,7 +6182,7 @@ mod t6a_tests {
         install_active(&mut host, dir.path(), OTHER, &other_bytes);
         let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
         let effective = host.effective_companion_revision().unwrap();
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
         let pending = host.pending_companion_choice().cloned();
         assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
@@ -6108,7 +6199,7 @@ mod t6a_tests {
             assert_eq!(host.effective_companion_revision(), Ok(effective));
         }
         assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Ok(()));
-        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == OTHER));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == OTHER));
         assert_eq!(snapshot_bytes(&root), valid);
         assert_eq!(host.effective_companion_revision(), Ok(effective));
     }
@@ -6119,18 +6210,18 @@ mod t6a_tests {
         let mut host = Host::open(&root, pins.clone()).unwrap();
         install_active(&mut host, dir.path(), ID, &bytes);
         let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
-        host.set_turn_active(true);
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
         assert_eq!(host.cancel_pending_companion_choice(), true);
         assert_eq!(host.pending_companion_choice(), None);
         assert_eq!(host.cancel_pending_companion_choice(), false);
         assert_eq!(host.clear_companion_snapshot(), Ok(()));
         assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
-        host.set_turn_active(false);
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), TurnEndOutcome::LastActiveEnded);
         assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
         assert!(!root.join("companion").exists());
         assert_eq!(host.effective_companion_revision(), Ok(0));
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
         drop(host);
         let mut host = reopen(&root, pins);
@@ -6146,10 +6237,10 @@ mod t6a_tests {
         let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
         install_active(&mut host, dir.path(), ID, &bytes);
         let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
-        host.set_turn_active(true);
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.clear_companion_snapshot(), Ok(()));
         assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
-        host.set_turn_active(false);
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), TurnEndOutcome::LastActiveEnded);
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
         assert_eq!(host.pending_companion_choice(), None);
         assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
@@ -6161,7 +6252,7 @@ mod t6a_tests {
     #[test]
     fn lifecycle_invalidation_clears_applicable_pending_even_without_persisted_snapshot() {
         let (_dir, root, mut host, rev, _) = dual_active();
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
         let pending = host.pending_companion_choice().cloned();
         let revision = host.get_snapshot().revision;
@@ -6172,24 +6263,24 @@ mod t6a_tests {
         assert_eq!(host.pending_companion_choice(), None);
         assert!(!root.join("companion").exists());
         let (_dir, root, mut host, rev, _) = dual_active();
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
         let revision = host.get_snapshot().revision;
         host.revoke(OTHER, revision).unwrap();
-        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
         let revision = host.get_snapshot().revision;
         host.revoke(ID, revision).unwrap();
         assert_eq!(host.pending_companion_choice(), None);
         assert!(!root.join("companion").exists());
         let (_dir, root, mut host, rev, _) = dual_active();
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
         let revision = host.get_snapshot().revision;
         host.uninstall(ID, revision).unwrap();
         assert_eq!(host.pending_companion_choice(), None);
         assert!(!root.join("companion").exists());
         let (_dir, root, mut host, _, _) = dual_active();
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.clear_companion_snapshot(), Ok(()));
         assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
         let revision = host.get_snapshot().revision;
@@ -6200,7 +6291,7 @@ mod t6a_tests {
     fn pending_lifecycle_fixture(clear: bool) -> (tempfile::TempDir, PathBuf, Host, u64) {
         let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let bytes = v4_manifest(ID);
         let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap(); install_active(&mut host, dir.path(), ID, &bytes);
-        let (_, rev) = add_record(&mut host, ID, values(json!({})), true); host.set_turn_active(true);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true); let _turn = host.start_turn(TurnWindow::Main).unwrap();
         if clear { assert_eq!(host.clear_companion_snapshot(), Ok(())); } else { assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(())); }
         let revision = host.get_snapshot().revision;
         (dir, root, host, revision)
@@ -6234,7 +6325,7 @@ mod t6a_tests {
     fn install_and_activate_post_rename_effects_keep_their_pending_rules() {
         let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let bytes = v4_manifest(ID); let path = dir.path().join("input.json"); fs::write(&path, &bytes).unwrap();
         let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap(); let installed = host.install(&path, 1, 0).unwrap();
-        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
         assert_eq!(host.activate(ID, installed.revision), Err("E_SAFE_MODE")); assert_eq!(host.get_snapshot().revision, installed.revision + 1);
         assert!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active); assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
         assert!(!root.join("companion").exists());
@@ -6242,14 +6333,14 @@ mod t6a_tests {
         let path = dir.path().join("input.json"); fs::write(&path, &bytes).unwrap();
         let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
         let installed = host.install(&path, 1, 0).unwrap(); let state = host.get_snapshot();
-        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(()));
         fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
         assert_eq!(host.activate(ID, installed.revision), Err(STORAGE));
         assert_eq!(host.get_snapshot(), state);
         assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
         let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let path = dir.path().join("new.json"); fs::write(&path, &bytes).unwrap();
         let mut host = Host::open(&root, Vec::new()).unwrap(); let approved = host.approve_import(&path, 1, 0).unwrap();
-        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
         assert_eq!(host.install(&path, 2, approved.revision), Err("E_SAFE_MODE")); assert_eq!(host.get_snapshot().revision, approved.revision + 1);
         assert!(host.get_snapshot().mods.iter().any(|m| m.id == ID && !m.active)); assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
         assert!(!root.join("companion").exists());
@@ -6257,11 +6348,117 @@ mod t6a_tests {
         let path = dir.path().join("new.json"); fs::write(&path, &bytes).unwrap();
         let mut host = Host::open(&root, Vec::new()).unwrap();
         let approved = host.approve_import(&path, 1, 0).unwrap(); let state = host.get_snapshot();
-        host.set_turn_active(true); assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(()));
         fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
         assert_eq!(host.install(&path, 2, approved.revision), Err(STORAGE));
         assert_eq!(host.get_snapshot(), state);
         assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+    }
+    #[test]
+    fn turn_registry_tokens_scope_supersede_end_once_and_no_wrap() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        assert!(!host.turn_active());
+        let main1 = host.start_turn(TurnWindow::Main).unwrap();
+        let overlay1 = host.start_turn(TurnWindow::Overlay).unwrap();
+        assert!(host.turn_active()); assert_ne!(main1, overlay1);
+        assert_eq!(host.end_turn(TurnWindow::Main, overlay1), TurnEndOutcome::NoOp);
+        assert_eq!(host.end_turn(TurnWindow::Overlay, main1), TurnEndOutcome::NoOp);
+        let main2 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_ne!(main2, main1); assert!(host.turn_active());
+        assert_eq!(host.end_turn(TurnWindow::Main, main1), TurnEndOutcome::NoOp);
+        assert_eq!(host.end_turn(TurnWindow::Main, main2), TurnEndOutcome::StillActive);
+        let last = host.end_turn(TurnWindow::Overlay, overlay1);
+        assert_eq!(last, TurnEndOutcome::LastActiveEnded); assert!(last.last_active_ended()); assert!(!host.turn_active());
+        assert_eq!(host.end_turn(TurnWindow::Overlay, overlay1), TurnEndOutcome::NoOp);
+        assert!(!host.end_turn(TurnWindow::Main, overlay1).last_active_ended());
+        let main3 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_ne!(main3, main1); assert_ne!(main3, main2);
+        assert_eq!(host.end_turn(TurnWindow::Main, main3), TurnEndOutcome::LastActiveEnded);
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let mut fresh = Host::open(&fresh_dir.path().join("host"), Vec::new()).unwrap();
+        assert_eq!(fresh.end_turn(TurnWindow::Main, main3), TurnEndOutcome::NoOp);
+        let kept = fresh.start_turn(TurnWindow::Main).unwrap();
+        fresh.turns.next_token = u64::MAX;
+        assert_eq!(fresh.start_turn(TurnWindow::Overlay), Err(STORAGE));
+        assert!(fresh.turn_active());
+        assert_eq!(fresh.end_turn(TurnWindow::Main, kept), TurnEndOutcome::LastActiveEnded);
+    }
+    #[test]
+    fn pending_apply_retains_baseline_and_repeated_turns_do_not_drain_or_write() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let registry = host.get_snapshot().revision;
+        let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+        let main1 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        match host.pending_companion_choice() {
+            Some(PendingCompanionChoice::Apply(pending)) => {
+                assert_eq!(pending.snapshot.owner.id, ID);
+                assert_eq!(pending.snapshot.source.screen, "list");
+                assert_eq!(pending.snapshot.source.record, "r1");
+                assert_eq!(pending.snapshot.source.revision, rev);
+                assert_eq!(pending.baseline, AppliedBaseline::Absent);
+                assert!(!pending.takeover);
+                assert_eq!(pending.expected_owner, None);
+                assert_eq!(pending.expected_applied_revision, None);
+            }
+            other => panic!("expected pending apply: {other:?}"),
+        }
+        let pending = host.pending_companion_choice().cloned();
+        let main2 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.end_turn(TurnWindow::Main, main1), TurnEndOutcome::NoOp);
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        let overlay = host.start_turn(TurnWindow::Overlay).unwrap();
+        assert_eq!(host.end_turn(TurnWindow::Main, main2), TurnEndOutcome::StillActive);
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(p)) if p.snapshot.owner.id == OTHER && p.baseline == AppliedBaseline::Absent && p.takeover && p.expected_owner.is_none() && p.expected_applied_revision.is_none()));
+        assert_eq!(host.end_turn(TurnWindow::Overlay, overlay), TurnEndOutcome::LastActiveEnded);
+        assert!(!host.turn_active()); assert!(host.pending_companion_choice().is_some());
+        assert!(!root.join("companion").exists()); assert_eq!(host.effective_companion_revision(), Ok(0));
+        assert_eq!(host.get_snapshot().revision, registry); assert_eq!(fs::read(&records).unwrap(), records_before);
+        drop(host);
+        let host = reopen(&root, pins);
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists()); assert_eq!(host.effective_companion_revision(), Ok(0));
+    }
+    #[test]
+    fn pending_takeover_metadata_uses_valid_baseline_and_rejects_corrupt_baseline() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let (mut host, valid, _) = owner_applied(dir.path(), &root, &bytes, pins);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let effective = host.effective_companion_revision().unwrap();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Ok(()));
+        match host.pending_companion_choice() {
+            Some(PendingCompanionChoice::Apply(pending)) => {
+                assert_eq!(pending.baseline, AppliedBaseline::Valid { owner: ID.to_owned(), applied_revision: effective });
+                assert!(pending.takeover);
+                assert_eq!(pending.expected_owner.as_deref(), Some(ID));
+                assert_eq!(pending.expected_applied_revision, Some(effective));
+                assert_eq!(pending.snapshot.owner.id, OTHER);
+                assert_eq!(pending.snapshot.source.screen, "list");
+                assert_eq!(pending.snapshot.source.record, "r1");
+                assert_eq!(pending.snapshot.source.revision, other_rev);
+            }
+            other => panic!("expected pending takeover: {other:?}"),
+        }
+        let pending = host.pending_companion_choice().cloned();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective + 1)), Err(CONFLICT));
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.effective_companion_revision(), Ok(effective));
+        seed_snapshot(&root, b"{not json"); let corrupt = snapshot_bytes(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), corrupt); assert_eq!(host.pending_companion_choice().cloned(), pending);
     }
 }
 
@@ -6575,16 +6772,16 @@ mod t6b_tests {
         let mut host = Host::open(&root, pins).unwrap();
         install_active(&mut host, dir.path(), ID, &v1);
         let rev = add_record(&mut host, ID, values());
-        host.set_turn_active(true);
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
-        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
         let input = write_input(dir.path(), "v11.json", &v2);
         let updated = host.update(&input, 3, host.get_snapshot().revision, false).unwrap();
         assert_eq!(host.pending_companion_choice(), None);
         assert!(!root.join("companion").exists());
         assert_eq!(updated.mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
         assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
-        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(s)) if s.owner.id == ID));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
         let rolled = host.rollback(ID, updated.revision).unwrap();
         assert_eq!(host.pending_companion_choice(), None);
         assert!(!root.join("companion").exists());
