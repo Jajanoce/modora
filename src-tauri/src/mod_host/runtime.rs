@@ -7,7 +7,7 @@
 //! published as revision-only invalidations.
 
 use super::{
-    host::{BubbleView, DocumentGeneration, DocumentReady, Host, RecordWrite, Snapshot, TurnToken, TurnWindow},
+    host::{BubbleView, DocumentChallenge, DocumentGeneration, DocumentReady, Host, RecordWrite, Snapshot, TurnToken, TurnWindow},
     import::Candidate,
     manifest::{ModKind, Setting},
     process::runtime::{
@@ -748,6 +748,17 @@ impl ModHostState {
         if let Some(window) = turn_window_for_label(label) {
             let _ = self.mutate_host(|host| host.destroy_document(window));
         }
+    }
+
+    pub(crate) fn companion_document_challenge(&self, caller: &Caller, now: Instant) -> Result<DocumentChallenge, &'static str> {
+        let window = caller_turn_window(*caller)?;
+        self.mutate_host(|host| host.challenge_document(window, now))
+    }
+
+    pub(crate) fn companion_document_confirm(&self, caller: &Caller, proof: &str, now: Instant) -> Result<DocumentReady, &'static str> {
+        let window = caller_turn_window(*caller)?;
+        if proof.len() != 32 { return Err(UNAUTHORIZED); }
+        self.mutate_host(|host| host.confirm_document(window, proof, now))
     }
 
     pub(crate) fn companion_turn_start(&self, caller: &Caller, credential: &str) -> Result<String, &'static str> {
@@ -5368,6 +5379,14 @@ mod tests {
         let ticket = state.companion_document_started(label).unwrap();
         state.companion_document_finished(label, &trusted_url(), ticket).unwrap()
     }
+    const OTHER_TURN_TOKEN: &str = "18446744073709551615";
+    fn challenge_document(state: &ModHostState, caller: &Caller, now: Instant) -> DocumentChallenge {
+        state.companion_document_challenge(caller, now).unwrap()
+    }
+    fn confirmed_document(state: &ModHostState, caller: &Caller, now: Instant) -> DocumentReady {
+        let challenge = challenge_document(state, caller, now);
+        state.companion_document_confirm(caller, &challenge.proof, now).unwrap()
+    }
 
     #[test]
     fn companion_commands_require_main_before_any_read_or_change() {
@@ -5810,6 +5829,258 @@ mod tests {
         assert_eq!(state.companion_turn_end(&caller("overlay"), &overlay_doc.credential, &overlay_token), Ok(()));
         assert_eq!(companion_snapshot_bytes(&root).unwrap(), bytes);
         assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+    }
+    #[test]
+    fn document_handshake_rejects_missing_wrong_window_replayed_and_expired_guesses_without_changes() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision; let now = Instant::now();
+        let bad = "0".repeat(32);
+        assert_eq!(state.companion_document_confirm(&main_caller(), &bad, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_confirm(&caller("settings"), &bad, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_start(&main_caller(), &bad), Err("E_UNAUTHORIZED"));
+        let doc = confirmed_document(&state, &main_caller(), now);
+        let token = state.companion_turn_start(&main_caller(), &doc.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        let guess = challenge_document(&state, &main_caller(), now);
+        assert_eq!(state.companion_document_confirm(&caller("overlay"), &guess.proof, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&main_caller(), &doc.credential, OTHER_TURN_TOKEN), Ok(()));
+        let next = state.companion_document_confirm(&main_caller(), &guess.proof, now).unwrap();
+        assert_eq!(state.companion_turn_start(&main_caller(), &doc.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&main_caller(), &doc.credential, &token), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), None); assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        let _ = state.companion_turn_start(&main_caller(), &next.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending2 = pending_choice(&state); assert!(matches!(pending2, Some(PendingCompanionChoice::Apply(_))));
+        assert_eq!(state.companion_document_confirm(&main_caller(), &guess.proof, now), Err("E_UNAUTHORIZED"));
+        let expired = challenge_document(&state, &main_caller(), now);
+        assert_eq!(state.companion_document_confirm(&main_caller(), &expired.proof, now + Duration::from_secs(10)), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), pending2); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&main_caller(), &next.credential, OTHER_TURN_TOKEN), Ok(()));
+        assert_eq!(state.companion_turn_end(&caller("overlay"), &doc.credential, OTHER_TURN_TOKEN), Err("E_UNAUTHORIZED"));
+    }
+    #[test]
+    fn document_challenge_cap_ttl_and_newer_preserved_order_stay_bounded() {
+        let now = Instant::now(); let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, _) = companion_state(&root, dir.path()); sink.clear();
+        let issued: Vec<_> = (0..4).map(|_| challenge_document(&state, &main_caller(), now)).collect();
+        for (index, item) in issued.iter().enumerate() {
+            assert_eq!(item.sequence, (index + 1).to_string());
+            assert_eq!(item.proof.len(), 32); assert!(item.proof.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+        assert_ne!(issued[0].proof, issued[1].proof);
+        let debug = format!("{:?}", issued[0]); assert!(debug.contains("redacted") && !debug.contains(&issued[0].proof));
+        assert_eq!(state.companion_document_challenge(&main_caller(), now), Err("E_UNAUTHORIZED"));
+        let first = state.companion_document_confirm(&main_caller(), &issued[0].proof, now).unwrap();
+        let first_token = state.companion_turn_start(&main_caller(), &first.credential).unwrap();
+        assert_eq!(state.companion_document_confirm(&main_caller(), &issued[0].proof, now), Err("E_UNAUTHORIZED"));
+        let second = state.companion_document_confirm(&main_caller(), &issued[1].proof, now).unwrap();
+        assert_eq!(state.companion_turn_end(&main_caller(), &first.credential, &first_token), Err("E_UNAUTHORIZED"));
+        assert!(state.companion_turn_start(&main_caller(), &second.credential).is_ok());
+        assert_eq!(state.companion_document_confirm(&main_caller(), &issued[1].proof, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_confirm(&main_caller(), &issued[0].proof, now), Err("E_UNAUTHORIZED"));
+        let _newer: Vec<_> = (0..2).map(|_| challenge_document(&state, &main_caller(), now)).collect();
+        assert_eq!(state.companion_document_challenge(&main_caller(), now), Err("E_UNAUTHORIZED"));
+        let later = now + Duration::from_secs(10);
+        let fresh = challenge_document(&state, &main_caller(), later);
+        assert_eq!(fresh.sequence, "7");
+        assert_eq!(state.companion_document_confirm(&main_caller(), &issued[2].proof, later), Err("E_UNAUTHORIZED"));
+        assert!(state.companion_document_confirm(&main_caller(), &fresh.proof, later).is_ok());
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let (state2, sink2, _) = companion_state(&root2, dir2.path()); sink2.clear();
+        let boundary = challenge_document(&state2, &main_caller(), now);
+        assert_eq!(state2.companion_document_confirm(&main_caller(), &boundary.proof, now + Duration::from_secs(10)), Err("E_UNAUTHORIZED"));
+        assert!(state2.companion_document_confirm(&main_caller(), &boundary.proof, now + Duration::from_secs(10) - Duration::from_nanos(1)).is_ok());
+        assert_eq!(state2.companion_turn_start(&main_caller(), &boundary.proof), Err("E_UNAUTHORIZED"));
+        assert_eq!(companion_snapshot_bytes(&root2), None);
+    }
+    #[test]
+    fn document_confirm_rotates_only_caller_window_and_cancels_pending_only_when_idle() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let overlay_doc = confirmed_document(&state, &caller("overlay"), now);
+        let overlay_token = state.companion_turn_start(&caller("overlay"), &overlay_doc.credential).unwrap();
+        let main_doc = confirmed_document(&state, &main_caller(), now);
+        let main_token = state.companion_turn_start(&main_caller(), &main_doc.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        for denied in [
+            state.companion_apply(&caller("overlay"), COMPANION_ID, "list", revision, "r1", false, None, None),
+            state.companion_apply(&caller("overlay"), COMPANION_ID, "list", revision, "r1", true, None, None),
+            state.companion_clear(&caller("overlay")),
+        ] { assert_eq!(denied.err(), Some("E_UNAUTHORIZED")); }
+        assert_eq!(state.companion_document_challenge(&caller("settings"), now), Err("E_UNAUTHORIZED"));
+        let next = state.companion_document_confirm(&main_caller(), &challenge_document(&state, &main_caller(), now).proof, now).unwrap();
+        assert_eq!(state.companion_turn_start(&main_caller(), &main_doc.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&main_caller(), &main_doc.credential, &main_token), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&caller("overlay"), &overlay_doc.credential, OTHER_TURN_TOKEN), Ok(()));
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&caller("overlay"), &overlay_doc.credential, &overlay_token), Ok(()));
+        assert_eq!(pending_choice(&state), None);
+        let bytes = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(companion_snapshot_revision(&bytes), 1);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        assert!(state.companion_turn_start(&main_caller(), &next.credential).is_ok());
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let (state2, sink2, revision2) = companion_state(&root2, dir2.path()); sink2.clear();
+        let rev2 = state2.snapshot(&main_caller()).unwrap().revision;
+        let doc2 = confirmed_document(&state2, &main_caller(), now);
+        let _ = state2.companion_turn_start(&main_caller(), &doc2.credential).unwrap();
+        assert_eq!(state2.companion_apply(&main_caller(), COMPANION_ID, "list", revision2, "r1", false, None, None), Ok(()));
+        assert!(matches!(pending_choice(&state2), Some(PendingCompanionChoice::Apply(_))));
+        let next2 = state2.companion_document_confirm(&main_caller(), &challenge_document(&state2, &main_caller(), now).proof, now).unwrap();
+        assert_eq!(state2.companion_turn_start(&main_caller(), &doc2.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state2), None); assert_eq!(companion_snapshot_bytes(&root2), None); assert!(!root2.join("companion").exists());
+        assert_eq!(state2.snapshot(&main_caller()).unwrap().revision, rev2);
+        assert!(sink2.revisions().is_empty() && sink2.phases().is_empty() && sink2.intents().is_empty());
+        assert!(state2.companion_turn_start(&main_caller(), &next2.credential).is_ok());
+    }
+    #[test]
+    fn late_older_echo_and_late_unconfirmed_challenge_do_not_disturb_active_turn() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let older = challenge_document(&state, &main_caller(), now);
+        let newer = challenge_document(&state, &main_caller(), now);
+        let ready = state.companion_document_confirm(&main_caller(), &newer.proof, now).unwrap();
+        let token = state.companion_turn_start(&main_caller(), &ready.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        assert_eq!(state.companion_document_confirm(&main_caller(), &older.proof, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_confirm(&main_caller(), &newer.proof, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&main_caller(), &ready.credential, OTHER_TURN_TOKEN), Ok(()));
+        let late = challenge_document(&state, &main_caller(), now);
+        assert!(late.sequence.parse::<u64>().unwrap() > newer.sequence.parse::<u64>().unwrap());
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&main_caller(), &ready.credential, OTHER_TURN_TOKEN), Ok(()));
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        assert_eq!(state.companion_turn_end(&main_caller(), &ready.credential, &token), Ok(()));
+        assert_eq!(pending_choice(&state), None);
+        let bytes = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(companion_snapshot_revision(&bytes), 1);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        assert_eq!(state.companion_turn_end(&main_caller(), &ready.credential, &token), Ok(()));
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), bytes);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+    }
+    #[test]
+    fn document_destroyed_and_shutdown_clear_outstanding_proofs_and_keep_sequence() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let old = confirmed_document(&state, &main_caller(), now);
+        let old_token = state.companion_turn_start(&main_caller(), &old.credential).unwrap();
+        let destroyed_challenge = challenge_document(&state, &main_caller(), now);
+        let destroyed_seq = destroyed_challenge.sequence.parse::<u64>().unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        assert!(matches!(pending_choice(&state), Some(PendingCompanionChoice::Apply(_))));
+        state.companion_document_destroyed("main");
+        assert_eq!(pending_choice(&state), None); assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
+        assert_eq!(state.companion_document_confirm(&main_caller(), &destroyed_challenge.proof, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_start(&main_caller(), &old.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&main_caller(), &old.credential, &old_token), Err("E_UNAUTHORIZED"));
+        let fresh_challenge = challenge_document(&state, &main_caller(), now);
+        assert!(fresh_challenge.sequence.parse::<u64>().unwrap() > destroyed_seq);
+        let fresh = state.companion_document_confirm(&main_caller(), &fresh_challenge.proof, now).unwrap();
+        assert!(fresh.generation > old.generation); assert_ne!(fresh.credential, old.credential);
+        assert_eq!(state.companion_turn_start(&main_caller(), &old.credential), Err("E_UNAUTHORIZED"));
+        let _new_token = state.companion_turn_start(&main_caller(), &fresh.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        assert_eq!(state.companion_turn_end(&main_caller(), &fresh.credential, &old_token), Ok(()));
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        let shutdown_challenge = challenge_document(&state, &main_caller(), now);
+        state.shutdown();
+        assert_eq!(state.companion_document_confirm(&main_caller(), &shutdown_challenge.proof, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_challenge(&main_caller(), now), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_start(&main_caller(), &fresh.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), None); assert_eq!(companion_snapshot_bytes(&root), None); assert!(!root.join("companion").exists());
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn concurrent_duplicate_document_confirmation_rotates_once_under_slot_lock() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let old = confirmed_document(&state, &main_caller(), now);
+        let old_token = state.companion_turn_start(&main_caller(), &old.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        let proof = challenge_document(&state, &main_caller(), now).proof;
+        let barrier = Arc::new(Barrier::new(3)); let mut handles = Vec::new();
+        for _ in 0..2 {
+            let state = Arc::clone(&state); let barrier = Arc::clone(&barrier); let proof = proof.clone();
+            handles.push(thread::spawn(move || { barrier.wait(); state.companion_document_confirm(&main_caller(), &proof, now) }));
+        }
+        barrier.wait();
+        let (mut winners, mut rejected) = (Vec::new(), 0);
+        for handle in handles {
+            match handle.join().unwrap() {
+                Ok(ready) => winners.push(ready),
+                Err("E_UNAUTHORIZED") => rejected += 1,
+                Err(error) => panic!("unexpected {error}"),
+            }
+        }
+        assert_eq!((winners.len(), rejected), (1, 1));
+        assert!(winners[0].generation > old.generation);
+        assert_eq!(state.companion_turn_start(&main_caller(), &old.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&main_caller(), &old.credential, &old_token), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), None); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert!(state.companion_turn_start(&main_caller(), &winners[0].credential).is_ok());
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
+    #[test]
+    fn document_handshake_overflow_failures_leave_owner_intact_and_fail_closed() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let now = Instant::now(); let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        let old = confirmed_document(&state, &main_caller(), now);
+        let _old_token = state.companion_turn_start(&main_caller(), &old.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        state.inner.lock().unwrap().host.as_mut().unwrap().force_challenge_sequence(TurnWindow::Main, u64::MAX);
+        assert_eq!(state.companion_document_challenge(&main_caller(), now), Err("E_STORAGE"));
+        assert_eq!(pending_choice(&state), pending); assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
+        assert_eq!(state.companion_turn_end(&main_caller(), &old.credential, OTHER_TURN_TOKEN), Ok(()));
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let (state2, sink2, revision2) = companion_state(&root2, dir2.path()); sink2.clear();
+        let rev2 = state2.snapshot(&main_caller()).unwrap().revision;
+        let old2 = confirmed_document(&state2, &main_caller(), now);
+        let old_token2 = state2.companion_turn_start(&main_caller(), &old2.credential).unwrap();
+        assert_eq!(state2.companion_apply(&main_caller(), COMPANION_ID, "list", revision2, "r1", false, None, None), Ok(()));
+        let pending2 = pending_choice(&state2); assert!(matches!(pending2, Some(PendingCompanionChoice::Apply(_))));
+        let challenge2 = challenge_document(&state2, &main_caller(), now);
+        state2.inner.lock().unwrap().host.as_mut().unwrap().force_next_generation(u64::MAX);
+        assert_eq!(state2.companion_document_confirm(&main_caller(), &challenge2.proof, now), Err("E_STORAGE"));
+        assert_eq!(pending_choice(&state2), pending2); assert_eq!(companion_snapshot_bytes(&root2), None);
+        assert_eq!(state2.snapshot(&main_caller()).unwrap().revision, rev2);
+        assert_eq!(state2.companion_turn_end(&main_caller(), &old2.credential, &old_token2), Ok(()));
+        let bytes = companion_snapshot_bytes(&root2).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["owner"]["id"], COMPANION_ID);
+        assert_eq!(companion_snapshot_revision(&bytes), 1);
+        assert_eq!(fs::read(root2.join("companion/revision")).unwrap(), b"1");
+        assert_eq!(state2.snapshot(&main_caller()).unwrap().revision, rev2);
+        assert!(sink2.revisions().is_empty() && sink2.phases().is_empty() && sink2.intents().is_empty());
     }
     // T5B_END
 }

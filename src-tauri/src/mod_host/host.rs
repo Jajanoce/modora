@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const ACTION_UNDECLARED: &str = "E_ACTION_UNDECLARED";
@@ -44,6 +45,10 @@ const DEFAULT_MODE: &str = "observe";
 pub(super) const LOCAL_SOURCE: &str = "local-import";
 const CURATED_SOURCE: &str = "curated";
 const SAFE_MODE_AFTER_UNCLEAN_STARTS: u32 = 2;
+/// Per-window outstanding handshake attempts; live attempts are never displaced.
+const DOCUMENT_CHALLENGE_LIMIT: usize = 4;
+/// A challenge is live while `now < expires_at`; at the boundary it is expired.
+const DOCUMENT_CHALLENGE_TTL: Duration = Duration::from_secs(10);
 
 /// Read-only host projection. `revision` moves only on committed transitions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -274,6 +279,22 @@ impl std::fmt::Debug for DocumentReady {
     }
 }
 
+/// Host-issued handshake challenge; sequence is decimal string metadata only.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DocumentChallenge {
+    pub(super) sequence: String,
+    pub(super) proof: String,
+}
+
+impl std::fmt::Debug for DocumentChallenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentChallenge")
+            .field("sequence", &self.sequence)
+            .field("proof", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Result of ending a turn token; A2 consumes last-active boundary readiness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TurnEndOutcome {
@@ -298,18 +319,28 @@ impl TurnWindow {
     }
 }
 
+struct PendingDocumentChallenge {
+    sequence: u64,
+    proof: String,
+    expires_at: Instant,
+}
+
 #[derive(Default)]
 struct WindowTurnState {
     generation: u64,
     pending_finish: Option<u64>,
     credential: Option<String>,
     turn: Option<TurnToken>,
+    next_challenge_sequence: u64,
+    confirmed_sequence: u64,
+    challenges: Vec<PendingDocumentChallenge>,
 }
 
 #[derive(Default)]
 struct TurnRegistry {
     next_token: u64,
     next_generation: u64,
+    documents_closed: bool,
     windows: [WindowTurnState; 2],
 }
 
@@ -367,10 +398,46 @@ impl TurnRegistry {
         state.pending_finish = None;
         state.credential = None;
         state.turn = None;
+        state.challenges.clear();
         match next {
             Some(next) => { self.next_generation = next; state.generation = next; Ok(()) }
             None => Err(STORAGE),
         }
+    }
+
+    fn issue_challenge(&mut self, window: TurnWindow, now: Instant) -> Result<DocumentChallenge, &'static str> {
+        if self.documents_closed { return Err(UNAUTHORIZED); }
+        let state = &mut self.windows[window.slot()];
+        state.challenges.retain(|challenge| now < challenge.expires_at);
+        if state.challenges.len() >= DOCUMENT_CHALLENGE_LIMIT { return Err(UNAUTHORIZED); }
+        let sequence = state.next_challenge_sequence.checked_add(1).ok_or(STORAGE)?;
+        let proof = fresh_document_proof()?;
+        let expires_at = now.checked_add(DOCUMENT_CHALLENGE_TTL).ok_or(STORAGE)?;
+        state.next_challenge_sequence = sequence;
+        state.challenges.push(PendingDocumentChallenge { sequence, proof: proof.clone(), expires_at });
+        Ok(DocumentChallenge { sequence: sequence.to_string(), proof })
+    }
+
+    fn confirm_challenge(&mut self, window: TurnWindow, proof: &str, now: Instant) -> Result<DocumentReady, &'static str> {
+        if self.documents_closed || proof.len() != 32 { return Err(UNAUTHORIZED); }
+        let slot = window.slot();
+        let sequence = {
+            let state = &self.windows[slot];
+            let challenge = state.challenges.iter().find(|challenge| challenge.proof == proof).ok_or(UNAUTHORIZED)?;
+            if now >= challenge.expires_at || challenge.sequence <= state.confirmed_sequence { return Err(UNAUTHORIZED); }
+            challenge.sequence
+        };
+        let next = self.next_generation.checked_add(1).ok_or(STORAGE)?;
+        let credential = fresh_document_credential()?;
+        self.next_generation = next;
+        let state = &mut self.windows[slot];
+        state.generation = next;
+        state.pending_finish = None;
+        state.credential = Some(credential.clone());
+        state.turn = None;
+        state.confirmed_sequence = sequence;
+        state.challenges.retain(|challenge| challenge.sequence > sequence);
+        Ok(DocumentReady { generation: DocumentGeneration(next), credential })
     }
 
     fn set_credential(&mut self, window: TurnWindow, credential: String) {
@@ -390,7 +457,9 @@ impl TurnRegistry {
             window.pending_finish = None;
             window.credential = None;
             window.turn = None;
+            window.challenges.clear();
         }
+        self.documents_closed = true;
     }
 }
 
@@ -398,7 +467,7 @@ fn read_credential_bytes(mut source: impl std::io::Read, bytes: &mut [u8]) -> Re
     source.read_exact(bytes).map_err(|_| STORAGE)
 }
 
-fn fresh_document_credential() -> Result<String, &'static str> {
+fn random_hex_16() -> Result<String, &'static str> {
     let mut bytes = [0u8; 16];
     #[cfg(unix)]
     {
@@ -426,6 +495,14 @@ fn fresh_document_credential() -> Result<String, &'static str> {
         return Err(STORAGE);
     }
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn fresh_document_credential() -> Result<String, &'static str> {
+    random_hex_16()
+}
+
+fn fresh_document_proof() -> Result<String, &'static str> {
+    random_hex_16()
 }
 
 #[cfg(windows)]
@@ -556,6 +633,26 @@ impl Host {
 
     pub(super) fn destroy_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
         self.invalidate_document(window)
+    }
+
+    pub(super) fn challenge_document(&mut self, window: TurnWindow, now: Instant) -> Result<DocumentChallenge, &'static str> {
+        self.turns.issue_challenge(window, now)
+    }
+
+    pub(super) fn confirm_document(&mut self, window: TurnWindow, proof: &str, now: Instant) -> Result<DocumentReady, &'static str> {
+        let ready = self.turns.confirm_challenge(window, proof, now)?;
+        self.cancel_pending_if_turns_idle();
+        Ok(ready)
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_challenge_sequence(&mut self, window: TurnWindow, sequence: u64) {
+        self.turns.windows[window.slot()].next_challenge_sequence = sequence;
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_next_generation(&mut self, generation: u64) {
+        self.turns.next_generation = generation;
     }
 
     pub(super) fn start_turn_authenticated(&mut self, window: TurnWindow, credential: &str) -> Result<TurnToken, &'static str> {
