@@ -3,7 +3,10 @@ use tauri::Manager;
 
 mod mod_host;
 mod window_policy;
-use mod_host::runtime::{mods_dir, AppEvents, ConversationState, ModHostState, OriginPolicy};
+use mod_host::runtime::{
+    clear_conversation_window, mods_dir, AppEvents, ConversationReports, ConversationState,
+    ModHostState, OriginPolicy,
+};
 use window_policy::{close_action, CloseAction, WindowEventKind};
 
 // Preserve the Core startup prefix from 6b3f184, restored by 6574ceb.
@@ -101,17 +104,22 @@ pub fn run() {
                 Err(_) => ModHostState::unavailable("E_STORAGE", policy, events),
             };
             // Seed the ordered mailbox with the current flags before any command
-            // can report a transition, then manage both halves.
+            // can report a transition, then manage both halves and the per-window
+            // aggregation used by trusted chat windows.
             let conversation = ConversationState::default();
             mod_host::runtime::attach_conversation(&state, &conversation);
             app.manage(state);
+            app.manage(ConversationReports::default());
             app.manage(conversation);
             Ok(())
         })
         .on_window_event(|window, event| {
             let kind = match event {
                 tauri::WindowEvent::CloseRequested { .. } => WindowEventKind::CloseRequested,
-                tauri::WindowEvent::Destroyed => WindowEventKind::Destroyed,
+                tauri::WindowEvent::Destroyed => {
+                    clear_conversation_window(window.app_handle(), window.label());
+                    WindowEventKind::Destroyed
+                }
                 _ => WindowEventKind::Other,
             };
             let overlay_visible = window

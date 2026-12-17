@@ -26,8 +26,15 @@ function sameFlags(previous: ConversationFlags | undefined, next: ConversationFl
 	return previous?.speaking === next.speaking && previous.confirmationPending === next.confirmationPending;
 }
 
-export function connectModConversation({ enabled, listen, report, canSubmit, submit }: ConversationTransport) {
-	if (!enabled) return { update: (_flags: ConversationFlags) => {}, dispose: () => {} };
+interface IntentTransport {
+	enabled: boolean;
+	listen: ConversationTransport['listen'];
+	canSubmit: () => boolean;
+	submit: ConversationTransport['submit'];
+}
+
+export function connectModIntentListener({ enabled, listen, canSubmit, submit }: IntentTransport) {
+	if (!enabled) return { dispose: () => {} };
 
 	const seen = new Set<string>();
 	let disposed = false;
@@ -41,6 +48,23 @@ export function connectModConversation({ enabled, listen, report, canSubmit, sub
 		if (disposed) stop();
 		else unlisten = stop;
 	}).catch(() => {});
+
+	return {
+		dispose() {
+			if (disposed) return;
+			disposed = true;
+			unlisten?.();
+		}
+	};
+}
+
+export function connectModConversation({ enabled, listen, report, canSubmit, submit }: ConversationTransport) {
+	if (!enabled) return { update: (_flags: ConversationFlags) => {}, dispose: () => {} };
+
+	const listener = connectModIntentListener({ enabled, listen, canSubmit, submit });
+	let disposed = false;
+	let mayBeBusy = false;
+	let inFlight: Promise<void> | undefined;
 
 	let desired: ConversationFlags | undefined;
 	let acknowledged: ConversationFlags | undefined;
@@ -65,9 +89,13 @@ export function connectModConversation({ enabled, listen, report, canSubmit, sub
 		const flags = desired;
 		try {
 			if (disposed || !flags || sameFlags(acknowledged, flags)) return;
-			await report(flags);
+			if (flags.speaking || flags.confirmationPending) mayBeBusy = true;
+			const pending = report(flags);
+			inFlight = pending.then(() => undefined, () => undefined);
+			await pending;
 			acknowledged = flags;
 			retryIndex = 0;
+			if (!flags.speaking && !flags.confirmationPending) mayBeBusy = false;
 		} catch {
 			// The host might have applied the request before the reply failed.
 			acknowledged = undefined;
@@ -82,6 +110,7 @@ export function connectModConversation({ enabled, listen, report, canSubmit, sub
 				scheduleReport();
 			}, delay);
 		} finally {
+			inFlight = undefined;
 			reporting = false;
 			scheduleReport();
 		}
@@ -90,6 +119,7 @@ export function connectModConversation({ enabled, listen, report, canSubmit, sub
 	return {
 		update(flags: ConversationFlags) {
 			if (disposed) return;
+			if (flags.speaking || flags.confirmationPending) mayBeBusy = true;
 			if (exhausted || !sameFlags(desired, flags)) {
 				desired = { ...flags };
 				retryIndex = 0;
@@ -102,9 +132,32 @@ export function connectModConversation({ enabled, listen, report, canSubmit, sub
 			if (disposed) return;
 			disposed = true;
 			cancelRetry();
-			unlisten?.();
+			listener.dispose();
+			if (!mayBeBusy) return;
+			const clear = () => {
+				void (async () => {
+					try {
+						await report({ speaking: false, confirmationPending: false });
+					} catch {
+						// Best-effort cleanup: no retry or stale timer after disposal.
+					}
+				})();
+			};
+			if (inFlight) void inFlight.then(clear);
+			else clear();
 		}
 	};
+}
+
+async function listenDesktopModIntents(receive: (payload: unknown) => void) {
+	const [{ listen }, { getCurrentWindow }] = await Promise.all([
+		import('@tauri-apps/api/event'),
+		import('@tauri-apps/api/window')
+	]);
+	const { label } = getCurrentWindow();
+	return listen<unknown>('mod-host-intent', ({ payload }) => receive(payload), {
+		target: { kind: 'WebviewWindow', label }
+	});
 }
 
 export function connectDesktopModConversation(enabled: boolean, canSubmit: () => boolean, submit: ConversationTransport['submit']) {
@@ -112,10 +165,7 @@ export function connectDesktopModConversation(enabled: boolean, canSubmit: () =>
 		enabled,
 		canSubmit,
 		submit,
-		async listen(receive) {
-			const { listen } = await import('@tauri-apps/api/event');
-			return listen<unknown>('mod-host-intent', ({ payload }) => receive(payload));
-		},
+		listen: listenDesktopModIntents,
 		async report(flags) {
 			const { invoke } = await import('@tauri-apps/api/core');
 			await invoke('mod_host_conversation_state', { ...flags });
