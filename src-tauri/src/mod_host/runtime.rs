@@ -251,8 +251,9 @@ fn window_state(app: &tauri::AppHandle, label: &str) -> WindowState {
 /// Chooses one visible, non-minimized chat window. A focused candidate wins
 /// when both windows are visible; otherwise a visible overlay remains the
 /// deliberate fallback because it may be non-focusable or click-through.
-/// Hidden, minimized and unavailable windows are never targeted.
+/// An existing hidden/minimized main is the last fallback; an absent main yields none.
 fn intent_target(main: WindowState, overlay: WindowState) -> Option<IntentTarget> {
+    let main_present = main.present;
     let main = main.is_chat_candidate().then_some(main);
     let overlay = overlay.is_chat_candidate().then_some(overlay);
     if main.is_some_and(|window| window.focused) {
@@ -261,8 +262,10 @@ fn intent_target(main: WindowState, overlay: WindowState) -> Option<IntentTarget
         Some(IntentTarget::Overlay)
     } else if overlay.is_some() {
         Some(IntentTarget::Overlay)
+    } else if main_present {
+        Some(IntentTarget::Main)
     } else {
-        main.map(|_| IntentTarget::Main)
+        None
     }
 }
 
@@ -1290,16 +1293,20 @@ mod intent_routing_tests {
     }
 
     #[test]
-    fn hidden_or_minimized_windows_are_never_targeted_even_when_focused() {
+    fn hidden_or_minimized_main_is_the_single_delivery_fallback_without_an_eligible_overlay() {
         assert_eq!(
             intent_target(window(true, true, true), window(false, false, true)),
-            None
+            Some(IntentTarget::Main)
         );
         assert_eq!(
             intent_target(window(false, false, true), window(true, true, true)),
-            None
+            Some(IntentTarget::Main)
         );
         assert_eq!(intent_target(unavailable(), unavailable()), None);
+        assert_eq!(
+            delivered(&[(window(false, false, false), window(false, false, false))]),
+            [(0, IntentTarget::Main)]
+        );
         assert_eq!(
             intent_target(window(true, false, false), window(true, true, true)),
             Some(IntentTarget::Main)
@@ -1330,14 +1337,16 @@ mod intent_routing_tests {
     }
 
     #[test]
-    fn unavailable_targets_receive_nothing_and_never_fall_back_to_a_broadcast() {
-        assert_eq!(intent_target(window(false, false, false), unavailable()), None);
+    fn hidden_main_fallback_is_single_and_absent_main_receives_nothing() {
+        assert_eq!(intent_target(window(false, false, false), unavailable()), Some(IntentTarget::Main));
         assert_eq!(intent_target(unavailable(), window(true, true, false)), None);
-        assert!(delivered(&[
-            (window(false, false, false), unavailable()),
-            (unavailable(), window(true, true, false)),
-        ])
-        .is_empty());
+        assert_eq!(
+            delivered(&[
+                (window(false, false, false), unavailable()),
+                (unavailable(), window(true, true, false)),
+            ]),
+            [(0, IntentTarget::Main)]
+        );
         assert_eq!(IntentTarget::Main.label(), "main");
         assert_eq!(IntentTarget::Overlay.label(), "overlay");
         assert_eq!(
