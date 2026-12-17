@@ -755,14 +755,18 @@ impl<'a> Broker<'a> {
         }
         if let ModToHost::Status { state } = event {
             let state = match state {
-                Status::Paused | Status::Stopped if lease.phase != Phase::Resuming => {
+                // A worker's `paused` confirms only a pause the host requested;
+                // an unsolicited one (the worker's handshake status) must not end
+                // a live lease or clear its filter.
+                Status::Paused if matches!(lease.phase, Phase::Pausing | Phase::Paused) => {
                     lease.phase = Phase::Paused;
                     worker.set_filter(LeaseGate::None);
-                    if state == Status::Paused {
-                        AudioState::Paused
-                    } else {
-                        AudioState::Stopped
-                    }
+                    AudioState::Paused
+                }
+                Status::Stopped if lease.phase != Phase::Resuming => {
+                    lease.phase = Phase::Paused;
+                    worker.set_filter(LeaseGate::None);
+                    AudioState::Stopped
                 }
                 Status::Listening | Status::Capturing
                     if matches!(lease.phase, Phase::Live | Phase::Resuming)
@@ -1142,6 +1146,41 @@ mod tests {
         assert_eq!(b.state(None), AudioState::Idle);
         b.event("a", &mut w, listening(), now);
         assert_eq!(b.state(None), AudioState::Listening);
+    }
+
+    #[test]
+    fn unsolicited_pause_after_grant_does_not_hold_a_live_lease() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        // The worker sends `ready` then `status paused` with no lease; the queued
+        // pause is drained only after the host granted the lease.
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        assert_eq!(b.event("a", &mut w, status(Status::Paused), now), None);
+        assert_eq!(b.state(Some("a")), AudioState::Idle);
+        assert!(matches!(w.filter, LeaseGate::Active(1)));
+        // The worker's following `status listening` confirms the live lease.
+        assert_eq!(b.event("a", &mut w, listening(), now), None);
+        assert_eq!(b.state(Some("a")), AudioState::Listening);
+        assert_eq!(b.state(None), AudioState::Listening);
+        assert!(matches!(w.filter, LeaseGate::Active(1)));
+        assert_eq!(b.event("a", &mut w, wake(1, 1), now), Some(wake(1, 1)));
+        assert_eq!(
+            b.event("a", &mut w, transcript(1), now),
+            Some(transcript(1))
+        );
+    }
+
+    #[test]
+    fn a_worker_stopped_status_still_ends_the_lease_state() {
+        let (mut b, mut w) = (new(), Worker::ready());
+        let now = Instant::now();
+        assert_eq!(acquire(&mut b, "a", &mut w), Ok(1));
+        b.event("a", &mut w, listening(), now);
+        assert_eq!(b.event("a", &mut w, status(Status::Stopped), now), None);
+        assert_eq!(b.state(Some("a")), AudioState::Stopped);
+        assert_eq!(b.state(None), AudioState::Stopped);
+        assert!(matches!(w.filter, LeaseGate::None));
+        assert_eq!(b.event("a", &mut w, listening(), now), None);
     }
 
     #[test]
