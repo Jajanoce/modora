@@ -21,7 +21,9 @@
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { chatStore } from '$lib/stores/chat.svelte';
+	import { mcpStore } from '$lib/stores/mcp.svelte';
 	import { settingsStore } from '$lib/stores/settings.svelte';
+	import { connectDesktopModConversation } from '$lib/services/platform/mod-conversation';
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { ttsStore } from '$lib/stores/tts.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
@@ -154,6 +156,25 @@
 
 	// Read-only projection (ADR-001): the overlay never mutates or lists mod state.
 	onMount(() => modHostStore.start());
+
+	// The host routes Wake Word intents to the active chat window; this window
+	// also reports its own TTS/confirmation flags for the host suppression guard.
+	let modConversation = $state.raw<ReturnType<typeof connectDesktopModConversation>>();
+	onMount(() => {
+		const conversation = connectDesktopModConversation(
+			isTauri(),
+			() => !ttsStore.isSpeaking && mcpStore.pendingConfirmation === null,
+			(text) => handleSend(text)
+		);
+		modConversation = conversation;
+		return () => conversation.dispose();
+	});
+	$effect(() => {
+		modConversation?.update({
+			speaking: ttsStore.isSpeaking,
+			confirmationPending: mcpStore.pendingConfirmation !== null
+		});
+	});
 
 	// Handle drag for Tauri window
 	function handleDragStart(e: MouseEvent) {

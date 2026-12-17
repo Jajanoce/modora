@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectModConversation, type ConversationFlags } from './mod-conversation.ts';
+import {
+	connectDesktopModConversation,
+	connectModConversation,
+	connectModIntentListener,
+	type ConversationFlags
+} from './mod-conversation.ts';
 
 const idle = { speaking: false, confirmationPending: false };
 const talking = { ...idle, speaking: true };
@@ -9,6 +14,43 @@ const payload = (id: string, text = '  exact transcript  ') => ({
 	id, text, modId: 'fixture.worker', lease: 7, confidence: 0.75
 });
 const nextTask = () => new Promise<void>((resolve) => setImmediate(resolve));
+const settle = async () => { for (let i = 0; i < 6; i++) await nextTask(); };
+
+function withTauriStub(label: string) {
+	const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+	const callbacks = new Map<number, (event: unknown) => void>();
+	let nextCallback = 1;
+	let nextEventId = 100;
+	const internals = {
+		metadata: { currentWindow: { label } },
+		invoke: async (cmd: string, args: Record<string, unknown>) => {
+			calls.push({ cmd, args });
+			return cmd === 'plugin:event|listen' ? nextEventId++ : null;
+		},
+		transformCallback: (callback: (event: unknown) => void) => {
+			const id = nextCallback++;
+			callbacks.set(id, callback);
+			return id;
+		},
+		unregisterCallback: (id: number) => { callbacks.delete(id); }
+	};
+	const g = globalThis as unknown as { window?: unknown };
+	const previous = g.window;
+	g.window = {
+		__TAURI_INTERNALS__: internals,
+		__TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }
+	};
+	return {
+		calls,
+		internals,
+		deliver: (handler: unknown, payload: unknown) => {
+			const callback = callbacks.get(Number(handler));
+			assert.ok(callback, 'registered listener callback');
+			callback({ event: 'mod-host-intent', id: 1, payload });
+		},
+		restore: () => { g.window = previous; }
+	};
+}
 
 function fixture(enabled = true) {
 	const sent: string[] = [];
@@ -24,6 +66,21 @@ function fixture(enabled = true) {
 		submit: (text) => { sent.push(text); }
 	});
 	return { bridge, sent, reports, deliver: (value: unknown) => onIntent(value),
+		allow: (value: boolean) => { allowed = value; }, stopped: () => stopped };
+}
+
+function intentFixture(enabled = true) {
+	const sent: string[] = [];
+	let onIntent = (_payload: unknown) => {};
+	let stopped = 0;
+	let allowed = true;
+	const listener = connectModIntentListener({
+		enabled,
+		listen: async (handler) => { onIntent = handler; return () => { stopped++; }; },
+		canSubmit: () => allowed,
+		submit: (text) => { sent.push(text); }
+	});
+	return { listener, sent, deliver: (value: unknown) => onIntent(value),
 		allow: (value: boolean) => { allowed = value; }, stopped: () => stopped };
 }
 
@@ -291,7 +348,7 @@ test('reports the latest queued snapshot after an in-flight report rejects', asy
 	f.bridge.dispose();
 });
 
-test('dispose stops queued retries even when an in-flight report rejects later', async (t) => {
+test('dispose clears busy state once and stops queued retries even when a report rejects later', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
 	const failed = transport((index) => index === 0 ? 'resolve' : 'reject');
 	failed.bridge.update(idle);
@@ -300,18 +357,141 @@ test('dispose stops queued retries even when an in-flight report rejects later',
 	await nextTask();
 	assert.deepEqual(failed.reports, [idle, talking]);
 	failed.bridge.dispose();
+	await nextTask();
+	assert.deepEqual(failed.reports, [idle, talking, idle], 'disposal clears a busy window with an idle report');
 	await advance(t.mock.timers, 5000);
-	assert.deepEqual(failed.reports, [idle, talking], 'a disposed bridge does not retry a queued snapshot');
+	assert.deepEqual(failed.reports, [idle, talking, idle], 'a disposed bridge does not retry a queued snapshot or cleanup');
 
-	const late = transport(() => 'defer');
+	const late = transport((index) => index === 0 ? 'defer' : 'resolve');
 	late.bridge.update(talking);
 	await nextTask();
 	assert.deepEqual(late.reports, [talking]);
 	late.bridge.dispose();
 	late.deferred[0].reject(new Error('late rejection'));
 	await nextTask();
+	await nextTask();
+	assert.deepEqual(late.reports, [talking, idle], 'disposal still cleans up after an in-flight report rejects');
 	await advance(t.mock.timers, 5000);
-	assert.deepEqual(late.reports, [talking], 'a rejection after disposal does not schedule a retry');
+	assert.deepEqual(late.reports, [talking, idle], 'a rejection after disposal does not schedule a retry');
+});
+
+test('dispose waits for an in-flight busy report before clearing idle', async () => {
+	const f = transport((index) => index === 0 ? 'defer' : 'resolve');
+	f.bridge.update(talking);
+	await nextTask();
+	assert.deepEqual(f.reports, [talking]);
+	f.bridge.update(confirming);
+	f.bridge.dispose();
+	assert.deepEqual(f.reports, [talking], 'cleanup does not overtake the in-flight report');
+	f.deferred[0].resolve();
+	await nextTask();
+	await nextTask();
+	assert.deepEqual(f.reports, [talking, idle], 'cleanup is ordered after the in-flight report');
+});
+
+test('overlay intent listener submits each accepted id once and never replays a guarded id', async () => {
+	const f = intentFixture();
+	await nextTask();
+	f.deliver(payload('overlay-1'));
+	f.deliver(payload('overlay-1', 'duplicate'));
+	f.deliver(payload('overlay-2', 'second turn'));
+	assert.deepEqual(f.sent, ['  exact transcript  ', 'second turn']);
+	f.allow(false);
+	f.deliver(payload('guarded'));
+	f.allow(true);
+	f.deliver(payload('guarded'));
+	assert.deepEqual(f.sent, ['  exact transcript  ', 'second turn']);
+	f.listener.dispose();
+	assert.equal(f.stopped(), 1);
+	f.deliver(payload('overlay-3'));
+	assert.equal(f.sent.length, 2);
+});
+
+test('overlay intent listener drops malformed payloads and unavailable registration is harmless', async () => {
+	const f = intentFixture();
+	await nextTask();
+	f.deliver({ id: 'incomplete', text: 'no provenance' });
+	f.deliver({ ...payload('nan'), confidence: Number.NaN });
+	assert.deepEqual(f.sent, []);
+	f.listener.dispose();
+	const unavailable = connectModIntentListener({
+		enabled: true,
+		listen: async () => { throw new Error('listener unavailable'); },
+		canSubmit: () => true,
+		submit: () => { assert.fail('unavailable transport submitted'); }
+	});
+	await nextTask();
+	unavailable.dispose();
+});
+
+test('overlay intent listener in web mode never listens or submits', () => {
+	let listens = 0;
+	const disabled = connectModIntentListener({
+		enabled: false,
+		listen: async () => { listens++; return () => {}; },
+		canSubmit: () => true,
+		submit: () => { assert.fail('web listener submitted'); }
+	});
+	disabled.dispose();
+	assert.equal(listens, 0);
+	const desktop = connectDesktopModConversation(false, () => true, () => {
+		assert.fail('web desktop listener submitted');
+	});
+	desktop.dispose();
+});
+
+test('desktop adapter scopes listeners to the current window and reports both windows', async () => {
+	const stub = withTauriStub('main');
+	try {
+		const mainSent: string[] = [];
+		const main = connectDesktopModConversation(true, () => true, (text) => { mainSent.push(text); });
+		main.update(talking);
+		await settle();
+		const mainListen = stub.calls.find((call) => call.cmd === 'plugin:event|listen');
+		assert.equal(mainListen?.args.event, 'mod-host-intent');
+		assert.deepEqual(mainListen?.args.target, { kind: 'WebviewWindow', label: 'main' });
+		const mainReport = stub.calls.find((call) => call.cmd === 'mod_host_conversation_state');
+		assert.deepEqual(mainReport?.args, talking);
+		stub.deliver(mainListen?.args.handler, payload('main-intent'));
+		await nextTask();
+		assert.deepEqual(mainSent, ['  exact transcript  ']);
+		main.update(idle);
+		await settle();
+		main.dispose();
+
+		stub.internals.metadata.currentWindow.label = 'overlay';
+		stub.calls.length = 0;
+		const overlaySent: string[] = [];
+		const overlay = connectDesktopModConversation(true, () => true, (text) => { overlaySent.push(text); });
+		overlay.update(confirming);
+		await settle();
+		const overlayListen = stub.calls.find((call) => call.cmd === 'plugin:event|listen');
+		assert.equal(overlayListen?.args.event, 'mod-host-intent');
+		assert.deepEqual(overlayListen?.args.target, { kind: 'WebviewWindow', label: 'overlay' });
+		const overlayReport = stub.calls.find((call) => call.cmd === 'mod_host_conversation_state');
+		assert.deepEqual(overlayReport?.args, confirming);
+		stub.deliver(overlayListen?.args.handler, payload('overlay-intent'));
+		await nextTask();
+		assert.deepEqual(overlaySent, ['  exact transcript  ']);
+		overlay.update(idle);
+		await settle();
+		overlay.dispose();
+	} finally {
+		stub.restore();
+	}
+});
+
+test('dispose sends one idle cleanup for busy state and never retries a rejected cleanup', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const f = transport((index) => index === 0 ? 'resolve' : 'reject');
+	f.bridge.update(talking);
+	await nextTask();
+	assert.deepEqual(f.reports, [talking]);
+	f.bridge.dispose();
+	await nextTask();
+	assert.deepEqual(f.reports, [talking, idle]);
+	await advance(t.mock.timers, 5000);
+	assert.deepEqual(f.reports, [talking, idle], 'rejected cleanup is best-effort with no retry');
 });
 
 test('web mode never listens, reports or schedules retry work', async (t) => {

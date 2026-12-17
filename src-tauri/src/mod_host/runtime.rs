@@ -24,7 +24,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{Emitter, Url};
+use tauri::{Emitter, EventTarget, Manager, Url};
 
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
 const STORAGE: &str = "E_STORAGE";
@@ -193,6 +193,90 @@ pub(crate) trait InvalidationSink: Send + Sync {
     fn intent(&self, _: Intent) {}
 }
 
+/// The single webview that receives an accepted conversation intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntentTarget {
+    Main,
+    Overlay,
+}
+
+impl IntentTarget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Overlay => "overlay",
+        }
+    }
+
+    fn event_target(self) -> EventTarget {
+        EventTarget::webview_window(self.label())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowState {
+    present: bool,
+    visible: bool,
+    minimized: bool,
+    focused: bool,
+}
+
+impl WindowState {
+    fn absent() -> Self {
+        Self {
+            present: false,
+            visible: false,
+            minimized: false,
+            focused: false,
+        }
+    }
+
+    fn is_chat_candidate(self) -> bool {
+        self.present && self.visible && !self.minimized
+    }
+}
+
+fn window_state(app: &tauri::AppHandle, label: &str) -> WindowState {
+    let Some(window) = app.get_webview_window(label) else {
+        return WindowState::absent();
+    };
+    WindowState {
+        present: true,
+        visible: window.is_visible().unwrap_or(false),
+        minimized: window.is_minimized().unwrap_or(false),
+        focused: window.is_focused().unwrap_or(false),
+    }
+}
+
+/// Chooses one visible, non-minimized chat window. A focused candidate wins
+/// when both windows are visible; otherwise a visible overlay remains the
+/// deliberate fallback because it may be non-focusable or click-through.
+/// Hidden, minimized and unavailable windows are never targeted.
+fn intent_target(main: WindowState, overlay: WindowState) -> Option<IntentTarget> {
+    let main = main.is_chat_candidate().then_some(main);
+    let overlay = overlay.is_chat_candidate().then_some(overlay);
+    if main.is_some_and(|window| window.focused) {
+        Some(IntentTarget::Main)
+    } else if overlay.is_some_and(|window| window.focused) {
+        Some(IntentTarget::Overlay)
+    } else if overlay.is_some() {
+        Some(IntentTarget::Overlay)
+    } else {
+        main.map(|_| IntentTarget::Main)
+    }
+}
+
+fn deliver_intent<T>(
+    main: WindowState,
+    overlay: WindowState,
+    intent: T,
+    mut emit: impl FnMut(IntentTarget, T),
+) {
+    if let Some(target) = intent_target(main, overlay) {
+        emit(target, intent);
+    }
+}
+
 pub(crate) struct AppEvents {
     app: tauri::AppHandle,
 }
@@ -226,8 +310,92 @@ impl InvalidationSink for AppEvents {
 
     // Reached from the slot's outbox after the lock is released.
     fn intent(&self, intent: Intent) {
-        let _ = self.app.emit_to("main", "mod-host-intent", intent);
+        let main = window_state(&self.app, "main");
+        let overlay = window_state(&self.app, "overlay");
+        deliver_intent(main, overlay, intent, |target, intent| {
+            let _ = self.app.emit_to(target.event_target(), "mod-host-intent", intent);
+        });
     }
+}
+
+/// Per-window conversation flags, aggregated for the host guard. Each trusted
+/// chat window owns only its own slot, so one window's idle report cannot clear
+/// the other window's busy state.
+#[derive(Default)]
+pub(crate) struct ConversationReports {
+    inner: Mutex<ConversationWindows>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct ConversationWindows {
+    main: ConversationFlags,
+    overlay: ConversationFlags,
+}
+
+impl ConversationWindows {
+    fn aggregate(self) -> ConversationFlags {
+        ConversationFlags {
+            speaking: self.main.speaking || self.overlay.speaking,
+            confirmation_pending: self.main.confirmation_pending
+                || self.overlay.confirmation_pending,
+        }
+    }
+}
+
+impl ConversationReports {
+    fn report(
+        &self,
+        caller: Caller,
+        conversation: &ConversationState,
+        flags: ConversationFlags,
+    ) -> Result<(), &'static str> {
+        let role = match caller.role {
+            Role::Main => Role::Main,
+            Role::Overlay => Role::Overlay,
+            Role::Other => return Err(UNAUTHORIZED),
+        };
+        let aggregate = {
+            let mut windows = self.inner.lock().map_err(|_| STORAGE)?;
+            match role {
+                Role::Main => windows.main = flags,
+                Role::Overlay => windows.overlay = flags,
+                Role::Other => unreachable!(),
+            }
+            windows.aggregate()
+        };
+        conversation.report(aggregate);
+        Ok(())
+    }
+
+    fn clear_window(&self, label: &str, conversation: &ConversationState) {
+        let role = match label {
+            "main" => Role::Main,
+            "overlay" => Role::Overlay,
+            _ => return,
+        };
+        let aggregate = match self.inner.lock() {
+            Ok(mut windows) => {
+                match role {
+                    Role::Main => windows.main = ConversationFlags::default(),
+                    Role::Overlay => windows.overlay = ConversationFlags::default(),
+                    Role::Other => return,
+                }
+                windows.aggregate()
+            }
+            Err(_) => return,
+        };
+        conversation.report(aggregate);
+    }
+}
+
+pub(crate) fn clear_conversation_window(app: &tauri::AppHandle, label: &str) {
+    let Some(reports) = app.try_state::<ConversationReports>() else {
+        return;
+    };
+    let Some(conversation) = app.try_state::<ConversationState>() else {
+        return;
+    };
+    reports.clear_window(label, &conversation);
 }
 
 impl ConversationSink for AppEvents {
@@ -937,12 +1105,11 @@ fn caller_for(window: &tauri::WebviewWindow, state: &ModHostState) -> Result<Cal
 
 fn report_conversation_state(
     caller: Caller,
-    state: &ConversationState,
+    reports: &ConversationReports,
+    conversation: &ConversationState,
     flags: ConversationFlags,
 ) -> Result<(), &'static str> {
-    caller.require_main()?;
-    state.report(flags);
-    Ok(())
+    reports.report(caller, conversation, flags)
 }
 
 #[tauri::command]
@@ -950,12 +1117,14 @@ pub(crate) fn mod_host_conversation_state(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, ModHostState>,
     conversation: tauri::State<'_, ConversationState>,
+    reports: tauri::State<'_, ConversationReports>,
     speaking: bool,
     confirmation_pending: bool,
 ) -> Result<(), String> {
     let caller = caller_for(&window, &state)?;
     report_conversation_state(
         caller,
+        &reports,
         &conversation,
         ConversationFlags {
             speaking,
@@ -969,31 +1138,216 @@ pub(crate) fn mod_host_conversation_state(
 mod conversation_access_tests {
     use super::*;
 
-    #[test]
-    fn only_the_authenticated_main_can_report_conversation_flags() {
+    fn local_caller(label: &str) -> Caller {
         let policy = OriginPolicy::for_tests(&["tauri://localhost"]);
         let local = Url::parse("tauri://localhost/app").unwrap();
+        Caller::from_parts(label, &local, &policy).unwrap()
+    }
+
+    fn flags(speaking: bool, confirmation_pending: bool) -> ConversationFlags {
+        ConversationFlags {
+            speaking,
+            confirmation_pending,
+        }
+    }
+
+    #[test]
+    fn main_and_overlay_can_report_authenticated_flags_while_others_are_denied() {
+        let policy = OriginPolicy::for_tests(&["tauri://localhost"]);
         let external = Url::parse("https://example.invalid/app").unwrap();
-        let flags = ConversationFlags {
-            speaking: true,
-            confirmation_pending: true,
-        };
+        let busy = flags(true, true);
         let state = ConversationState::default();
-        for label in ["overlay", "other"] {
-            let caller = Caller::from_parts(label, &local, &policy).unwrap();
+        let reports = ConversationReports::default();
+        for label in ["other", "popup"] {
             assert_eq!(
-                report_conversation_state(caller, &state, flags),
+                report_conversation_state(local_caller(label), &reports, &state, busy),
                 Err("E_UNAUTHORIZED")
             );
             assert_eq!(state.flags(), ConversationFlags::default());
         }
+        for label in ["main", "overlay"] {
+            assert_eq!(
+                Caller::from_parts(label, &external, &policy).err(),
+                Some("E_UNAUTHORIZED")
+            );
+        }
         assert_eq!(
-            Caller::from_parts("main", &external, &policy).err(),
-            Some("E_UNAUTHORIZED")
+            report_conversation_state(local_caller("main"), &reports, &state, busy),
+            Ok(())
         );
-        let main = Caller::from_parts("main", &local, &policy).unwrap();
-        assert_eq!(report_conversation_state(main, &state, flags), Ok(()));
-        assert_eq!(state.flags(), flags);
+        assert_eq!(state.flags(), busy);
+        assert_eq!(
+            report_conversation_state(local_caller("overlay"), &reports, &state, busy),
+            Ok(())
+        );
+        assert_eq!(state.flags(), busy);
+    }
+
+    #[test]
+    fn reports_aggregate_across_windows_without_one_clearing_the_other() {
+        let state = ConversationState::default();
+        let reports = ConversationReports::default();
+        report_conversation_state(local_caller("main"), &reports, &state, flags(true, false)).unwrap();
+        assert_eq!(state.flags(), flags(true, false));
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, false)).unwrap();
+        assert_eq!(state.flags(), flags(true, false), "overlay idle must not clear main speaking");
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, true)).unwrap();
+        assert_eq!(state.flags(), flags(true, true));
+        report_conversation_state(local_caller("main"), &reports, &state, flags(false, false)).unwrap();
+        assert_eq!(state.flags(), flags(false, true), "main idle must not clear overlay confirmation");
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, false)).unwrap();
+        assert_eq!(state.flags(), flags(false, false));
+    }
+
+    #[test]
+    fn clearing_a_destroyed_window_only_removes_its_own_busy_state() {
+        let state = ConversationState::default();
+        let reports = ConversationReports::default();
+        report_conversation_state(local_caller("main"), &reports, &state, flags(true, false)).unwrap();
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, true)).unwrap();
+        assert_eq!(state.flags(), flags(true, true));
+        reports.clear_window("overlay", &state);
+        assert_eq!(state.flags(), flags(true, false), "overlay cleanup keeps main busy");
+        reports.clear_window("main", &state);
+        assert_eq!(state.flags(), flags(false, false));
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(true, false)).unwrap();
+        reports.clear_window("main", &state);
+        assert_eq!(state.flags(), flags(true, false), "clearing main keeps overlay busy");
+        reports.clear_window("other", &state);
+        assert_eq!(state.flags(), flags(true, false), "unknown labels cannot clear tracked windows");
+        reports.clear_window("overlay", &state);
+        assert_eq!(state.flags(), flags(false, false));
+    }
+}
+
+#[cfg(test)]
+mod intent_routing_tests {
+    use super::{deliver_intent, intent_target, EventTarget, IntentTarget, WindowState};
+
+    fn window(visible: bool, minimized: bool, focused: bool) -> WindowState {
+        WindowState {
+            present: true,
+            visible,
+            minimized,
+            focused,
+        }
+    }
+
+    fn unavailable() -> WindowState {
+        WindowState::absent()
+    }
+
+    fn delivered(states: &[(WindowState, WindowState)]) -> Vec<(usize, IntentTarget)> {
+        let mut deliveries = Vec::new();
+        for (index, &(main, overlay)) in states.iter().enumerate() {
+            deliver_intent(main, overlay, index, |target, intent| {
+                deliveries.push((intent, target));
+            });
+        }
+        deliveries
+    }
+
+    #[test]
+    fn focused_visible_main_wins_when_both_windows_are_shown() {
+        assert_eq!(
+            intent_target(window(true, false, true), window(true, false, false)),
+            Some(IntentTarget::Main)
+        );
+        assert_eq!(
+            intent_target(window(true, false, false), window(true, false, true)),
+            Some(IntentTarget::Overlay)
+        );
+    }
+
+    #[test]
+    fn visible_overlay_without_focus_is_the_deliberate_fallback() {
+        assert_eq!(
+            intent_target(window(true, false, false), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+        assert_eq!(
+            intent_target(window(false, false, false), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+        assert_eq!(
+            intent_target(unavailable(), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+    }
+
+    #[test]
+    fn visible_main_receives_when_the_overlay_is_hidden_minimized_or_unavailable() {
+        for overlay in [
+            window(false, false, false),
+            window(true, true, false),
+            unavailable(),
+        ] {
+            assert_eq!(
+                intent_target(window(true, false, false), overlay),
+                Some(IntentTarget::Main)
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_or_minimized_windows_are_never_targeted_even_when_focused() {
+        assert_eq!(
+            intent_target(window(true, true, true), window(false, false, true)),
+            None
+        );
+        assert_eq!(
+            intent_target(window(false, false, true), window(true, true, true)),
+            None
+        );
+        assert_eq!(intent_target(unavailable(), unavailable()), None);
+        assert_eq!(
+            intent_target(window(true, false, false), window(true, true, true)),
+            Some(IntentTarget::Main)
+        );
+        assert_eq!(
+            intent_target(window(true, true, true), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+    }
+
+    #[test]
+    fn switching_to_the_overlay_and_back_delivers_each_intent_exactly_once() {
+        let deliveries = delivered(&[
+            (window(true, false, true), window(false, false, false)),
+            (window(true, false, false), window(true, false, true)),
+            (window(true, false, false), window(true, false, true)),
+            (window(true, false, true), window(false, false, false)),
+        ]);
+        assert_eq!(
+            deliveries,
+            [
+                (0, IntentTarget::Main),
+                (1, IntentTarget::Overlay),
+                (2, IntentTarget::Overlay),
+                (3, IntentTarget::Main),
+            ]
+        );
+    }
+
+    #[test]
+    fn unavailable_targets_receive_nothing_and_never_fall_back_to_a_broadcast() {
+        assert_eq!(intent_target(window(false, false, false), unavailable()), None);
+        assert_eq!(intent_target(unavailable(), window(true, true, false)), None);
+        assert!(delivered(&[
+            (window(false, false, false), unavailable()),
+            (unavailable(), window(true, true, false)),
+        ])
+        .is_empty());
+        assert_eq!(IntentTarget::Main.label(), "main");
+        assert_eq!(IntentTarget::Overlay.label(), "overlay");
+        assert_eq!(
+            IntentTarget::Main.event_target(),
+            EventTarget::webview_window("main")
+        );
+        assert_eq!(
+            IntentTarget::Overlay.event_target(),
+            EventTarget::webview_window("overlay")
+        );
     }
 }
 
