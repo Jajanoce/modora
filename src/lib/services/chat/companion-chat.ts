@@ -138,9 +138,10 @@ export function cancelActiveTurn() {
 	activeTurn?.abort(new Error('Stopped'));
 }
 
-/** Stop the real TTS queue/stream and abort the current companion turn. */
+/** Stop the real TTS queue/stream, the estimated talk timer and abort the current companion turn. */
 export function stopCompanionPlayback() {
 	ttsStore.stop();
+	vrmStore.stopTalking();
 	cancelActiveTurn();
 }
 
