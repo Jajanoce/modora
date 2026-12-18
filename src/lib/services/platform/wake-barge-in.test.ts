@@ -356,6 +356,40 @@ test('preference operations serialize persistence and host push', async () => {
 	assert.equal(storage.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
 });
 
+test('rejected activation rollback keeps a concurrent startup sync from pushing the temporary opt-in', async () => {
+	const consoleError = console.error;
+	console.error = () => {};
+	try {
+		const storage = memoryStorage();
+		const host = { enabled: false };
+		const calls: boolean[] = [];
+		let signalStarted!: () => void;
+		const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		const activation = setWakeBargeIn(true, true, storage, async (_command, args) => {
+			calls.push(args.enabled === true);
+			signalStarted();
+			await gate;
+			throw new Error('activation rejected');
+		}, false);
+		await started;
+		assert.equal(storage.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
+		const sync = syncStoredWakeBargeIn(true, storage, async (_command, args) => {
+			calls.push(args.enabled === true);
+			host.enabled = args.enabled === true;
+		});
+		release();
+		assert.equal(await activation, false);
+		assert.equal(await sync, true);
+		assert.equal(host.enabled, false);
+		assert.equal(storage.getItem(WAKE_BARGE_IN_STORAGE_KEY), null);
+		assert.deepEqual(calls, [true, false]);
+	} finally {
+		console.error = consoleError;
+	}
+});
+
 test('both visible-text catalogs define the Wake Word card row copy without STT keys', () => {
 	for (const locale of ['en', 'ja']) {
 		const catalog = JSON.parse(

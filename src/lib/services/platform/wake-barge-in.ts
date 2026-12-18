@@ -105,14 +105,17 @@ export function pushWakeBargeIn(
 	return result;
 }
 
-/** Startup sync for desktop connection paths; reads the persisted value before pushing. */
+/** Startup sync for desktop connection paths; reads the persisted value when its turn runs. */
 export function syncStoredWakeBargeIn(
 	desktop: boolean,
 	storage: WakeBargeInStorage | null = defaultStorage(),
 	invoke?: WakeBargeInInvoke
 ): Promise<boolean> {
 	if (desktop !== true) return Promise.resolve(false);
-	return pushWakeBargeIn(readStoredWakeBargeIn(storage), true, invoke);
+	const run = () => pushWakeBargeIn(readStoredWakeBargeIn(storage), true, invoke);
+	const result = pendingPreference.then(run, run);
+	pendingPreference = result.then(() => undefined, () => undefined);
+	return result;
 }
 
 async function applyWakeBargeIn(
