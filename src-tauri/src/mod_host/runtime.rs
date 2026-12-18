@@ -852,11 +852,19 @@ impl ModHostState {
         let inner = Arc::clone(&self.inner);
         let sink = Arc::clone(&self.sink);
         let conversation = Arc::clone(&self.conversation);
+        let wake_reports = Arc::clone(&self.wake_reports);
         let handle = thread::spawn(move || loop {
             if signal.recv_timeout(TICK_INTERVAL).is_ok() {
                 break;
             }
-            tick(&inner, sink.as_ref(), &conversation, Instant::now());
+            let reports = wake_reports.lock().ok().and_then(|attached| attached.clone());
+            tick(
+                &inner,
+                sink.as_ref(),
+                &conversation,
+                reports.as_ref(),
+                Instant::now(),
+            );
         });
         if let Ok(mut ticker) = self.ticker.lock() {
             *ticker = Some(Ticker { cancel, handle });
@@ -871,7 +879,31 @@ impl ModHostState {
 
     #[cfg(test)]
     pub(crate) fn advance_process(&self, now: Instant) {
-        tick(&self.inner, self.sink.as_ref(), &self.conversation, now);
+        let reports = self
+            .wake_reports
+            .lock()
+            .ok()
+            .and_then(|attached| attached.clone());
+        tick(
+            &self.inner,
+            self.sink.as_ref(),
+            &self.conversation,
+            reports.as_ref(),
+            now,
+        );
+    }
+
+    pub(in crate::mod_host) fn set_wake_barge_in(&self, enabled: bool) {
+        if let Ok(mut slot) = self.inner.lock() {
+            slot.process.set_wake_barge_in(enabled);
+            if !enabled {
+                slot.wake_stop.pending = None;
+                slot.wake_stop.handoff = None;
+            } else {
+                let Slot { host, process, wake_stop, .. } = &mut *slot;
+                prune_wake_stop(host.as_ref(), process, wake_stop, None);
+            }
+        }
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -945,9 +977,10 @@ impl ModHostState {
     ) -> Result<R, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let Slot { host, process, events, shutting_down, .. } = &mut *guard;
+        let Slot { host, process, wake_stop, events, shutting_down, .. } = &mut *guard;
         let host = host.as_ref().ok_or(startup_error)?;
         let result = operation(host, process, *shutting_down);
+        prune_wake_stop(Some(host), process, wake_stop, None);
         let queued = process.take_pending();
         let intents = process.take_intents();
         let elected = enqueue(events, None, queued, intents, Vec::new());
@@ -1372,12 +1405,13 @@ fn tick(
     inner: &Mutex<Slot>,
     sink: &dyn InvalidationSink,
     conversation: &ConversationMailbox,
+    reports: Option<&ConversationWindowsHandle>,
     now: Instant,
 ) {
     // Phase one: the reservation, published as `starting` and left to this caller.
-    let (elected, restarts) = match inner.lock() {
+    let (elected, restarts, wake_notice) = match inner.lock() {
         Ok(mut slot) if !slot.shutting_down => {
-            let Slot { host, process, events, .. } = &mut *slot;
+            let Slot { host, process, wake_stop, events, .. } = &mut *slot;
             // Every flag change is applied in call order before the drive, and
             // its authorisation fence reads the same committed registry state.
             for flags in conversation.drain() {
@@ -1389,7 +1423,10 @@ fn tick(
             let restarts = process.take_restarts();
             let queued = process.take_pending();
             let intents = process.take_intents();
-            (enqueue(events, None, queued, intents, Vec::new()), restarts)
+            prune_wake_stop(host.as_ref(), process, wake_stop, Some(now));
+            let wake_notice = process.take_wake_barge_in();
+            let elected = enqueue(events, None, queued, intents, Vec::new());
+            (elected, restarts, wake_notice)
         }
         _ => return,
     };
@@ -1419,6 +1456,40 @@ fn tick(
             // A cancelled child is killed and confirmed reaped with no lock.
             let reaped = reap.map_or(true, |reap| reap());
             mutate_process(inner, sink, |_, process, _| process.discarded(&id, reaped));
+        }
+    }
+    if let Some(notice) = wake_notice {
+        if let Some(reports) = reports {
+            route_wake_stop(inner, sink, reports, notice, now);
+        }
+    }
+}
+
+/// Prunes host wake-stop state whose worker or handoff is no longer current;
+/// `now` additionally enforces both bounded deadlines when present.
+fn prune_wake_stop(
+    host: Option<&Host>,
+    process: &mut ProcessRuntime,
+    wake_stop: &mut WakeStopHostState,
+    now: Option<Instant>,
+) {
+    if let Some(pending) = wake_stop.pending.take() {
+        let live = now.is_none_or(|now| now < pending.deadline)
+            && process.wake_stop_worker_generation(host, &pending.notice)
+                == Some(pending.worker_generation);
+        if live {
+            wake_stop.pending = Some(pending);
+        }
+    }
+    if let Some(guard) = wake_stop.handoff.take() {
+        let process_pending = process.wake_handoff_pending();
+        let live = now.is_none_or(|now| now < guard.deadline)
+            && process_pending
+            && process.wake_barge_in_authorized(host);
+        if live {
+            wake_stop.handoff = Some(guard);
+        } else if process_pending {
+            process.cancel_wake_handoff();
         }
     }
 }
@@ -1518,6 +1589,70 @@ fn apply_report_reconcile(
     ))
 }
 
+fn route_wake_stop(
+    inner: &Mutex<Slot>,
+    sink: &dyn InvalidationSink,
+    reports: &ConversationWindowsHandle,
+    notice: WakeBargeInNotice,
+    now: Instant,
+) {
+    let elected = {
+        let windows = match reports.lock() {
+            Ok(windows) => windows,
+            Err(_) => return,
+        };
+        let Some((role, playback)) = windows.wake_stop_target() else {
+            return;
+        };
+        let Some(target) = wake_stop_target_for(role) else {
+            return;
+        };
+        let mut guard = match inner.lock() {
+            Ok(slot) => slot,
+            Err(_) => return,
+        };
+        let Slot { host, process, wake_stop, events, .. } = &mut *guard;
+        prune_wake_stop(host.as_ref(), process, wake_stop, Some(now));
+        if wake_stop.pending.is_some() {
+            return;
+        }
+        let Some(worker_generation) =
+            process.wake_stop_worker_generation(host.as_ref(), &notice)
+        else {
+            return;
+        };
+        let Some(token) = next_wake_stop_token() else {
+            return;
+        };
+        let Some(deadline) = now.checked_add(WAKE_STOP_TIMEOUT) else {
+            return;
+        };
+        let event = WakeStopEvent {
+            token: token.clone(),
+            playback_generation: playback.generation,
+            playback_instance: playback.instance.clone(),
+        };
+        wake_stop.pending = Some(PendingWakeStop {
+            token,
+            window: role,
+            playback,
+            notice,
+            worker_generation,
+            deadline,
+        });
+        enqueue(
+            events,
+            None,
+            Vec::new(),
+            Vec::new(),
+            vec![(target, event)],
+        )
+    };
+    if elected {
+        drain(inner, sink);
+    }
+}
+
 /// One process operation under the slot lock, published only after the lock is
 /// released. The caller must not already hold it.
 fn mutate_process<R>(
@@ -1526,9 +1661,10 @@ fn mutate_process<R>(
     operation: impl FnOnce(Option<&Host>, &mut ProcessRuntime, bool) -> R,
 ) -> Option<R> {
     let mut guard = inner.lock().ok()?;
-    let Slot { host, process, events, shutting_down, .. } = &mut *guard;
+    let Slot { host, process, wake_stop, events, shutting_down, .. } = &mut *guard;
     let shutting_down = *shutting_down;
     let result = operation(host.as_ref(), process, shutting_down);
+    prune_wake_stop(host.as_ref(), process, wake_stop, None);
     let queued = process.take_pending();
     let intents = process.take_intents();
     let elected = enqueue(events, None, queued, intents, Vec::new());
@@ -1658,6 +1794,85 @@ fn report_conversation_state_tracked(
         state.flush();
     }
     Ok(())
+}
+
+fn acknowledge_wake_stop_at(
+    caller: &Caller,
+    reports: &ConversationReports,
+    state: &ModHostState,
+    token: &str,
+    now: Instant,
+) -> Result<(), &'static str> {
+    let role = chat_role(caller.role)?;
+    if token.is_empty() {
+        return Err(WAKE_STOP);
+    }
+    let (result, elected) = {
+        let windows = reports.lock()?;
+        let mut slot = state.inner.lock().map_err(|_| STORAGE)?;
+        let (pending_window, pending_playback, pending_notice, pending_generation, pending_deadline) = {
+            let Some(pending) = slot.wake_stop.pending.as_ref() else {
+                return Err(WAKE_STOP);
+            };
+            if pending.window != role {
+                return Err(UNAUTHORIZED);
+            }
+            if pending.token != token {
+                return Err(WAKE_STOP);
+            }
+            (
+                pending.window,
+                pending.playback.clone(),
+                pending.notice.clone(),
+                pending.worker_generation,
+                pending.deadline,
+            )
+        };
+        let report_ok = now < pending_deadline
+            && !windows.aggregate().confirmation_pending
+            && windows.wake_stop_target().is_some_and(|(target_role, identity)| {
+                target_role == pending_window && identity == pending_playback
+            })
+            && windows.report(role).is_some_and(|report| {
+                report.flags.speaking
+                    && !report.flags.confirmation_pending
+                    && report.playback.as_ref() == Some(&pending_playback)
+            });
+        let Slot { host, process, wake_stop, events, .. } = &mut *slot;
+        let worker_ok = report_ok
+            && process.wake_stop_worker_generation(host.as_ref(), &pending_notice)
+                == Some(pending_generation);
+        if !worker_ok {
+            wake_stop.pending = None;
+            return Err(WAKE_STOP);
+        }
+        let Some(deadline) = now.checked_add(WAKE_STOP_TIMEOUT) else {
+            wake_stop.pending = None;
+            return Err(WAKE_STOP);
+        };
+        let Some(pending) = wake_stop.pending.take() else {
+            return Err(WAKE_STOP);
+        };
+        let accepted = process.acknowledge_wake_barge_in(host.as_ref(), &pending.notice, now);
+        if accepted {
+            wake_stop.handoff = Some(WakeStopHandoffGuard {
+                window: pending.window,
+                playback: pending.playback,
+                notice: pending.notice,
+                worker_generation: pending.worker_generation,
+                deadline,
+            });
+        }
+        let queued = process.take_pending();
+        let intents = process.take_intents();
+        let elected = enqueue(events, None, queued, intents, Vec::new());
+        let result = if accepted { Ok(()) } else { Err(WAKE_STOP) };
+        (result, elected)
+    };
+    if elected {
+        state.flush();
+    }
+    result
 }
 
 #[tauri::command]
@@ -6044,6 +6259,136 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const WAKE_HOST_ID: &str = "utsuwa.wake";
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    struct WakeHost {
+        state: Arc<ModHostState>,
+        sink: Arc<RecordingSink>,
+        worker: Arc<TestWorker>,
+        reports: ConversationReports,
+        conversation: ConversationState,
+        _temp: tempfile::TempDir,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl WakeHost {
+        fn new(mode: &'static str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source");
+            fs::create_dir_all(source.join("bin")).unwrap();
+            let entry = source.join("bin/worker");
+            fs::write(&entry, b"fixture worker").unwrap();
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+            let bytes = serde_json::to_vec(&json!({
+                "schemaVersion": 2, "kind": "process", "id": WAKE_HOST_ID,
+                "version": "1.0.0", "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+                "entry": "bin/worker",
+                "platforms": [{"os": "linux", "arch": std::env::consts::ARCH,
+                    "digest": sha256(b"fixture worker")}],
+                "capabilities": ["audio.frames", "status.publish", "conversation.intent"],
+                "settings": {},
+            }))
+            .unwrap();
+            let path = source.join("mod.json");
+            fs::write(&path, &bytes).unwrap();
+            let (state, sink) = start(&temp.path().join("host"));
+            let installed = install_fixture(&state, &path, &bytes, 0);
+            state.activate(&main_caller(), WAKE_HOST_ID, installed).unwrap();
+            let worker = state.with_process(|runtime| {
+                runtime.inject_fixture_for(
+                    WAKE_HOST_ID,
+                    move |_| mode,
+                    &["status.publish", "conversation.intent"],
+                )
+            });
+            let conversation = ConversationState::default();
+            let reports = ConversationReports::default();
+            attach_reports(&state, &reports);
+            attach_conversation(&state, &conversation);
+            Self {
+                state,
+                sink,
+                worker,
+                reports,
+                conversation,
+                _temp: temp,
+            }
+        }
+
+        fn enabled(mode: &'static str) -> Self {
+            let host = Self::new(mode);
+            host.state.set_wake_barge_in(true);
+            host
+        }
+
+        fn report(
+            &self,
+            label: &str,
+            speaking: bool,
+            confirmation_pending: bool,
+            generation: Option<u64>,
+            instance: Option<&str>,
+        ) {
+            report_host_playback(
+                caller(label),
+                &self.reports,
+                &self.conversation,
+                &self.state,
+                speaking,
+                confirmation_pending,
+                generation,
+                instance,
+            )
+            .unwrap();
+        }
+
+        fn start(&self) {
+            self.state.process_start(&main_caller(), WAKE_HOST_ID).unwrap();
+        }
+
+        fn stop(&self) {
+            self.state.process_stop(&main_caller(), WAKE_HOST_ID).unwrap();
+            self.worker.assert_reaped();
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.worker.data().join(name).exists()
+        }
+
+        fn text(&self, name: &str) -> String {
+            fs::read_to_string(self.worker.data().join(name)).unwrap()
+        }
+
+        fn until(&self, message: &str, mut ready: impl FnMut(&Self) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                self.state.advance_process(Instant::now());
+                if ready(self) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{message}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn quiet(&self, count: usize) {
+            for _ in 0..count {
+                self.state.advance_process(Instant::now());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn wait_event(&self) -> (WakeStopTarget, WakeStopEvent) {
+            self.until("wake-stop was not routed", |host| {
+                !host.sink.wake_stops().is_empty()
+            });
+            self.sink.wake_stops()[0].clone()
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     fn wait_until(state: &ModHostState, message: &str, mut ready: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
@@ -6053,6 +6398,40 @@ mod tests {
             }
             assert!(Instant::now() < deadline, "{message}");
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_routes_to_the_single_speaking_window_without_focus() {
+        for (label, target) in [
+            ("main", WakeStopTarget::Main),
+            ("overlay", WakeStopTarget::Overlay),
+        ] {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report(label, true, false, Some(1), Some("mount-a"));
+            host.start();
+            host.wait_event();
+            host.quiet(4);
+            let stops = host.sink.wake_stops();
+            assert_eq!(stops.len(), 1, "{label}");
+            let (got_target, event) = stops[0].clone();
+            assert_eq!(got_target, target, "{label}");
+            assert_eq!(
+                serde_json::to_value(&event).unwrap(),
+                json!({
+                    "token": event.token,
+                    "playbackGeneration": 1,
+                    "playbackInstance": "mount-a",
+                })
+            );
+            assert!(!event.token.is_empty());
+            assert_ne!(event.token, WAKE_HOST_ID);
+            assert!(!event.token.contains("mount-a"));
+            assert_eq!(host.text("wake-granted"), "1");
+            assert_eq!(host.text("wake-emitted"), "1");
+            assert!(!host.has("capture-received"));
+            host.stop();
         }
     }
 
