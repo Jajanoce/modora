@@ -1,6 +1,6 @@
 ---
 title: Local LLM Setup
-description: How to set up and connect local LLMs to Utsuwa using Ollama or LM Studio.
+description: How to set up and connect local LLMs to Modora using Ollama or LM Studio.
 ---
 
 # Local LLM Setup
@@ -47,13 +47,13 @@ ollama serve
 
 This starts the Ollama API on `http://localhost:11434`.
 
-### Connecting to Utsuwa
+### Connecting to Modora
 
 1. Open the **Controls** panel (sliders icon, top right) and click **Settings** (gear)
 2. Open the **LLM Model** page
 3. Enable the Chat (LLM) toggle, then select **Ollama** from the provider dropdown
 4. Leave the base URL as `http://localhost:11434` unless you changed Ollama's port
-5. Utsuwa will fetch models installed on your machine. Click the refresh icon if you just pulled a new model.
+5. Modora will fetch models installed on your machine. Click the refresh icon if you just pulled a new model.
 6. Select an installed model from the dropdown
 7. Start chatting
 
@@ -63,9 +63,9 @@ If the dropdown is empty, check your installed Ollama models with:
 ollama list
 ```
 
-### Allowing Utsuwa to reach Ollama
+### Allowing Modora to reach Ollama
 
-Ollama only answers requests from origins on its allowlist. If it isn't allowing Utsuwa, you'll see the model list stay empty and Ollama's own log will show `403` responses on `/api/tags`. Which origin you need to allow depends on how you run Utsuwa.
+Ollama only answers requests from origins on its allowlist. If it isn't allowing Modora, you'll see the model list stay empty and Ollama's own log will show `403` responses on `/api/tags`. Which origin you need to allow depends on how you run Modora.
 
 **Desktop app**
 
@@ -73,12 +73,12 @@ No setup on any OS. The desktop app calls Ollama from its native core and sends 
 
 Desktop versions before 0.21.4 sent the origin `http://tauri.localhost` on Windows, which Ollama rejects by default. If you are on an older version, update the app, or start Ollama with `OLLAMA_ORIGINS=http://tauri.localhost`.
 
-**Hosted website (app.utsuwa.ai)**
+**Hosted website (app.modora.dev)**
 
-The web app runs at `app.utsuwa.ai`, and your browser connects directly to Ollama on your machine, so allow that origin:
+The web app runs at `app.modora.dev`, and your browser connects directly to Ollama on your machine, so allow that origin:
 
 ```bash
-OLLAMA_ORIGINS=https://app.utsuwa.ai ollama serve
+OLLAMA_ORIGINS=https://app.modora.dev ollama serve
 ```
 
 Match whatever is in your browser's address bar. For local development use `http://localhost:5173`. For a preview deploy, use the exact origin shown in the address bar (no trailing slash), such as `https://your-preview.workers.dev`. Comma-separate multiple origins, or use `OLLAMA_ORIGINS=*` to allow any origin on your machine.
@@ -102,13 +102,13 @@ Open LM Studio and browse the built-in model catalog. Search for a model, click 
 
 This starts an OpenAI-compatible API on `http://localhost:1234`.
 
-### Connecting to Utsuwa
+### Connecting to Modora
 
 1. Open the **Controls** panel (sliders icon, top right) and click **Settings** (gear)
 2. Open the **LLM Model** page
 3. Enable the Chat (LLM) toggle, then select **LM Studio** from the provider dropdown
 4. Leave the base URL as `http://localhost:1234/v1` unless you changed LM Studio's port
-5. Utsuwa will fetch models from the running LM Studio server. Click the refresh icon if you load a different model.
+5. Modora will fetch models from the running LM Studio server. Click the refresh icon if you load a different model.
 6. Select the loaded model from the dropdown
 7. Start chatting
 
@@ -130,28 +130,28 @@ If you're running the LLM server on a different machine or non-default port, ent
 - Remote machine: `http://192.168.1.50:11434` (desktop app only, see below)
 - Custom port: `http://localhost:8080`
 
-For Ollama, either `http://localhost:11434` or `http://localhost:11434/v1` works. Utsuwa uses `/api/tags` for model discovery and `/v1/chat/completions` for chat. For LM Studio, Utsuwa adds `/v1` if you leave it off.
+For Ollama, either `http://localhost:11434` or `http://localhost:11434/v1` works. Modora uses `/api/tags` for model discovery and `/v1/chat/completions` for chat. For LM Studio, Modora adds `/v1` if you leave it off.
 
 Ollama and LM Studio are always called straight from your browser or the desktop app, never through a server. On the hosted website that means a server on another machine over plain `http://` is blocked as mixed content; only `localhost` and `127.0.0.1` work there. The desktop app has no such limit.
 
 ### Other OpenAI-compatible servers
 
-For servers like vLLM or llama.cpp's server, pick **OpenAI-Compatible** as the provider and enter its base URL. If you enter just the host (like `http://192.168.1.5:8000`), Utsuwa adds `/v1`; a URL that already has a path is used as is. The desktop app calls it directly. The web app sends this provider through its own server, which refuses private addresses (`localhost`, `192.168.x.x`, and similar) unless the operator sets `ALLOW_LOCAL_PROVIDER_HOSTS=true`; without it you see "Provider URL host is not allowed". That only matters if you self-host Utsuwa; on the hosted site, use a public URL or the desktop app.
+For servers like vLLM or llama.cpp's server, pick **OpenAI-Compatible** as the provider and enter its base URL. If you enter just the host (like `http://192.168.1.5:8000`), Modora adds `/v1`; a URL that already has a path is used as is. The desktop app calls it directly. The web app sends this provider through its own server, which refuses private addresses (`localhost`, `192.168.x.x`, and similar) unless the operator sets `ALLOW_LOCAL_PROVIDER_HOSTS=true`; without it you see "Provider URL host is not allowed". That only matters if you self-host Modora; on the hosted site, use a public URL or the desktop app.
 
 ## Troubleshooting
 
 ### "Failed to fetch models"
 
-The LLM server may not be running, or it may not be allowing Utsuwa's origin. Start the server:
+The LLM server may not be running, or it may not be allowing Modora's origin. Start the server:
 
 - Ollama: `ollama serve`
 - LM Studio: Go to the Server tab and click Start Server
 
-If the server is running but the list is still empty, it's almost always an origin problem. Ollama's log will show `403` on `/api/tags`. Allow Utsuwa's origin as described in [Allowing Utsuwa to reach Ollama](#allowing-utsuwa-to-reach-ollama): on the **Windows or Linux desktop app** that means `OLLAMA_ORIGINS=http://tauri.localhost`; on the **hosted website** it's `OLLAMA_ORIGINS=https://app.utsuwa.ai`. The macOS desktop app needs nothing. Restart Ollama after changing it, then click the refresh icon in Utsuwa's model dropdown.
+If the server is running but the list is still empty, it's almost always an origin problem. Ollama's log will show `403` on `/api/tags`. Allow Modora's origin as described in [Allowing Modora to reach Ollama](#allowing-modora-to-reach-ollama): on the **Windows or Linux desktop app** that means `OLLAMA_ORIGINS=http://tauri.localhost`; on the **hosted website** it's `OLLAMA_ORIGINS=https://app.modora.dev`. The macOS desktop app needs nothing. Restart Ollama after changing it, then click the refresh icon in Modora's model dropdown.
 
 ### "Could not reach Ollama at ..." or "Could not reach LM Studio at ..."
 
-Utsuwa shows this when a chat request can't connect at all. The server isn't running, the port is wrong, or the origin isn't allowed. The message includes the URL it tried. For Ollama it also suggests the exact `OLLAMA_ORIGINS` value for the page you're on.
+Modora shows this when a chat request can't connect at all. The server isn't running, the port is wrong, or the origin isn't allowed. The message includes the URL it tried. For Ollama it also suggests the exact `OLLAMA_ORIGINS` value for the page you're on.
 
 ### "model not found"
 
@@ -164,7 +164,7 @@ ollama list
 ollama pull llama3.2
 ```
 
-Then select the installed model from Utsuwa's model dropdown.
+Then select the installed model from Modora's model dropdown.
 
 ### "Connection refused"
 
@@ -175,11 +175,11 @@ The port doesn't match. Default ports:
 | Ollama | 11434 |
 | LM Studio | 1234 |
 
-Make sure the URL in Utsuwa matches the port your server is using.
+Make sure the URL in Modora matches the port your server is using.
 
 ### Models still won't load (try 127.0.0.1)
 
-If Ollama is running and you've allowed the origin but the model list is still empty, change the base URL in Utsuwa from `http://localhost:11434` to `http://127.0.0.1:11434`. On some systems (most often Windows) `localhost` resolves to the IPv6 address `::1` first, while Ollama listens on the IPv4 address `127.0.0.1`, so the connection never reaches it. Pointing Utsuwa straight at `127.0.0.1` avoids the mismatch. This is machine-dependent, so it won't affect everyone.
+If Ollama is running and you've allowed the origin but the model list is still empty, change the base URL in Modora from `http://localhost:11434` to `http://127.0.0.1:11434`. On some systems (most often Windows) `localhost` resolves to the IPv6 address `::1` first, while Ollama listens on the IPv4 address `127.0.0.1`, so the connection never reaches it. Pointing Modora straight at `127.0.0.1` avoids the mismatch. This is machine-dependent, so it won't affect everyone.
 
 ### Slow responses
 
@@ -189,10 +189,10 @@ If Ollama is running and you've allowed the origin but the model list is still e
 
 ### CORS errors in browser
 
-If you're running Utsuwa in a browser and getting CORS errors with Ollama, set the origins environment variable before starting the server:
+If you're running Modora in a browser and getting CORS errors with Ollama, set the origins environment variable before starting the server:
 
 ```bash
-OLLAMA_ORIGINS=https://app.utsuwa.ai ollama serve
+OLLAMA_ORIGINS=https://app.modora.dev ollama serve
 ```
 
 Ollama documents this under [allowing additional web origins](https://docs.ollama.com/faq#how-can-i-allow-additional-web-origins-to-access-ollama).
@@ -203,6 +203,6 @@ For preview deploys, replace the value with the exact preview origin from the br
 OLLAMA_ORIGINS=https://your-preview.workers.dev ollama serve
 ```
 
-If you use multiple Utsuwa origins, comma-separate them. Use `OLLAMA_ORIGINS=http://localhost:5173` for local development, or `OLLAMA_ORIGINS=*` only if you intentionally want to allow any browser origin on your machine.
+If you use multiple Modora origins, comma-separate them. Use `OLLAMA_ORIGINS=http://localhost:5173` for local development, or `OLLAMA_ORIGINS=*` only if you intentionally want to allow any browser origin on your machine.
 
 The **desktop app** needs none of this on any OS: its requests carry no origin.

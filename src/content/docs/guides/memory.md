@@ -12,9 +12,9 @@ She remembers what you tell her. Everything is stored on your device, and nothin
 **Facts.** Short sentences about you, your relationship, and things you did together. They come from two places:
 
 - With each reply, the model may write one memory about you when you share something worth keeping, like a preference, a plan, or someone in your life. It writes it in the third person and only from what you said.
-- Utsuwa also picks out up to two likely facts from your message with simple rules, or one when the model already wrote one.
+- Modora also picks out up to two likely facts from your message with simple rules, or one when the model already wrote one.
 
-Each fact has a category: **About you**, **Relationship**, or **Shared experience**. When a new fact repeats one she already has, word for word or close in meaning, Utsuwa strengthens the existing fact instead of saving a copy.
+Each fact has a category: **About you**, **Relationship**, or **Shared experience**. When a new fact repeats one she already has, word for word or close in meaning, Modora strengthens the existing fact instead of saving a copy.
 
 **Conversation.** Every message you send and every reply she gives is saved as part of a session. When you come back later, past sessions get a short summary.
 
@@ -26,14 +26,14 @@ Each fact has a category: **About you**, **Relationship**, or **Shared experienc
 
 ### How she uses it
 
-Before each reply, Utsuwa looks up the facts that match what you just said and adds them, with your recent messages, to her instructions. Important facts come up more often. In Dating sim mode, the facts also feed [personalized event moments](/docs/guides/expressions-and-moments#personalized-event-moments).
+Before each reply, Modora looks up the facts that match what you just said and adds them, with your recent messages, to her instructions. Important facts come up more often. In Dating sim mode, the facts also feed [personalized event moments](/docs/guides/expressions-and-moments#personalized-event-moments).
 
 ## Semantic search
 
-Utsuwa finds memories by meaning, not just by matching words. Asking about "outdoor activities" can bring up a memory about hiking. This runs on your device with a small multilingual embedding model.
+Modora finds memories by meaning, not just by matching words. Asking about "outdoor activities" can bring up a memory about hiking. This runs on your device with a small multilingual embedding model.
 
 - **First run.** The app downloads the model from Hugging Face when it starts. After it loads, facts saved earlier without it are indexed in the background.
-- **Offline or blocked.** If the model cannot download, memory still works. Utsuwa falls back to keyword search plus her most important facts. The memory graph stays empty until the model loads.
+- **Offline or blocked.** If the model cannot download, memory still works. Modora falls back to keyword search plus her most important facts. The memory graph stays empty until the model loads.
 - **Privacy.** The model runs locally. Your memories are not sent anywhere to be searched.
 
 ## The Memory page
@@ -84,7 +84,7 @@ Settings > Data handles backups.
 - **Download Save File** saves a JSON file with her character state (name, personality, mode, mood, and relationship), your facts, sessions, conversation history, and completed events.
 - **Import Save** restores one. Choose **Replace** to clear current data first, or **Merge** to add the save's records and skip duplicates. Merge keeps your current character state. The app reloads when the import finishes.
 
-The save file leaves out search indexes. Utsuwa rebuilds them after an import once the embedding model loads.
+The save file leaves out search indexes. Modora rebuilds them after an import once the embedding model loads.
 
 The save does not include:
 

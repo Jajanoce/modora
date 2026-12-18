@@ -5,7 +5,7 @@ description: Set up her voice with ElevenLabs, OpenAI TTS, Fish Audio, or a loca
 
 # Voice Providers
 
-Utsuwa has two voice features. **TTS** (text-to-speech) gives her a spoken voice. **STT** (speech-to-text) lets you talk instead of type. Each has its own settings page and works on its own.
+Modora has two voice features. **TTS** (text-to-speech) gives her a spoken voice. **STT** (speech-to-text) lets you talk instead of type. Each has its own settings page and works on its own.
 
 ## Her voice (TTS)
 
@@ -38,11 +38,11 @@ The settings page has no voice picker for OpenAI TTS. It uses the Alloy voice.
 
 1. Paste your Fish Audio API key.
 2. Pick a model: **S2.1 Pro**, **S2.1 Pro Free**, **S2 Pro**, or **S1**. S2.1 Pro is selected first.
-3. Set **Voice ID**. Pick a suggestion from Fish Audio's official library (Sarah, Sadie, Mila, Selene, Kai, Jonah, Adrian, Shiori (Japanese), Satoru (Japanese)), type a voice id, or paste the voice's fish.audio link. Utsuwa pulls the id out of the link for you.
+3. Set **Voice ID**. Pick a suggestion from Fish Audio's official library (Sarah, Sadie, Mila, Selene, Kai, Jonah, Adrian, Shiori (Japanese), Satoru (Japanese)), type a voice id, or paste the voice's fish.audio link. Modora pulls the id out of the link for you.
 
 **The free model.** S2.1 Pro Free works on any key, even one without credits. The other models need credits on your Fish Audio account. Without them, Fish Audio answers with an error 402. Switch to S2.1 Pro Free or add credits.
 
-**Why web goes through a proxy.** Fish Audio's speech API does not allow calls from a browser. On the web, Utsuwa sends each request through its own server, which passes it to Fish Audio unchanged and stores nothing. The desktop app calls Fish Audio directly.
+**Why web goes through a proxy.** Fish Audio's speech API does not allow calls from a browser. On the web, Modora sends each request through its own server, which passes it to Fish Audio unchanged and stores nothing. The desktop app calls Fish Audio directly.
 
 ### Local TTS and OmniVoice
 
@@ -50,7 +50,7 @@ The settings page has no voice picker for OpenAI TTS. It uses the Alloy voice.
 
 **OmniVoice** is a local engine with voice design, voice cloning, and a second voice for foreign words. Its proxy runs on `http://localhost:8881/v1/` by default. Setup and every setting are in [OmniVoice Setup](/docs/guides/omnivoice).
 
-On a self-hosted web build, a local engine that blocks the browser can still work. Set `ALLOW_LOCAL_PROVIDER_HOSTS=true` on the Utsuwa server. When the browser's direct request fails, the app retries once through the server. The engine then only needs to be reachable from the Utsuwa server. The desktop app never needs this.
+On a self-hosted web build, a local engine that blocks the browser can still work. Set `ALLOW_LOCAL_PROVIDER_HOSTS=true` on the Modora server. When the browser's direct request fails, the app retries once through the server. The engine then only needs to be reachable from the Modora server. The desktop app never needs this.
 
 ### Speed and voice settings
 
@@ -61,25 +61,25 @@ When you switch providers, the voice resets to that provider's first voice. Voic
 ### When she starts speaking
 
 - **OmniVoice** streams. She starts speaking while the model is still writing her reply.
-- **Every other provider** waits for the full reply. Utsuwa then splits it into sentences and requests them in order, staying one sentence ahead of playback. She starts speaking once the first sentence is ready.
+- **Every other provider** waits for the full reply. Modora then splits it into sentences and requests them in order, staying one sentence ahead of playback. She starts speaking once the first sentence is ready.
 
 A TTS error shows above the chat bar for a few seconds. The text reply still appears.
 
 ### Lip sync
 
-While she speaks, Utsuwa analyzes the audio and drives her mouth. It sets the VRM 1.0 mouth expressions `aa`, `ee`, `ih`, `oh`, and `ou`, the VRM 0.x names `a`, `i`, `u`, `e`, and `o`, and `jawOpen` when a model has it. A model without any of these keeps her mouth still. If her mouth opens too wide or too little for your model, adjust **Mouth movement** in Settings > Display.
+While she speaks, Modora analyzes the audio and drives her mouth. It sets the VRM 1.0 mouth expressions `aa`, `ee`, `ih`, `oh`, and `ou`, the VRM 0.x names `a`, `i`, `u`, `e`, and `o`, and `jawOpen` when a model has it. A model without any of these keeps her mouth still. If her mouth opens too wide or too little for your model, adjust **Mouth movement** in Settings > Display.
 
 With TTS off, she plays her talking motion for about as long as it would take to read the reply, but her mouth does not move.
 
 ## Voice input
 
-Click the microphone in the chat bar to start recording. Click the stop button when you finish. Utsuwa transcribes what you said and sends it as a message.
+Click the microphone in the chat bar to start recording. Click the stop button when you finish. Modora transcribes what you said and sends it as a message.
 
 Open Settings > STT (the page header reads **Voice Input**) to choose how it transcribes.
 
 ### Which provider it uses
 
-Utsuwa picks the first one that is set up, in this order:
+Modora picks the first one that is set up, in this order:
 
 1. **Local server**, when **Server URL** has a value
 2. **Groq**, when **Groq API key** has a value

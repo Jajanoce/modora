@@ -1,20 +1,16 @@
 <script lang="ts">
 	import '$lib/styles/site.css';
-	import type { PageData } from './$types';
 	import { SITE_URL } from '$lib/config/site';
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import ProviderIcons from '$lib/components/icons/ProviderIcons.svelte';
 	import HomeHero from '$lib/components/marketing/HomeHero.svelte';
 	import HomeScroller from '$lib/components/marketing/HomeScroller.svelte';
-	import HomeStories from '$lib/components/marketing/HomeStories.svelte';
 	import SiteFooter from '$lib/components/marketing/SiteFooter.svelte';
 	import PlatformLine from '$lib/components/marketing/PlatformLine.svelte';
 	import SiteLetter from '$lib/components/marketing/SiteLetter.svelte';
 	import SkyZone from '$lib/components/marketing/SkyZone.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { getLocale } from '$lib/paraglide/runtime';
-
-	let { data }: { data: PageData } = $props();
 
 	const locale = getLocale();
 	const canonical = locale === 'ja' ? `${SITE_URL}/ja` : SITE_URL;
@@ -55,7 +51,7 @@
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />
 	<meta property="og:url" content={canonical} />
-	<meta property="og:site_name" content="Utsuwa" />
+	<meta property="og:site_name" content="Modora" />
 	<meta property="og:locale" content={locale === 'ja' ? 'ja_JP' : 'en_US'} />
 
 	<!-- Twitter Card -->
@@ -68,7 +64,7 @@
 	{@html `<script type="application/ld+json">${JSON.stringify({
 		'@context': 'https://schema.org',
 		'@type': 'SoftwareApplication',
-		name: 'Utsuwa',
+		name: 'Modora',
 		description:
 			'Open-source AI companion with 3D VRM avatars, voice chat, semantic memory, and multi-provider LLM support.',
 		url: SITE_URL,
@@ -204,10 +200,6 @@
 				</article>
 			</div>
 		</section>
-
-		{#if data.posts.length > 0}
-			<HomeStories posts={data.posts} />
-		{/if}
 
 		<!-- Closing CTA -->
 		<section class="cta" aria-labelledby="cta-title">

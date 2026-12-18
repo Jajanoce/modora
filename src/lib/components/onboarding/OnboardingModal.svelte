@@ -28,7 +28,7 @@
 	let direction = $state<'forward' | 'back'>('forward');
 
 	// Form state
-	let characterName = $state(characterStore.state.name || 'Utsuwa');
+	let characterName = $state(characterStore.state.name || 'Modora');
 	let voiceEnabled = $state(modulesStore.isModuleEnabled('speech'));
 	let panel = $state<HTMLDivElement | null>(null);
 	async function focusStep() {
@@ -50,7 +50,7 @@
 
 			// Save data when leaving certain steps
 			if (currentStep === 'character') {
-				characterStore.updatePersona({ name: characterName.trim() || 'Utsuwa', systemPrompt });
+				characterStore.updatePersona({ name: characterName.trim() || 'Modora', systemPrompt });
 			}
 			if (currentStep === 'mode') {
 				characterStore.setAppMode(appMode);
@@ -128,7 +128,7 @@
 					onBack={goBack}
 				/>
 			{:else if currentStep === 'complete'}
-				<CompleteStep characterName={characterName.trim() || 'Utsuwa'} onComplete={handleComplete} onBack={goBack} />
+				<CompleteStep characterName={characterName.trim() || 'Modora'} onComplete={handleComplete} onBack={goBack} />
 			{/if}
 			</div>
 			{/key}

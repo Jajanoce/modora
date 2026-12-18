@@ -92,7 +92,7 @@ While posing, the camera orbits more smoothly, zooms from close portraits to ful
 
 ### Sticker tab
 
-Click **Utsuwa logo** to add a sticker. Drag it to move it and scroll over it to resize it. Double-click it or use the x in the **On the shot** list to remove it. Stickers and frames sit on top of the filter, so they keep their colors.
+Click **Modora logo** to add a sticker. Drag it to move it and scroll over it to resize it. Double-click it or use the x in the **On the shot** list to remove it. Stickers and frames sit on top of the filter, so they keep their colors.
 
 ### Taking the photo
 
@@ -102,7 +102,7 @@ Click **Utsuwa logo** to add a sticker. Drag it to move it and scroll over it to
 | Snap | Takes a photo at screen resolution. |
 | Capture | Takes a photo at twice the screen resolution, or as close as your graphics card allows. |
 
-The panel shows **Saved** when the photo is done. The photo matches the preview. It is a PNG named `utsuwa-photo-` followed by a timestamp. In a browser it downloads like any other file. The desktop app writes it straight to your Downloads folder.
+The panel shows **Saved** when the photo is done. The photo matches the preview. It is a PNG named `modora-photo-` followed by a timestamp. In a browser it downloads like any other file. The desktop app writes it straight to your Downloads folder.
 
 Photos from photo mode do not appear on the photoboard. The photoboard is for images you show her in chat.
 

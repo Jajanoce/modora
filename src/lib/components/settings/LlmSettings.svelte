@@ -18,7 +18,7 @@
 	const title = $derived(vision ? 'Vision' : 'Chat (LLM)');
 	const switchLabel = $derived(vision ? 'Separate vision model' : 'Chat (LLM)');
 
-	const LOCAL_LLM_DOCS_URL = `${DOCS_URL}/guides/local-llm-setup#allowing-utsuwa-to-reach-ollama`;
+	const LOCAL_LLM_DOCS_URL = `${DOCS_URL}/guides/local-llm-setup#allowing-modora-to-reach-ollama`;
 
 	function openLocalLlmDocs(e: MouseEvent) {
 		if (isTauri()) {

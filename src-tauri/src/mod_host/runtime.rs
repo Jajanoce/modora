@@ -6332,7 +6332,7 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-    const WAKE_HOST_ID: &str = "utsuwa.wake";
+    const WAKE_HOST_ID: &str = "modora.wake";
 
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
     struct WakeHost {

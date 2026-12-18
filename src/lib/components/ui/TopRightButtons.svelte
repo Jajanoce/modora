@@ -259,8 +259,8 @@
 					class="btn btn-secondary btn-icon cluster-item"
 					style="--i: 4"
 					onclick={handleQuit}
-					aria-label="Quit Utsuwa"
-					title="Quit Utsuwa"
+					aria-label="Quit Modora"
+					title="Quit Modora"
 				>
 					<Icon name="power" size={16} />
 				</button>

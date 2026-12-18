@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Utsuwa",
+  "productName": "Modora",
   "version": "0.21.4",
-  "identifier": "com.utsuwa.app",
+  "identifier": "com.modora.app",
   "build": {
     "beforeBuildCommand": "pnpm build",
     "beforeDevCommand": "pnpm dev",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Utsuwa",
+        "title": "Modora",
         "url": "/app",
         "width": 1200,
         "height": 800,
@@ -24,7 +24,7 @@
       },
       {
         "label": "overlay",
-        "title": "Utsuwa Companion",
+        "title": "Modora Companion",
         "url": "/overlay",
         "width": 400,
         "height": 600,
@@ -44,10 +44,8 @@
   },
   "plugins": {
     "updater": {
-      "endpoints": [
-        "https://github.com/JuiceBoxxGames/utsuwa/releases/latest/download/latest.json"
-      ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVFOUNENjZFQTkyOTUxM0UKUldRK1VTbXBidGFjWHVHckhFSitveFRHNHlkTmpWeXhTa3IzZWdpeVNlSDVRMVppeFVhQml2TjgK"
+      "endpoints": [],
+      "pubkey": ""
     }
   },
   "bundle": {
@@ -62,8 +60,8 @@
       "icons/icon.ico"
     ],
     "category": "Entertainment",
-    "shortDescription": "Open Source AI Soul Vessel",
-    "longDescription": "Utsuwa is a VRM avatar viewer with LLM chat and TTS. Load VRM models, chat with AI, and have the avatar speak responses with lip-sync.",
+    "shortDescription": "Open Source AI Avatar Companion",
+    "longDescription": "Modora is an open-source VRM avatar companion with LLM chat and TTS. Load VRM models, chat with AI, and have the avatar speak responses with lip-sync.",
     "macOS": {
       "minimumSystemVersion": "10.15",
       "entitlements": null,

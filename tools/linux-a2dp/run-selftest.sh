@@ -12,7 +12,7 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/utsuwa-a2dp-selftest.XXXXXX")
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/modora-a2dp-selftest.XXXXXX")
 
 cleanup () {
   rm -rf -- "$SCRATCH"
@@ -35,10 +35,10 @@ mapfile -t GST_CFLAGS < <(pkg-config --cflags gstreamer-1.0 gstreamer-audio-1.0 
 mapfile -t GST_LIBS < <(pkg-config --libs gstreamer-1.0 gstreamer-audio-1.0 | xargs -n1 printf '%s\n')
 
 mkdir -p "$SCRATCH/tracer"
-printf 'build: tracer plugin -> %s\n' "$SCRATCH/tracer/libgstutsuwaa2dp.so"
+printf 'build: tracer plugin -> %s\n' "$SCRATCH/tracer/libgstmodoraa2dp.so"
 "$CC" "${CFLAGS[@]}" -fPIC -shared \
-  -o "$SCRATCH/tracer/libgstutsuwaa2dp.so" \
-  "$SCRIPT_DIR/gstutsuwaa2dp.c" "${GST_CFLAGS[@]}" "${GST_LIBS[@]}"
+  -o "$SCRATCH/tracer/libgstmodoraa2dp.so" \
+  "$SCRIPT_DIR/gstmodoraa2dp.c" "${GST_CFLAGS[@]}" "${GST_LIBS[@]}"
 
 printf 'build: property probe -> %s\n' "$SCRATCH/pulsesink-getter"
 "$CC" "${CFLAGS[@]}" \
@@ -66,7 +66,7 @@ export GST_REGISTRY_1_0="$SCRATCH/registry.bin"
 
 # Preflight without tracer or opt-in. When a plugin was specified, the probe
 # also verifies that the factory came from that file, not a fallback.
-if ! env -u GST_TRACERS -u UTSUWA_GST_A2DP_COMPAT -u PULSE_SINK \
+if ! env -u GST_TRACERS -u MODORA_GST_A2DP_COMPAT -u PULSE_SINK \
     "$SCRATCH/pulsesink-getter" "${PROBE_ARGS[@]}" \
     >"$SCRATCH/preflight.out" 2>"$SCRATCH/preflight.err"; then
   cat "$SCRATCH/preflight.err" >&2
@@ -93,17 +93,17 @@ probe_value () {
   local -a case_env=(
     "GST_PLUGIN_PATH=$PLUGIN_PATH"
     "GST_REGISTRY_1_0=$SCRATCH/registry.bin"
-    "GST_DEBUG=utsuwa-a2dp-compat:4"
+    "GST_DEBUG=modora-a2dp-compat:4"
     "GST_DEBUG_NO_COLOR=1"
   )
   local out="$SCRATCH/$name.out"
   local err="$SCRATCH/$name.err"
 
-  [[ "$tracer" == "on" ]] && case_env+=("GST_TRACERS=utsuwaa2dp")
-  [[ "$opt_in" == "unset" ]] || case_env+=("UTSUWA_GST_A2DP_COMPAT=$opt_in")
+  [[ "$tracer" == "on" ]] && case_env+=("GST_TRACERS=modoraa2dp")
+  [[ "$opt_in" == "unset" ]] || case_env+=("MODORA_GST_A2DP_COMPAT=$opt_in")
   [[ "$pulse_sink" == "unset" ]] || case_env+=("PULSE_SINK=$pulse_sink")
 
-  if ! env -u GST_TRACERS -u UTSUWA_GST_A2DP_COMPAT -u PULSE_SINK -u GST_DEBUG_FILE \
+  if ! env -u GST_TRACERS -u MODORA_GST_A2DP_COMPAT -u PULSE_SINK -u GST_DEBUG_FILE \
       "${case_env[@]}" "$SCRATCH/pulsesink-getter" "${PROBE_ARGS[@]}" >"$out" 2>"$err"; then
     printf 'FAIL: %s probe exited nonzero\n' "$name" >&2
     cat "$err" >&2

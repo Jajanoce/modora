@@ -1079,7 +1079,7 @@ test('a forced confirmation invalidation retry precedes matching idle after one 
 });
 
 test('desktop startup pushes the stored wake barge-in value and web mode is a no-op', async () => {
-	const values = new Map<string, string>([['utsuwa-wake-barge-in', 'true']]);
+	const values = new Map<string, string>([['modora-wake-barge-in', 'true']]);
 	const storage = {
 		getItem: (key: string) => values.get(key) ?? null,
 		setItem: (key: string, value: string) => { values.set(key, value); },
@@ -1113,7 +1113,7 @@ test('desktop startup pushes the stored wake barge-in value and web mode is a no
 
 test('pending startup wake barge-in sync never blocks existing desktop reporting', async () => {
 	const stub = withTauriStub('main');
-	const values = new Map<string, string>([['utsuwa-wake-barge-in', 'true']]);
+	const values = new Map<string, string>([['modora-wake-barge-in', 'true']]);
 	let release!: () => void;
 	const pending = new Promise<void>((resolve) => { release = resolve; });
 	try {
@@ -1154,7 +1154,7 @@ test('startup wake barge-in sync failure never blocks existing desktop reporting
 	const previousError = console.error;
 	console.error = () => {};
 	try {
-		const values = new Map<string, string>([['utsuwa-wake-barge-in', 'true']]);
+		const values = new Map<string, string>([['modora-wake-barge-in', 'true']]);
 		(globalThis as unknown as { window: { localStorage?: unknown } }).window.localStorage = {
 			getItem: (key: string) => values.get(key) ?? null,
 			setItem: (key: string, value: string) => { values.set(key, value); },

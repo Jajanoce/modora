@@ -56,7 +56,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			error instanceof Error && error.name === 'TimeoutError' ? 'timed out' : 'could not connect';
 		return Response.json(
 			{
-				message: `The Utsuwa server could not reach the local TTS server at ${target.url} (${reason}). Make sure it is running and reachable from the server.`
+				message: `The Modora server could not reach the local TTS server at ${target.url} (${reason}). Make sure it is running and reachable from the server.`
 			},
 			{ status: 502 }
 		);

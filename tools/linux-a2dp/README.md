@@ -3,7 +3,7 @@
 Scoped prototype for **INC-AUDIO-BT-001** task T2 (specs S4/S6/S7). It is an
 optional, process-local workaround for the isolated GStreamer
 `clocksync`/`pulsesink` clock-slaving failure on a PipeWire A2DP route. It is
-not part of Utsuwa Core, does not change global configuration, does not install
+not part of Modora Core, does not change global configuration, does not install
 anything and does not perform playback.
 
 ## Evidence this follows
@@ -25,8 +25,8 @@ and is not offered as a root-cause fix.
 
 The tracer is inert unless **all** of these are true before the process starts:
 
-1. `GST_TRACERS=utsuwaa2dp` explicitly enables this tracer.
-2. `UTSUWA_GST_A2DP_COMPAT=1` explicitly opts in. Any other value (including
+1. `GST_TRACERS=modoraa2dp` explicitly enables this tracer.
+2. `MODORA_GST_A2DP_COMPAT=1` explicitly opts in. Any other value (including
    `0`, `true`, or unset) leaves the stock behavior.
 3. `PULSE_SINK` matches one of these Bluetooth sink name patterns,
    case-insensitively after trimming:
@@ -53,8 +53,8 @@ an override of an application's explicit choice.
 
 ## Files
 
-- `gstutsuwaa2dp.c` — the tracer plugin (`utsuwaa2dp` tracer in
-  `libgstutsuwaa2dp.so`).
+- `gstmodoraa2dp.c` — the tracer plugin (`modoraa2dp` tracer in
+  `libgstmodoraa2dp.so`).
 - `pulsesink-getter.c` — static probe: creates a factory element in NULL state
   and prints its `slave-method` enum. If an explicit plugin file is supplied,
   it verifies that the factory came from that file.
@@ -102,7 +102,7 @@ assertion is not vacuous.
 To build a plugin for a wrapper without the self-test:
 
 ```bash
-cc -O2 -fPIC -shared -o /path/to/libgstutsuwaa2dp.so gstutsuwaa2dp.c \
+cc -O2 -fPIC -shared -o /path/to/libgstmodoraa2dp.so gstmodoraa2dp.c \
   $(pkg-config --cflags --libs gstreamer-1.0 gstreamer-audio-1.0)
 ```
 
@@ -110,15 +110,15 @@ Then launch the target process with, for example:
 
 ```bash
 GST_PLUGIN_PATH=/path/to \
-GST_TRACERS=utsuwaa2dp \
-GST_DEBUG=utsuwa-a2dp-compat:4 \
-UTSUWA_GST_A2DP_COMPAT=1 \
+GST_TRACERS=modoraa2dp \
+GST_DEBUG=modora-a2dp-compat:4 \
+MODORA_GST_A2DP_COMPAT=1 \
 PULSE_SINK=bluez_output.00_11_22_33_44_55.1 \
   ./target
 ```
 
-`GST_DEBUG` is optional. Use the debug category `utsuwa-a2dp-compat`, not the
-tracer name `utsuwaa2dp`. Look for `active for a matching Bluetooth sink name`
+`GST_DEBUG` is optional. Use the debug category `modora-a2dp-compat`, not the
+tracer name `modoraa2dp`. Look for `active for a matching Bluetooth sink name`
 and, when the hook changes a property, `set … slave-method`. Inactive messages
 distinguish an unset opt-in from a rejected value; the tracer does not log the
 raw sink name or opt-in value.
@@ -165,4 +165,4 @@ Verified against GStreamer 1.28.9 headers and runtime behavior:
 - No audible/transducer verification is performed here. T3 remains responsible
   for physical playback verification of BT and USB and for documenting it.
 - The hook is registered once at tracer initialization; changing
-  `UTSUWA_GST_A2DP_COMPAT` or `PULSE_SINK` after `gst_init()` has no effect.
+  `MODORA_GST_A2DP_COMPAT` or `PULSE_SINK` after `gst_init()` has no effect.

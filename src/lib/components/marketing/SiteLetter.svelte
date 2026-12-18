@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { sectionUrl } from '$lib/config/links';
 	import { m } from '$lib/paraglide/messages';
 
 	// Scroll-reveal action. Fires once when an element enters the viewport,
@@ -29,7 +30,7 @@
 		return { destroy: () => obs.disconnect() };
 	}
 
-	// The centered "letter" block: the vessel mark, a small lede, one huge line
+	// The centered "letter" block: the decorative mark, a small lede, one huge line
 	// that resolves word by word, a short paragraph, and a pill. "sky" sits on
 	// the hero sky, "light" on the white page.
 	let {
@@ -37,7 +38,7 @@
 		lede = m.letter_lede(),
 		title = m.letter_title(),
 		body = m.letter_body(),
-		href = '/blog/starting-the-project',
+		href = sectionUrl('docs', '/overview/introduction'),
 		label = m.letter_link(),
 		external = false
 	}: {
@@ -54,7 +55,7 @@
 </script>
 
 <section class="letter letter--{tone}" aria-label={title}>
-	<!-- 器 comes apart into what it is made of: four containers and a dog keeping watch -->
+	<!-- Decorative mark: on hover, focus, or tap it breaks into its component shapes -->
 	<button
 		type="button"
 		class="mark"
@@ -140,8 +141,7 @@
 		z-index: 2;
 	}
 
-	/* 器, "vessel": the mark the name comes from. Hover, focus, or tap it and
-	   it comes apart into four 口 and a 犬 */
+	/* Decorative mark: hover, focus, or tap it and it comes apart into its component shapes */
 	.mark {
 		position: relative;
 		width: 64px;

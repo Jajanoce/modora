@@ -231,7 +231,7 @@
 
 			await mainWindow.show();
 			await mainWindow.setFocus();
-			if (openSettings) await mainWindow.emitTo('main', 'utsuwa-open-character-settings');
+			if (openSettings) await mainWindow.emitTo('main', 'modora-open-character-settings');
 
 			const overlay = getCurrentWindow();
 			await overlay.hide();
@@ -336,8 +336,8 @@
 				class:rail-btn-danger={quitArmed}
 				onclick={() => quitConfirm.request()}
 				onblur={() => quitConfirm.cancel()}
-				aria-label={quitArmed ? 'Click again to quit Utsuwa' : 'Quit Utsuwa'}
-				title={quitArmed ? 'Click again to quit' : 'Quit Utsuwa'}
+				aria-label={quitArmed ? 'Click again to quit Modora' : 'Quit Modora'}
+				title={quitArmed ? 'Click again to quit' : 'Quit Modora'}
 			>
 				<Icon name="power" size={15} />
 			</button>

@@ -50,7 +50,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	const fixtures = {
 		chatStore,
 		characterStore: { state: createDefaultCharacterState(), isReady: false },
-		personaStore: { activeCard: { id: 'test', name: 'Utsuwa', systemPrompt: 'Friendly', extensions: {} } },
+		personaStore: { activeCard: { id: 'test', name: 'Modora', systemPrompt: 'Friendly', extensions: {} } },
 		settingsStore: { getProviderConfig: () => ({ apiKey: 'test-key', baseUrl: 'https://provider.invalid/v1/' }) },
 		modulesStore: {
 			isModuleEnabled: (id: string) => (id === 'vision' ? visionEnabled : id !== 'consciousness' || chatEnabled),
@@ -109,22 +109,22 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		}
 	};
 	const globals = globalThis as unknown as Record<string, unknown>;
-	globals.__utsuwaChatIntegration = fixtures;
+	globals.__modoraChatIntegration = fixtures;
 	const replacements: Record<string, string> = {
-		'$env/dynamic/private': 'export const env = globalThis.__utsuwaChatIntegration.privateEnv;',
-		'$env/dynamic/public': 'export const env = globalThis.__utsuwaChatIntegration.publicEnv;',
+		'$env/dynamic/private': 'export const env = globalThis.__modoraChatIntegration.privateEnv;',
+		'$env/dynamic/public': 'export const env = globalThis.__modoraChatIntegration.publicEnv;',
 		'src/lib/engine/memory': 'export const retrieveRelevantContext = async () => ({ recentTurns: [], relevantFacts: [], triggeredMemories: [], recentSessions: [] });',
 		'src/lib/engine/memory-session': 'export const getWorkingMemory = () => ({}); export const ensureSession = async () => null;',
-		'src/lib/services/storage/keepsakes': 'export const keepImage = (...args) => globalThis.__utsuwaChatIntegration.keepImage(...args);',
-		'src/lib/services/platform': 'export const isTauri = () => globalThis.__utsuwaChatIntegration.isTauri();',
-		'src/lib/services/chat/companion-turn': 'export const processCompanionTurn = (...args) => globalThis.__utsuwaChatIntegration.processCompanionTurn(...args);',
+		'src/lib/services/storage/keepsakes': 'export const keepImage = (...args) => globalThis.__modoraChatIntegration.keepImage(...args);',
+		'src/lib/services/platform': 'export const isTauri = () => globalThis.__modoraChatIntegration.isTauri();',
+		'src/lib/services/chat/companion-turn': 'export const processCompanionTurn = (...args) => globalThis.__modoraChatIntegration.processCompanionTurn(...args);',
 		// The chat route's SSRF guard resolves the provider host; keep it offline.
 		'node:dns/promises': "export const lookup = async () => [{ address: '203.0.113.10', family: 4 }];"
 	};
 	for (const [path, name] of Object.entries({
 		chat: 'chatStore', character: 'characterStore', persona: 'personaStore', settings: 'settingsStore',
 		modules: 'modulesStore', vrm: 'vrmStore', 'animation-library': 'animationLibraryStore', reminders: 'reminderStore', tts: 'ttsStore', mcp: 'mcpStore', 'chat-hint': 'chatHintStore', 'chat-draft': 'chatDraftStore'
-	})) replacements[`src/lib/stores/${path}.svelte`] = `export const ${name} = globalThis.__utsuwaChatIntegration.${name};`;
+	})) replacements[`src/lib/stores/${path}.svelte`] = `export const ${name} = globalThis.__modoraChatIntegration.${name};`;
 	const server = await createServer({
 		root, configFile: false, server: { middlewareMode: true }, appType: 'custom',
 		resolve: { alias: [
@@ -1620,6 +1620,6 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	} finally {
 		buffer?.reset();
 		await server.close();
-		delete globals.__utsuwaChatIntegration;
+		delete globals.__modoraChatIntegration;
 	}
 });

@@ -12,7 +12,7 @@
 				// src/lib/utils/light-only.ts; keep them in sync.
 				const host = location.hostname;
 				const path = location.pathname;
-				if (!/^(docs|app)\./.test(host) && (path === '/' || /^\/(ja|blog|download|privacy|terms)(\/|$)/.test(path))) {
+				if (!/^(docs|app)\./.test(host) && (path === '/' || /^\/(ja|download|privacy|terms)(\/|$)/.test(path))) {
 					return;
 				}
 				const colorMode = localStorage.getItem('colorMode') || 'system';

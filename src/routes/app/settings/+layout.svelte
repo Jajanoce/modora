@@ -44,9 +44,9 @@
 
 <div class="settings-layout">
 	<aside class="sidebar">
-		<a class="sidebar-brand" href={localPath('app')} aria-label="Utsuwa home">
+		<a class="sidebar-brand" href={localPath('app')} aria-label="Modora home">
 			<Icon name="chevron-left" size={16} />
-			<span>Utsuwa</span>
+			<span>Modora</span>
 		</a>
 		<div class="settings-search">
 			<Icon name="search" size={16} />

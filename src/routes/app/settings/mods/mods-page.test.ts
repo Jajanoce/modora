@@ -68,7 +68,7 @@ test('Wake Word mod card is the only place with the wake barge-in switch', () =>
 	assert.match(conditionSource, /class="setting-label">\{m\.wake_barge_in_label\(\)\}/);
 	assert.match(conditionSource, /class="setting-desc">\{m\.wake_barge_in_desc\(\)\}/);
 	assert.equal((source.match(/wakeBargeIn\.listen\(\)/g) ?? []).length, 1);
-	assert.equal(WAKE_BARGE_IN_MOD_ID, 'utsuwa.wake');
+	assert.equal(WAKE_BARGE_IN_MOD_ID, 'modora.wake');
 
 	const style = source.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
 	assert.ok(!style.includes('setting-row'), 'no new row CSS');
@@ -128,7 +128,7 @@ test('settings reference documents the switch under Mods, not STT', () => {
 	const sttSection = doc.slice(sttStart, mcpStart);
 	assert.ok(!sttSection.includes('Wake-word interruption'));
 	const modsSection = doc.slice(modsStart, developerStart);
-	assert.ok(modsSection.includes('utsuwa.wake'));
+	assert.ok(modsSection.includes('modora.wake'));
 	assert.ok(modsSection.includes('Interrupt her reply with the wake word'));
 	assert.ok(modsSection.includes('Headphones only'));
 });

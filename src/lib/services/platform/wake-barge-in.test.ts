@@ -31,7 +31,7 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 test('wake barge-in opt-in accepts only the exact stored true and defaults off', () => {
-	assert.equal(WAKE_BARGE_IN_MOD_ID, 'utsuwa.wake');
+	assert.equal(WAKE_BARGE_IN_MOD_ID, 'modora.wake');
 	assert.equal(parseWakeBargeIn('true'), true);
 	for (const raw of [undefined, null, '', 'false', 'TRUE', '1', ' true', 'true ']) {
 		assert.equal(parseWakeBargeIn(raw), false, String(raw));

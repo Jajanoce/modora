@@ -166,7 +166,7 @@
 		translate: -50% 0;
 	}
 
-	/* Headline and the one plain sentence that says what Utsuwa is */
+	/* Headline and the one plain sentence that says what Modora is */
 	.hero-head {
 		display: flex;
 		flex-direction: column;

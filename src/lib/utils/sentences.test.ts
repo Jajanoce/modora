@@ -110,7 +110,7 @@ test('strips fenced JSON blocks even when they are not state updates', () => {
 });
 
 test('keeps domains and abbreviations whole but still spaces run-on sentences', () => {
-	assert.equal(stripForSpeech('Visit utsuwa.ai or example.com now').cleaned, 'Visit utsuwa.ai or example.com now');
+	assert.equal(stripForSpeech('Visit modora.dev or example.com now').cleaned, 'Visit modora.dev or example.com now');
 	assert.equal(stripForSpeech('Fruit, e.g. apples').cleaned, 'Fruit, e.g. apples');
 	assert.equal(stripForSpeech('Hello.How are you?Fine,thanks').cleaned, 'Hello. How are you? Fine, thanks');
 });

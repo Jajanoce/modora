@@ -1260,7 +1260,7 @@ mod imp {
         }
 
         /// Same fixture with an explicit mod id, for the wake-only admission
-        /// path that only accepts the approved `utsuwa.wake` identity.
+        /// path that only accepts the approved `modora.wake` identity.
         #[cfg(test)]
         pub(in crate::mod_host) fn inject_fixture_for(
             &mut self,
@@ -1900,7 +1900,7 @@ mod tests {
         assert_eq!(worker.starts(), 2);
     }
 
-    const WAKE_ID: &str = "utsuwa.wake";
+    const WAKE_ID: &str = "modora.wake";
     const WAKE_CAPS: &[&str] = &["audio.frames", "status.publish", "conversation.intent"];
     const WAKE_FIXTURE_CAPS: &[&str] = &["status.publish", "conversation.intent"];
 

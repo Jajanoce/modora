@@ -1,4 +1,4 @@
-/* Marketing site, blog, and legal pages. Light only; the app and docs use app-theme.css. */
+/* Marketing site and legal pages. Light only; the app and docs use app-theme.css. */
 :root {
 	--bg-page: #ffffff;
 	--bg-primary: #ffffff;
@@ -156,7 +156,7 @@ html[lang='ja'] .own-title {
 	}
 }
 
-/* Blog and legal prose (.docs wrapper). Docs pages use .docs-site in prose.css. */
+/* Legal prose (.docs wrapper). Docs pages use .docs-site in prose.css. */
 .docs .prose {
 	color: var(--text-primary);
 	line-height: 1.75;

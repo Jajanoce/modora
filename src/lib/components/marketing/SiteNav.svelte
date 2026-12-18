@@ -17,13 +17,12 @@
 <header class="site-header" class:on-page={variant === 'page'}>
 	<div class="site-header-inner">
 		<a href="/" class="brand" aria-label={m.nav_home()}>
-			<img src="/brand-assets/logo.svg" alt="Utsuwa" class="brand-logo" />
+			<img src="/brand-assets/logo.svg" alt="Modora" class="brand-logo" />
 		</a>
 
 		<nav class="hero-links" aria-label={m.nav_main()}>
 			<a href="/#features">{m.nav_features()}</a>
 			<a href={sectionUrl('docs')}>{m.nav_docs()}</a>
-			<a href="/blog">{m.nav_blog()}</a>
 			<a href="/download">{m.nav_download()}</a>
 		</nav>
 
