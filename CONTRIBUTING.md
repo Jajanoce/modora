@@ -1,6 +1,6 @@
-# Contributing to Utsuwa
+# Contributing to Modora
 
-Thank you for your interest in contributing to Utsuwa! Community PRs are welcome and reviewed with care. This document tells you what to expect and what gets a PR merged quickly.
+Thank you for your interest in contributing to Modora! Community PRs are welcome and reviewed with care. This document tells you what to expect and what gets a PR merged quickly.
 
 ## Getting Started
 
@@ -12,22 +12,17 @@ Thank you for your interest in contributing to Utsuwa! Community PRs are welcome
 
 ### Development Setup
 
-1. Fork the repository
-2. Clone your fork:
-   ```bash
-   git clone https://github.com/YOUR_USERNAME/utsuwa.git
-   cd utsuwa
-   ```
-3. Install dependencies:
+1. The public Modora repository is not published yet, so there is no repository to fork or clone at this time. Once it is published, fork it and clone your fork.
+2. Install dependencies:
    ```bash
    pnpm install
    ```
-4. Start the development server:
+3. Start the development server:
    ```bash
    pnpm dev
    ```
-5. Open [http://localhost:5173](http://localhost:5173) in your browser
-6. For desktop development, run `pnpm tauri dev` instead (requires Rust)
+4. Open [http://localhost:5173](http://localhost:5173) in your browser
+5. For desktop development, run `pnpm tauri dev` instead (requires Rust)
 
 ## What Lands Quickly
 
@@ -71,7 +66,7 @@ LLM, TTS, and STT providers follow an established pattern. If you're adding or e
 
 ## Adding Strings (Translations)
 
-Utsuwa uses [Paraglide JS](https://paraglidejs.com) for translations. Only the landing page is localized so far (English at `/`, Japanese at `/ja`); the app, docs, and blog are still English-only. App localization is tracked in #290.
+Modora uses [Paraglide JS](https://paraglidejs.com) for translations. Only the landing page is localized so far (English at `/`, Japanese at `/ja`); the app, docs, and blog are still English-only. App localization is tracked in #290.
 
 - Messages live in `messages/{locale}.json`. `messages/en.json` is the source of truth: every new key goes there, and a key missing from it fails `pnpm check`.
 - Other locales are allowed to lag behind. A key missing from a non-English file falls back to English, so a feature PR only needs `en.json`. Translations can come in the same PR or a follow-up.
@@ -83,9 +78,9 @@ Utsuwa uses [Paraglide JS](https://paraglidejs.com) for translations. Only the l
 
 ## Scope and Content Decisions
 
-Some changes are product decisions, not code decisions: anything that changes what Utsuwa ships in its prompts, how the project positions itself, or what the hosted deployment transmits. Open an issue to discuss before writing code, it saves everyone time.
+Some changes are product decisions, not code decisions: anything that changes what Modora ships in its prompts, how the project positions itself, or what the hosted deployment transmits. Open an issue to discuss before writing code, it saves everyone time.
 
-One standing decision, so nobody has to rediscover it: **Utsuwa core does not ship content preambles or filter-override text.** The persona and the system prompt framing (Settings > Character) are fully user-editable, on the user's machine, in the user's words, and that is where tone and content boundaries belong. PRs that bundle preamble text into the app will be asked to convert to documentation instead.
+One standing decision, so nobody has to rediscover it: **Modora core does not ship content preambles or filter-override text.** The persona and the system prompt framing (Settings > Character) are fully user-editable, on the user's machine, in the user's words, and that is where tone and content boundaries belong. PRs that bundle preamble text into the app will be asked to convert to documentation instead.
 
 ## Review Expectations
 
@@ -179,4 +174,4 @@ If you have questions about contributing, feel free to open an issue for discuss
 
 ## License
 
-By contributing to Utsuwa, you agree that your contributions are licensed under the AGPL-3.0-or-later, and you confirm you have the right to submit the work. You keep the copyright to your contribution.
+By contributing to Modora, you agree that your contributions are licensed under the AGPL-3.0-or-later, and you confirm you have the right to submit the work. You keep the copyright to your contribution.

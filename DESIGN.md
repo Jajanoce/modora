@@ -1,4 +1,4 @@
-# Utsuwa app UI
+# Modora app UI
 
 The app uses layered neutral fills, compact controls, and a single blue accent. Shape and hierarchy come from background color, spacing, and rounded corners. Resting controls and panels do not need visible strokes.
 

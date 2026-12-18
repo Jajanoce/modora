@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in Utsuwa, please report it by opening a GitHub issue or contacting the maintainer directly.
+If you discover a security vulnerability in Modora, please report it by contacting the maintainer directly.
 
 Please include:
 - A description of the vulnerability
@@ -14,20 +14,20 @@ Please include:
 
 ### API Key Storage
 
-Utsuwa stores API keys for LLM and TTS providers locally on your device. This means:
+Modora stores API keys for LLM and TTS providers locally on your device. This means:
 
 - Keys are stored locally on your device only
 - Keys are not sent to any server other than the respective API providers
 - Keys persist until you remove them in Settings or clear the app's data
 
 **Recommendations:**
-- Use Utsuwa on trusted devices only
+- Use Modora on trusted devices only
 - Consider using API keys with usage limits when possible
 - Remove API keys in Settings if using a shared device
 
 ### Client-Side Application
 
-Utsuwa stores all your data locally on your device. When self-hosting, chat, model-fetching, and Fish Audio speech requests are proxied through SvelteKit server-side API routes before reaching the provider. With `ALLOW_LOCAL_PROVIDER_HOSTS=true` set, speech requests to a local TTS server (Local TTS or OmniVoice) that the browser cannot reach directly are proxied the same way, only ever to `/v1/audio/speech` under the configured base URL. Before proxying to a client-supplied base URL, the server resolves its host and refuses loopback, private, link-local, and cloud metadata addresses, and it never follows redirects. `ALLOW_LOCAL_PROVIDER_HOSTS=true` opens loopback and private ranges for self-hosters; link-local and metadata addresses stay blocked. No data is stored server-side. The server acts only as a pass-through. When using the hosted version at utsuwa.ai, these requests pass through the deployment server in the same way, limited to 240 API requests a minute per IP address.
+Modora stores all your data locally on your device. When self-hosting, chat, model-fetching, and Fish Audio speech requests are proxied through SvelteKit server-side API routes before reaching the provider. With `ALLOW_LOCAL_PROVIDER_HOSTS=true` set, speech requests to a local TTS server (Local TTS or OmniVoice) that the browser cannot reach directly are proxied the same way, only ever to `/v1/audio/speech` under the configured base URL. Before proxying to a client-supplied base URL, the server resolves its host and refuses loopback, private, link-local, and cloud metadata addresses, and it never follows redirects. `ALLOW_LOCAL_PROVIDER_HOSTS=true` opens loopback and private ranges for self-hosters; link-local and metadata addresses stay blocked. No data is stored server-side. The server acts only as a pass-through. When using the hosted version at modora.dev, these requests pass through the deployment server in the same way, limited to 240 API requests a minute per IP address.
 
 ### MCP Tools
 
@@ -49,7 +49,7 @@ Server responses carry `Content-Security-Policy: frame-ancestors 'none'`, `X-Con
 
 ### Third-Party Services
 
-When you configure API keys, Utsuwa communicates directly with:
+When you configure API keys, Modora communicates directly with:
 - LLM providers (OpenAI, Anthropic, Google, etc.)
 - TTS providers (ElevenLabs, OpenAI, etc.)
 
