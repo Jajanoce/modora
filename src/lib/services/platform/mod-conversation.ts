@@ -1,6 +1,8 @@
 export interface ConversationFlags {
 	speaking: boolean;
 	confirmationPending: boolean;
+	playbackGeneration?: number;
+	playbackInstance?: string;
 }
 
 interface ConversationTransport {
@@ -23,7 +25,9 @@ function isIntent(value: unknown): value is { id: string; text: string } {
 const RETRY_DELAYS_MS = [50, 100, 200, 400, 800];
 
 function sameFlags(previous: ConversationFlags | undefined, next: ConversationFlags) {
-	return previous?.speaking === next.speaking && previous.confirmationPending === next.confirmationPending;
+	return previous?.speaking === next.speaking && previous.confirmationPending === next.confirmationPending
+		&& previous.playbackGeneration === next.playbackGeneration
+		&& previous.playbackInstance === next.playbackInstance;
 }
 
 interface IntentTransport {

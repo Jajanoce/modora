@@ -52,6 +52,10 @@ function withTauriStub(label: string) {
 	};
 }
 
+const playbackIdentity = { playbackGeneration: 2, playbackInstance: 'mount-a' };
+const speakingWithIdentity = { speaking: true, confirmationPending: false, ...playbackIdentity };
+const idleWithIdentity = { speaking: false, confirmationPending: false, ...playbackIdentity };
+
 function fixture(enabled = true) {
 	const sent: string[] = [];
 	const reports: ConversationFlags[] = [];
@@ -156,6 +160,28 @@ test('reports coalesced idempotent flag snapshots in order', async () => {
 	f.bridge.update(idle);
 	await nextTask();
 	assert.deepEqual(f.reports, [idle, confirming, idle]);
+	f.bridge.dispose();
+});
+
+test('reports identity changes on true-to-true playback and preserves matching idle identity', async () => {
+	const f = fixture();
+	const first = { ...talking, ...playbackIdentity };
+	const replacement = { ...talking, ...playbackIdentity, playbackGeneration: 3 };
+	const confirming = { ...replacement, confirmationPending: true };
+	const idle = { ...idleWithIdentity, playbackGeneration: 3 };
+	f.bridge.update(first);
+	await nextTask();
+	f.bridge.update({ ...first });
+	await nextTask();
+	f.bridge.update(replacement);
+	await nextTask();
+	f.bridge.update(confirming);
+	await nextTask();
+	f.bridge.update(replacement);
+	await nextTask();
+	f.bridge.update(idle);
+	await nextTask();
+	assert.deepEqual(f.reports, [first, replacement, confirming, replacement, idle]);
 	f.bridge.dispose();
 });
 
