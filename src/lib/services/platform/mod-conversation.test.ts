@@ -1077,3 +1077,113 @@ test('a forced confirmation invalidation retry precedes matching idle after one 
 	]);
 	f.bridge.dispose();
 });
+
+test('desktop startup pushes the stored wake barge-in value and web mode is a no-op', async () => {
+	const values = new Map<string, string>([['utsuwa-wake-barge-in', 'true']]);
+	const storage = {
+		getItem: (key: string) => values.get(key) ?? null,
+		setItem: (key: string, value: string) => { values.set(key, value); },
+		removeItem: (key: string) => { values.delete(key); }
+	};
+	for (const label of ['main', 'overlay']) {
+		const desktop = withTauriStub(label);
+		try {
+			(globalThis as unknown as { window: { localStorage?: unknown } }).window.localStorage = storage;
+			const bridge = connectDesktopModConversation(true, () => true, () => {});
+			await settle();
+			const pushes = desktop.calls.filter((call) => call.cmd === 'mod_host_set_wake_barge_in');
+			assert.deepEqual(pushes.map((call) => call.args), label === 'main' ? [{ enabled: true }] : []);
+			bridge.dispose();
+		} finally {
+			desktop.restore();
+		}
+	}
+
+	const web = withTauriStub('main');
+	try {
+		(globalThis as unknown as { window: { localStorage?: unknown } }).window.localStorage = storage;
+		const bridge = connectDesktopModConversation(false, () => true, () => {});
+		await settle();
+		assert.deepEqual(web.calls, []);
+		bridge.dispose();
+	} finally {
+		web.restore();
+	}
+});
+
+test('pending startup wake barge-in sync never blocks existing desktop reporting', async () => {
+	const stub = withTauriStub('main');
+	const values = new Map<string, string>([['utsuwa-wake-barge-in', 'true']]);
+	let release!: () => void;
+	const pending = new Promise<void>((resolve) => { release = resolve; });
+	try {
+		(globalThis as unknown as { window: { localStorage?: unknown } }).window.localStorage = {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => { values.set(key, value); },
+			removeItem: (key: string) => { values.delete(key); }
+		};
+		const baseInvoke = stub.internals.invoke;
+		stub.internals.invoke = async (cmd: string, args: Record<string, unknown>) => {
+			if (cmd === 'mod_host_set_wake_barge_in') {
+				stub.calls.push({ cmd, args });
+				await pending;
+				return null;
+			}
+			return baseInvoke(cmd, args);
+		};
+		const bridge = connectDesktopModConversation(true, () => true, () => {});
+		await settle();
+		bridge.update(talking);
+		await settle();
+		const pushes = stub.calls.filter((call) => call.cmd === 'mod_host_set_wake_barge_in');
+		assert.deepEqual(pushes.map((call) => call.args), [{ enabled: true }]);
+		const reports = stub.calls.filter((call) => call.cmd === 'mod_host_conversation_state');
+		assert.deepEqual(reports.map((call) => call.args), [talking]);
+		release();
+		await settle();
+		bridge.dispose();
+		await settle();
+	} finally {
+		release();
+		stub.restore();
+	}
+});
+
+test('startup wake barge-in sync failure never blocks existing desktop reporting', async () => {
+	const stub = withTauriStub('main');
+	const previousError = console.error;
+	console.error = () => {};
+	try {
+		const values = new Map<string, string>([['utsuwa-wake-barge-in', 'true']]);
+		(globalThis as unknown as { window: { localStorage?: unknown } }).window.localStorage = {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => { values.set(key, value); },
+			removeItem: (key: string) => { values.delete(key); }
+		};
+		const baseInvoke = stub.internals.invoke;
+		stub.internals.invoke = async (cmd: string, args: Record<string, unknown>) => {
+			if (cmd === 'mod_host_set_wake_barge_in') {
+				stub.calls.push({ cmd, args });
+				throw new Error('unavailable');
+			}
+			return baseInvoke(cmd, args);
+		};
+		const bridge = connectDesktopModConversation(true, () => true, () => {});
+		await settle();
+		assert.deepEqual(
+			stub.calls
+				.filter((call) => call.cmd === 'mod_host_set_wake_barge_in')
+				.map((call) => call.args),
+			[{ enabled: true }]
+		);
+		bridge.update(talking);
+		await settle();
+		const reports = stub.calls.filter((call) => call.cmd === 'mod_host_conversation_state');
+		assert.deepEqual(reports.map((call) => call.args), [talking]);
+		bridge.dispose();
+		await settle();
+	} finally {
+		console.error = previousError;
+		stub.restore();
+	}
+});

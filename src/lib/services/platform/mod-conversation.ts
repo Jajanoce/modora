@@ -1,3 +1,5 @@
+import { syncStoredWakeBargeIn } from './wake-barge-in.ts';
+
 export interface ConversationFlags {
 	speaking: boolean;
 	confirmationPending: boolean;
@@ -444,6 +446,7 @@ export function connectDesktopModConversation(
 	submit: ConversationTransport['submit'],
 	options: { stopPlayback?: () => void; currentFlags?: () => ConversationFlags } = {}
 ) {
+	if (enabled) void syncStoredWakeBargeIn(true);
 	let resolveIntentRegistered: (() => void) | undefined;
 	const intentRegistered = new Promise<void>((resolve) => {
 		resolveIntentRegistered = resolve;
