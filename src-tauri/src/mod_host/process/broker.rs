@@ -1,4 +1,6 @@
-use super::{launcher::LaunchError, protocol::*, supervisor::Supervisor};
+use super::{
+    facade::WAKE_BARGE_IN_MOD_ID, launcher::LaunchError, protocol::*, supervisor::Supervisor,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
@@ -175,6 +177,10 @@ enum Phase {
     Pausing,
     Paused,
     Resuming,
+    /// Experimental barge-in lease active only while TTS playback holds the
+    /// microphone. It is a fresh epoch that accepts only one current-epoch
+    /// `WakeDetected`; capture, transcript and turn authorization stay closed.
+    WakeOnly,
     Releasing {
         reason: RevokeReason,
         deadline: Instant,
@@ -189,6 +195,7 @@ struct Lease {
     rate: u32,
     phase: Phase,
     paused_before_revoke: bool,
+    wake_notice_sent: bool,
 }
 impl Lease {
     fn matches(&self, id: &str, port: &impl Port) -> bool {
@@ -209,10 +216,14 @@ pub(super) struct Broker<'a> {
     suspended: Option<(Lease, RevokeReason)>,
     /// Pending intent to grant the suspended owner a new epoch; permission is separate.
     deferred_resume: bool,
-    /// Guard (voice or confirmation) still forbids an actual grant.
+    /// Confirmation/legacy guard hard-blocks grants; playback is separate so the
+    /// restricted wake-only phase can exist only while `speaking` holds the slot.
     guard_blocked: bool,
     /// Current voice state: no pending regrant runs while a playback is active.
     speaking: bool,
+    /// Experimental admission gate. Default-off; only the future T3 host wiring
+    /// may enable it, and even then only the exact approved wake mod is admitted.
+    wake_barge_in: bool,
     states: BTreeMap<String, AudioState>,
     status: AudioState,
     capture_diagnostics: CaptureDiagnostics,
@@ -232,6 +243,7 @@ impl<'a> Broker<'a> {
             deferred_resume: false,
             guard_blocked: false,
             speaking: false,
+            wake_barge_in: false,
             states: BTreeMap::new(),
             status: AudioState::Idle,
             capture_diagnostics: CaptureDiagnostics::default(),
@@ -247,6 +259,19 @@ impl<'a> Broker<'a> {
         id.map_or(self.status, |id| {
             self.states.get(id).copied().unwrap_or_default()
         })
+    }
+
+    /// Experimental wake-only admission switch; default off.
+    pub(super) fn set_wake_barge_in(&mut self, enabled: bool) {
+        self.wake_barge_in = enabled;
+    }
+
+    /// The current restricted wake-only epoch for `id`, if one is active.
+    pub(super) fn wake_only_epoch(&self, id: &str) -> Option<u64> {
+        self.owner
+            .as_ref()
+            .filter(|lease| lease.id == id && lease.phase == Phase::WakeOnly)
+            .map(|lease| lease.epoch)
     }
 
     /// An active production hold: TTS playback (`speaking`) or the confirmation
@@ -357,6 +382,18 @@ impl<'a> Broker<'a> {
         rate: u32,
         now: Instant,
     ) -> Result<u64, Error> {
+        self.grant_with_phase(id, worker, device, rate, now, Phase::Live)
+    }
+
+    fn grant_with_phase(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        device: &str,
+        rate: u32,
+        now: Instant,
+        phase: Phase,
+    ) -> Result<u64, Error> {
         if !worker.matches_id(id) || !worker.available() {
             return Err(Error::State);
         }
@@ -379,10 +416,18 @@ impl<'a> Broker<'a> {
             epoch,
             device: device.into(),
             rate,
-            phase: Phase::Live,
+            phase,
             paused_before_revoke: false,
+            wake_notice_sent: false,
         });
-        self.transition(id, AudioState::Idle);
+        // WakeOnly stays projected as TTS-suspended: no general listening/capture
+        // state is exposed while playback holds the microphone.
+        let state = if phase == Phase::WakeOnly {
+            AudioState::TtsSuspended
+        } else {
+            AudioState::Idle
+        };
+        self.transition(id, state);
         worker.set_filter(LeaseGate::Active(epoch));
         if let Err(cause) = worker.send(message) {
             // A partial grant has uncertain delivery. Reserve the slot until reap.
@@ -394,6 +439,57 @@ impl<'a> Broker<'a> {
             return Err(cause.into());
         }
         Ok(epoch)
+    }
+
+    /// Experimental wake-only admission during playback. Confirmation is a hard
+    /// block, unrelated owners/suspensions are never preempted, and every grant
+    /// is a fresh epoch in `Phase::WakeOnly`; the normal capture path stays shut.
+    pub(super) fn admit_wake_only(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        now: Instant,
+    ) -> Result<bool, Error> {
+        if !self.wake_barge_in
+            || self.safe_mode
+            || id != WAKE_BARGE_IN_MOD_ID
+            || !self.speaking
+            || self.guard_blocked
+            || self.owner.is_some()
+        {
+            return Ok(false);
+        }
+        if self.state(Some(id)) == AudioState::Paused || self.paused_owners.contains_key(id) {
+            return Ok(false);
+        }
+        if let Some((suspended, reason)) = &self.suspended {
+            if suspended.id != id
+                || *reason != RevokeReason::Tts
+                || !suspended.matches(id, worker)
+                || suspended.paused_before_revoke
+                || worker.reaped(suspended.generation)
+                || !worker.available()
+                || !worker.audio()
+            {
+                return Ok(false);
+            }
+            let (device, rate) = (suspended.device.clone(), suspended.rate);
+            let result = self.grant_with_phase(id, worker, &device, rate, now, Phase::WakeOnly);
+            if result.is_ok() || self.owner.is_some() {
+                self.suspended = None;
+                self.deferred_resume = false;
+            }
+            return result.map(|_| true);
+        }
+        self.grant_with_phase(
+            id,
+            worker,
+            V0_CAPTURE.device,
+            V0_CAPTURE.sample_rate,
+            now,
+            Phase::WakeOnly,
+        )
+        .map(|_| true)
     }
 
     fn owned(&mut self, id: &str, worker: &impl Port) -> Result<&mut Lease, Error> {
@@ -480,6 +576,18 @@ impl<'a> Broker<'a> {
             .owner
             .as_ref()
             .filter(|lease| lease.matches(id, worker));
+        if owner.is_some_and(|lease| lease.phase == Phase::WakeOnly) {
+            // Leaving playback, opening the confirmation hard block or disabling
+            // the experimental gate ends the restricted epoch through the one
+            // revoke barrier; the deferred resume grants a fresh normal epoch
+            // only after ack/deadline and only when no hold remains.
+            if !speaking || self.guard_blocked || !self.wake_barge_in {
+                let result = self.revoke(id, worker, RevokeReason::Tts, now);
+                self.deferred_resume = true;
+                result?;
+            }
+            return Ok(());
+        }
         if speaking {
             if owner.is_some_and(|lease| matches!(lease.phase, Phase::Releasing { .. })) {
                 return Ok(());
@@ -750,6 +858,17 @@ impl<'a> Broker<'a> {
             {
                 worker.set_filter(LeaseGate::None);
                 self.release(id, reason, false);
+            }
+            return None;
+        }
+        if lease.phase == Phase::WakeOnly {
+            // The restricted phase forwards exactly one current-epoch wake event.
+            // Every transcript, turn, cancel, status and stale epoch is dropped.
+            let accepted = matches!(&event, ModToHost::WakeDetected { lease: epoch, .. }
+                if *epoch == lease.epoch && !lease.wake_notice_sent);
+            if accepted {
+                lease.wake_notice_sent = true;
+                return Some(event);
             }
             return None;
         }
@@ -2037,5 +2156,160 @@ mod tests {
             b.capture_diagnostics().last().map(Error::code),
             Some("E_LEASE_STATE")
         );
+    }
+
+    const WAKE_MOD: &str = super::super::facade::WAKE_BARGE_IN_MOD_ID;
+
+    fn wake_broker() -> (Broker<'static>, Worker) {
+        let mut broker = new();
+        broker.set_wake_barge_in(true);
+        (broker, Worker::ready())
+    }
+
+    fn granted_frame(lease: u64, device: &str, rate: u32) -> HostToMod {
+        HostToMod::LeaseGranted {
+            lease,
+            device: device.into(),
+            sample_rate: rate,
+        }
+    }
+
+    fn tts_revoked(lease: u64) -> HostToMod {
+        HostToMod::LeaseRevoked {
+            lease,
+            reason: RevokeReason::Tts,
+        }
+    }
+
+    fn open_wake_only(b: &mut Broker<'_>, w: &mut Worker, now: Instant) {
+        b.sync_tts(WAKE_MOD, w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, w, now), Ok(true));
+    }
+
+    #[test]
+    fn wake_only_admission_is_default_off_and_restricted_to_the_wake_mod() {
+        let (mut b, mut wake_worker, mut other) = (new(), Worker::ready(), Worker::ready());
+        let now = Instant::now();
+        b.sync_tts(WAKE_MOD, &mut wake_worker, true, now).unwrap();
+        // Default-off: playback alone never grants a wake-only epoch.
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut wake_worker, now), Ok(false));
+        assert!(wake_worker.messages.is_empty());
+        assert_eq!(b.owner_id(), None);
+        b.set_wake_barge_in(true);
+        // Another mod id is never admitted by the broker even with equal approval.
+        assert_eq!(b.admit_wake_only("other.worker", &mut other, now), Ok(false));
+        assert!(other.messages.is_empty());
+        let mut safe = Broker::new(true, RELEASE_TIMEOUT);
+        safe.set_wake_barge_in(true);
+        safe.sync_tts(WAKE_MOD, &mut wake_worker, true, now).unwrap();
+        assert_eq!(safe.admit_wake_only(WAKE_MOD, &mut wake_worker, now), Ok(false));
+        assert!(wake_worker.messages.is_empty());
+        // The exact wake mod gets one fresh epoch in the restricted phase.
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut wake_worker, now), Ok(true));
+        assert_eq!(
+            wake_worker.messages,
+            [granted_frame(1, V0_CAPTURE.device, V0_CAPTURE.sample_rate)]
+        );
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), Some(1));
+        assert_eq!(b.state(Some(WAKE_MOD)), AudioState::TtsSuspended);
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut wake_worker, now), Ok(false));
+        assert_eq!(granted(&wake_worker), 1);
+        // Disabling the experimental gate ends an active wake-only epoch through TTS.
+        b.set_wake_barge_in(false);
+        b.sync_tts(WAKE_MOD, &mut wake_worker, true, now).unwrap();
+        assert_eq!(wake_worker.messages.last(), Some(&tts_revoked(1)));
+    }
+
+    #[test]
+    fn wake_only_admits_one_current_epoch_wake_and_never_authorizes_capture_or_submits() {
+        let (mut b, mut w) = wake_broker();
+        let now = Instant::now();
+        open_wake_only(&mut b, &mut w, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        // One-shot: repeats and stale epochs are dropped in the restricted phase.
+        for event in [wake(1, 10), wake(1, 11), wake(0, 12), wake(2, 13)] {
+            assert_eq!(b.event(WAKE_MOD, &mut w, event, now), None);
+        }
+        // Transcript, turn, cancel and status are never forwarded while wake-only.
+        for event in [transcript(1), turn(1), cancel(1), listening()] {
+            assert_eq!(b.event(WAKE_MOD, &mut w, event, now), None);
+        }
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), Some(1));
+        assert_eq!(b.capture(WAKE_MOD, &mut w), Err(Error::State));
+        assert_eq!(
+            w.messages,
+            [granted_frame(1, V0_CAPTURE.device, V0_CAPTURE.sample_rate)]
+        );
+        assert_eq!(b.capture_diagnostics().failures(), 1);
+        assert!(matches!(w.filter, LeaseGate::Active(1)));
+    }
+
+    #[test]
+    fn wake_only_clear_uses_the_revoke_barrier_and_regrants_a_fresh_normal_epoch() {
+        let (mut b, mut w) = wake_broker();
+        let now = Instant::now();
+        open_wake_only(&mut b, &mut w, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        assert_eq!(w.messages.last(), Some(&tts_revoked(1)));
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), None);
+        assert_eq!(b.capture(WAKE_MOD, &mut w), Err(Error::State));
+        // The old epoch and its late events never cross the revoke barrier.
+        for event in [wake(1, 11), transcript(1), turn(1), released(1)] {
+            assert_eq!(b.event(WAKE_MOD, &mut w, event, now), None);
+        }
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(
+            w.messages.last(),
+            Some(&granted_frame(2, "default", 16_000))
+        );
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), None);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 12), now), None);
+        assert_eq!(b.event(WAKE_MOD, &mut w, listening(), now), None);
+        assert_eq!(b.capture(WAKE_MOD, &mut w), Ok(()));
+        assert_eq!(w.messages.last(), Some(&HostToMod::Capture {}));
+    }
+
+    #[test]
+    fn wake_only_confirmation_is_a_hard_block_and_rechecks_on_transitions() {
+        let (mut b, mut w) = wake_broker();
+        let now = Instant::now();
+        b.hold_resume(true);
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(false));
+        assert!(w.messages.is_empty());
+        b.hold_resume(false);
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        // Confirmation revokes the active wake-only epoch through the TTS barrier.
+        b.hold_resume(true);
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(w.messages.last(), Some(&tts_revoked(1)));
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 1);
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(false));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(2, 20), now), None);
+        // Clearing confirmation during playback needs a fresh wake-only epoch.
+        b.hold_resume(false);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 1);
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), Some(2));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(2, 21), now), Some(wake(2, 21)));
+    }
+
+    #[test]
+    fn wake_only_never_preempts_an_unrelated_owner_or_suspension() {
+        let (mut b, mut w) = wake_broker();
+        let mut other = Worker::ready();
+        let now = Instant::now();
+        assert_eq!(b.acquire_v0("other.mod", &mut other, now), Ok(1));
+        b.sync_tts("other.mod", &mut other, true, now).unwrap();
+        assert_eq!(b.event("other.mod", &mut other, released(1), now), None);
+        assert_eq!(b.state(Some("other.mod")), AudioState::TtsSuspended);
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(false));
+        assert!(w.messages.is_empty());
+        assert_eq!(b.owner_id(), Some("other.mod"));
     }
 }
