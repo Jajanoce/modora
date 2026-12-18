@@ -1319,6 +1319,9 @@ pub(in crate::mod_host::process) mod tests {
         }
         if mode.starts_with("wake") {
             let mut epoch = 0;
+            let handoff_fixture = mode.starts_with("wake-handoff");
+            let mut wake_emitted = 0u32;
+            let mut capture_count = 0u32;
             while let Some(payload) = read_frame(&mut input).unwrap() {
                 let Decode::Known(command) = HostToMod::decode(&payload) else {
                     panic!("fixture command")
@@ -1332,13 +1335,30 @@ pub(in crate::mod_host::process) mod tests {
                         emit(ModToHost::Status {
                             state: Status::Listening,
                         });
-                        emit(wake_detected(lease, "fixture", lease));
-                        if mode == "wake-duplicate" {
-                            emit(wake_detected(lease, "fixture", lease + 100));
+                        // Handoff fixtures emit their single wake detection on
+                        // the first (wake-only) grant and never simulate a
+                        // second wake at a fresh normal grant.
+                        if !handoff_fixture || wake_emitted == 0 {
+                            emit(wake_detected(lease, "fixture", lease));
+                            wake_emitted += 1;
+                            if handoff_fixture {
+                                fs::write("wake-emitted", wake_emitted.to_string()).unwrap();
+                            }
+                            if mode == "wake-duplicate" || mode == "wake-handoff-duplicate" {
+                                emit(wake_detected(lease, "fixture", lease + 100));
+                                if handoff_fixture {
+                                    wake_emitted += 1;
+                                    fs::write("wake-emitted", wake_emitted.to_string()).unwrap();
+                                }
+                            }
                         }
                     }
                     HostToMod::Capture {} => {
                         fs::write("capture-received", epoch.to_string()).unwrap();
+                        if handoff_fixture {
+                            capture_count += 1;
+                            fs::write("capture-count", capture_count.to_string()).unwrap();
+                        }
                         emit(ModToHost::ProposeTranscript {
                             lease: epoch,
                             text: "  wake capture  ".into(),

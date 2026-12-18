@@ -252,6 +252,56 @@ mod imp {
             self.wake_barge_in_notice.as_ref()
         }
 
+        /// T4 trusted seam: confirms that playback for the exact accepted
+        /// one-shot notice really stopped. It opens only the bounded internal
+        /// handoff to one fresh normal-lease capture; it is never an IPC command.
+        pub(in crate::mod_host) fn acknowledge_wake_barge_in(
+            &mut self,
+            host: Option<&Host>,
+            notice: &WakeBargeInNotice,
+            now: Instant,
+        ) -> bool {
+            let Some(host) = host else {
+                return false;
+            };
+            if !self.wake_barge_in || notice.mod_id != WAKE_BARGE_IN_MOD_ID {
+                return false;
+            }
+            // Registry and ownership recheck before consuming the acknowledgement.
+            self.fence(Some(host));
+            if self.facade.flags().confirmation_pending
+                || !self.wake_barge_in_eligible(host, WAKE_BARGE_IN_MOD_ID)
+            {
+                self.broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+                return false;
+            }
+            let accepted = {
+                let Self { workers, broker, .. } = self;
+                let Some(worker) = workers.get_mut(WAKE_BARGE_IN_MOD_ID) else {
+                    return false;
+                };
+                match broker.acknowledge_wake_handoff(
+                    WAKE_BARGE_IN_MOD_ID,
+                    worker,
+                    notice.lease,
+                    notice.ts_ms,
+                    now,
+                ) {
+                    Ok(accepted) => accepted,
+                    Err(BrokerError::Worker(cause)) => {
+                        worker.record_transport(cause);
+                        false
+                    }
+                    Err(_) => false,
+                }
+            };
+            if accepted {
+                self.wake_barge_in_notice = None;
+                let _ = self.facade.take_wake_barge_in();
+            }
+            accepted
+        }
+
         /// A queued notice is valid only for the exact wake mod, an enabled
         /// experimental gate, active playback without confirmation, the broker's
         /// current wake-only epoch, and a live lease-ready worker.
@@ -647,6 +697,7 @@ mod imp {
             // cleanup keeps the slot until the app restarts. A dormant owner
             // never held the slot, so it does not drive the broker at all.
             if self.enabled {
+                self.broker.cancel_wake_handoff(id);
                 let Self { workers, broker, .. } = self;
                 if let Some(worker) = workers.get_mut(id) {
                     let _ = broker.poll(id, worker, Instant::now());
@@ -795,6 +846,9 @@ mod imp {
                 {
                     self.admit_wake_only(host, now);
                 }
+                if id == WAKE_BARGE_IN_MOD_ID {
+                    self.finish_wake_handoff(host, now);
+                }
                 self.observe(id);
             }
         }
@@ -826,6 +880,53 @@ mod imp {
                 broker.admit_wake_only(WAKE_BARGE_IN_MOD_ID, worker, now)
             {
                 worker.record_transport(cause);
+            }
+        }
+
+        /// Consumes a bounded, acknowledged handoff once the fresh normal lease
+        /// is live and confirmed Listening, authorizing the exact epoch before
+        /// sending the single Capture without a second `WakeDetected`.
+        fn finish_wake_handoff(&mut self, host: &Host, now: Instant) {
+            let flags = self.facade.flags();
+            if flags.confirmation_pending {
+                self.broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+                return;
+            }
+            if flags.speaking || !self.wake_barge_in {
+                return;
+            }
+            if !self.wake_barge_in_eligible(host, WAKE_BARGE_IN_MOD_ID) {
+                self.broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+                return;
+            }
+            let Self {
+                workers,
+                broker,
+                facade,
+                ..
+            } = self;
+            let Some(worker) = workers.get_mut(WAKE_BARGE_IN_MOD_ID) else {
+                return;
+            };
+            let Some(epoch) = broker.handoff_capture_epoch(WAKE_BARGE_IN_MOD_ID, worker, now)
+            else {
+                return;
+            };
+            if !facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, epoch) {
+                broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+                return;
+            }
+            match broker.capture_handoff(WAKE_BARGE_IN_MOD_ID, worker, now) {
+                Ok(Some(sent)) if sent == epoch => {}
+                Ok(_) => {
+                    facade.clear_handoff_capture(WAKE_BARGE_IN_MOD_ID, epoch);
+                }
+                Err(error) => {
+                    facade.clear_handoff_capture(WAKE_BARGE_IN_MOD_ID, epoch);
+                    if let BrokerError::Worker(cause) = error {
+                        worker.record_transport(cause);
+                    }
+                }
             }
         }
 
@@ -987,6 +1088,7 @@ mod imp {
                 return;
             }
             self.workers.remove(id);
+            self.broker.cancel_wake_handoff(id);
             let next = self.sequence.entry(id.to_owned()).or_insert(0);
             *next = next.saturating_add(1);
             self.prune_wake_notice();
@@ -1153,6 +1255,7 @@ mod imp {
         pub(in crate::mod_host) fn enable(&mut self) {}
         pub(in crate::mod_host) fn set_wake_barge_in(&mut self, _: bool) {}
         pub(in crate::mod_host) fn take_wake_barge_in(&mut self) -> Option<WakeBargeInNotice> { None }
+        pub(in crate::mod_host) fn acknowledge_wake_barge_in(&mut self, _: Option<&Host>, _: &WakeBargeInNotice, _: Instant) -> bool { false }
         pub(in crate::mod_host) fn view(&self, _: &str) -> ProcessView { ProcessView { state: "stopped", mic: "stopped", generation: 0, sequence: 0, failures: 0, last_error: Some("E_UNSUPPORTED") } }
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
@@ -1758,6 +1861,35 @@ mod tests {
         tick_until(runtime, host, message, |_| path.exists());
     }
 
+    fn wait_file_value(
+        runtime: &mut ProcessRuntime,
+        host: &Host,
+        path: &Path,
+        expected: &str,
+        message: &str,
+    ) {
+        tick_until(runtime, host, message, |_| {
+            fs::read_to_string(path).ok().as_deref() == Some(expected)
+        });
+    }
+
+    fn wake_handoff_start(
+        mode: &'static str,
+    ) -> (
+        tempfile::TempDir,
+        Host,
+        ProcessRuntime,
+        std::sync::Arc<TestWorker>,
+        WakeBargeInNotice,
+    ) {
+        let (temp, host, mut runtime, worker) = wake_setup(mode, WAKE_FIXTURE_CAPS);
+        runtime.set_wake_barge_in(true);
+        runtime.apply_flags(Some(&host), speaking(), Instant::now());
+        runtime.start(&host, WAKE_ID).unwrap();
+        let notice = wait_notice(&mut runtime, &host, "no wake-only notice");
+        (temp, host, runtime, worker, notice)
+    }
+
     fn wait_notice(runtime: &mut ProcessRuntime, host: &Host, message: &str) -> WakeBargeInNotice {
         let mut notice = None;
         tick_until(runtime, host, message, |runtime| {
@@ -1983,6 +2115,257 @@ mod tests {
         assert_eq!(fs::read_to_string(worker.data().join("wake-granted")).unwrap(), "2");
         assert!(!worker.data().join("capture-received").exists());
         assert!(runtime.take_intents().is_empty());
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_acknowledged_stop_captures_once_on_fresh_normal_epoch_without_second_wake() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        assert_eq!((notice.mod_id.as_str(), notice.lease, notice.ts_ms), (WAKE_ID, 1, 1));
+        assert_eq!(fs::read_to_string(worker.data().join("wake-emitted")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(worker.data().join("wake-granted")).unwrap(), "1");
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        let intents = wait_intents(&mut runtime, &host, "handoff did not capture the fresh epoch");
+        assert_eq!(intents.len(), 1);
+        assert_eq!(intents[0].lease, 2);
+        assert_eq!(intents[0].text, "  wake capture  ");
+        assert_eq!(intents[0].confidence, 0.75);
+        assert!(intents[0].id.parse::<u64>().is_ok_and(|id| id > 0));
+        assert_eq!(fs::read_to_string(worker.data().join("capture-received")).unwrap(), "2");
+        assert_eq!(fs::read_to_string(worker.data().join("capture-count")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(worker.data().join("wake-granted")).unwrap(), "2");
+        assert_eq!(fs::read_to_string(worker.data().join("wake-emitted")).unwrap(), "1");
+        idle_ticks(&mut runtime, &host, 6);
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(runtime.take_intents().is_empty());
+        assert_eq!(fs::read_to_string(worker.data().join("capture-count")).unwrap(), "1");
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_rejects_wrong_and_stale_acknowledgements() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        let wrong_mod = WakeBargeInNotice { mod_id: "other.worker".into(), ..notice.clone() };
+        let wrong_lease = WakeBargeInNotice { lease: notice.lease + 1, ..notice.clone() };
+        let wrong_ts = WakeBargeInNotice { ts_ms: notice.ts_ms + 1, ..notice.clone() };
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &wrong_mod, Instant::now()));
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &wrong_lease, Instant::now()));
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &wrong_ts, Instant::now()));
+        assert!(!runtime.acknowledge_wake_barge_in(None, &notice, Instant::now()));
+        assert!(!worker.data().join("lease-revoked").exists());
+        assert_eq!(fs::read_to_string(worker.data().join("wake-granted")).unwrap(), "1");
+        idle_ticks(&mut runtime, &host, 4);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        let intents = wait_intents(&mut runtime, &host, "exact ack did not capture");
+        assert_eq!(intents.len(), 1);
+        assert_eq!(intents[0].lease, 2);
+        idle_ticks(&mut runtime, &host, 6);
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        assert!(runtime.take_intents().is_empty());
+        assert_eq!(fs::read_to_string(worker.data().join("capture-count")).unwrap(), "1");
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_natural_end_without_ack_never_captures() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        wait_file_value(
+            &mut runtime,
+            &host,
+            &worker.data().join("wake-granted"),
+            "2",
+            "fresh normal epoch was not granted after natural end",
+        );
+        idle_ticks(&mut runtime, &host, 8);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(!worker.data().join("capture-count").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert_eq!(fs::read_to_string(worker.data().join("wake-emitted")).unwrap(), "1");
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        idle_ticks(&mut runtime, &host, 4);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_is_default_off_and_never_captures() {
+        let (_temp, host, mut runtime, worker) = wake_setup("wake-handoff", WAKE_FIXTURE_CAPS);
+        runtime.apply_flags(Some(&host), speaking(), Instant::now());
+        runtime.start(&host, WAKE_ID).unwrap();
+        idle_ticks(&mut runtime, &host, 10);
+        assert!(!worker.data().join("wake-granted").exists());
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        let fake = WakeBargeInNotice { mod_id: WAKE_ID.into(), lease: 1, ts_ms: 1 };
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &fake, Instant::now()));
+        idle_ticks(&mut runtime, &host, 4);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(runtime.take_intents().is_empty());
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_stop_and_deactivation_invalidate_pending_capture() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        idle_ticks(&mut runtime, &host, 8);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+
+        let (_temp, mut host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        let revision = host.get_snapshot().revision;
+        host.deactivate(WAKE_ID, revision).unwrap();
+        tick_until(&mut runtime, &host, "deactivated handoff owner was not fenced", |runtime| {
+            runtime.view(WAKE_ID).state == "stopped"
+        });
+        idle_ticks(&mut runtime, &host, 6);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_confirmation_blocks_and_clears_pending_capture() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        runtime.apply_flags(
+            Some(&host),
+            ConversationFlags { speaking: true, confirmation_pending: true },
+            Instant::now(),
+        );
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        wait_file(
+            &mut runtime,
+            &host,
+            &worker.data().join("lease-revoked"),
+            "confirmation did not revoke wake-only",
+        );
+        idle_ticks(&mut runtime, &host, 6);
+        assert_eq!(fs::read_to_string(worker.data().join("wake-granted")).unwrap(), "1");
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        runtime.apply_flags(Some(&host), speaking(), Instant::now());
+        wait_file_value(
+            &mut runtime,
+            &host,
+            &worker.data().join("wake-granted"),
+            "2",
+            "clearing confirmation did not admit a fresh wake-only epoch",
+        );
+        idle_ticks(&mut runtime, &host, 6);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.apply_flags(
+            Some(&host),
+            ConversationFlags { speaking: true, confirmation_pending: true },
+            Instant::now(),
+        );
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        idle_ticks(&mut runtime, &host, 8);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_gate_disable_cancels_pending_capture() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        runtime.set_wake_barge_in(false);
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        idle_ticks(&mut runtime, &host, 8);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert_eq!(fs::read_to_string(worker.data().join("wake-emitted")).unwrap(), "1");
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.set_wake_barge_in(false);
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        idle_ticks(&mut runtime, &host, 8);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert!(!runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_expires_before_capture() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff");
+        let expired = Instant::now()
+            .checked_sub(
+                crate::mod_host::process::broker::WAKE_HANDOFF_TIMEOUT
+                    + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, expired));
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        wait_file_value(
+            &mut runtime,
+            &host,
+            &worker.data().join("wake-granted"),
+            "2",
+            "ordinary normal epoch was not granted after expired handoff",
+        );
+        idle_ticks(&mut runtime, &host, 8);
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(!worker.data().join("capture-count").exists());
+        assert!(runtime.take_intents().is_empty());
+        assert_eq!(fs::read_to_string(worker.data().join("wake-emitted")).unwrap(), "1");
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_handoff_duplicate_wake_notifications_yield_one_capture_and_intent() {
+        let (_temp, host, mut runtime, worker, notice) = wake_handoff_start("wake-handoff-duplicate");
+        assert_eq!((notice.lease, notice.ts_ms), (1, 1));
+        assert_eq!(fs::read_to_string(worker.data().join("wake-emitted")).unwrap(), "2");
+        idle_ticks(&mut runtime, &host, 4);
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(runtime.pending_wake_barge_in().is_none());
+        assert!(runtime.acknowledge_wake_barge_in(Some(&host), &notice, Instant::now()));
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        let intents = wait_intents(&mut runtime, &host, "duplicate wake prevented handoff capture");
+        assert_eq!(intents.len(), 1);
+        assert_eq!(intents[0].lease, 2);
+        idle_ticks(&mut runtime, &host, 6);
+        assert_eq!(fs::read_to_string(worker.data().join("capture-received")).unwrap(), "2");
+        assert_eq!(fs::read_to_string(worker.data().join("capture-count")).unwrap(), "1");
+        assert!(runtime.take_intents().is_empty());
+        assert!(runtime.take_wake_barge_in().is_none());
         runtime.stop(&host, WAKE_ID).unwrap();
         worker.assert_reaped();
     }
