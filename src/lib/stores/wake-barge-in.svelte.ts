@@ -26,7 +26,7 @@ export const wakeBargeIn = {
 		const ticket = ++revision;
 		warning = null;
 		let nextWarning: 'enable' | 'remove' | null = null;
-		const effective = await setWakeBargeIn(next === true, isTauri(), undefined, undefined, enabled, (kind) => {
+		const effective = await setWakeBargeIn(next === true, isTauri(), undefined, undefined, (kind) => {
 			nextWarning = kind;
 		});
 		if (ticket === revision) {

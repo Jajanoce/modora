@@ -247,6 +247,50 @@ test('rejected desktop disable never shows off and transient failures recover', 
 	}
 });
 
+test('rapid enable then rejected disable keeps store, host and storage consistent on', async () => {
+	const { wakeBargeIn, close } = await loadStore();
+	const browser = installBrowser({ tauri: true });
+	const originalError = console.error;
+	console.error = () => {};
+	try {
+		const calls: boolean[] = [];
+		let signalEnableStarted!: () => void;
+		const enableStarted = new Promise<void>((resolve) => { signalEnableStarted = resolve; });
+		let releaseEnable!: () => void;
+		const enableGate = new Promise<void>((resolve) => { releaseEnable = resolve; });
+		browser.setInvoke(async (_cmd, args) => {
+			const enabled = args.enabled === true;
+			calls.push(enabled);
+			if (!enabled) throw new Error('host rejected disable');
+			signalEnableStarted();
+			await enableGate;
+			browser.host.enabled = true;
+		});
+		assert.equal(wakeBargeIn.enabled, false);
+		const enabling = wakeBargeIn.setEnabled(true);
+		await enableStarted;
+		assert.equal(wakeBargeIn.enabled, false);
+		assert.equal(browser.values.get(STORAGE_KEY), 'true');
+		const disabling = wakeBargeIn.setEnabled(false);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.deepEqual(calls, [true]);
+		releaseEnable();
+		const [enableResult, disableResult] = await Promise.all([enabling, disabling]);
+		assert.equal(enableResult, false);
+		assert.equal(disableResult, true);
+		assert.equal(wakeBargeIn.enabled, true);
+		assert.equal(wakeBargeIn.warning, null);
+		assert.equal(browser.host.enabled, true);
+		assert.equal(browser.values.get(STORAGE_KEY), 'true');
+		assert.deepEqual(calls, [true, false]);
+	} finally {
+		await browser.settle();
+		console.error = originalError;
+		browser.restore();
+		await close();
+	}
+});
+
 test('localStorage getter failures and permanent host rejection keep the switch off', async () => {
 	const { wakeBargeIn, close } = await loadStore();
 	try {

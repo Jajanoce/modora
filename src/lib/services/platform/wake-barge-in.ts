@@ -148,18 +148,18 @@ async function applyWakeBargeIn(
 
 /**
  * Persists the toggle and pushes it to the desktop host; returns the confirmed stored value.
- * Failed saves keep the host off and warn; a rejected desktop change restores the previous state.
+ * Failed saves keep the host off and warn; a rejected desktop change restores the state stored
+ * when its turn runs.
  */
 export function setWakeBargeIn(
 	next: boolean,
 	desktop: boolean,
 	storage: WakeBargeInStorage | null = defaultStorage(),
 	invoke?: WakeBargeInInvoke,
-	previous?: boolean,
 	onWarning?: (kind: 'enable' | 'remove') => void
 ): Promise<boolean> {
 	const run = () => {
-		const base = previous ?? readStoredWakeBargeIn(storage);
+		const base = readStoredWakeBargeIn(storage);
 		return applyWakeBargeIn(next === true, desktop, storage, invoke, base, onWarning);
 	};
 	const result = pendingPreference.then(run, run);

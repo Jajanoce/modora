@@ -305,7 +305,7 @@ test('failed enable save never opens the host gate and surfaces the enable warni
 	const warnings: string[] = [];
 	const result = await setWakeBargeIn(true, true, failing, async (_command, args) => {
 		host.enabled = args.enabled === true;
-	}, false, (kind) => warnings.push(kind));
+	}, (kind) => warnings.push(kind));
 	assert.equal(result, false);
 	assert.equal(host.enabled, false);
 	assert.equal(failing.getItem(WAKE_BARGE_IN_STORAGE_KEY), null);
@@ -321,7 +321,7 @@ test('failed removal keeps the host off, reports retained on, warns, and restart
 	const result = await setWakeBargeIn(false, true, failingRemove, async (_command, args) => {
 		calls.push(args.enabled === true);
 		host.enabled = args.enabled === true;
-	}, true, (kind) => warnings.push(kind));
+	}, (kind) => warnings.push(kind));
 	assert.equal(result, true);
 	assert.equal(host.enabled, false);
 	assert.equal(failingRemove.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
@@ -356,6 +356,39 @@ test('preference operations serialize persistence and host push', async () => {
 	assert.equal(storage.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
 });
 
+test('queued disable rejection derives the previous state when it runs', async () => {
+	const consoleError = console.error;
+	console.error = () => {};
+	try {
+		const storage = memoryStorage();
+		const host = { enabled: false };
+		const calls: boolean[] = [];
+		let signalEnableStarted!: () => void;
+		const enableStarted = new Promise<void>((resolve) => { signalEnableStarted = resolve; });
+		let releaseEnable!: () => void;
+		const enableGate = new Promise<void>((resolve) => { releaseEnable = resolve; });
+		const enable = setWakeBargeIn(true, true, storage, async (_command, args) => {
+			calls.push(args.enabled === true);
+			signalEnableStarted();
+			await enableGate;
+			host.enabled = true;
+		});
+		await enableStarted;
+		const disable = setWakeBargeIn(false, true, storage, async (_command, args) => {
+			calls.push(args.enabled === true);
+			throw new Error('host rejected disable');
+		});
+		releaseEnable();
+		assert.equal(await enable, true);
+		assert.equal(await disable, true);
+		assert.equal(host.enabled, true);
+		assert.equal(storage.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
+		assert.deepEqual(calls, [true, false]);
+	} finally {
+		console.error = consoleError;
+	}
+});
+
 test('rejected activation rollback keeps a concurrent startup sync from pushing the temporary opt-in', async () => {
 	const consoleError = console.error;
 	console.error = () => {};
@@ -372,7 +405,7 @@ test('rejected activation rollback keeps a concurrent startup sync from pushing 
 			signalStarted();
 			await gate;
 			throw new Error('activation rejected');
-		}, false);
+		});
 		await started;
 		assert.equal(storage.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
 		const sync = syncStoredWakeBargeIn(true, storage, async (_command, args) => {
