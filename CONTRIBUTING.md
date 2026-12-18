@@ -72,7 +72,7 @@ Modora uses [Paraglide JS](https://paraglidejs.com) for translations. Only the l
 - Other locales are allowed to lag behind. A key missing from a non-English file falls back to English, so a feature PR only needs `en.json`. Translations can come in the same PR or a follow-up.
 - Machine-translated drafts are fine as a starting point, but a native speaker should read a locale before it ships.
 - Everything sent to the model (system prompt, framing, tool descriptions) stays in English regardless of the UI language, so prompt behavior doesn't change with the locale.
-- Use them in components as `m.key_name()` from `$lib/paraglide/messages`, with named parameters like `m.stories_show({ title })`.
+- Use them in components as `m.key_name()` from `$lib/paraglide/messages`, with named parameters like `m.mod_host_screen_delete_prompt({ label })`.
 - The code in `src/lib/paraglide/` is generated and ignored by git. `pnpm check` and `pnpm build` regenerate it, and `pnpm dev` compiles it on startup. A running dev server may not notice message edits, so run `pnpm check` (or restart the server) after changing them.
 - Which URLs get a locale prefix is set in `project.inlang/paraglide.config.js`. Both the Vite plugin and `pnpm check` read it, so change routing there rather than in `vite.config.ts`.
 

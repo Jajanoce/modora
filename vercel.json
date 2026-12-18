@@ -13,7 +13,7 @@
 			]
 		},
 		{
-			"source": "/:dir(models|animations|poses|blog|landing-page|brand-assets|audio)/:path*",
+			"source": "/:dir(models|animations|poses|landing-page|brand-assets|audio)/:path*",
 			"headers": [
 				{
 					"key": "Cache-Control",

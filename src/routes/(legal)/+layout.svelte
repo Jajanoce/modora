@@ -25,8 +25,8 @@
 		font-family: var(--font-sans);
 	}
 
-	/* Top padding matches the hero rhythm on the landing, download and blog
-	   pages so every marketing page starts at the same height. */
+	/* Top padding matches the hero rhythm on the landing and download pages
+	   so every marketing page starts at the same height. */
 	.legal-main {
 		max-width: 46rem;
 		margin: 0 auto;

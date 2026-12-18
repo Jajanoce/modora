@@ -71,7 +71,7 @@
 			.matchMedia('(prefers-color-scheme: dark)')
 			.addEventListener('change', () => syncTheme(location.hostname, location.pathname));
 
-		// In the desktop app, marketing/docs/blog links open in the system
+		// In the desktop app, marketing/docs links open in the system
 		// browser instead of navigating the webview.
 		document.addEventListener('click', (e) => {
 			if (!isDesktopBuild()) return;

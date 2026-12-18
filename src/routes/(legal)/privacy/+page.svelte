@@ -212,7 +212,7 @@
 		min-width: 0;
 	}
 
-	/* Load-in matching the blog post header rhythm. */
+	/* Load-in matching the landing page header rhythm. */
 	.legal-header,
 	.legal-summary {
 		animation: legalEnter 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
