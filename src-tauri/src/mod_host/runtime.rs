@@ -346,6 +346,10 @@ pub(crate) trait InvalidationSink: Send + Sync {
     fn process(&self, _: &str, _: ProcessView) {}
     /// One accepted conversation intent. It never bumps the registry revision.
     fn intent(&self, _: Intent) {}
+    /// One targeted wake-stop notice; false means the delivery failed.
+    fn wake_stop(&self, _: WakeStopTarget, _: WakeStopEvent) -> bool {
+        true
+    }
 }
 
 /// The single webview that receives an accepted conversation intent.
@@ -473,6 +477,12 @@ impl InvalidationSink for AppEvents {
         deliver_intent(main, overlay, intent, |target, intent| {
             let _ = self.app.emit_to(target.event_target(), "mod-host-intent", intent);
         });
+    }
+
+    fn wake_stop(&self, target: WakeStopTarget, event: WakeStopEvent) -> bool {
+        self.app
+            .emit_to(target.event_target(), WAKE_STOP_EVENT, event)
+            .is_ok()
     }
 }
 
@@ -732,6 +742,7 @@ struct Slot {
     process: ProcessRuntime,
     startup_error: Option<&'static str>,
     events: Outbox,
+    wake_stop: WakeStopHostState,
     shutting_down: bool,
 }
 
@@ -747,6 +758,7 @@ enum Notification {
     Revision(u64),
     Process(String, ProcessView),
     Intent(Intent),
+    WakeStop(WakeStopTarget, WakeStopEvent),
 }
 
 /// Tick cadence for automatic restarts and health. Tests advance the same path
@@ -773,6 +785,8 @@ pub(crate) struct ModHostState {
     sink: Arc<dyn InvalidationSink>,
     /// Ordered flag changes waiting for the owner's next tick.
     conversation: Arc<ConversationMailbox>,
+    /// Shared per-window conversation reports attached by the registered setup.
+    wake_reports: Arc<Mutex<Option<ConversationWindowsHandle>>>,
     ticker: Mutex<Option<Ticker>>,
 }
 
@@ -798,11 +812,13 @@ impl ModHostState {
                 process: ProcessRuntime::new(safe_mode),
                 startup_error,
                 events: Outbox::default(),
+                wake_stop: WakeStopHostState::default(),
                 shutting_down: false,
             })),
             policy,
             sink,
             conversation: Arc::new(ConversationMailbox::default()),
+            wake_reports: Arc::new(Mutex::new(None)),
             ticker: Mutex::new(None),
         }
         .started()
@@ -819,11 +835,13 @@ impl ModHostState {
                 process: ProcessRuntime::new(false),
                 startup_error: Some(error),
                 events: Outbox::default(),
+                wake_stop: WakeStopHostState::default(),
                 shutting_down: false,
             })),
             policy,
             sink,
             conversation: Arc::new(ConversationMailbox::default()),
+            wake_reports: Arc::new(Mutex::new(None)),
             ticker: Mutex::new(None),
         }
         .started()
@@ -902,6 +920,7 @@ impl ModHostState {
             (after > before).then_some(after),
             queued,
             intents,
+            Vec::new(),
         );
         drop(guard);
         if elected {
@@ -931,7 +950,7 @@ impl ModHostState {
         let result = operation(host, process, *shutting_down);
         let queued = process.take_pending();
         let intents = process.take_intents();
-        let elected = enqueue(events, None, queued, intents);
+        let elected = enqueue(events, None, queued, intents, Vec::new());
         drop(guard);
         if elected {
             self.flush();
@@ -1370,7 +1389,7 @@ fn tick(
             let restarts = process.take_restarts();
             let queued = process.take_pending();
             let intents = process.take_intents();
-            (enqueue(events, None, queued, intents), restarts)
+            (enqueue(events, None, queued, intents, Vec::new()), restarts)
         }
         _ => return,
     };
@@ -1404,6 +1423,101 @@ fn tick(
     }
 }
 
+fn reconcile_wake_stop_report(
+    slot: &mut Slot,
+    windows: &ConversationWindows,
+    transition: WindowReportTransition,
+    now: Instant,
+) {
+    let Slot { host, process, wake_stop, .. } = slot;
+    let host = host.as_ref();
+    let confirmation = windows.aggregate().confirmation_pending;
+    let speaking = windows.speaking_roles();
+    let conflict = speaking.len() > 1;
+
+    if transition.cleared {
+        let role = transition.role;
+        let bound = wake_stop.pending.as_ref().is_some_and(|pending| pending.window == role)
+            || wake_stop
+                .handoff
+                .as_ref()
+                .is_some_and(|guard| guard.window == role);
+        if bound {
+            wake_stop.pending = None;
+            wake_stop.handoff = None;
+            process.invalidate_wake_playback(now);
+        }
+    } else if transition.started_new_playback() {
+        wake_stop.pending = None;
+        wake_stop.handoff = None;
+        process.invalidate_wake_playback(now);
+    }
+
+    if let Some(pending) = wake_stop.pending.take() {
+        let target_ok = windows
+            .wake_stop_target()
+            .is_some_and(|(role, identity)| role == pending.window && identity == pending.playback);
+        let valid = !confirmation
+            && !conflict
+            && now < pending.deadline
+            && target_ok
+            && process.wake_stop_worker_generation(host, &pending.notice)
+                == Some(pending.worker_generation);
+        if valid {
+            wake_stop.pending = Some(pending);
+        }
+    }
+
+    if let Some(guard) = wake_stop.handoff.take() {
+        let process_pending = process.wake_handoff_pending();
+        let report = windows.report(guard.window);
+        let identity_matches = report.is_some_and(|report| {
+            report.playback.as_ref() == Some(&guard.playback)
+        });
+        let phase_matches = match speaking.as_slice() {
+            [] => report.is_some_and(|report| !report.flags.speaking),
+            [role] => {
+                *role == guard.window
+                    && report.is_some_and(|report| {
+                        report.flags.speaking && !report.flags.confirmation_pending
+                    })
+            }
+            _ => false,
+        };
+        let valid = process_pending
+            && process.wake_barge_in_authorized(host)
+            && now < guard.deadline
+            && !confirmation
+            && !conflict
+            && identity_matches
+            && phase_matches;
+        if valid {
+            wake_stop.handoff = Some(guard);
+        } else if process_pending {
+            process.cancel_wake_handoff();
+        }
+    }
+}
+
+fn apply_report_reconcile(
+    state: &ModHostState,
+    windows: &ConversationWindows,
+    transition: WindowReportTransition,
+    now: Instant,
+) -> Result<bool, &'static str> {
+    let mut slot = state.inner.lock().map_err(|_| STORAGE)?;
+    reconcile_wake_stop_report(&mut slot, windows, transition, now);
+    let queued = slot.process.take_pending();
+    let intents = slot.process.take_intents();
+    Ok(enqueue(
+        &mut slot.events,
+        None,
+        queued,
+        intents,
+        Vec::new(),
+    ))
+}
+
 /// One process operation under the slot lock, published only after the lock is
 /// released. The caller must not already hold it.
 fn mutate_process<R>(
@@ -1417,7 +1531,7 @@ fn mutate_process<R>(
     let result = operation(host.as_ref(), process, shutting_down);
     let queued = process.take_pending();
     let intents = process.take_intents();
-    let elected = enqueue(events, None, queued, intents);
+    let elected = enqueue(events, None, queued, intents, Vec::new());
     drop(guard);
     if elected {
         drain(inner, sink);
@@ -1433,10 +1547,16 @@ fn enqueue(
     revision: Option<u64>,
     queued: Vec<(String, ProcessView)>,
     intents: Vec<Intent>,
+    wake_stops: Vec<(WakeStopTarget, WakeStopEvent)>,
 ) -> bool {
     events.pending.extend(revision.map(Notification::Revision));
     events.pending.extend(queued.into_iter().map(|(id, view)| Notification::Process(id, view)));
     events.pending.extend(intents.into_iter().map(Notification::Intent));
+    events.pending.extend(
+        wake_stops
+            .into_iter()
+            .map(|(target, event)| Notification::WakeStop(target, event)),
+    );
     if events.draining {
         return false;
     }
@@ -1464,6 +1584,21 @@ fn drain(inner: &Mutex<Slot>, sink: &dyn InvalidationSink) {
                 Notification::Revision(revision) => sink.publish(revision),
                 Notification::Process(id, view) => sink.process(&id, view),
                 Notification::Intent(intent) => sink.intent(intent),
+                Notification::WakeStop(target, event) => {
+                    let token = event.token.clone();
+                    if !sink.wake_stop(target, event) {
+                        if let Ok(mut slot) = inner.lock() {
+                            if slot
+                                .wake_stop
+                                .pending
+                                .as_ref()
+                                .is_some_and(|pending| pending.token == token)
+                            {
+                                slot.wake_stop.pending = None;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1492,6 +1627,37 @@ fn report_conversation_state(
     flags: ConversationFlags,
 ) -> Result<(), &'static str> {
     reports.report(caller, conversation, flags)
+}
+
+pub(crate) fn attach_reports(state: &ModHostState, reports: &ConversationReports) {
+    if let Ok(mut attached) = state.wake_reports.lock() {
+        *attached = Some(Arc::clone(&reports.inner));
+    }
+}
+
+fn report_conversation_state_tracked(
+    caller: Caller,
+    reports: &ConversationReports,
+    conversation: &ConversationState,
+    state: &ModHostState,
+    flags: ConversationFlags,
+    generation: Option<u64>,
+    instance: Option<String>,
+    now: Instant,
+) -> Result<(), &'static str> {
+    let role = chat_role(caller.role)?;
+    let playback = ReportedPlayback::parse(generation, instance);
+    let (aggregate, drain) = {
+        let mut windows = reports.lock()?;
+        let transition = windows.update(role, flags, playback);
+        let drain = apply_report_reconcile(state, &windows, transition, now)?;
+        (windows.aggregate(), drain)
+    };
+    conversation.report(aggregate);
+    if drain {
+        state.flush();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2092,6 +2258,7 @@ mod tests {
         revisions: std::sync::Mutex<Vec<u64>>,
         process: std::sync::Mutex<Vec<(String, ProcessView)>>,
         intents: std::sync::Mutex<Vec<Intent>>,
+        wake_stops: std::sync::Mutex<Vec<(WakeStopTarget, WakeStopEvent)>>,
         /// Pauses the next process publish until the test releases it, proving
         /// that no slot lock is held while a sink runs. `skip_next` lets one
         /// publish through first, so a test can park on a later event.
@@ -2108,6 +2275,7 @@ mod tests {
                 revisions: std::sync::Mutex::new(Vec::new()),
                 process: std::sync::Mutex::new(Vec::new()),
                 intents: std::sync::Mutex::new(Vec::new()),
+                wake_stops: std::sync::Mutex::new(Vec::new()),
                 pause: std::sync::atomic::AtomicBool::new(false),
                 skip_next: std::sync::atomic::AtomicBool::new(false),
                 pause_revision: std::sync::atomic::AtomicBool::new(false),
@@ -2137,10 +2305,15 @@ mod tests {
             self.intents.lock().unwrap().clone()
         }
 
+        fn wake_stops(&self) -> Vec<(WakeStopTarget, WakeStopEvent)> {
+            self.wake_stops.lock().unwrap().clone()
+        }
+
         fn clear(&self) {
             self.revisions.lock().unwrap().clear();
             self.process.lock().unwrap().clear();
             self.intents.lock().unwrap().clear();
+            self.wake_stops.lock().unwrap().clear();
         }
     }
 
@@ -2166,6 +2339,11 @@ mod tests {
 
         fn intent(&self, intent: Intent) {
             self.intents.lock().unwrap().push(intent);
+        }
+
+        fn wake_stop(&self, target: WakeStopTarget, event: WakeStopEvent) -> bool {
+            self.wake_stops.lock().unwrap().push((target, event));
+            true
         }
     }
 
@@ -5816,6 +5994,31 @@ mod tests {
         assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
     }
+    fn report_host_playback(
+        caller: Caller,
+        reports: &ConversationReports,
+        conversation: &ConversationState,
+        state: &ModHostState,
+        speaking: bool,
+        confirmation_pending: bool,
+        generation: Option<u64>,
+        instance: Option<&str>,
+    ) -> Result<(), &'static str> {
+        report_conversation_state_tracked(
+            caller,
+            reports,
+            conversation,
+            state,
+            ConversationFlags {
+                speaking,
+                confirmation_pending,
+            },
+            generation,
+            instance.map(str::to_owned),
+            Instant::now(),
+        )
+    }
+
     #[test]
     fn wake_stop_playback_identity_validation_rejects_missing_and_invalid_values() {
         let valid = PlaybackIdentity::parse(Some(1), Some("mount-a".into())).unwrap();
@@ -5840,5 +6043,73 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wait_until(state: &ModHostState, message: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            state.advance_process(Instant::now());
+            if ready() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{message}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_legacy_conversation_reporting_dedupe_and_routing_are_unchanged() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        let reports = ConversationReports::default();
+        attach_reports(&state, &reports);
+        attach_conversation(&state, &conversation);
+        let report = |label: &str, speaking: bool, confirmation_pending: bool| {
+            report_host_playback(
+                caller(label),
+                &reports,
+                &conversation,
+                &state,
+                speaking,
+                confirmation_pending,
+                None,
+                None,
+            )
+            .unwrap();
+        };
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        wait_until(&state, "first ordinary intent never arrived", || {
+            sink.intents().len() >= 1
+        });
+        // Legacy flags without playback identity still suspend and fence TTS.
+        report("main", true, false);
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        wait_until(&state, "legacy TTS suspension never settled", || {
+            state.process_status(&main_caller()).unwrap().processes[0]
+                .process
+                .mic
+                == "tts-suspended"
+        });
+        assert_eq!(sink.intents().len(), 1);
+        assert!(sink.wake_stops().is_empty());
+        // An idle report from the other window does not clear the speaking slot.
+        report("overlay", false, false);
+        assert!(conversation.flags().speaking);
+        report("main", false, false);
+        wait_until(&state, "ordinary routing did not resume", || {
+            sink.intents().len() >= 2
+        });
+        assert_eq!(
+            sink.intents()
+                .iter()
+                .map(|intent| (intent.lease, intent.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "  synthetic transcript  "), (2, "  synthetic transcript  ")]
+        );
+        assert!(sink.wake_stops().is_empty());
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
 
 }
