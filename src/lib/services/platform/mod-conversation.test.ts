@@ -536,6 +536,7 @@ function wakeTransport(options: {
 	stop?: () => void;
 	stopIdle?: boolean;
 	currentFlags?: () => ConversationFlags;
+	report?: (flags: ConversationFlags, index: number) => Promise<void> | void;
 } = {}) {
 	const events: string[] = [];
 	const reports: ConversationFlags[] = [];
@@ -566,6 +567,7 @@ function wakeTransport(options: {
 						? 'report:confirming'
 						: 'report:speaking'
 			);
+			await options.report?.({ ...flags }, reports.length - 1);
 		},
 		acknowledgeWakeStop: async (token) => {
 			events.push(`ack:${token}`);
@@ -773,6 +775,63 @@ test('a failing stop callback does not acknowledge and leaves the bridge usable'
 	f.bridge.update(idleWithIdentity);
 	await nextTask();
 	assert.deepEqual(f.reports.at(-1), idleWithIdentity);
+	f.bridge.dispose();
+});
+
+test('a transient confirmation during a delayed report invalidates the acknowledged wake before idle', async () => {
+	const reportGate = deferred();
+	const ackGate = deferred();
+	const f = await speakingWake({
+		ack: () => ackGate.promise,
+		stopIdle: true,
+		report: (_flags, index) => (index === 0 ? reportGate.promise : undefined)
+	});
+	f.deliverWake(wakeNotice());
+	await nextTask();
+	assert.deepEqual(f.events, ['report:speaking', 'stop', 'ack:wake-stop-1']);
+
+	// Confirmation opens and closes while the report and ack responses are delayed.
+	const confirming = { ...idleWithIdentity, confirmationPending: true };
+	f.bridge.update(confirming);
+	f.bridge.update(idleWithIdentity);
+	reportGate.resolve();
+	ackGate.resolve();
+	await settle();
+
+	assert.deepEqual(f.events, [
+		'report:speaking',
+		'stop',
+		'ack:wake-stop-1',
+		'report:confirming',
+		'report:idle'
+	]);
+	assert.deepEqual(f.reports, [speakingWithIdentity, confirming, idleWithIdentity]);
+	f.bridge.dispose();
+});
+
+test('a true-to-true replacement ending during a delayed report cancels the wake via its new identity', async () => {
+	const reportGate = deferred();
+	const ackGate = deferred();
+	const f = await speakingWake({
+		ack: () => ackGate.promise,
+		report: (_flags, index) => (index === 0 ? reportGate.promise : undefined)
+	});
+	f.deliverWake(wakeNotice());
+	await nextTask();
+	assert.deepEqual(f.events, ['report:speaking', 'stop', 'ack:wake-stop-1']);
+
+	// The stop callback has not published idle yet, so generation 3 replaces
+	// generation 2 while speaking and ends before the delayed report completes.
+	const replacement = { ...speakingWithIdentity, playbackGeneration: 3 };
+	const replacementIdle = { ...idleWithIdentity, playbackGeneration: 3 };
+	f.bridge.update(replacement);
+	f.bridge.update(replacementIdle);
+	reportGate.resolve();
+	ackGate.resolve();
+	await settle();
+
+	assert.deepEqual(f.events, ['report:speaking', 'stop', 'ack:wake-stop-1', 'report:idle']);
+	assert.deepEqual(f.reports, [speakingWithIdentity, replacementIdle]);
 	f.bridge.dispose();
 });
 

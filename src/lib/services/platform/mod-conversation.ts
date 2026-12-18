@@ -135,6 +135,8 @@ export function connectModConversation({
 		timer?: ReturnType<typeof setTimeout>;
 	}
 	let pendingStop: PendingStop | null = null;
+	let wakeStopContext: { playbackGeneration: number; playbackInstance: string } | null = null;
+	let pendingInvalidation: ConversationFlags | null = null;
 
 	function cancelRetry() {
 		if (retryTimer === undefined) return;
@@ -152,6 +154,25 @@ export function connectModConversation({
 			);
 		}
 		return true;
+	}
+
+	function matchesWakeStopIdentity(
+		flags: ConversationFlags,
+		context: { playbackGeneration: number; playbackInstance: string }
+	) {
+		return (
+			(flags.playbackGeneration === undefined ||
+				flags.playbackGeneration === context.playbackGeneration) &&
+			(flags.playbackInstance === undefined ||
+				flags.playbackInstance === context.playbackInstance)
+		);
+	}
+
+	function invalidatesWakeStop(
+		flags: ConversationFlags,
+		context: { playbackGeneration: number; playbackInstance: string }
+	) {
+		return flags.confirmationPending || !matchesWakeStopIdentity(flags, context);
 	}
 
 	function settlePendingStop(pending: PendingStop) {
@@ -181,7 +202,7 @@ export function connectModConversation({
 			exhausted ||
 			!desired ||
 			sameFlags(acknowledged, desired) ||
-			heldIdle(desired)
+			(!pendingInvalidation && heldIdle(desired))
 		) {
 			return;
 		}
@@ -190,10 +211,19 @@ export function connectModConversation({
 	}
 
 	async function flush() {
-		const flags = desired;
+		let flags = desired;
+		let forced = false;
 		try {
+			if (disposed || !flags) return;
 			if (
-				disposed ||
+				pendingInvalidation &&
+				wakeStopContext &&
+				!invalidatesWakeStop(flags, wakeStopContext)
+			) {
+				flags = pendingInvalidation;
+				forced = true;
+			}
+			if (
 				!flags ||
 				sameFlags(acknowledged, flags) ||
 				heldIdle(flags)
@@ -207,10 +237,30 @@ export function connectModConversation({
 			acknowledged = flags;
 			retryIndex = 0;
 			if (!flags.speaking && !flags.confirmationPending) mayBeBusy = false;
+			if (
+				wakeStopContext &&
+				(flags.confirmationPending ||
+					!flags.speaking ||
+					!matchesWakeStopIdentity(flags, wakeStopContext))
+			) {
+				wakeStopContext = null;
+				pendingInvalidation = null;
+			}
 		} catch {
 			// The host might have applied the request before the reply failed.
 			acknowledged = undefined;
-			if (disposed || desired !== flags) return;
+			if (disposed) return;
+			if (forced) {
+				if (
+					!wakeStopContext ||
+					(desired && invalidatesWakeStop(desired, wakeStopContext))
+				) {
+					pendingInvalidation = null;
+					if (desired !== flags) return;
+				}
+			} else if (desired !== flags) {
+				return;
+			}
 			const delay = RETRY_DELAYS_MS[retryIndex++];
 			if (delay === undefined) {
 				exhausted = true;
@@ -243,6 +293,11 @@ export function connectModConversation({
 		}
 
 		rememberToken(notice.token);
+		wakeStopContext = {
+			playbackGeneration: notice.playbackGeneration,
+			playbackInstance: notice.playbackInstance
+		};
+		pendingInvalidation = null;
 		const pending: PendingStop = {
 			token: notice.token,
 			playbackGeneration: notice.playbackGeneration,
@@ -255,6 +310,8 @@ export function connectModConversation({
 		try {
 			stopPlayback();
 		} catch {
+			wakeStopContext = null;
+			pendingInvalidation = null;
 			settlePendingStop(pending);
 			return;
 		}
@@ -300,6 +357,9 @@ export function connectModConversation({
 	return {
 		update(flags: ConversationFlags) {
 			if (disposed) return;
+			if (wakeStopContext && flags.confirmationPending && !pendingInvalidation) {
+				pendingInvalidation = { ...flags };
+			}
 			if (pendingStop && !heldIdle(flags)) {
 				settlePendingStop(pendingStop);
 			}
@@ -324,6 +384,8 @@ export function connectModConversation({
 				if (pending.timer !== undefined) clearTimeout(pending.timer);
 				pendingStop = null;
 			}
+			wakeStopContext = null;
+			pendingInvalidation = null;
 			if (!mayBeBusy) return;
 			const clear = () => {
 				void (async () => {
