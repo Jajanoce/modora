@@ -58,6 +58,8 @@ import {
 import type { McpCollectedToolCall, McpTool } from '$lib/types/mcp';
 import type { TTSProvider } from '$lib/types';
 import type { EventDefinition } from '$lib/types/events';
+import type { PlaybackIdentity } from '$lib/stores/tts-store-logic';
+import { connectDesktopModConversation, type ConversationFlags } from '$lib/services/platform/mod-conversation';
 
 export interface CompanionChatHooks {
 	/** Toggle the typing indicator. */
@@ -136,6 +138,37 @@ export function cancelActiveTurn() {
 	activeTurn?.abort(new Error('Stopped'));
 }
 
+/** Stop the real TTS queue/stream and abort the current companion turn. */
+export function stopCompanionPlayback() {
+	ttsStore.stop();
+	cancelActiveTurn();
+}
+
+/** Current trusted conversation flags, including the live playback identity. */
+export function companionConversationFlags(): ConversationFlags {
+	return {
+		speaking: ttsStore.isSpeaking,
+		confirmationPending: mcpStore.pendingConfirmation !== null,
+		...(ttsStore.playbackIdentity ?? {})
+	};
+}
+
+/** Desktop mod-host conversation bridge wired to wake-stop playback cancellation. */
+export function connectCompanionConversation(
+	enabled: boolean,
+	submit: (text: string) => void | Promise<void>
+) {
+	return connectDesktopModConversation(
+		enabled,
+		() => !ttsStore.isSpeaking && mcpStore.pendingConfirmation === null,
+		submit,
+		{
+			stopPlayback: stopCompanionPlayback,
+			currentFlags: companionConversationFlags
+		}
+	);
+}
+
 export async function sendCompanionMessage(
 	content: string,
 	images: PreparedImage[],
@@ -184,6 +217,7 @@ export async function sendCompanionMessage(
 	// Tracks whether an OmniVoice streaming TTS session was started for this
 	// turn. Declared here so the error path can cancel it.
 	let streamingTTS = false;
+	let streamingIdentity: PlaybackIdentity | undefined;
 	// The finished reply, so a Stop during post-processing can still tidy the bubble.
 	let finishedReply: string | undefined;
 	// The last "retrying" toast, cleared when the turn settles so it can't
@@ -273,6 +307,7 @@ export async function sendCompanionMessage(
 			speechState?.enabled && displayTtsProvider === 'omnivoice'
 				? await ttsStore.beginStreaming(ttsOptions)
 				: false;
+		if (streamingTTS) streamingIdentity = ttsStore.playbackIdentity;
 		const stream = new TurnStream(displayTtsProvider === 'omnivoice', {
 			show: (text) => chatStore.updateLastMessage(text),
 			speak: streamingTTS ? (chunk) => ttsStore.feedStreaming(chunk) : undefined
@@ -451,7 +486,7 @@ export async function sendCompanionMessage(
 
 		await keepShownImages(images, turn.newMemory);
 	} catch (err) {
-		if (streamingTTS) ttsStore.cancelStreaming();
+		if (streamingTTS) ttsStore.cancelStreaming(streamingIdentity);
 		if (signal.aborted) {
 			if (finishedReply !== undefined) {
 				const { cleanedText } = extractReminderTags(finishedReply);

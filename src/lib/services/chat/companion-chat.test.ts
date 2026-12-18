@@ -29,6 +29,8 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	const hints: string[] = [];
 	const said: string[] = [];
 	let cancels = 0;
+	let stops = 0;
+	let lastCancelIdentity: unknown;
 	const messages: { id: string; role: string; content: string }[] = [];
 	const chatStore = {
 		messages, isLoading: false, error: null as string | null,
@@ -60,6 +62,8 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		animationLibraryStore: { enabledForLlm: [] },
 		reminderStore: { upcoming: [] },
 		ttsStore: {
+			isSpeaking: false,
+			playbackIdentity: { playbackGeneration: 2, playbackInstance: 'mount-test' },
 			beginStreaming: async () => {
 				speechStarted = true;
 				buffer = new StreamingSpeechBuffer({ defaultLanguage: 'en', onSegment: (s) => spoken.push(s) });
@@ -67,7 +71,8 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			},
 			feedStreaming: (chunk: string) => buffer?.feed(chunk),
 			endStreaming: async () => { buffer?.flush(); },
-			cancelStreaming: () => { cancels++; buffer?.reset(); },
+			cancelStreaming: (expected?: unknown) => { cancels++; lastCancelIdentity = expected; buffer?.reset(); },
+			stop: () => { stops++; },
 			speak: (text: string) => { said.push(text); }
 		},
 		chatHintStore: {
@@ -83,6 +88,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		keepImage: async () => {},
 		mcpStore: {
 			ensureTools: async () => {},
+			pendingConfirmation: null as { id: string } | null,
 			hasActiveTools: false,
 			tools: [],
 			servers: [],
@@ -122,6 +128,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	const server = await createServer({
 		root, configFile: false, server: { middlewareMode: true }, appType: 'custom',
 		resolve: { alias: [
+			{ find: '$lib/services/platform/mod-conversation', replacement: `${root}/src/lib/services/platform/mod-conversation.ts` },
 			...Object.keys(replacements).map((key) => ({
 				find: key.replace('src/lib/', '$lib/'), replacement: '\0companion-test:' + key
 			})),
@@ -139,7 +146,12 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		}]
 	});
 	try {
-		const { sendCompanionMessage, cancelActiveTurn } = await server.ssrLoadModule('/src/lib/services/chat/companion-chat.ts');
+		const {
+			sendCompanionMessage,
+			cancelActiveTurn,
+			stopCompanionPlayback,
+			companionConversationFlags
+		} = await server.ssrLoadModule('/src/lib/services/chat/companion-chat.ts');
 		const { streamChat } = await server.ssrLoadModule('/src/lib/services/llm/transport.ts');
 		const { POST } = await server.ssrLoadModule('/src/routes/api/chat/+server.ts');
 		const state = '\n```json\n{"mood_change":{"emotion":"happy","intensity_delta":2},"new_memory":"They are learning Spanish"}\n```\nDuplicate text must stay hidden.';
@@ -915,7 +927,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			} }), { headers: { 'Content-Type': 'text/event-stream' } });
 		const resetTurn = () => {
 			messages.length = 0; spoken = []; turns.length = 0; thinking.length = 0;
-			hints.length = 0; said.length = 0; cancels = 0; chatStore.error = null;
+			hints.length = 0; said.length = 0; cancels = 0; stops = 0; lastCancelIdentity = undefined; chatStore.error = null;
 			fixtures.chatHintStore.hint = null;
 			fixtures.chatDraftStore.draft = ''; fixtures.chatDraftStore.pending.length = 0;
 		};
@@ -1447,6 +1459,51 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			assert.equal(fixtures.chatDraftStore.draft, 'Look at this');
 			assert.equal(fixtures.chatDraftStore.pending.length, 1);
 			assert.equal(messages.length, 0);
+		});
+		await t.test('wake stop stops real TTS and aborts the active streaming turn', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
+			const provider = speech.activeProvider;
+			speech.activeProvider = 'omnivoice';
+			(fixtures.ttsStore as unknown as { isSpeaking: boolean }).isSpeaking = true;
+			try {
+				assert.deepEqual(companionConversationFlags(), {
+					speaking: true,
+					confirmationPending: false,
+					playbackGeneration: 2,
+					playbackInstance: 'mount-test'
+				});
+				fixtures.mcpStore.pendingConfirmation = { id: 'confirm' };
+				assert.deepEqual(companionConversationFlags(), {
+					speaking: true,
+					confirmationPending: true,
+					playbackGeneration: 2,
+					playbackInstance: 'mount-test'
+				});
+				fixtures.mcpStore.pendingConfirmation = null;
+
+				let firstChunk!: () => void;
+				const gotChunk = new Promise<void>((resolve) => (firstChunk = resolve));
+				t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+					const first = sse('Hello the');
+					setTimeout(firstChunk, 10);
+					return hangingStream(init.signal, first);
+				});
+				const turn = sendCompanionMessage('Hello', [], { ...hooks, setTyping: () => {} });
+				await gotChunk;
+				stopCompanionPlayback();
+				await turn;
+				assert.equal(stops, 1, 'the real TTS queue/stream is stopped');
+				assert.deepEqual(lastCancelIdentity, {
+					playbackGeneration: 2,
+					playbackInstance: 'mount-test'
+				});
+				assert.equal(cancels, 1, 'the aborted streaming session is cancelled with its identity');
+				assert.equal(chatStore.isLoading, false);
+				assert.deepEqual(hints, ['Stopped']);
+			} finally {
+				speech.activeProvider = provider;
+				(fixtures.ttsStore as unknown as { isSpeaking: boolean }).isSpeaking = false;
+			}
 		});
 	} finally {
 		buffer?.reset();
