@@ -15,6 +15,11 @@ const payload = (id: string, text = '  exact transcript  ') => ({
 });
 const nextTask = () => new Promise<void>((resolve) => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 6; i++) await nextTask(); };
+function deferred() {
+	let resolve!: () => void;
+	const promise = new Promise<void>((res) => { resolve = res; });
+	return { promise, resolve };
+}
 
 function withTauriStub(label: string) {
 	const calls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
@@ -520,13 +525,270 @@ test('dispose sends one idle cleanup for busy state and never retries a rejected
 	assert.deepEqual(f.reports, [talking, idle], 'rejected cleanup is best-effort with no retry');
 });
 
+const wakeNotice = (token = 'wake-stop-1', extra: Record<string, unknown> = {}) => ({
+	token,
+	...playbackIdentity,
+	...extra
+});
+
+function wakeTransport(options: {
+	ack?: (token: string) => Promise<void>;
+	stop?: () => void;
+	stopIdle?: boolean;
+	currentFlags?: () => ConversationFlags;
+} = {}) {
+	const events: string[] = [];
+	const reports: ConversationFlags[] = [];
+	let onWake = (_payload: unknown) => {};
+	let onIntent = (_payload: unknown) => {};
+	let stopped = 0;
+	let wakeStopped = 0;
+	const bridge = connectModConversation({
+		enabled: true,
+		listen: async (handler) => {
+			onIntent = handler;
+			return () => {
+				stopped++;
+			};
+		},
+		listenWakeStop: async (handler) => {
+			onWake = handler;
+			return () => {
+				wakeStopped++;
+			};
+		},
+		report: async (flags) => {
+			reports.push({ ...flags });
+			events.push(
+				!flags.speaking && !flags.confirmationPending
+					? 'report:idle'
+					: flags.confirmationPending
+						? 'report:confirming'
+						: 'report:speaking'
+			);
+		},
+		acknowledgeWakeStop: async (token) => {
+			events.push(`ack:${token}`);
+			await options.ack?.(token);
+		},
+		stopPlayback: () => {
+			events.push('stop');
+			if (options.stop) options.stop();
+			else if (options.stopIdle) bridge.update(idleWithIdentity);
+		},
+		currentFlags: options.currentFlags,
+		canSubmit: () => true,
+		submit: () => {}
+	});
+	return {
+		bridge,
+		events,
+		reports,
+		deliverWake: (payload: unknown) => onWake(payload),
+		deliverIntent: (payload: unknown) => onIntent(payload),
+		stopped: () => stopped,
+		wakeStopped: () => wakeStopped
+	};
+}
+
+async function speakingWake(options: Parameters<typeof wakeTransport>[0] = {}) {
+	const f = wakeTransport(options);
+	f.bridge.update(speakingWithIdentity);
+	await nextTask();
+	return f;
+}
+
+test('wake stop holds idle until the one acknowledgment and stops playback first', async () => {
+	const ack = deferred();
+	const f = await speakingWake({ ack: () => ack.promise, stopIdle: true });
+	assert.deepEqual(f.reports, [speakingWithIdentity]);
+
+	f.deliverWake(wakeNotice());
+	f.deliverWake(wakeNotice());
+	f.deliverWake(wakeNotice('wake-stop-2'));
+	await nextTask();
+	assert.deepEqual(
+		f.events,
+		['report:speaking', 'stop', 'ack:wake-stop-1'],
+		'stop and one ack precede any idle report'
+	);
+	assert.deepEqual(f.reports, [speakingWithIdentity], 'idle report is held while ack is pending');
+
+	ack.resolve();
+	await settle();
+	assert.deepEqual(f.events, ['report:speaking', 'stop', 'ack:wake-stop-1', 'report:idle']);
+	assert.deepEqual(f.reports, [speakingWithIdentity, idleWithIdentity]);
+
+	f.deliverWake(wakeNotice());
+	await settle();
+	assert.deepEqual(
+		f.events,
+		['report:speaking', 'stop', 'ack:wake-stop-1', 'report:idle'],
+		'duplicate token never acks again'
+	);
+	f.bridge.dispose();
+});
+
+test('drops malformed, stale, unrelated and confirmation-pending wake notices', async () => {
+	let stops = 0;
+	const f = await speakingWake({
+		ack: async () => {},
+		stop: () => {
+			stops++;
+		}
+	});
+	for (const payload of [
+		null,
+		undefined,
+		'wake-stop-1',
+		{},
+		{ ...wakeNotice(), token: '' },
+		{ ...wakeNotice(), token: 4 },
+		{ ...wakeNotice(), playbackGeneration: 0 },
+		{ ...wakeNotice(), playbackGeneration: -1 },
+		{ ...wakeNotice(), playbackGeneration: 2.5 },
+		{ ...wakeNotice(), playbackGeneration: '2' },
+		{ ...wakeNotice(), playbackInstance: '' },
+		{ ...wakeNotice(), playbackInstance: 'has space' },
+		{ ...wakeNotice(), playbackInstance: 'x'.repeat(129) },
+		{ ...wakeNotice(), playbackInstance: 'non-\u00e9' }
+	]) {
+		f.deliverWake(payload);
+	}
+	f.deliverWake(wakeNotice('old', { playbackGeneration: 1 }));
+	f.deliverWake(wakeNotice('other', { playbackInstance: 'mount-b' }));
+	await settle();
+	assert.equal(stops, 0);
+	assert.equal(f.events.filter((event) => event.startsWith('ack:')).length, 0);
+
+	for (const [update, token] of [
+		[{ ...speakingWithIdentity, confirmationPending: true }, 'confirming'],
+		[idleWithIdentity, 'expired']
+	] as const) {
+		f.bridge.update(update);
+		await nextTask();
+		f.deliverWake(wakeNotice(token));
+		await settle();
+		assert.equal(stops, 0);
+		assert.equal(f.events.filter((event) => event.startsWith('ack:')).length, 0);
+	}
+	f.bridge.dispose();
+});
+
+test('wake stop matches the live playback identity, not only the last desired snapshot', async () => {
+	const f = await speakingWake({
+		ack: async () => {},
+		currentFlags: () => ({ ...idleWithIdentity })
+	});
+	f.deliverWake(wakeNotice());
+	await settle();
+	assert.equal(f.events.some((event) => event === 'stop' || event.startsWith('ack:')), false);
+	f.bridge.dispose();
+});
+
+test('ack rejection releases the held idle report with real flags and no retry', async () => {
+	const f = await speakingWake({
+		ack: async () => {
+			throw new Error('E_WAKE_STOP');
+		},
+		stopIdle: true
+	});
+	f.deliverWake(wakeNotice());
+	await settle();
+	assert.deepEqual(f.events, ['report:speaking', 'stop', 'ack:wake-stop-1', 'report:idle']);
+	assert.deepEqual(f.reports, [speakingWithIdentity, idleWithIdentity]);
+	f.bridge.update({ ...speakingWithIdentity, playbackGeneration: 4 });
+	await nextTask();
+	assert.equal(f.reports.at(-1)?.playbackGeneration, 4);
+	f.bridge.dispose();
+});
+
+test('a hung acknowledgment times out, releases real flags and ignores late settlement', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const ack = deferred();
+	const f = await speakingWake({ ack: () => ack.promise, stopIdle: true });
+	f.deliverWake(wakeNotice());
+	await nextTask();
+	assert.deepEqual(f.reports, [speakingWithIdentity], 'held before timeout');
+	await advance(t.mock.timers, 5000);
+	await settle();
+	assert.deepEqual(f.reports, [speakingWithIdentity, idleWithIdentity], 'timeout releases real idle flags');
+	ack.resolve();
+	await settle();
+	assert.deepEqual(f.reports, [speakingWithIdentity, idleWithIdentity], 'late acknowledgment is ignored');
+	f.bridge.dispose();
+});
+
+test('teardown releases the hold, reports real flags and ignores a late acknowledgment', async () => {
+	const ack = deferred();
+	const f = await speakingWake({ ack: () => ack.promise, stopIdle: true });
+	f.deliverWake(wakeNotice());
+	await nextTask();
+	assert.deepEqual(f.reports, [speakingWithIdentity]);
+	f.bridge.dispose();
+	await settle();
+	assert.deepEqual(f.reports, [speakingWithIdentity, idleWithIdentity]);
+	assert.equal(f.stopped(), 1);
+	assert.equal(f.wakeStopped(), 1);
+	ack.resolve();
+	await settle();
+	assert.deepEqual(f.reports, [speakingWithIdentity, idleWithIdentity], 'late acknowledgment after teardown is ignored');
+});
+
+test('a newer playback or confirmation supersedes a pending stop and ignores stale ack', async () => {
+	const newerStates = [
+		{ ...speakingWithIdentity, playbackGeneration: 3 },
+		{ ...idleWithIdentity, confirmationPending: true }
+	];
+	for (const next of newerStates) {
+		const ack = deferred();
+		const f = await speakingWake({ ack: () => ack.promise, stopIdle: true });
+		f.deliverWake(wakeNotice());
+		await nextTask();
+		assert.deepEqual(f.reports, [speakingWithIdentity], 'idle held');
+		f.bridge.update(next);
+		await nextTask();
+		assert.deepEqual(f.reports, [speakingWithIdentity, next], 'newer state is not dropped');
+		ack.resolve();
+		await settle();
+		assert.deepEqual(f.reports, [speakingWithIdentity, next], 'stale ack does not publish old idle');
+		f.bridge.dispose();
+	}
+});
+
+test('a failing stop callback does not acknowledge and leaves the bridge usable', async () => {
+	let acks = 0;
+	const f = await speakingWake({
+		ack: async () => {
+			acks++;
+		},
+		stop: () => {
+			throw new Error('stop failed');
+		}
+	});
+	f.deliverWake(wakeNotice());
+	await settle();
+	assert.equal(acks, 0);
+	assert.equal(f.reports.length, 1);
+	f.bridge.update(idleWithIdentity);
+	await nextTask();
+	assert.deepEqual(f.reports.at(-1), idleWithIdentity);
+	f.bridge.dispose();
+});
+
 test('web mode never listens, reports or schedules retry work', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout'] });
 	let listens = 0;
 	let reports = 0;
+	let wakeListens = 0;
+	let stops = 0;
+	let acks = 0;
 	const bridge = connectModConversation({
 		enabled: false,
 		listen: async () => { listens++; return () => {}; },
+		listenWakeStop: async () => { wakeListens++; return () => {}; },
+		acknowledgeWakeStop: async () => { acks++; },
+		stopPlayback: () => { stops++; },
 		report: async () => { reports++; },
 		canSubmit: () => true,
 		submit: () => {}
@@ -535,6 +797,47 @@ test('web mode never listens, reports or schedules retry work', async (t) => {
 	bridge.update(talking);
 	await nextTask();
 	await advance(t.mock.timers, 5000);
-	assert.deepEqual({ listens, reports }, { listens: 0, reports: 0 });
+	assert.deepEqual({ listens, reports, wakeListens, stops, acks }, { listens: 0, reports: 0, wakeListens: 0, stops: 0, acks: 0 });
 	bridge.dispose();
+});
+
+test('desktop adapter scopes wake-stop notices, reports identity and acknowledges via IPC', async () => {
+	const stub = withTauriStub('main');
+	try {
+		const identity = { playbackGeneration: 2, playbackInstance: 'mount-main' };
+		const speaking = { speaking: true, confirmationPending: false, ...identity };
+		const idle = { speaking: false, confirmationPending: false, ...identity };
+		let stopped = 0;
+		const current = { ...speaking };
+		let bridge!: ReturnType<typeof connectDesktopModConversation>;
+		bridge = connectDesktopModConversation(true, () => true, () => {}, {
+			stopPlayback: () => {
+				stopped++;
+				bridge.update(idle);
+			},
+			currentFlags: () => current
+		});
+		bridge.update(speaking);
+		await settle();
+		const listens = stub.calls.filter((call) => call.cmd === 'plugin:event|listen');
+		const intentListen = listens.find((call) => call.args.event === 'mod-host-intent');
+		const wakeListen = listens.find((call) => call.args.event === 'mod-host-wake-stop');
+		assert.ok(intentListen, 'intent listener registered');
+		assert.ok(wakeListen, 'wake-stop listener registered');
+		assert.deepEqual(intentListen?.args.target, { kind: 'WebviewWindow', label: 'main' });
+		assert.deepEqual(wakeListen?.args.target, { kind: 'WebviewWindow', label: 'main' });
+		const before = stub.calls.filter((call) => call.cmd === 'mod_host_conversation_state');
+		assert.deepEqual(before.map((call) => call.args), [speaking]);
+
+		stub.deliver(wakeListen?.args.handler, { token: 'wake-stop-7', ...identity });
+		await settle();
+		assert.equal(stopped, 1);
+		const ack = stub.calls.find((call) => call.cmd === 'mod_host_wake_stop_ack');
+		assert.deepEqual(ack?.args, { token: 'wake-stop-7' });
+		const reports = stub.calls.filter((call) => call.cmd === 'mod_host_conversation_state');
+		assert.deepEqual(reports.map((call) => call.args), [speaking, idle]);
+		bridge.dispose();
+	} finally {
+		stub.restore();
+	}
 });
