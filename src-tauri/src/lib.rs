@@ -198,9 +198,9 @@ mod tests {
 
     #[test]
     fn safe_mode_requires_the_explicit_launch_flag() {
-        assert!(!mod_safe_mode_requested(["utsuwa".into()]));
+        assert!(!mod_safe_mode_requested(["modora".into()]));
         assert!(mod_safe_mode_requested([
-            "utsuwa".into(),
+            "modora".into(),
             "--mod-safe-mode".into()
         ]));
         assert!(!mod_safe_mode_requested(["--mod-safe-mode=false".into()]));
