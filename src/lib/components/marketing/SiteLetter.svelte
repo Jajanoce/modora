@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { sectionUrl } from '$lib/config/links';
 	import { m } from '$lib/paraglide/messages';
 
 	// Scroll-reveal action. Fires once when an element enters the viewport,
@@ -37,7 +38,7 @@
 		lede = m.letter_lede(),
 		title = m.letter_title(),
 		body = m.letter_body(),
-		href = '/blog/starting-the-project',
+		href = sectionUrl('docs', '/overview/introduction'),
 		label = m.letter_link(),
 		external = false
 	}: {

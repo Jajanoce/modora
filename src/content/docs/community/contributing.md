@@ -102,12 +102,11 @@ src/
 │   ├── types/         # TypeScript types
 │   └── utils/         # Helpers
 ├── content/
-│   ├── blog/          # Blog posts
 │   └── docs/          # Documentation pages
 ├── routes/
 │   ├── api/           # Server routes (chat, models, TTS relays, MCP)
 │   ├── app/           # The app and its settings pages
-│   ├── blog/, docs/   # Website routes
+│   ├── docs/          # Website routes
 │   ├── download/      # Download page
 │   ├── overlay/       # Desktop overlay window
 │   └── +page.svelte   # Landing page

@@ -303,7 +303,7 @@ The MCP routes answer `404` unless `MCP_ENABLED` is `server` (or `both`). stdio 
 
 ### Marketing Site i18n
 
-The landing page is localized with Paraglide JS. English is at `/` and Japanese at `/ja`. Messages live in `messages/en.json` and `messages/ja.json`, and `project.inlang/` configures the project. The compiled output goes to `src/lib/paraglide/`, which is generated and not committed. `src/hooks.server.ts` runs the Paraglide middleware only for marketing routes, and `src/hooks.ts` removes the locale prefix before routing. The app, docs, and blog are English only.
+The landing page is localized with Paraglide JS. English is at `/` and Japanese at `/ja`. Messages live in `messages/en.json` and `messages/ja.json`, and `project.inlang/` configures the project. The compiled output goes to `src/lib/paraglide/`, which is generated and not committed. `src/hooks.server.ts` runs the Paraglide middleware only for marketing routes, and `src/hooks.ts` removes the locale prefix before routing. The app and docs are English only.
 
 ## Project Structure
 
@@ -348,12 +348,10 @@ src/
 ├── routes/
 │   ├── api/              # Server routes (web build only)
 │   ├── app/              # The app and its settings pages
-│   ├── blog/             # Blog
 │   ├── docs/             # Documentation site
 │   ├── download/         # Download page
 │   └── overlay/          # Desktop overlay window
 └── content/
-    ├── blog/             # Blog posts
     └── docs/             # Documentation pages
 src-tauri/                # Tauri desktop shell (Rust)
 tools/omnivoice/          # OmniVoice proxy (Python, Docker)

@@ -23,7 +23,6 @@
 		<nav class="hero-links" aria-label={m.nav_main()}>
 			<a href="/#features">{m.nav_features()}</a>
 			<a href={sectionUrl('docs')}>{m.nav_docs()}</a>
-			<a href="/blog">{m.nav_blog()}</a>
 			<a href="/download">{m.nav_download()}</a>
 		</nav>
 

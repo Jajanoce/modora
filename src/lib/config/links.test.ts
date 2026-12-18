@@ -76,6 +76,8 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 			assert.doesNotMatch(messages[key], /Utsuwa|Juice Boxx|器/, `${locale}.${key}`);
 		}
 		assert.match(messages.footer_copyright, /AGPL-3\.0/);
+		assert.equal(Object.hasOwn(messages, 'nav_blog'), false, `${locale}.nav_blog`);
+		assert.equal(messages.letter_link, locale === 'en' ? 'Learn more' : '詳しく見る');
 	}
 	const terms = read('src/routes/(legal)/terms/+page.svelte');
 	const privacy = read('src/routes/(legal)/privacy/+page.svelte');
@@ -98,6 +100,16 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 	const letter = read('src/lib/components/marketing/SiteLetter.svelte');
 	assert.doesNotMatch(letter, /Utsuwa|JuiceBoxx|vessel/i);
 	assert.match(letter, /<span class="mark-glyph" aria-hidden="true">器<\/span>/);
+	assert.match(letter, /import \{ sectionUrl \} from '\$lib\/config\/links';/);
+	assert.match(letter, /href = sectionUrl\('docs', '\/overview\/introduction'\)/);
+	assert.doesNotMatch(letter, /\/blog/);
+	for (const path of [
+		'src/lib/components/marketing/SiteNav.svelte',
+		'src/lib/components/marketing/SiteFooter.svelte',
+		'src/lib/components/docs/DocsHeader.svelte'
+	]) {
+		assert.doesNotMatch(read(path), /nav_blog|\/blog/, path);
+	}
 	const site = read('src/lib/config/site.ts');
 	assert.match(site, /SITE_URL = 'https:\/\/modora\.dev'/);
 	assert.match(site, /DOCS_URL = 'https:\/\/docs\.modora\.dev'/);

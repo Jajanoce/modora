@@ -1,20 +1,16 @@
 <script lang="ts">
 	import '$lib/styles/site.css';
-	import type { PageData } from './$types';
 	import { SITE_URL } from '$lib/config/site';
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import ProviderIcons from '$lib/components/icons/ProviderIcons.svelte';
 	import HomeHero from '$lib/components/marketing/HomeHero.svelte';
 	import HomeScroller from '$lib/components/marketing/HomeScroller.svelte';
-	import HomeStories from '$lib/components/marketing/HomeStories.svelte';
 	import SiteFooter from '$lib/components/marketing/SiteFooter.svelte';
 	import PlatformLine from '$lib/components/marketing/PlatformLine.svelte';
 	import SiteLetter from '$lib/components/marketing/SiteLetter.svelte';
 	import SkyZone from '$lib/components/marketing/SkyZone.svelte';
 	import { m } from '$lib/paraglide/messages';
 	import { getLocale } from '$lib/paraglide/runtime';
-
-	let { data }: { data: PageData } = $props();
 
 	const locale = getLocale();
 	const canonical = locale === 'ja' ? `${SITE_URL}/ja` : SITE_URL;
@@ -204,10 +200,6 @@
 				</article>
 			</div>
 		</section>
-
-		{#if data.posts.length > 0}
-			<HomeStories posts={data.posts} />
-		{/if}
 
 		<!-- Closing CTA -->
 		<section class="cta" aria-labelledby="cta-title">

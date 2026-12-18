@@ -13,8 +13,6 @@
   <a href="https://app.modora.dev">Try it in your browser</a>
   ·
   <a href="https://docs.modora.dev">Docs</a>
-  ·
-  <a href="https://modora.dev/blog">Blog</a>
 </p>
 
 <p align="center">
@@ -287,12 +285,10 @@ modora/
 │   │   ├── types/          # TypeScript types
 │   │   └── utils/          # Utility functions
 │   ├── content/
-│   │   ├── blog/           # Blog post markdown content
 │   │   └── docs/           # Documentation site markdown content
 │   └── routes/
 │       ├── app/            # Main application routes
 │       ├── api/            # API routes
-│       ├── blog/           # Blog routes
 │       ├── docs/           # Documentation site routes
 │       └── overlay/        # Desktop overlay route
 ├── src-tauri/               # Tauri desktop app (Rust)

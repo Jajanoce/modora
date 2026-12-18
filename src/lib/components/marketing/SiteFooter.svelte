@@ -38,7 +38,6 @@
 		<div class="footer-col">
 			<p>{m.footer_resources()}</p>
 			<a href={sectionUrl('docs')}>{m.nav_docs()}</a>
-			<a href="/blog">{m.nav_blog()}</a>
 			<a href={GITHUB_RELEASES} target="_blank" rel="noopener noreferrer">{m.footer_releases()}</a>
 		</div>
 		<div class="footer-col">
