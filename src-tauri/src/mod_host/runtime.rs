@@ -23,7 +23,10 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -31,6 +34,137 @@ use tauri::{Emitter, EventTarget, Manager, Url};
 
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
 const STORAGE: &str = "E_STORAGE";
+const WAKE_STOP: &str = "E_WAKE_STOP";
+/// Same bounded lifetime as the broker's T3 wake handoff.
+const WAKE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Event delivered only to the one speaking window that owns a trusted wake stop.
+pub(crate) const WAKE_STOP_EVENT: &str = "mod-host-wake-stop";
+
+/// Window targeted by a wake-stop notice. It is derived from trusted conversation
+/// reports and never from focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WakeStopTarget {
+    Main,
+    Overlay,
+}
+
+impl WakeStopTarget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Overlay => "overlay",
+        }
+    }
+
+    fn event_target(self) -> EventTarget {
+        EventTarget::webview_window(self.label())
+    }
+}
+
+/// Targeted wake-stop payload. The token is opaque, host-pending and one-shot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WakeStopEvent {
+    pub(crate) token: String,
+    pub(crate) playback_generation: u64,
+    pub(crate) playback_instance: String,
+}
+
+/// Opaque playback identity supplied optionally by trusted conversation reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlaybackIdentity {
+    pub(crate) generation: u64,
+    pub(crate) instance: String,
+}
+
+const MAX_PLAYBACK_INSTANCE_BYTES: usize = 128;
+
+impl PlaybackIdentity {
+    /// Backward-compatible optional identity. Both parts are required while
+    /// speaking; zero generation, empty/whitespace/control/non-ASCII or
+    /// oversized instances are invalid and never eligible.
+    fn parse(generation: Option<u64>, instance: Option<String>) -> Option<Self> {
+        let generation = generation?;
+        let instance = instance?;
+        if generation == 0
+            || instance.is_empty()
+            || instance.len() > MAX_PLAYBACK_INSTANCE_BYTES
+            || !instance.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return None;
+        }
+        Some(Self {
+            generation,
+            instance,
+        })
+    }
+}
+
+/// Presence of the optional identity fields on a conversation report. Legacy
+/// reports omit both; a partial or malformed pair is invalid, never eligible.
+enum ReportedPlayback {
+    Missing,
+    Invalid,
+    Valid(PlaybackIdentity),
+}
+
+impl ReportedPlayback {
+    fn parse(generation: Option<u64>, instance: Option<String>) -> Self {
+        match (generation, instance) {
+            (None, None) => Self::Missing,
+            (generation, instance) => match PlaybackIdentity::parse(generation, instance) {
+                Some(identity) => Self::Valid(identity),
+                None => Self::Invalid,
+            },
+        }
+    }
+}
+
+static NEXT_WAKE_STOP_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_wake_stop_token() -> Option<String> {
+    let mut current = NEXT_WAKE_STOP_TOKEN.load(Ordering::Relaxed);
+    loop {
+        if current == u64::MAX {
+            return None;
+        }
+        match NEXT_WAKE_STOP_TOKEN.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Some(format!("wake-stop-{current}")),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingWakeStop {
+    token: String,
+    window: Role,
+    playback: PlaybackIdentity,
+    notice: WakeBargeInNotice,
+    worker_generation: u64,
+    deadline: Instant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WakeStopHandoffGuard {
+    window: Role,
+    playback: PlaybackIdentity,
+    notice: WakeBargeInNotice,
+    worker_generation: u64,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct WakeStopHostState {
+    pending: Option<PendingWakeStop>,
+    handoff: Option<WakeStopHandoffGuard>,
+}
 
 /// Event published after every committed revision. The payload carries only the
 /// revision; snapshots are re-read through an authenticated command.
@@ -202,6 +336,7 @@ pub(crate) struct Invalidation {
 pub(crate) use super::process::facade::ConversationState;
 use super::process::facade::{
     ConversationBridge, ConversationFlags, ConversationSink, Intent, TurnRequested,
+    WakeBargeInNotice,
 };
 
 pub(crate) trait InvalidationSink: Send + Sync {
@@ -341,49 +476,181 @@ impl InvalidationSink for AppEvents {
     }
 }
 
-/// Per-window conversation flags, aggregated for the host guard. Each trusted
+/// Per-window conversation flags and optional playback identity. Each trusted
 /// chat window owns only its own slot, so one window's idle report cannot clear
-/// the other window's busy state.
-#[derive(Default)]
+/// the other window's busy state. Identity is ineligible when missing or invalid.
 pub(crate) struct ConversationReports {
-    inner: Mutex<ConversationWindows>,
+    inner: ConversationWindowsHandle,
 }
 
-#[derive(Default, Clone, Copy)]
-struct ConversationWindows {
-    main: ConversationFlags,
-    overlay: ConversationFlags,
-}
+type ConversationWindowsHandle = Arc<Mutex<ConversationWindows>>;
 
-impl ConversationWindows {
-    fn aggregate(self) -> ConversationFlags {
-        ConversationFlags {
-            speaking: self.main.speaking || self.overlay.speaking,
-            confirmation_pending: self.main.confirmation_pending
-                || self.overlay.confirmation_pending,
+impl Default for ConversationReports {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(ConversationWindows::default())),
         }
     }
 }
 
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+struct WindowConversationReport {
+    flags: ConversationFlags,
+    playback: Option<PlaybackIdentity>,
+}
+
+#[derive(Default, Clone, Debug)]
+struct ConversationWindows {
+    main: WindowConversationReport,
+    overlay: WindowConversationReport,
+}
+
+#[derive(Clone, Debug)]
+struct WindowReportTransition {
+    role: Role,
+    previous: WindowConversationReport,
+    current: WindowConversationReport,
+    cleared: bool,
+}
+
+impl WindowReportTransition {
+    fn started_new_playback(&self) -> bool {
+        self.current.flags.speaking
+            && (!self.previous.flags.speaking || self.previous.playback != self.current.playback)
+    }
+}
+
+impl ConversationWindows {
+    fn aggregate(&self) -> ConversationFlags {
+        ConversationFlags {
+            speaking: self.main.flags.speaking || self.overlay.flags.speaking,
+            confirmation_pending: self.main.flags.confirmation_pending
+                || self.overlay.flags.confirmation_pending,
+        }
+    }
+
+    fn report(&self, role: Role) -> Option<&WindowConversationReport> {
+        match role {
+            Role::Main => Some(&self.main),
+            Role::Overlay => Some(&self.overlay),
+            Role::Other => None,
+        }
+    }
+
+    fn report_mut(&mut self, role: Role) -> Option<&mut WindowConversationReport> {
+        match role {
+            Role::Main => Some(&mut self.main),
+            Role::Overlay => Some(&mut self.overlay),
+            Role::Other => None,
+        }
+    }
+
+    fn update(
+        &mut self,
+        role: Role,
+        flags: ConversationFlags,
+        playback: ReportedPlayback,
+    ) -> WindowReportTransition {
+        let previous = self.report(role).cloned().unwrap_or_default();
+        let next_playback = match (flags.speaking, playback) {
+            (_, ReportedPlayback::Valid(identity)) => Some(identity),
+            (true, ReportedPlayback::Missing | ReportedPlayback::Invalid) => None,
+            // A legacy stop report omits both optional fields: retain the last
+            // identity so a normal stop is distinguishable from a new mount.
+            (false, ReportedPlayback::Missing) => previous.playback.clone(),
+            (false, ReportedPlayback::Invalid) => None,
+        };
+        let slot = self.report_mut(role).expect("trusted chat role");
+        slot.flags = flags;
+        slot.playback = next_playback;
+        WindowReportTransition {
+            role,
+            previous,
+            current: slot.clone(),
+            cleared: false,
+        }
+    }
+
+    fn clear(&mut self, role: Role) -> WindowReportTransition {
+        let previous = self.report(role).cloned().unwrap_or_default();
+        let slot = self.report_mut(role).expect("trusted chat role");
+        *slot = WindowConversationReport::default();
+        WindowReportTransition {
+            role,
+            previous,
+            current: slot.clone(),
+            cleared: true,
+        }
+    }
+
+    fn speaking_roles(&self) -> Vec<Role> {
+        let mut roles = Vec::new();
+        if self.main.flags.speaking {
+            roles.push(Role::Main);
+        }
+        if self.overlay.flags.speaking {
+            roles.push(Role::Overlay);
+        }
+        roles
+    }
+
+    /// The single currently speaking window with a valid playback identity.
+    /// Ambiguity, confirmation and missing/invalid identity yield none.
+    fn wake_stop_target(&self) -> Option<(Role, PlaybackIdentity)> {
+        if self.aggregate().confirmation_pending {
+            return None;
+        }
+        let speaking = self.speaking_roles();
+        if speaking.len() != 1 {
+            return None;
+        }
+        let role = speaking[0];
+        let report = self.report(role)?;
+        if report.flags.confirmation_pending {
+            return None;
+        }
+        Some((role, report.playback.clone()?))
+    }
+}
+
+fn chat_role(role: Role) -> Result<Role, &'static str> {
+    match role {
+        Role::Main | Role::Overlay => Ok(role),
+        Role::Other => Err(UNAUTHORIZED),
+    }
+}
+
+fn label_role(label: &str) -> Option<Role> {
+    match label {
+        "main" => Some(Role::Main),
+        "overlay" => Some(Role::Overlay),
+        _ => None,
+    }
+}
+
+fn wake_stop_target_for(role: Role) -> Option<WakeStopTarget> {
+    match role {
+        Role::Main => Some(WakeStopTarget::Main),
+        Role::Overlay => Some(WakeStopTarget::Overlay),
+        Role::Other => None,
+    }
+}
+
 impl ConversationReports {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, ConversationWindows>, &'static str> {
+        self.inner.lock().map_err(|_| STORAGE)
+    }
+
     fn report(
         &self,
         caller: Caller,
         conversation: &ConversationState,
         flags: ConversationFlags,
     ) -> Result<(), &'static str> {
-        let role = match caller.role {
-            Role::Main => Role::Main,
-            Role::Overlay => Role::Overlay,
-            Role::Other => return Err(UNAUTHORIZED),
-        };
+        let role = chat_role(caller.role)?;
         let aggregate = {
-            let mut windows = self.inner.lock().map_err(|_| STORAGE)?;
-            match role {
-                Role::Main => windows.main = flags,
-                Role::Overlay => windows.overlay = flags,
-                Role::Other => unreachable!(),
-            }
+            let mut windows = self.lock()?;
+            windows.update(role, flags, ReportedPlayback::Missing);
             windows.aggregate()
         };
         conversation.report(aggregate);
@@ -391,18 +658,12 @@ impl ConversationReports {
     }
 
     fn clear_window(&self, label: &str, conversation: &ConversationState) {
-        let role = match label {
-            "main" => Role::Main,
-            "overlay" => Role::Overlay,
-            _ => return,
+        let Some(role) = label_role(label) else {
+            return;
         };
-        let aggregate = match self.inner.lock() {
+        let aggregate = match self.lock() {
             Ok(mut windows) => {
-                match role {
-                    Role::Main => windows.main = ConversationFlags::default(),
-                    Role::Overlay => windows.overlay = ConversationFlags::default(),
-                    Role::Other => return,
-                }
+                windows.clear(role);
                 windows.aggregate()
             }
             Err(_) => return,
@@ -5555,4 +5816,29 @@ mod tests {
         assert_eq!(package_view(&state, RUTINAS_ID, RUTINAS_SCREEN), rutinas);
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, revision);
     }
+    #[test]
+    fn wake_stop_playback_identity_validation_rejects_missing_and_invalid_values() {
+        let valid = PlaybackIdentity::parse(Some(1), Some("mount-a".into())).unwrap();
+        assert_eq!((valid.generation, valid.instance.as_str()), (1, "mount-a"));
+        assert!(PlaybackIdentity::parse(
+            Some(2),
+            Some("4f0a8c1e-2f34-4d8a-9b0a-0123456789ab".into())
+        )
+        .is_some());
+        for (generation, instance) in [
+            (None, Some("mount-a".to_owned())),
+            (Some(1), None),
+            (Some(0), Some("mount-a".to_owned())),
+            (Some(1), Some(String::new())),
+            (Some(1), Some("has space".to_owned())),
+            (Some(1), Some("line\nbreak".to_owned())),
+            (Some(1), Some("non-ascii-\u{e9}".to_owned())),
+            (Some(1), Some("x".repeat(129))),
+        ] {
+            let label = format!("{generation:?} / {instance:?}");
+            assert!(PlaybackIdentity::parse(generation, instance).is_none(), "{label}");
+        }
+    }
+
+
 }
