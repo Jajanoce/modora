@@ -25,7 +25,7 @@ test('brain shortcut opens the graph and empty memories lead to Facts', async ({
 		'An unfinished memory'
 	);
 	await expect(page.locator('.memory-graph')).toHaveCount(0);
-	await page.getByRole('link', { name: 'Utsuwa home', exact: true }).click();
+	await page.getByRole('link', { name: 'Modora home', exact: true }).click();
 	await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveValue(
 		'Keep my draft'
 	);

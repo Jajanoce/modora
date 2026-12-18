@@ -38,7 +38,7 @@
 	<meta name="robots" content="noindex, nofollow" />
 	<!-- Shared app links still get a proper card -->
 	<meta property="og:type" content="website" />
-	<meta property="og:title" content="Utsuwa" />
+	<meta property="og:title" content="Modora" />
 	<meta property="og:description" content="Open-source AI companion with 3D VRM avatars, voice chat, and memory." />
 	<meta property="og:image" content={`${SITE_URL}/brand-assets/og-image.jpg`} />
 	<meta name="twitter:card" content="summary_large_image" />

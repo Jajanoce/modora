@@ -9,20 +9,20 @@
 </script>
 
 <svelte:head>
-	<title>Blog | Utsuwa: Development Updates and AI Companion News</title>
+	<title>Blog | Modora: Development Updates and AI Companion News</title>
 	<meta
 		name="description"
-		content="Development updates, release notes, and behind-the-scenes notes from building Utsuwa, the open-source AI companion with 3D VRM avatars."
+		content="Development updates, release notes, and behind-the-scenes notes from building Modora, the open-source AI companion with 3D VRM avatars."
 	/>
 	<link rel="canonical" href={`${SITE_URL}/blog`} />
 	<meta property="og:type" content="website" />
-	<meta property="og:title" content="Blog | Utsuwa" />
+	<meta property="og:title" content="Blog | Modora" />
 	<meta
 		property="og:description"
-		content="Development updates, release notes, and behind-the-scenes notes from building Utsuwa."
+		content="Development updates, release notes, and behind-the-scenes notes from building Modora."
 	/>
 	<meta property="og:url" content={`${SITE_URL}/blog`} />
-	<meta property="og:site_name" content="Utsuwa" />
+	<meta property="og:site_name" content="Modora" />
 	<meta property="og:image" content={`${SITE_URL}/brand-assets/og-image.jpg`} />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />

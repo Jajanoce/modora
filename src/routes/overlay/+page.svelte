@@ -336,8 +336,8 @@
 				class:rail-btn-danger={quitArmed}
 				onclick={() => quitConfirm.request()}
 				onblur={() => quitConfirm.cancel()}
-				aria-label={quitArmed ? 'Click again to quit Utsuwa' : 'Quit Utsuwa'}
-				title={quitArmed ? 'Click again to quit' : 'Quit Utsuwa'}
+				aria-label={quitArmed ? 'Click again to quit Modora' : 'Quit Modora'}
+				title={quitArmed ? 'Click again to quit' : 'Quit Modora'}
 			>
 				<Icon name="power" size={15} />
 			</button>

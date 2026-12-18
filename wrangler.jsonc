@@ -1,6 +1,6 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "utsuwa",
+	"name": "modora",
 	// adapter-cloudflare writes SvelteKit's worker here. Deploys use
 	// cloudflare-worker.js instead (see the cf:deploy scripts), which does the
 	// host routing and then hands off to this one.
@@ -16,9 +16,9 @@
 	// Production domains. The apex isn't here: a Cloudflare redirect rule sends
 	// it to www. Forks deploying elsewhere: swap in your own or drop this block.
 	"routes": [
-		{ "pattern": "www.utsuwa.ai", "custom_domain": true },
-		{ "pattern": "app.utsuwa.ai", "custom_domain": true },
-		{ "pattern": "docs.utsuwa.ai", "custom_domain": true }
+		{ "pattern": "www.modora.dev", "custom_domain": true },
+		{ "pattern": "app.modora.dev", "custom_domain": true },
+		{ "pattern": "docs.modora.dev", "custom_domain": true }
 	],
 	// No public workers.dev copy of the site; version previews stay on.
 	"workers_dev": false,

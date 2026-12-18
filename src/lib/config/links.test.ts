@@ -101,7 +101,16 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 	const site = read('src/lib/config/site.ts');
 	assert.match(site, /SITE_URL = 'https:\/\/modora\.dev'/);
 	assert.match(site, /DOCS_URL = 'https:\/\/docs\.modora\.dev'/);
-	assert.match(site, /GITHUB_REPO = 'https:\/\/github\.com\/JuiceBoxxGames\/utsuwa'/, 'upstream repo constant deferred to R5');
+	assert.match(site, /UPSTREAM_REPO = 'https:\/\/github\.com\/JuiceBoxxGames\/utsuwa'/);
+	assert.match(site, /GITHUB_REPO = UPSTREAM_REPO/);
+	assert.match(site, /GITHUB_RELEASES = `\$\{UPSTREAM_REPO\}\/releases`/);
+	assert.match(
+		site,
+		/Modora has no public repository yet; these point to the upstream Utsuwa project for AGPL source\/attribution\. Repoint to the Modora repo once published\./
+	);
+	const download = read('src/routes/download/+page.ts');
+	assert.doesNotMatch(download, /JuiceBoxxGames/);
+	assert.match(download, /prerender = true/);
 	for (const path of [
 		'src/lib/config/links.ts', 'src/lib/config/host-routing.ts', 'src/hooks.ts', 'vercel.json', 'static/robots.txt'
 	]) {
@@ -109,4 +118,18 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 		assert.doesNotMatch(source, /utsuwa\.ai|Utsuwa|JuiceBoxxGames/i, path);
 		assert.match(source, /modora\.dev/, path);
 	}
+});
+
+test('download page load returns empty assets without fetching upstream releases', async () => {
+	const { load, prerender } = await import('../../routes/download/+page.ts');
+	assert.equal(prerender, true);
+	let fetched = false;
+	const result = await load({
+		fetch: async () => {
+			fetched = true;
+			throw new Error('unexpected upstream fetch');
+		}
+	} as never);
+	assert.deepEqual(result, { assets: {} });
+	assert.equal(fetched, false);
 });

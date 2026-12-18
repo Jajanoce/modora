@@ -51,27 +51,27 @@
 </script>
 
 <svelte:head>
-	<title>Download Utsuwa: Free Open-Source AI Companion for Mac, Windows, Linux</title>
+	<title>Download Modora: Free Open-Source AI Companion for Mac, Windows, Linux</title>
 	<meta
 		name="description"
-		content="Download Utsuwa, the free and open-source AI companion with 3D VRM avatars, for macOS, Windows, and Linux, or run it in your browser. Self-hosted and privacy-first."
+		content="Download Modora, the free and open-source AI companion with 3D VRM avatars, for macOS, Windows, and Linux, or run it in your browser. Self-hosted and privacy-first."
 	/>
 	<link rel="canonical" href={`${SITE_URL}/download`} />
 	<meta property="og:type" content="website" />
-	<meta property="og:title" content="Download Utsuwa" />
+	<meta property="og:title" content="Download Modora" />
 	<meta
 		property="og:description"
 		content="Free and open source, for macOS, Windows, and Linux, or run it in your browser."
 	/>
 	<meta property="og:url" content={`${SITE_URL}/download`} />
-	<meta property="og:site_name" content="Utsuwa" />
+	<meta property="og:site_name" content="Modora" />
 	<meta property="og:image" content={`${SITE_URL}/brand-assets/og-image.jpg`} />
 	<meta name="twitter:card" content="summary_large_image" />
 	<meta name="twitter:image" content={`${SITE_URL}/brand-assets/og-image.jpg`} />
 	{@html `<script type="application/ld+json">${JSON.stringify({
 		'@context': 'https://schema.org',
 		'@type': 'SoftwareApplication',
-		name: 'Utsuwa',
+		name: 'Modora',
 		applicationCategory: 'MultimediaApplication',
 		operatingSystem: 'macOS, Windows, Linux, Web',
 		offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
@@ -100,7 +100,7 @@
 				<div class="dl-wrap">
 					<div class="dl-copy">
 						<p class="dl-eyebrow">Download</p>
-						<h1 id="dl-title" class="dl-title">Utsuwa for your desktop</h1>
+						<h1 id="dl-title" class="dl-title">Modora for your desktop</h1>
 						<p class="dl-lead">
 							A transparent overlay you can pin over anything, and a global hotkey to summon your companion. Free
 							and open source on every platform.
@@ -158,7 +158,7 @@
 			<div class="overlay-shot">
 				<img
 					{...marketingImage('/marketing/desktop-app.webp', '(max-width: 1180px) calc(100vw - 36px), 1110px')}
-					alt="The Utsuwa desktop overlay: a VRM companion floating on a macOS desktop"
+					alt="The Modora desktop overlay: a VRM companion floating on a macOS desktop"
 					loading="lazy"
 				/>
 			</div>

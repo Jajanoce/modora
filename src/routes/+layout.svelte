@@ -112,7 +112,7 @@
 </script>
 
 <svelte:head>
-	<title>Utsuwa</title>
+	<title>Modora</title>
 </svelte:head>
 
 {#if !redirecting}

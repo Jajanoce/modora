@@ -55,7 +55,7 @@
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />
 	<meta property="og:url" content={canonical} />
-	<meta property="og:site_name" content="Utsuwa" />
+	<meta property="og:site_name" content="Modora" />
 	<meta property="og:locale" content={locale === 'ja' ? 'ja_JP' : 'en_US'} />
 
 	<!-- Twitter Card -->
@@ -68,7 +68,7 @@
 	{@html `<script type="application/ld+json">${JSON.stringify({
 		'@context': 'https://schema.org',
 		'@type': 'SoftwareApplication',
-		name: 'Utsuwa',
+		name: 'Modora',
 		description:
 			'Open-source AI companion with 3D VRM avatars, voice chat, semantic memory, and multi-provider LLM support.',
 		url: SITE_URL,

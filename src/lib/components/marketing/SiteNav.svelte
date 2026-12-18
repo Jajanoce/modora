@@ -17,7 +17,7 @@
 <header class="site-header" class:on-page={variant === 'page'}>
 	<div class="site-header-inner">
 		<a href="/" class="brand" aria-label={m.nav_home()}>
-			<img src="/brand-assets/logo.svg" alt="Utsuwa" class="brand-logo" />
+			<img src="/brand-assets/logo.svg" alt="Modora" class="brand-logo" />
 		</a>
 
 		<nav class="hero-links" aria-label={m.nav_main()}>

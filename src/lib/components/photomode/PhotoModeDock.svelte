@@ -68,7 +68,7 @@
 	}));
 
 	const STICKERS: Array<{ id: string; label: string; src: string }> = [
-		{ id: 'modora-logo', label: 'Utsuwa logo', src: '/brand-assets/logo.svg' }
+		{ id: 'modora-logo', label: 'Modora logo', src: '/brand-assets/logo.svg' }
 	];
 
 	const activeBackgroundId = $derived(
