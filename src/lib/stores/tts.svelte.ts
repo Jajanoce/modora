@@ -15,8 +15,14 @@ import { StreamingSpeechBuffer } from '$lib/services/tts/streaming-speech-buffer
 import {
 	canSpeak,
 	clearQueue,
+	createPlaybackInstance,
+	createPlaybackState,
 	enqueue,
+	isPlaybackCurrent,
+	reservePlayback,
 	runQueue,
+	startPlayback,
+	type PlaybackIdentity,
 	type QueueEngine,
 	type QueueItem
 } from './tts-store-logic';
@@ -30,8 +36,19 @@ function createTTSStore() {
 	let streamingBuffer: StreamingSpeechBuffer | null = null;
 	let streamingSessionId = 0;
 	let streamingDefaultLanguage = 'de';
+	const playback = $state(createPlaybackState(createPlaybackInstance()));
 
 	const orchestrator = new VoiceOrchestrator();
+
+	function reserveOwnership() {
+		const next = reservePlayback(playback);
+		playback.playbackId = next.playbackId;
+	}
+
+	function beginGeneration() {
+		const next = startPlayback(playback);
+		playback.playbackGeneration = next.playbackGeneration;
+	}
 
 	function reportError(error: unknown) {
 		lastError = error instanceof Error ? error.message : 'Voice playback failed';
@@ -80,11 +97,14 @@ function createTTSStore() {
 
 	const engine: QueueEngine = {
 		get snapshot() {
-			return { isSpeaking, queue };
+			return { isSpeaking, queue, playbackId: playback.playbackId };
 		},
 		set snapshot(value) {
 			isSpeaking = value.isSpeaking;
 			queue = value.queue;
+			if (value.playbackId !== undefined) {
+				playback.playbackId = value.playbackId;
+			}
 		},
 		play: async (item) => {
 			const segments = buildCompiledSegments(item.text, item.options);
@@ -97,6 +117,7 @@ function createTTSStore() {
 				return;
 			}
 
+			beginGeneration();
 			const scheduler = new SpeechScheduler(orchestrator);
 			await scheduler.beginPlan(segments, item.options, (analyser) => {
 				currentAnalyser = analyser;
@@ -117,7 +138,7 @@ function createTTSStore() {
 			return;
 		}
 
-		const next = enqueue(text, options, { isSpeaking, queue });
+		const next = enqueue(text, options, { isSpeaking, queue, playbackId: playback.playbackId });
 		queue = next.queue;
 		await processQueue();
 	}
@@ -131,18 +152,38 @@ function createTTSStore() {
 
 		stop();
 		const sessionId = ++streamingSessionId;
+		reserveOwnership();
+		const claimedPlaybackId = playback.playbackId;
 		streamingDefaultLanguage = options.language || 'en';
 		streamingBuffer = new StreamingSpeechBuffer({
 			defaultLanguage: streamingDefaultLanguage,
 			onSegment: (segment) => {
-				if (sessionId === streamingSessionId) orchestrator.pushSegment(segment);
+				if (sessionId === streamingSessionId && isPlaybackCurrent(playback, claimedPlaybackId)) {
+					orchestrator.pushSegment(segment);
+				}
 			}
 		});
-		await orchestrator.beginSession(options, {
-			onAnalyserUpdate: (analyser) => {
-				if (sessionId === streamingSessionId) currentAnalyser = analyser;
+		try {
+			await orchestrator.beginSession(options, {
+				onAnalyserUpdate: (analyser) => {
+					if (sessionId === streamingSessionId && isPlaybackCurrent(playback, claimedPlaybackId)) {
+						currentAnalyser = analyser;
+					}
+				}
+			});
+		} catch (error) {
+			if (sessionId === streamingSessionId && isPlaybackCurrent(playback, claimedPlaybackId)) {
+				streamingBuffer = null;
+				isSpeaking = false;
+				currentAnalyser = null;
+				reserveOwnership();
 			}
-		});
+			throw error;
+		}
+		if (sessionId !== streamingSessionId || !isPlaybackCurrent(playback, claimedPlaybackId)) {
+			return false;
+		}
+		beginGeneration();
 		isSpeaking = true;
 		return true;
 	}
@@ -155,6 +196,7 @@ function createTTSStore() {
 		const buffer = streamingBuffer;
 		if (!buffer) return;
 		const sessionId = streamingSessionId;
+		const claimedPlaybackId = playback.playbackId;
 		streamingBuffer = null;
 		buffer.flush();
 
@@ -164,19 +206,28 @@ function createTTSStore() {
 			console.error('Streaming TTS error:', error);
 			reportError(error);
 		} finally {
-			if (sessionId === streamingSessionId) {
+			if (sessionId === streamingSessionId && isPlaybackCurrent(playback, claimedPlaybackId)) {
 				isSpeaking = false;
 				currentAnalyser = null;
 			}
 		}
 	}
 
-	function cancelStreaming(): void {
+	function cancelStreaming(expected?: PlaybackIdentity): void {
+		if (
+			expected &&
+			(!isSpeaking ||
+				expected.playbackGeneration !== playback.playbackGeneration ||
+				expected.playbackInstance !== playback.playbackInstance)
+		) {
+			return;
+		}
 		streamingSessionId++;
 		streamingBuffer?.reset();
 		streamingBuffer = null;
 		// Also while endStreaming waits: interrupt() settles its endSession.
 		orchestrator.interrupt();
+		reserveOwnership();
 		isSpeaking = false;
 		currentAnalyser = null;
 	}
@@ -186,9 +237,12 @@ function createTTSStore() {
 		streamingBuffer?.reset();
 		streamingBuffer = null;
 		orchestrator.interrupt();
-		const cleared = clearQueue({ isSpeaking, queue });
+		const cleared = clearQueue({ isSpeaking, queue, playbackId: playback.playbackId });
 		isSpeaking = cleared.isSpeaking;
 		queue = cleared.queue;
+		if (cleared.playbackId !== undefined) {
+			playback.playbackId = cleared.playbackId;
+		}
 		currentAnalyser = null;
 	}
 
@@ -201,6 +255,12 @@ function createTTSStore() {
 		},
 		get lastError() {
 			return lastError;
+		},
+		get playbackIdentity(): PlaybackIdentity {
+			return {
+				playbackGeneration: playback.playbackGeneration,
+				playbackInstance: playback.playbackInstance
+			};
 		},
 		speak,
 		beginStreaming,

@@ -8,6 +8,11 @@ import {
 	finishCurrent,
 	clearQueue,
 	runQueue,
+	createPlaybackInstance,
+	createPlaybackState,
+	reservePlayback,
+	startPlayback,
+	isPlaybackCurrent,
 	type QueueSnapshot,
 	type QueueEngine
 } from './tts-store-logic.ts';
@@ -204,4 +209,105 @@ test('runQueue stops processing when the queue is cleared during playback', asyn
 	assert.equal(finished.length, 1);
 	assert.equal(engine.snapshot.isSpeaking, false);
 	assert.equal(engine.snapshot.queue.length, 0);
+});
+
+test('an older batch completion does not turn off a newer playback', async () => {
+	const played: string[] = [];
+	const finished: number[] = [];
+	const engine = makeEngine(enqueue('a', cloudOptions, empty));
+	let releaseA!: () => void;
+	engine.play = async (item) => {
+		played.push(item.text);
+		await new Promise<void>((resolve) => {
+			releaseA = resolve;
+		});
+	};
+	engine.onFinished = () => finished.push(1);
+
+	const staleRun = runQueue(engine);
+	assert.deepEqual(played, ['a']);
+
+	// Stop the first item, then let a newer playback claim ownership.
+	engine.snapshot = clearQueue(engine.snapshot);
+	engine.snapshot = enqueue('b', localOptions, engine.snapshot);
+	const newer = beginNext(engine.snapshot);
+	assert.equal(newer.item?.text, 'b');
+	engine.snapshot = newer.snapshot;
+
+	releaseA();
+	await staleRun;
+
+	assert.equal(engine.snapshot.isSpeaking, true, 'newer playback stays active');
+	assert.equal(finished.length, 0, 'stale completion does not clear newer playback');
+});
+
+test('playback identity is stable per mount and every start or replacement gets a fresh generation', () => {
+	const first = createPlaybackInstance();
+	const second = createPlaybackInstance();
+	assert.match(first, /^[\x21-\x7e]{1,128}$/, 'instance is a valid backend identity');
+	assert.notEqual(first, second, 'reloads/mounts get distinct instances');
+
+	let state = createPlaybackState('mount-a');
+	assert.deepEqual({ ...state }, {
+		playbackGeneration: 1,
+		playbackInstance: 'mount-a',
+		playbackId: 0
+	});
+
+	state = reservePlayback(state);
+	const firstId = state.playbackId;
+	assert.equal(isPlaybackCurrent(state, firstId), true);
+	state = startPlayback(state);
+	assert.deepEqual(
+		{ playbackGeneration: state.playbackGeneration, playbackInstance: state.playbackInstance },
+		{ playbackGeneration: 2, playbackInstance: 'mount-a' }
+	);
+
+	// A true -> true replacement claims a new owner and generation.
+	state = reservePlayback(state);
+	const replacementId = state.playbackId;
+	assert.notEqual(replacementId, firstId);
+	assert.equal(isPlaybackCurrent(state, firstId), false);
+	assert.equal(isPlaybackCurrent(state, replacementId), true);
+	state = startPlayback(state);
+	assert.deepEqual(
+		{ playbackGeneration: state.playbackGeneration, playbackInstance: state.playbackInstance },
+		{ playbackGeneration: 3, playbackInstance: 'mount-a' }
+	);
+
+	// Stopping invalidates in-flight ownership while keeping the matching false identity.
+	const stopped = reservePlayback(state);
+	assert.equal(isPlaybackCurrent(stopped, replacementId), false);
+	assert.deepEqual(
+		{ playbackGeneration: stopped.playbackGeneration, playbackInstance: stopped.playbackInstance },
+		{ playbackGeneration: 3, playbackInstance: 'mount-a' }
+	);
+});
+
+test('a stale batch completion does not drain a newer queue owner', async () => {
+	const played: string[] = [];
+	let releaseA!: () => void;
+	const engine = makeEngine(enqueue('a', cloudOptions, empty));
+	engine.play = async (item) => {
+		played.push(item.text);
+		if (item.text === 'a') {
+			await new Promise<void>((resolve) => {
+				releaseA = resolve;
+			});
+		}
+	};
+
+	const staleRun = runQueue(engine);
+	engine.snapshot = clearQueue(engine.snapshot);
+	engine.snapshot = enqueue('b', localOptions, engine.snapshot);
+
+	releaseA();
+	await staleRun;
+
+	assert.deepEqual(played, ['a'], 'stale completion does not start the queued item');
+	assert.equal(engine.snapshot.isSpeaking, false);
+	assert.equal(engine.snapshot.queue.length, 1, 'newer queue remains for its own driver');
+
+	await runQueue(engine);
+	assert.deepEqual(played, ['a', 'b']);
 });

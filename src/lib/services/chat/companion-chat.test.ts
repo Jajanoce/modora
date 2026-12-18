@@ -29,6 +29,8 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	const hints: string[] = [];
 	const said: string[] = [];
 	let cancels = 0;
+	let stops = 0;
+	let lastCancelIdentity: unknown;
 	const messages: { id: string; role: string; content: string }[] = [];
 	const chatStore = {
 		messages, isLoading: false, error: null as string | null,
@@ -56,10 +58,12 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			getModuleSettings: (id: string) =>
 				id === 'speech' ? speech : id === 'vision' ? visionSettings : { activeProvider: llmProvider, activeModel: 'test-model', contextSize }
 		},
-		vrmStore: { startTalking: () => {}, setThinking: (value: boolean) => { thinking.push(value); } },
+		vrmStore: { startTalking: () => {}, stopTalking: () => {}, setThinking: (value: boolean) => { thinking.push(value); } },
 		animationLibraryStore: { enabledForLlm: [] },
 		reminderStore: { upcoming: [] },
 		ttsStore: {
+			isSpeaking: false,
+			playbackIdentity: { playbackGeneration: 2, playbackInstance: 'mount-test' },
 			beginStreaming: async () => {
 				speechStarted = true;
 				buffer = new StreamingSpeechBuffer({ defaultLanguage: 'en', onSegment: (s) => spoken.push(s) });
@@ -67,7 +71,8 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			},
 			feedStreaming: (chunk: string) => buffer?.feed(chunk),
 			endStreaming: async () => { buffer?.flush(); },
-			cancelStreaming: () => { cancels++; buffer?.reset(); },
+			cancelStreaming: (expected?: unknown) => { cancels++; lastCancelIdentity = expected; buffer?.reset(); },
+			stop: () => { stops++; },
 			speak: (text: string) => { said.push(text); }
 		},
 		chatHintStore: {
@@ -83,6 +88,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		keepImage: async () => {},
 		mcpStore: {
 			ensureTools: async () => {},
+			pendingConfirmation: null as { id: string } | null,
 			hasActiveTools: false,
 			tools: [],
 			servers: [],
@@ -122,6 +128,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	const server = await createServer({
 		root, configFile: false, server: { middlewareMode: true }, appType: 'custom',
 		resolve: { alias: [
+			{ find: '$lib/services/platform/mod-conversation', replacement: `${root}/src/lib/services/platform/mod-conversation.ts` },
 			...Object.keys(replacements).map((key) => ({
 				find: key.replace('src/lib/', '$lib/'), replacement: '\0companion-test:' + key
 			})),
@@ -139,7 +146,12 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		}]
 	});
 	try {
-		const { sendCompanionMessage, cancelActiveTurn } = await server.ssrLoadModule('/src/lib/services/chat/companion-chat.ts');
+		const {
+			sendCompanionMessage,
+			cancelActiveTurn,
+			stopCompanionPlayback,
+			companionConversationFlags
+		} = await server.ssrLoadModule('/src/lib/services/chat/companion-chat.ts');
 		const { streamChat } = await server.ssrLoadModule('/src/lib/services/llm/transport.ts');
 		const { POST } = await server.ssrLoadModule('/src/routes/api/chat/+server.ts');
 		const state = '\n```json\n{"mood_change":{"emotion":"happy","intensity_delta":2},"new_memory":"They are learning Spanish"}\n```\nDuplicate text must stay hidden.';
@@ -915,7 +927,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			} }), { headers: { 'Content-Type': 'text/event-stream' } });
 		const resetTurn = () => {
 			messages.length = 0; spoken = []; turns.length = 0; thinking.length = 0;
-			hints.length = 0; said.length = 0; cancels = 0; chatStore.error = null;
+			hints.length = 0; said.length = 0; cancels = 0; stops = 0; lastCancelIdentity = undefined; chatStore.error = null;
 			fixtures.chatHintStore.hint = null;
 			fixtures.chatDraftStore.draft = ''; fixtures.chatDraftStore.pending.length = 0;
 		};
@@ -1447,6 +1459,163 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			assert.equal(fixtures.chatDraftStore.draft, 'Look at this');
 			assert.equal(fixtures.chatDraftStore.pending.length, 1);
 			assert.equal(messages.length, 0);
+		});
+		await t.test('wake stop stops real TTS and aborts the active streaming turn', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
+			const provider = speech.activeProvider;
+			speech.activeProvider = 'omnivoice';
+			(fixtures.ttsStore as unknown as { isSpeaking: boolean }).isSpeaking = true;
+			try {
+				assert.deepEqual(companionConversationFlags(), {
+					speaking: true,
+					confirmationPending: false,
+					playbackGeneration: 2,
+					playbackInstance: 'mount-test'
+				});
+				fixtures.mcpStore.pendingConfirmation = { id: 'confirm' };
+				assert.deepEqual(companionConversationFlags(), {
+					speaking: true,
+					confirmationPending: true,
+					playbackGeneration: 2,
+					playbackInstance: 'mount-test'
+				});
+				fixtures.mcpStore.pendingConfirmation = null;
+
+				let firstChunk!: () => void;
+				const gotChunk = new Promise<void>((resolve) => (firstChunk = resolve));
+				t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+					const first = sse('Hello the');
+					setTimeout(firstChunk, 10);
+					return hangingStream(init.signal, first);
+				});
+				const turn = sendCompanionMessage('Hello', [], { ...hooks, setTyping: () => {} });
+				await gotChunk;
+				stopCompanionPlayback();
+				await turn;
+				assert.equal(stops, 1, 'the real TTS queue/stream is stopped');
+				assert.deepEqual(lastCancelIdentity, {
+					playbackGeneration: 2,
+					playbackInstance: 'mount-test'
+				});
+				assert.equal(cancels, 1, 'the aborted streaming session is cancelled with its identity');
+				assert.equal(chatStore.isLoading, false);
+				assert.deepEqual(hints, ['Stopped']);
+			} finally {
+				speech.activeProvider = provider;
+				(fixtures.ttsStore as unknown as { isSpeaking: boolean }).isSpeaking = false;
+			}
+		});
+		const withTalkTimerStub = () => {
+			// Timer-faithful stub of vrm.svelte.ts startTalking/stopTalking: real
+			// setTimeout with the same 15 chars/sec (min 1 s) estimate and the same
+			// isTalking/timer clearing. Declared limits: no Svelte reactivity, no
+			// AvatarAnimator talk loop or emote state, no lip-sync analyser or
+			// rendering; it models only the estimated talk flag and its timeout.
+			const talking = {
+				timer: null as ReturnType<typeof setTimeout> | null,
+				isTalking: false,
+				clears: 0,
+				start(text: string) {
+					if (this.timer) clearTimeout(this.timer);
+					const duration = Math.max(1, text.length / 15) * 1000;
+					this.isTalking = true;
+					this.timer = setTimeout(() => {
+						this.isTalking = false;
+						this.timer = null;
+					}, duration);
+				},
+				stop() {
+					if (this.timer) {
+						clearTimeout(this.timer);
+						this.timer = null;
+						this.clears++;
+					}
+					this.isTalking = false;
+				},
+				cleanup() {
+					if (this.timer) {
+						clearTimeout(this.timer);
+						this.timer = null;
+					}
+				}
+			};
+			const vrm = fixtures.vrmStore as unknown as Record<string, unknown>;
+			const originalStartTalking = vrm.startTalking;
+			vrm.startTalking = (text: string) => talking.start(text);
+			vrm.stopTalking = () => talking.stop();
+			return {
+				talking,
+				restore() {
+					talking.cleanup();
+					vrm.startTalking = originalStartTalking;
+					delete vrm.stopTalking;
+				}
+			};
+		};
+		await t.test('Fish non-streaming: stopCompanionPlayback after turn dispose stops TTS and the estimated talk timer', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
+			speechStarted = false; chatStore.isLoading = false;
+			const provider = speech.activeProvider;
+			speech.activeProvider = 'fish-audio';
+			const { talking, restore } = withTalkTimerStub();
+			try {
+				const reply = 'This is a deliberately long Fish response for the estimated talking timer. '.repeat(40);
+				t.mock.method(globalThis, 'fetch', async (url: string) => {
+					assert.equal(String(url), 'https://provider.invalid/v1/chat/completions');
+					return new Response(sse(reply) + 'data: [DONE]\n\n', {
+						headers: { 'Content-Type': 'text/event-stream' }
+					});
+				});
+				await sendCompanionMessage('Hello', [], hooks);
+				assert.equal(chatStore.error, null);
+				assert.equal(chatStore.isLoading, false, 'the active turn is disposed before stopCompanionPlayback');
+				assert.equal(speechStarted, false, 'Fish is non-streaming');
+				assert.equal(said.length, 1, 'Fish non-streaming queued the dialogue');
+				assert.equal(said[0], latest);
+				assert.equal(talking.isTalking, true, 'the estimated talking timer started');
+				assert.notEqual(talking.timer, null, 'the estimated talking timer is pending');
+				stopCompanionPlayback();
+				assert.equal(stops, 1, 'TTS stop() is called');
+				assert.deepEqual(
+					{ isTalking: talking.isTalking, timerPending: talking.timer !== null, clears: talking.clears },
+					{ isTalking: false, timerPending: false, clears: 1 },
+					'stopCompanionPlayback stops the estimated talking timer and clears isTalking'
+				);
+			} finally {
+				restore();
+				speech.activeProvider = provider;
+			}
+		});
+		await t.test('Fish non-streaming: an uninterrupted turn keeps the estimated talk timer running', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
+			speechStarted = false; chatStore.isLoading = false;
+			const provider = speech.activeProvider;
+			speech.activeProvider = 'fish-audio';
+			const { talking, restore } = withTalkTimerStub();
+			try {
+				const reply = 'This is an uninterrupted Fish response for the estimated talking timer. '.repeat(40);
+				t.mock.method(globalThis, 'fetch', async (url: string) => {
+					assert.equal(String(url), 'https://provider.invalid/v1/chat/completions');
+					return new Response(sse(reply) + 'data: [DONE]\n\n', {
+						headers: { 'Content-Type': 'text/event-stream' }
+					});
+				});
+				await sendCompanionMessage('Hello', [], hooks);
+				assert.equal(chatStore.error, null);
+				assert.equal(chatStore.isLoading, false);
+				assert.equal(speechStarted, false, 'Fish is non-streaming');
+				assert.equal(said.length, 1);
+				assert.equal(said[0], latest);
+				assert.deepEqual(
+					{ isTalking: talking.isTalking, timerPending: talking.timer !== null, clears: talking.clears },
+					{ isTalking: true, timerPending: true, clears: 0 },
+					'an uninterrupted non-streaming turn leaves the estimated talking timer running'
+				);
+				assert.equal(stops, 0);
+			} finally {
+				restore();
+				speech.activeProvider = provider;
+			}
 		});
 	} finally {
 		buffer?.reset();

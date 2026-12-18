@@ -76,6 +76,21 @@ impl ConversationFlags {
     }
 }
 
+/// The only mod id the internal wake-only admission may ever target. Approval,
+/// registry identity and capabilities are revalidated by the runtime owner;
+/// this constant is the closed identity used by both broker and facade.
+pub(in crate::mod_host) const WAKE_BARGE_IN_MOD_ID: &str = "utsuwa.wake";
+
+/// Typed one-shot notice for T3's frontend cancellation wiring. It is not an
+/// ordinary transcript `Intent`: it carries no text, is not routed by
+/// `ConversationSink`, and never authorizes capture, turns or tools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::mod_host) struct WakeBargeInNotice {
+    pub mod_id: String,
+    pub lease: u64,
+    pub ts_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Intent {
@@ -120,6 +135,10 @@ pub(in crate::mod_host) struct Facade<S> {
     flags: ConversationFlags,
     detection: Option<Detection>,
     capture_invalidation: Option<(String, u64)>,
+    /// Single-slot typed notice; never a queue and never an ordinary intent.
+    wake_barge_in: Option<WakeBargeInNotice>,
+    /// One-shot latch per playback/confirmation phase; cleared on transitions.
+    wake_barge_in_consumed: bool,
     dropped: u64,
 }
 
@@ -130,12 +149,24 @@ impl<S: ConversationSink> Facade<S> {
             flags: ConversationFlags::default(),
             detection: None,
             capture_invalidation: None,
+            wake_barge_in: None,
+            wake_barge_in_consumed: false,
             dropped: 0,
         }
     }
 
     pub(in crate::mod_host) fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    pub(in crate::mod_host) fn flags(&self) -> ConversationFlags {
+        self.flags
+    }
+
+    /// Takes the single pending wake-only notice for T3. Distinct from
+    /// `take_intents()` and never replayed after playback/confirmation changes.
+    pub(in crate::mod_host) fn take_wake_barge_in(&mut self) -> Option<WakeBargeInNotice> {
+        self.wake_barge_in.take()
     }
 
     /// The epoch whose in-flight capture a guard or cancellation invalidated,
@@ -169,7 +200,84 @@ impl<S: ConversationSink> Facade<S> {
                 }
             }
         }
+        // Playback or confirmation transitions recheck the one-shot slot: an
+        // unconsumed notice never replays after the phase ends or blocks, and
+        // the next playback starts with a fresh one-shot allowance.
+        if !flags.speaking || flags.confirmation_pending {
+            self.wake_barge_in = None;
+            self.wake_barge_in_consumed = false;
+        }
         self.flags = flags;
+    }
+
+    /// Accepts at most one eligible current-epoch wake notice during playback.
+    /// This path never calls `capture`, never creates a `Detection` and never
+    /// reaches the conversation sink; confirmation is a hard block.
+    pub(in crate::mod_host) fn handle_wake_only(&mut self, mod_id: &str, event: ModToHost) {
+        let ModToHost::WakeDetected { lease, ts_ms, .. } = event else {
+            self.drop_intent();
+            return;
+        };
+        if mod_id != WAKE_BARGE_IN_MOD_ID
+            || !self.flags.speaking
+            || self.flags.confirmation_pending
+            || self.wake_barge_in_consumed
+            || self.wake_barge_in.is_some()
+        {
+            self.drop_intent();
+            return;
+        }
+        self.wake_barge_in = Some(WakeBargeInNotice {
+            mod_id: mod_id.into(),
+            lease,
+            ts_ms,
+        });
+        self.wake_barge_in_consumed = true;
+    }
+
+    /// Creates the exact-epoch capture authorization for a platform wake
+    /// handoff without a second `WakeDetected`. Platform-only; never IPC.
+    pub(in crate::mod_host) fn authorize_handoff_capture(
+        &mut self,
+        mod_id: &str,
+        lease: u64,
+    ) -> bool {
+        if mod_id != WAKE_BARGE_IN_MOD_ID || self.flags.blocks_intents() {
+            return false;
+        }
+        if self.detection.as_ref().is_some_and(|detection| {
+            detection.mod_id == mod_id
+                && detection.lease == lease
+                && detection.state == DetectionState::CaptureRequested
+        }) {
+            return false;
+        }
+        let Some(id) = next_intent_id() else {
+            self.drop_intent();
+            return false;
+        };
+        self.detection = Some(Detection {
+            mod_id: mod_id.into(),
+            lease,
+            id: id.to_string(),
+            timestamp: 0,
+            state: DetectionState::CaptureRequested,
+        });
+        true
+    }
+
+    /// Rolls back a handoff capture authorization whose wire write failed.
+    pub(in crate::mod_host) fn clear_handoff_capture(&mut self, mod_id: &str, lease: u64) -> bool {
+        if self.detection.as_ref().is_some_and(|detection| {
+            detection.mod_id == mod_id
+                && detection.lease == lease
+                && detection.state == DetectionState::CaptureRequested
+        }) {
+            self.detection = None;
+            true
+        } else {
+            false
+        }
     }
 
     fn drop_intent(&mut self) {
@@ -299,7 +407,14 @@ impl<S: ConversationSink> Facade<S> {
             broker.invalidate_capture(&id, worker, lease, now)?;
         }
         for event in broker.drive(worker, now)? {
-            self.handle(&id, event, || broker.capture(&id, worker).is_ok());
+            let wake_only = broker.wake_only_epoch(&id).is_some_and(|epoch| {
+                matches!(&event, ModToHost::WakeDetected { lease, .. } if *lease == epoch)
+            });
+            if wake_only {
+                self.handle_wake_only(&id, event);
+            } else {
+                self.handle(&id, event, || broker.capture(&id, worker).is_ok());
+            }
         }
         Ok(())
     }
@@ -329,6 +444,13 @@ mod tests {
             engine: "fixture".into(),
             score: 0.5,
             ts_ms,
+        }
+    }
+
+    fn speaking() -> ConversationFlags {
+        ConversationFlags {
+            speaking: true,
+            confirmation_pending: false,
         }
     }
 
@@ -783,5 +905,95 @@ mod tests {
         });
         assert_eq!(facade.take_capture_invalidation_for("fixture.worker"), None);
         assert_eq!(facade.sink.accepted.len(), 1);
+    }
+
+    #[test]
+    fn wake_only_notice_is_typed_one_shot_and_never_an_intent() {
+        let mut facade = Facade::new(Sink::default());
+        facade.set_flags(speaking());
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(7, 11));
+        assert_eq!(
+            facade.take_wake_barge_in(),
+            Some(WakeBargeInNotice {
+                mod_id: WAKE_BARGE_IN_MOD_ID.into(),
+                lease: 7,
+                ts_ms: 11,
+            })
+        );
+        assert_eq!(facade.take_wake_barge_in(), None);
+        // One-shot for the whole playback: duplicates never create a second notice.
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(7, 12));
+        assert_eq!(facade.take_wake_barge_in(), None);
+        // Another mod and a non-speaking phase can never fill the slot.
+        facade.handle_wake_only("other.worker", wake(8, 13));
+        assert_eq!(facade.take_wake_barge_in(), None);
+        facade.set_flags(ConversationFlags::default());
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(9, 14));
+        assert_eq!(facade.take_wake_barge_in(), None);
+        // A new playback begins a fresh one-shot, and leaving playback clears it.
+        facade.set_flags(speaking());
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(10, 15));
+        assert_eq!(
+            facade.take_wake_barge_in().map(|notice| (notice.lease, notice.ts_ms)),
+            Some((10, 15))
+        );
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(11, 16));
+        facade.set_flags(ConversationFlags::default());
+        assert_eq!(facade.take_wake_barge_in(), None);
+        assert!(facade.sink.accepted.is_empty());
+        assert!(facade.sink.requested.is_empty());
+    }
+
+    #[test]
+    fn wake_only_notice_is_refused_and_cleared_by_confirmation_without_replay() {
+        let mut facade = Facade::new(Sink::default());
+        facade.set_flags(speaking());
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(7, 11));
+        facade.set_flags(ConversationFlags {
+            speaking: true,
+            confirmation_pending: true,
+        });
+        assert_eq!(facade.take_wake_barge_in(), None);
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(8, 12));
+        assert_eq!(facade.take_wake_barge_in(), None);
+        // Clearing the confirmation guard never replays the old notice.
+        facade.set_flags(speaking());
+        assert_eq!(facade.take_wake_barge_in(), None);
+        facade.handle_wake_only(WAKE_BARGE_IN_MOD_ID, wake(9, 13));
+        assert_eq!(facade.take_wake_barge_in().map(|notice| notice.lease), Some(9));
+        assert!(facade.sink.accepted.is_empty());
+        assert!(facade.sink.requested.is_empty());
+    }
+
+    #[test]
+    fn wake_handoff_authorizes_one_exact_epoch_without_wake_detection() {
+        let mut facade = Facade::new(Sink::default());
+        assert!(facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 2));
+        assert!(!facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 2));
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(9), || {
+            panic!("capture from transcript")
+        });
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(2), || {
+            panic!("capture from transcript")
+        });
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(2), || {
+            panic!("capture from transcript")
+        });
+        assert_eq!(facade.sink.accepted.len(), 1);
+        assert_eq!(facade.sink.accepted[0].lease, 2);
+        assert_eq!(facade.sink.accepted[0].mod_id, WAKE_BARGE_IN_MOD_ID);
+        assert_eq!(facade.dropped(), 2);
+        facade.set_flags(speaking());
+        assert!(!facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        facade.set_flags(ConversationFlags::default());
+        assert!(facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        assert!(facade.clear_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        assert!(!facade.clear_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        assert!(facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(3), || {
+            panic!("capture from transcript")
+        });
+        assert_eq!(facade.sink.accepted.len(), 2);
+        assert_eq!(facade.sink.accepted[1].lease, 3);
     }
 }

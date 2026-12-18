@@ -51,7 +51,12 @@
 	import { isLocalLLMProvider } from '$lib/services/providers/local-endpoints';
 	import { settingsStore } from '$lib/stores/settings.svelte';
 	import { onDestroy, onMount } from 'svelte';
-	import { sendCompanionMessage, type SendCompanionMessageOptions } from '$lib/services/chat/companion-chat';
+	import {
+		companionConversationFlags,
+		connectCompanionConversation,
+		sendCompanionMessage,
+		type SendCompanionMessageOptions
+	} from '$lib/services/chat/companion-chat';
 	import { reminderStore } from '$lib/stores/reminders.svelte';
 	import { type PreparedImage } from '$lib/services/storage/keepsakes';
 	import { isTauri } from '$lib/services/platform';
@@ -59,9 +64,7 @@
 	import { fadeFast } from '$lib/utils/motion';
 	import { startCompanionSession } from '$lib/services/session/companion-session';
 	import { createEventSession } from '$lib/services/session/event-session.svelte';
-	import { mcpStore } from '$lib/stores/mcp.svelte';
-	import { ttsStore } from '$lib/stores/tts.svelte';
-	import { connectDesktopModConversation } from '$lib/services/platform/mod-conversation';
+
 
 	let canvasRef: HTMLCanvasElement | null = null;
 
@@ -167,21 +170,17 @@
 	// Read-only bubble projection (ADR-001): this window never mutates mod state.
 	onMount(() => modHostStore.start());
 
-	let modConversation = $state.raw<ReturnType<typeof connectDesktopModConversation>>();
+	let modConversation = $state.raw<ReturnType<typeof connectCompanionConversation>>();
 	onMount(() => {
-		const conversation = connectDesktopModConversation(
+		const conversation = connectCompanionConversation(
 			isTauri(),
-			() => !ttsStore.isSpeaking && mcpStore.pendingConfirmation === null,
 			(text) => handleSend(text)
 		);
 		modConversation = conversation;
 		return () => conversation.dispose();
 	});
 	$effect(() => {
-		modConversation?.update({
-			speaking: ttsStore.isSpeaking,
-			confirmationPending: mcpStore.pendingConfirmation !== null
-		});
+		modConversation?.update(companionConversationFlags());
 	});
 
 	// Shown-image previews are blob: URLs (shared between the chat history and the

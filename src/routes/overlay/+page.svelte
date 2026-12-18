@@ -21,17 +21,19 @@
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { chatStore } from '$lib/stores/chat.svelte';
-	import { mcpStore } from '$lib/stores/mcp.svelte';
 	import { settingsStore } from '$lib/stores/settings.svelte';
-	import { connectDesktopModConversation } from '$lib/services/platform/mod-conversation';
 	import { modulesStore } from '$lib/stores/modules.svelte';
-	import { ttsStore } from '$lib/stores/tts.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
 	import { DEFAULT_SETTINGS_PATH, OPEN_SETTINGS_EVENT } from '$lib/services/platform/settings-nav';
-	import { sendCompanionMessage, type SendCompanionMessageOptions } from '$lib/services/chat/companion-chat';
+	import {
+		companionConversationFlags,
+		connectCompanionConversation,
+		sendCompanionMessage,
+		type SendCompanionMessageOptions
+	} from '$lib/services/chat/companion-chat';
 	import { type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import { type PreparedImage } from '$lib/services/storage/keepsakes';
 	import { STORAGE_INVENTORY } from '$lib/db/storage-inventory';
@@ -159,21 +161,17 @@
 
 	// The host routes Wake Word intents to the active chat window; this window
 	// also reports its own TTS/confirmation flags for the host suppression guard.
-	let modConversation = $state.raw<ReturnType<typeof connectDesktopModConversation>>();
+	let modConversation = $state.raw<ReturnType<typeof connectCompanionConversation>>();
 	onMount(() => {
-		const conversation = connectDesktopModConversation(
+		const conversation = connectCompanionConversation(
 			isTauri(),
-			() => !ttsStore.isSpeaking && mcpStore.pendingConfirmation === null,
 			(text) => handleSend(text)
 		);
 		modConversation = conversation;
 		return () => conversation.dispose();
 	});
 	$effect(() => {
-		modConversation?.update({
-			speaking: ttsStore.isSpeaking,
-			confirmationPending: mcpStore.pendingConfirmation !== null
-		});
+		modConversation?.update(companionConversationFlags());
 	});
 
 	// Handle drag for Tauri window

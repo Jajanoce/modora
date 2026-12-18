@@ -5,7 +5,7 @@ description: Every settings page in Utsuwa, section by section, with what each c
 
 # Settings Reference
 
-Open settings from the **Controls** button (sliders icon, top right), then the gear. The sidebar lists the pages in this order: Character, Display, Animations, LLM Model, TTS, STT, MCP, Memory, Data, Developer.
+Open settings from the **Controls** button (sliders icon, top right), then the gear. The sidebar lists the pages in this order: Character, Display, Animations, LLM Model, TTS, STT, MCP, Memory, Data, Mods (when Mods administration is enabled in Developer settings), Developer.
 
 - Type in **Search settings** to filter the sidebar. Press `/` to jump to the search field.
 - Press `Esc` or choose **Back to companion** to return to the main screen.
@@ -252,6 +252,16 @@ Settings > Data backs up and restores your save. The page header reads **Data Ma
 | Clear All Data | Asks for confirmation with **Yes, Delete Everything**, then reloads. See [what it removes](/docs/guides/memory#what-clear-all-data-removes). |
 
 The save file does not include API keys and settings, avatars, animations, background images, photos, or reminders.
+
+## Mods
+
+Settings > Mods appears in the sidebar when **Enable Mods administration** is enabled in Settings > Developer, and only in the main desktop window. It lists one card per installed mod with source, import time, approval, and integrity details.
+
+The built-in Wake Word mod card (`utsuwa.wake`) contains the experimental wake-word interruption switch.
+
+| Control | What it does | Default |
+|---|---|---|
+| Interrupt her reply with the wake word | Experimental and off by default. Headphones only; it does not promise to work with speakers. While she is replying, the wake word stops the reply and listens so you can ask without competing with the audio. If the desktop host rejects a change, the switch keeps its previous state. | Off |
 
 ## Developer
 

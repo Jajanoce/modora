@@ -7,11 +7,14 @@
 	import ModSettingsForm from '$lib/components/mod-host/ModSettingsForm.svelte';
 	import ProcessControls from '$lib/components/mod-host/ProcessControls.svelte';
 	import ScreenPanel from '$lib/components/mod-host/ScreenPanel.svelte';
+	import Switch from '$lib/components/ui/Switch.svelte';
 	import { subscribeModHostProcess } from '$lib/services/mod-host/process-events';
 	import { isProcessView, mergeProcessView } from '$lib/services/mod-host/process';
 	import type { ImportCandidate, ModHostSnapshot, ModView, ProcessView } from '$lib/services/mod-host/types';
 	import { isTauri } from '$lib/services/platform/platform';
+	import { WAKE_BARGE_IN_MOD_ID } from '$lib/services/platform/wake-barge-in';
 	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
+	import { wakeBargeIn } from '$lib/stores/wake-barge-in.svelte';
 	import * as m from '$lib/paraglide/messages';
 
 	const client = createModHostClient();
@@ -40,12 +43,13 @@
 
 	onMount(() => {
 		let mounted = true;
+		const stopWakeBargeIn = wakeBargeIn.listen();
 		if (isTauri()) {
 			void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
 				if (mounted) mainWindow = getCurrentWindow().label === 'main';
 			}).catch(() => { /* Keep IPC disabled when window identity is unavailable. */ });
 		}
-		return () => { mounted = false; generation++; };
+		return () => { mounted = false; generation++; stopWakeBargeIn(); };
 	});
 
 	async function run<T>(operation: (current: () => boolean) => Promise<ModHostResult<T>>, apply: (value: T) => void) {
@@ -262,6 +266,20 @@
 				<h3>{mod.id}</h3>
 				<p>{mod.version} · <span>{mod.disabled ? 'Disabled' : mod.active ? 'Active' : 'Inactive'}</span></p>
 				{#if mod.disabled}<p>{m[modHostErrorMessageKey(mapModHostError(mod.disabled))]()}</p>{/if}
+				{#if mod.id === WAKE_BARGE_IN_MOD_ID}
+					<div class="setting-row">
+						<div class="setting-info">
+							<span class="setting-label">{m.wake_barge_in_label()}</span>
+							<span class="setting-desc">{m.wake_barge_in_desc()}</span>
+						</div>
+						<Switch
+							label={m.wake_barge_in_label()}
+							checked={wakeBargeIn.enabled}
+							onchange={wakeBargeIn.setEnabled}
+						/>
+					</div>
+					{#if wakeBargeIn.warning}<p role="alert">{wakeBargeIn.warning === 'remove' ? m.wake_barge_in_off_unsaved() : m.wake_barge_in_enable_unsaved()}</p>{/if}
+				{/if}
 				<dl>
 					<dt>Source</dt><dd>{mod.provenance.source}</dd>
 					<dt>Imported</dt><dd>{new Date(mod.provenance.importedAt * 1000).toLocaleString()}</dd>
