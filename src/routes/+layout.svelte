@@ -22,7 +22,6 @@
 		path === '/' ||
 		path === '/ja' ||
 		path.startsWith('/docs') ||
-		path.startsWith('/blog') ||
 		path.startsWith('/download');
 
 	// The desktop build must only ever show the app. The window now boots at
