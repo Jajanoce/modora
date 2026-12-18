@@ -689,7 +689,11 @@ pub(crate) fn clear_conversation_window(app: &tauri::AppHandle, label: &str) {
     let Some(conversation) = app.try_state::<ConversationState>() else {
         return;
     };
-    reports.clear_window(label, &conversation);
+    if let Some(state) = app.try_state::<ModHostState>() {
+        clear_conversation_window_at(label, &reports, &conversation, &state, Instant::now());
+    } else {
+        reports.clear_window(label, &conversation);
+    }
 }
 
 impl ConversationSink for AppEvents {
@@ -935,7 +939,7 @@ impl ModHostState {
     ) -> Result<Snapshot, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let Slot { host, process, events, .. } = &mut *guard;
+        let Slot { host, process, wake_stop, events, .. } = &mut *guard;
         let host = host.as_mut().ok_or(startup_error)?;
         let before = host.get_snapshot().revision;
         let mut result = operation(host, process);
@@ -945,6 +949,7 @@ impl ModHostState {
         // A failed post-rename durability sync still leaves the new revision
         // visible, so it must be published even when the command reports an error.
         let after = host.get_snapshot().revision;
+        prune_wake_stop(Some(host), process, wake_stop, None);
         let queued = process.take_pending();
         let intents = process.take_intents();
         let elected = enqueue(
@@ -1360,6 +1365,8 @@ impl ModHostState {
             thread::sleep(Duration::from_millis(10));
         }
         if let Ok(mut guard) = self.inner.lock() {
+            guard.wake_stop.pending = None;
+            guard.wake_stop.handoff = None;
             let confirmed = guard.process.shutdown();
             if let Some(host) = guard.host.as_ref() {
                 host.finish(confirmed);
@@ -1875,6 +1882,34 @@ fn acknowledge_wake_stop_at(
     result
 }
 
+fn clear_conversation_window_at(
+    label: &str,
+    reports: &ConversationReports,
+    conversation: &ConversationState,
+    state: &ModHostState,
+    now: Instant,
+) {
+    let Some(role) = label_role(label) else {
+        return;
+    };
+    let mut drain = false;
+    let aggregate = {
+        let mut windows = match reports.lock() {
+            Ok(windows) => windows,
+            Err(_) => return,
+        };
+        let transition = windows.clear(role);
+        if let Ok(elected) = apply_report_reconcile(state, &windows, transition, now) {
+            drain = elected;
+        }
+        windows.aggregate()
+    };
+    conversation.report(aggregate);
+    if drain {
+        state.flush();
+    }
+}
+
 #[tauri::command]
 pub(crate) fn mod_host_conversation_state(
     window: tauri::WebviewWindow,
@@ -1883,18 +1918,36 @@ pub(crate) fn mod_host_conversation_state(
     reports: tauri::State<'_, ConversationReports>,
     speaking: bool,
     confirmation_pending: bool,
+    playback_generation: Option<u64>,
+    playback_instance: Option<String>,
 ) -> Result<(), String> {
     let caller = caller_for(&window, &state)?;
-    report_conversation_state(
+    report_conversation_state_tracked(
         caller,
         &reports,
         &conversation,
+        &state,
         ConversationFlags {
             speaking,
             confirmation_pending,
         },
+        playback_generation,
+        playback_instance,
+        Instant::now(),
     )
     .map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_wake_stop_ack(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    reports: tauri::State<'_, ConversationReports>,
+    token: String,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    acknowledge_wake_stop_at(&caller, &reports, &state, &token, Instant::now())
+        .map_err(str::to_owned)
 }
 
 #[cfg(test)]
@@ -6344,6 +6397,30 @@ mod tests {
             .unwrap();
         }
 
+        fn ack(&self, label: &str, token: &str, now: Instant) -> Result<(), &'static str> {
+            acknowledge_wake_stop_at(
+                &caller(label),
+                &self.reports,
+                &self.state,
+                token,
+                now,
+            )
+        }
+
+        fn ack_now(&self, label: &str, token: &str) -> Result<(), &'static str> {
+            self.ack(label, token, Instant::now())
+        }
+
+        fn clear(&self, label: &str) {
+            clear_conversation_window_at(
+                label,
+                &self.reports,
+                &self.conversation,
+                &self.state,
+                Instant::now(),
+            );
+        }
+
         fn start(&self) {
             self.state.process_start(&main_caller(), WAKE_HOST_ID).unwrap();
         }
@@ -6378,6 +6455,10 @@ mod tests {
                 self.state.advance_process(Instant::now());
                 std::thread::sleep(Duration::from_millis(10));
             }
+        }
+
+        fn wait_file(&self, name: &str, message: &str) {
+            self.until(message, |host| host.has(name));
         }
 
         fn wait_event(&self) -> (WakeStopTarget, WakeStopEvent) {
@@ -6433,6 +6514,285 @@ mod tests {
             assert!(!host.has("capture-received"));
             host.stop();
         }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_default_off_and_missing_or_invalid_identity_are_not_eligible() {
+        // Default-off gate: ordinary speaking never routes a wake stop.
+        let host = WakeHost::new("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        host.quiet(12);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("wake-granted"));
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        for (generation, instance) in [
+            (None, None),
+            (Some(1), None),
+            (None, Some("mount-a")),
+            (Some(0), Some("mount-a")),
+            (Some(1), Some("")),
+            (Some(1), Some("has space")),
+            (Some(1), Some("non-ascii-\u{e9}")),
+        ] {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, generation, instance);
+            host.start();
+            host.wait_file("wake-emitted", "fixture never emitted its wake");
+            host.quiet(6);
+            assert!(
+                host.sink.wake_stops().is_empty(),
+                "{generation:?} / {instance:?}"
+            );
+            assert!(!host.has("capture-received"));
+            assert!(host.sink.intents().is_empty());
+            assert_eq!(host.ack_now("main", "wake-stop-1"), Err("E_WAKE_STOP"));
+            host.stop();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_ambiguous_owner_and_pending_confirmation_fail_closed() {
+        // Both trusted chat windows reporting playback is ambiguous.
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, false, Some(1), Some("main-instance"));
+        host.report("overlay", true, false, Some(1), Some("overlay-instance"));
+        host.start();
+        host.wait_file("wake-emitted", "fixture never emitted its wake");
+        host.quiet(6);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        // Pending confirmation before playback never admits wake-only.
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, true, Some(1), Some("mount-a"));
+        host.start();
+        host.quiet(10);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("wake-granted"));
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        // Confirmation or a conflicting owner invalidates an already routed notice.
+        for case in ["confirmation", "conflict"] {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, Some(1), Some("mount-a"));
+            host.start();
+            let (_, event) = host.wait_event();
+            if case == "confirmation" {
+                host.report("main", true, true, Some(1), Some("mount-a"));
+            } else {
+                host.report("overlay", true, false, Some(1), Some("overlay-instance"));
+            }
+            assert_eq!(
+                host.ack_now("main", &event.token),
+                Err("E_WAKE_STOP"),
+                "{case}"
+            );
+            host.quiet(4);
+            assert!(!host.has("capture-received"), "{case}");
+            assert!(host.sink.intents().is_empty(), "{case}");
+            host.stop();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_ack_is_window_authenticated_one_shot_and_preserves_speaking() {
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        let (_, event) = host.wait_event();
+        let token = event.token.clone();
+        // A duplicate identical report is idempotent and keeps the pending token.
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.quiet(2);
+        assert_eq!(host.sink.wake_stops().len(), 1);
+        let now = Instant::now();
+        assert_eq!(host.ack("overlay", &token, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(host.ack("popup", &token, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(host.ack("main", "", now), Err("E_WAKE_STOP"));
+        assert_eq!(host.ack("main", "stale-token", now), Err("E_WAKE_STOP"));
+        assert!(!host.has("lease-revoked"));
+        assert!(!host.has("capture-received"));
+
+        assert_eq!(host.ack("main", &token, now), Ok(()));
+        assert_eq!(host.ack("main", &token, now), Err("E_WAKE_STOP"));
+        assert_eq!(
+            host.conversation.flags(),
+            ConversationFlags {
+                speaking: true,
+                confirmation_pending: false
+            },
+            "ack must preserve speaking until the trusted stop report"
+        );
+        host.wait_file("lease-revoked", "TTS revoke never reached the worker");
+        host.quiet(6);
+        assert_eq!(host.text("wake-granted"), "1");
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        assert_eq!(host.conversation.flags().speaking, true);
+
+        host.report("main", false, false, None, None);
+        host.wait_file("capture-received", "handoff did not capture the fresh epoch");
+        host.until("accepted intent was not published", |host| {
+            !host.sink.intents().is_empty()
+        });
+        host.quiet(4);
+        let intents = host.sink.intents();
+        assert_eq!(intents.len(), 1);
+        assert_eq!(
+            (
+                intents[0].mod_id.as_str(),
+                intents[0].lease,
+                intents[0].text.as_str()
+            ),
+            (WAKE_HOST_ID, 2, "  wake capture  ")
+        );
+        assert_eq!(host.text("capture-received"), "2");
+        assert_eq!(host.text("capture-count"), "1");
+        assert_eq!(host.text("wake-granted"), "2");
+        assert_eq!(host.text("wake-emitted"), "1");
+        assert_eq!(host.sink.wake_stops().len(), 1);
+        assert_eq!(host.ack_now("main", &token), Err("E_WAKE_STOP"));
+        host.stop();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_pending_is_invalidated_by_new_generation_expiry_clear_and_worker_loss() {
+        let armed = || {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, Some(1), Some("mount-a"));
+            host.start();
+            let (_, event) = host.wait_event();
+            (host, event)
+        };
+
+        // True -> true playback identity change invalidates the pending notice.
+        let (host, event) = armed();
+        host.report("main", true, false, Some(2), Some("mount-a"));
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.wait_file(
+            "lease-revoked",
+            "new playback did not revoke the old wake-only epoch",
+        );
+        host.report("main", false, false, None, None);
+        host.quiet(8);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+
+        // Stopping the wake worker clears the pending token.
+        let (host, event) = armed();
+        host.stop();
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        assert!(!host.has("capture-received"));
+
+        // Registry invalidation (deactivation) also fences and clears the pending token.
+        let (host, event) = armed();
+        let revision = host.state.snapshot(&main_caller()).unwrap().revision;
+        host.state
+            .deactivate(&main_caller(), WAKE_HOST_ID, revision)
+            .unwrap();
+        host.worker.assert_reaped();
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        assert!(!host.has("capture-received"));
+
+        // Destroying the reporting window clears the pending token.
+        let (host, event) = armed();
+        host.clear("main");
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.quiet(4);
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        // Expiry bounds the one-shot acknowledgment before any T3 handoff.
+        let (host, event) = armed();
+        let expired = Instant::now()
+            + crate::mod_host::process::broker::WAKE_HANDOFF_TIMEOUT
+            + Duration::from_secs(1);
+        assert_eq!(host.ack("main", &event.token, expired), Err("E_WAKE_STOP"));
+        host.quiet(4);
+        assert!(!host.has("lease-revoked"));
+        assert!(!host.has("capture-received"));
+        host.stop();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_handoff_is_invalidated_by_new_playback_conflict_and_clear() {
+        let armed = || {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, Some(1), Some("mount-a"));
+            host.start();
+            let (_, event) = host.wait_event();
+            (host, event)
+        };
+        let acked = || {
+            let (host, event) = armed();
+            assert_eq!(host.ack_now("main", &event.token), Ok(()));
+            (host, event)
+        };
+
+        // A true -> true playback change while the old revoke is still finishing.
+        let (host, event) = acked();
+        host.report("main", true, false, Some(2), Some("mount-a"));
+        host.report("main", false, false, None, None);
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.stop();
+
+        // A new playback after the suspend/handoff state is already materialized.
+        let (host, _) = acked();
+        host.wait_file("lease-revoked", "TTS revoke never reached the worker");
+        host.quiet(4);
+        host.report("main", true, false, Some(2), Some("mount-a"));
+        host.report("main", false, false, None, None);
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+
+        // A conflicting speaking owner cancels the accepted handoff.
+        let (host, _) = acked();
+        host.report("overlay", true, false, Some(1), Some("overlay-instance"));
+        host.report("main", false, false, None, None);
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+
+        // Closing the target window cancels the accepted handoff.
+        let (host, _) = acked();
+        host.clear("main");
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_reload_identity_change_on_stop_cancels_accepted_handoff() {
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        let (_, event) = host.wait_event();
+        assert_eq!(host.ack_now("main", &event.token), Ok(()));
+        // A reloaded/mounted window reports idle with a new playback identity.
+        host.report("main", false, false, Some(1), Some("mount-b"));
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
     }
 
     #[test]

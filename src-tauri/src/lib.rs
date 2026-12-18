@@ -107,9 +107,11 @@ pub fn run() {
             // can report a transition, then manage both halves and the per-window
             // aggregation used by trusted chat windows.
             let conversation = ConversationState::default();
+            let reports = ConversationReports::default();
+            mod_host::runtime::attach_reports(&state, &reports);
             mod_host::runtime::attach_conversation(&state, &conversation);
             app.manage(state);
-            app.manage(ConversationReports::default());
+            app.manage(reports);
             app.manage(conversation);
             Ok(())
         })
@@ -172,7 +174,8 @@ pub fn run() {
             mod_host::runtime::mod_host_process_pause,
             mod_host::runtime::mod_host_process_resume,
             mod_host::runtime::mod_host_process_status,
-            mod_host::runtime::mod_host_conversation_state
+            mod_host::runtime::mod_host_conversation_state,
+            mod_host::runtime::mod_host_wake_stop_ack
         ])
         .build(tauri::generate_context!())
         .expect(TAURI_STARTUP_ERROR);
