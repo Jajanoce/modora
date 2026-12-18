@@ -25,43 +25,43 @@
 	"rewrites": [
 		{
 			"source": "/",
-			"has": [{ "type": "host", "value": "docs.utsuwa.ai" }],
+			"has": [{ "type": "host", "value": "docs.modora.dev" }],
 			"destination": "/docs"
 		},
 		{
 			"source": "/:path((?!_app/|api/).*)",
-			"has": [{ "type": "host", "value": "docs.utsuwa.ai" }],
+			"has": [{ "type": "host", "value": "docs.modora.dev" }],
 			"destination": "/docs/:path"
 		},
 		{
 			"source": "/",
-			"has": [{ "type": "host", "value": "app.utsuwa.ai" }],
+			"has": [{ "type": "host", "value": "app.modora.dev" }],
 			"destination": "/app"
 		}
 	],
 	"redirects": [
 		{
 			"source": "/docs",
-			"has": [{ "type": "host", "value": "utsuwa.ai" }],
-			"destination": "https://docs.utsuwa.ai",
+			"has": [{ "type": "host", "value": "modora.dev" }],
+			"destination": "https://docs.modora.dev",
 			"permanent": true
 		},
 		{
 			"source": "/docs/:path*",
-			"has": [{ "type": "host", "value": "utsuwa.ai" }],
-			"destination": "https://docs.utsuwa.ai/:path*",
+			"has": [{ "type": "host", "value": "modora.dev" }],
+			"destination": "https://docs.modora.dev/:path*",
 			"permanent": true
 		},
 		{
 			"source": "/app",
-			"has": [{ "type": "host", "value": "utsuwa.ai" }],
-			"destination": "https://app.utsuwa.ai",
+			"has": [{ "type": "host", "value": "modora.dev" }],
+			"destination": "https://app.modora.dev",
 			"permanent": true
 		},
 		{
 			"source": "/app/:path*",
-			"has": [{ "type": "host", "value": "utsuwa.ai" }],
-			"destination": "https://app.utsuwa.ai/:path*",
+			"has": [{ "type": "host", "value": "modora.dev" }],
+			"destination": "https://app.modora.dev/:path*",
 			"permanent": true
 		}
 	]
