@@ -177,5 +177,7 @@
 	"mod_host_screen_delete_prompt": "{label} を削除しますか？",
 	"mod_host_screen_delete_confirm": "削除を確定",
 	"wake_barge_in_label": "ウェイクワードで応答を中断",
-	"wake_barge_in_desc": "実験的な機能で、既定ではオフです。ヘッドホン専用で、スピーカーでの動作は保証しません。"
+	"wake_barge_in_desc": "実験的な機能で、既定ではオフです。ヘッドホン専用で、スピーカーでの動作は保証しません。",
+	"wake_barge_in_enable_unsaved": "この設定を保存できませんでした。割り込みはオフのままです。",
+	"wake_barge_in_off_unsaved": "オフ設定を保存できませんでした。このセッションではオフのままですが、再起動すると再びオンになる場合があります。"
 }

@@ -13,6 +13,8 @@ function installBrowser(options: {
 	tauri?: boolean;
 	stored?: string;
 	localStorageThrows?: boolean;
+	setItemThrows?: boolean;
+	removeThrows?: boolean;
 	invoke?: InvokeHandler;
 } = {}) {
 	const values = new Map<string, string>();
@@ -43,9 +45,11 @@ function installBrowser(options: {
 			return values.get(key) ?? null;
 		},
 		setItem(key: string, value: string) {
+			if (options.setItemThrows) throw new Error('denied');
 			values.set(key, value);
 		},
 		removeItem(key: string) {
+			if (options.removeThrows) throw new Error('denied');
 			values.delete(key);
 		}
 	};
@@ -139,6 +143,7 @@ async function loadStore() {
 				enabled: boolean;
 				listen(): () => void;
 				setEnabled(next: boolean): Promise<boolean>;
+				warning: 'enable' | 'remove' | null;
 			};
 		};
 		return { wakeBargeIn, close: () => server.close() };
@@ -271,6 +276,42 @@ test('localStorage getter failures and permanent host rejection keep the switch 
 			desktop.restore();
 		}
 	} finally {
+		await close();
+	}
+});
+
+test('failed enable save keeps the host disabled and switch off with the enable warning', async () => {
+	const { wakeBargeIn, close } = await loadStore();
+	const browser = installBrowser({ tauri: true, setItemThrows: true });
+	try {
+		wakeBargeIn.listen();
+		assert.equal(await wakeBargeIn.setEnabled(true), false);
+		assert.equal(wakeBargeIn.enabled, false);
+		assert.equal(wakeBargeIn.warning, 'enable');
+		assert.equal(browser.host.enabled, false);
+		assert.deepEqual(browser.invokes, []);
+		assert.equal(browser.values.get(STORAGE_KEY), undefined);
+	} finally {
+		browser.restore();
+		await close();
+	}
+});
+
+test('failed removal keeps the host off, keeps saved on, warns, and retains reactivation risk', async () => {
+	const { wakeBargeIn, close } = await loadStore();
+	const browser = installBrowser({ tauri: true, stored: 'true', removeThrows: true });
+	try {
+		wakeBargeIn.listen();
+		assert.equal(await wakeBargeIn.setEnabled(false), true);
+		assert.equal(wakeBargeIn.enabled, true);
+		assert.equal(wakeBargeIn.warning, 'remove');
+		assert.equal(browser.host.enabled, false);
+		assert.equal(browser.values.get(STORAGE_KEY), 'true');
+		await browser.settle();
+		assert.deepEqual(browser.invokes, [[COMMAND, { enabled: false }]]);
+	} finally {
+		await browser.settle();
+		browser.restore();
 		await close();
 	}
 });

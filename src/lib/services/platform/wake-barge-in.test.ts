@@ -299,12 +299,69 @@ test('two-window startup vs disable share storage and host without a late overla
 	}
 });
 
+test('failed enable save never opens the host gate and surfaces the enable warning', async () => {
+	const failing = { ...memoryStorage(), setItem() { throw new Error('quota'); } };
+	const host = { enabled: false };
+	const warnings: string[] = [];
+	const result = await setWakeBargeIn(true, true, failing, async (_command, args) => {
+		host.enabled = args.enabled === true;
+	}, false, (kind) => warnings.push(kind));
+	assert.equal(result, false);
+	assert.equal(host.enabled, false);
+	assert.equal(failing.getItem(WAKE_BARGE_IN_STORAGE_KEY), null);
+	assert.deepEqual(warnings, ['enable']);
+});
+
+test('failed removal keeps the host off, reports retained on, warns, and restart reactivates', async () => {
+	const existing = memoryStorage({ [WAKE_BARGE_IN_STORAGE_KEY]: 'true' });
+	const failingRemove = { ...existing, removeItem() { throw new Error('quota'); } };
+	const host = { enabled: true };
+	const calls: boolean[] = [];
+	const warnings: string[] = [];
+	const result = await setWakeBargeIn(false, true, failingRemove, async (_command, args) => {
+		calls.push(args.enabled === true);
+		host.enabled = args.enabled === true;
+	}, true, (kind) => warnings.push(kind));
+	assert.equal(result, true);
+	assert.equal(host.enabled, false);
+	assert.equal(failingRemove.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
+	assert.deepEqual(warnings, ['remove']);
+	await syncStoredWakeBargeIn(true, failingRemove, async (_command, args) => { host.enabled = args.enabled === true; });
+	assert.equal(host.enabled, true);
+	assert.deepEqual(calls, [false]);
+});
+
+test('preference operations serialize persistence and host push', async () => {
+	const storage = memoryStorage({ [WAKE_BARGE_IN_STORAGE_KEY]: 'true' });
+	const host = { enabled: true };
+	const calls: boolean[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => { release = resolve; });
+	const disable = setWakeBargeIn(false, true, storage, async (_command, args) => {
+		calls.push(args.enabled === true);
+		await gate;
+		host.enabled = args.enabled === true;
+	});
+	const enable = setWakeBargeIn(true, true, storage, async (_command, args) => {
+		calls.push(args.enabled === true);
+		host.enabled = args.enabled === true;
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.deepEqual(calls, [false]);
+	release();
+	assert.equal(await disable, false);
+	assert.equal(await enable, true);
+	assert.deepEqual(calls, [false, true]);
+	assert.equal(host.enabled, true);
+	assert.equal(storage.getItem(WAKE_BARGE_IN_STORAGE_KEY), 'true');
+});
+
 test('both visible-text catalogs define the Wake Word card row copy without STT keys', () => {
 	for (const locale of ['en', 'ja']) {
 		const catalog = JSON.parse(
 			readFileSync(new URL(`../../../../messages/${locale}.json`, import.meta.url), 'utf8')
 		) as Record<string, string>;
-		for (const key of ['wake_barge_in_label', 'wake_barge_in_desc']) {
+		for (const key of ['wake_barge_in_label', 'wake_barge_in_desc', 'wake_barge_in_enable_unsaved', 'wake_barge_in_off_unsaved']) {
 			assert.match(catalog[key] ?? '', /\S/, `${locale} ${key}`);
 		}
 		for (const key of ['stt_wake_barge_in_title', 'stt_wake_barge_in_label', 'stt_wake_barge_in_desc']) {

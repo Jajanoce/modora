@@ -177,5 +177,7 @@
 	"mod_host_screen_delete_prompt": "Delete {label}?",
 	"mod_host_screen_delete_confirm": "Confirm delete",
 	"wake_barge_in_label": "Interrupt her reply with the wake word",
-	"wake_barge_in_desc": "Experimental and off by default. Headphones only; it does not promise to work with speakers."
+	"wake_barge_in_desc": "Experimental and off by default. Headphones only; it does not promise to work with speakers.",
+	"wake_barge_in_enable_unsaved": "Could not save this setting. Barge-in stays off.",
+	"wake_barge_in_off_unsaved": "Could not save the off setting. Barge-in stays off for this session, but restarting may turn it back on."
 }

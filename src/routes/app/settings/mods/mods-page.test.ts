@@ -73,6 +73,7 @@ test('Wake Word mod card is the only place with the wake barge-in switch', () =>
 	const style = source.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
 	assert.ok(!style.includes('setting-row'), 'no new row CSS');
 	assert.ok(!style.includes('wake'), 'no new wake card CSS');
+	assert.ok(!style.includes('alert'), 'no new alert CSS');
 });
 
 test('STT settings contain no wake barge-in control or copy', () => {
@@ -92,7 +93,7 @@ test('visible Wake Word toggle texts live only in both message catalogs', () => 
 		])
 	);
 	for (const locale of ['en', 'ja']) {
-		for (const key of ['wake_barge_in_label', 'wake_barge_in_desc']) {
+		for (const key of ['wake_barge_in_label', 'wake_barge_in_desc', 'wake_barge_in_enable_unsaved', 'wake_barge_in_off_unsaved']) {
 			assert.match(catalogs[locale]![key] ?? '', /\S/, `${locale} ${key}`);
 		}
 		for (const key of ['stt_wake_barge_in_title', 'stt_wake_barge_in_label', 'stt_wake_barge_in_desc']) {
@@ -102,12 +103,18 @@ test('visible Wake Word toggle texts live only in both message catalogs', () => 
 	const page = readFileSync(PAGE, 'utf8');
 	const stt = readFileSync(STT, 'utf8');
 	for (const locale of ['en', 'ja']) {
-		for (const key of ['wake_barge_in_label', 'wake_barge_in_desc']) {
+		for (const key of ['wake_barge_in_label', 'wake_barge_in_desc', 'wake_barge_in_enable_unsaved', 'wake_barge_in_off_unsaved']) {
 			const visible = catalogs[locale]![key]!;
 			assert.ok(!page.includes(visible), `page must not embed ${locale} ${key}`);
 			assert.ok(!stt.includes(visible), `STT must not embed ${locale} ${key}`);
 		}
 	}
+});
+
+test('Wake Word card reuses the existing Mods alert for unsaved warnings', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /<p role="alert">\{error\}<\/p>/, 'existing Mods error alert preserved');
+	assert.match(source, /\{#if wakeBargeIn\.warning\}<p role="alert">\{wakeBargeIn\.warning === 'remove' \? m\.wake_barge_in_off_unsaved\(\) : m\.wake_barge_in_enable_unsaved\(\)\}<\/p>\{\/if\}/);
 });
 
 test('settings reference documents the switch under Mods, not STT', () => {

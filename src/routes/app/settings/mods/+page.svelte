@@ -278,6 +278,7 @@
 							onchange={wakeBargeIn.setEnabled}
 						/>
 					</div>
+					{#if wakeBargeIn.warning}<p role="alert">{wakeBargeIn.warning === 'remove' ? m.wake_barge_in_off_unsaved() : m.wake_barge_in_enable_unsaved()}</p>{/if}
 				{/if}
 				<dl>
 					<dt>Source</dt><dd>{mod.provenance.source}</dd>

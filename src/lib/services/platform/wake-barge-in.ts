@@ -74,6 +74,7 @@ async function desktopInvoke(): Promise<WakeBargeInInvoke> {
 }
 
 let pendingPush: Promise<void> = Promise.resolve();
+let pendingPreference: Promise<void> = Promise.resolve();
 
 /**
  * Pushes the opt-in from trusted desktop frontend paths; web stays a no-op.
@@ -114,21 +115,51 @@ export function syncStoredWakeBargeIn(
 	return pushWakeBargeIn(readStoredWakeBargeIn(storage), true, invoke);
 }
 
+async function applyWakeBargeIn(
+	desired: boolean,
+	desktop: boolean,
+	storage: WakeBargeInStorage | null,
+	invoke: WakeBargeInInvoke | undefined,
+	previous: boolean,
+	onWarning?: (kind: 'enable' | 'remove') => void
+): Promise<boolean> {
+	if (desktop !== true) {
+		const stored = persistWakeBargeIn(desired, storage);
+		if (desired ? !stored : stored) onWarning?.(desired ? 'enable' : 'remove');
+		return stored;
+	}
+	if (!desired) {
+		if (!(await pushWakeBargeIn(false, true, invoke))) return previous;
+		const stored = persistWakeBargeIn(false, storage);
+		if (stored) onWarning?.('remove');
+		return stored;
+	}
+	if (!persistWakeBargeIn(true, storage)) {
+		onWarning?.('enable');
+		return false;
+	}
+	if (await pushWakeBargeIn(true, true, invoke)) return true;
+	if (persistWakeBargeIn(previous, storage) !== previous) onWarning?.('remove');
+	return previous;
+}
+
 /**
- * Persists the toggle and pushes it to the desktop host; returns the confirmed effective
- * value. A rejected desktop change leaves the previous value and storage untouched.
+ * Persists the toggle and pushes it to the desktop host; returns the confirmed stored value.
+ * Failed saves keep the host off and warn; a rejected desktop change restores the previous state.
  */
-export async function setWakeBargeIn(
+export function setWakeBargeIn(
 	next: boolean,
 	desktop: boolean,
 	storage: WakeBargeInStorage | null = defaultStorage(),
 	invoke?: WakeBargeInInvoke,
-	previous: boolean = readStoredWakeBargeIn(storage)
+	previous?: boolean,
+	onWarning?: (kind: 'enable' | 'remove') => void
 ): Promise<boolean> {
-	const desired = next === true;
-	if (desktop !== true) return persistWakeBargeIn(desired, storage);
-	const accepted = await pushWakeBargeIn(desired, true, invoke);
-	if (!accepted) return previous;
-	persistWakeBargeIn(desired, storage);
-	return desired;
+	const run = () => {
+		const base = previous ?? readStoredWakeBargeIn(storage);
+		return applyWakeBargeIn(next === true, desktop, storage, invoke, base, onWarning);
+	};
+	const result = pendingPreference.then(run, run);
+	pendingPreference = result.then(() => undefined, () => undefined);
+	return result;
 }
