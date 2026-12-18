@@ -17,8 +17,9 @@ const nextTask = () => new Promise<void>((resolve) => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 6; i++) await nextTask(); };
 function deferred() {
 	let resolve!: () => void;
-	const promise = new Promise<void>((res) => { resolve = res; });
-	return { promise, resolve };
+	let reject!: (error?: unknown) => void;
+	const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+	return { promise, resolve, reject };
 }
 
 function withTauriStub(label: string) {
@@ -899,4 +900,180 @@ test('desktop adapter scopes wake-stop notices, reports identity and acknowledge
 	} finally {
 		stub.restore();
 	}
+});
+
+test('exhausted forced confirmation invalidation and disposal never emit old matching idle', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const applied: ConversationFlags[] = [];
+	const rejected: ConversationFlags[] = [];
+	const f = wakeTransport({
+		ack: async () => {},
+		stopIdle: true,
+		report: async (flags) => {
+			if (flags.confirmationPending) {
+				rejected.push({ ...flags });
+				throw new Error('forced invalidation rejected');
+			}
+			applied.push({ ...flags });
+		}
+	});
+	f.bridge.update(speakingWithIdentity);
+	await nextTask();
+	f.deliverWake(wakeNotice());
+	const confirming = { ...idleWithIdentity, confirmationPending: true };
+	f.bridge.update(confirming);
+	f.bridge.update(idleWithIdentity);
+	await nextTask();
+	assert.equal(rejected.length, 1, 'first forced invalidation attempt rejected');
+	assert.deepEqual(applied, [speakingWithIdentity], 'rejected invalidation is not applied');
+
+	for (const delay of [50, 100, 200, 400, 800]) {
+		await advance(t.mock.timers, delay);
+	}
+	assert.equal(rejected.length, 6, 'immediate attempt plus five bounded retries');
+	assert.deepEqual(
+		f.reports,
+		[speakingWithIdentity, ...Array.from({ length: 6 }, () => confirming)]
+	);
+	assert.deepEqual(f.events, [
+		'report:speaking',
+		'stop',
+		'ack:wake-stop-1',
+		...Array.from({ length: 6 }, () => 'report:confirming')
+	]);
+	assert.deepEqual(applied, [speakingWithIdentity], 'no invalidation or idle reached the host');
+
+	f.bridge.dispose();
+	await settle();
+	await advance(t.mock.timers, 5000);
+	assert.equal(f.reports.length, 7, 'disposal emits no old matching idle after failed forced invalidation');
+	assert.equal(f.reports.some((flags) => !flags.speaking && !flags.confirmationPending), false);
+	assert.deepEqual(applied, [speakingWithIdentity], 'old identity idle never reaches the host');
+});
+
+test('dispose during in-flight acknowledgment and forced invalidation rejection keeps old matching idle from escaping', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const applied: ConversationFlags[] = [];
+	const ackGate = deferred();
+	const reportGate = deferred();
+	const f = wakeTransport({
+		ack: () => ackGate.promise,
+		stopIdle: true,
+		report: async (flags) => {
+			if (flags.confirmationPending) {
+				await reportGate.promise;
+				throw new Error('forced invalidation rejected');
+			}
+			applied.push({ ...flags });
+		}
+	});
+	f.bridge.update(speakingWithIdentity);
+	await nextTask();
+	f.deliverWake(wakeNotice());
+	const confirming = { ...idleWithIdentity, confirmationPending: true };
+	f.bridge.update(confirming);
+	f.bridge.update(idleWithIdentity);
+	await nextTask();
+	assert.deepEqual(f.events, [
+		'report:speaking',
+		'stop',
+		'ack:wake-stop-1',
+		'report:confirming'
+	]);
+	assert.deepEqual(applied, [speakingWithIdentity]);
+
+	f.bridge.dispose();
+	reportGate.reject(new Error('forced invalidation rejected'));
+	await settle();
+	assert.deepEqual(applied, [speakingWithIdentity], 'failed in-flight invalidation blocks cleanup idle');
+	assert.equal(f.reports.length, 2, 'disposal emits no matching idle after failed in-flight invalidation');
+
+	ackGate.resolve();
+	await settle();
+	await advance(t.mock.timers, 5000);
+	assert.equal(f.reports.length, 2, 'late acknowledgment or timers never produce idle cleanup');
+	assert.equal(f.reports.some((flags) => !flags.speaking && !flags.confirmationPending), false);
+});
+
+test('dispose waits for in-flight forced invalidation success before matching idle cleanup', async () => {
+	const applied: ConversationFlags[] = [];
+	const reportGate = deferred();
+	const f = wakeTransport({
+		ack: async () => {},
+		stopIdle: true,
+		report: async (flags) => {
+			if (flags.confirmationPending) await reportGate.promise;
+			applied.push({ ...flags });
+		}
+	});
+	f.bridge.update(speakingWithIdentity);
+	await nextTask();
+	f.deliverWake(wakeNotice());
+	const confirming = { ...idleWithIdentity, confirmationPending: true };
+	f.bridge.update(confirming);
+	f.bridge.update(idleWithIdentity);
+	await nextTask();
+	assert.deepEqual(f.events, [
+		'report:speaking',
+		'stop',
+		'ack:wake-stop-1',
+		'report:confirming'
+	]);
+	assert.deepEqual(applied, [speakingWithIdentity]);
+
+	f.bridge.dispose();
+	await nextTask();
+	assert.deepEqual(applied, [speakingWithIdentity], 'cleanup does not overtake the in-flight invalidation');
+	reportGate.resolve();
+	await settle();
+	assert.deepEqual(applied, [speakingWithIdentity, confirming, idleWithIdentity]);
+	assert.deepEqual(f.events, [
+		'report:speaking',
+		'stop',
+		'ack:wake-stop-1',
+		'report:confirming',
+		'report:idle'
+	]);
+});
+
+test('a forced confirmation invalidation retry precedes matching idle after one failure', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const applied: ConversationFlags[] = [];
+	let forcedAttempts = 0;
+	const f = wakeTransport({
+		ack: async () => {},
+		stopIdle: true,
+		report: async (flags) => {
+			if (flags.confirmationPending) {
+				forcedAttempts++;
+				if (forcedAttempts === 1) throw new Error('first invalidation rejected');
+				applied.push({ ...flags });
+				return;
+			}
+			applied.push({ ...flags });
+		}
+	});
+	f.bridge.update(speakingWithIdentity);
+	await nextTask();
+	f.deliverWake(wakeNotice());
+	const confirming = { ...idleWithIdentity, confirmationPending: true };
+	f.bridge.update(confirming);
+	f.bridge.update(idleWithIdentity);
+	await nextTask();
+	assert.equal(forcedAttempts, 1);
+	assert.deepEqual(applied, [speakingWithIdentity]);
+	assert.equal(f.reports.some((flags) => !flags.speaking && !flags.confirmationPending), false);
+
+	await advance(t.mock.timers, 50);
+	assert.equal(forcedAttempts, 2);
+	assert.deepEqual(applied, [speakingWithIdentity, confirming, idleWithIdentity]);
+	assert.deepEqual(f.events, [
+		'report:speaking',
+		'stop',
+		'ack:wake-stop-1',
+		'report:confirming',
+		'report:confirming',
+		'report:idle'
+	]);
+	f.bridge.dispose();
 });

@@ -251,12 +251,13 @@ export function connectModConversation({
 			acknowledged = undefined;
 			if (disposed) return;
 			if (forced) {
+				if (!wakeStopContext) pendingInvalidation = null;
 				if (
-					!wakeStopContext ||
-					(desired && invalidatesWakeStop(desired, wakeStopContext))
+					desired !== flags &&
+					(!wakeStopContext ||
+						(desired && invalidatesWakeStop(desired, wakeStopContext)))
 				) {
-					pendingInvalidation = null;
-					if (desired !== flags) return;
+					return;
 				}
 			} else if (desired !== flags) {
 				return;
@@ -354,6 +355,16 @@ export function connectModConversation({
 		return clear;
 	}
 
+	function cleanupReenablesWakeStop(flags: ConversationFlags) {
+		return (
+			pendingInvalidation !== null &&
+			wakeStopContext !== null &&
+			!flags.speaking &&
+			!flags.confirmationPending &&
+			matchesWakeStopIdentity(flags, wakeStopContext)
+		);
+	}
+
 	return {
 		update(flags: ConversationFlags) {
 			if (disposed) return;
@@ -384,13 +395,16 @@ export function connectModConversation({
 				if (pending.timer !== undefined) clearTimeout(pending.timer);
 				pendingStop = null;
 			}
-			wakeStopContext = null;
-			pendingInvalidation = null;
 			if (!mayBeBusy) return;
 			const clear = () => {
+				const flags = cleanupFlags();
+				// Never publish old matching idle before a confirmation
+				// invalidation was acknowledged; the host could otherwise
+				// keep an old wake-stop ack or handoff alive.
+				if (cleanupReenablesWakeStop(flags)) return;
 				void (async () => {
 					try {
-						await report(cleanupFlags());
+						await report(flags);
 					} catch {
 						// Best-effort cleanup: no retry or stale timer after disposal.
 					}
