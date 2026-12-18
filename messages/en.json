@@ -175,5 +175,7 @@
 	"mod_host_screen_select": "Select",
 	"mod_host_screen_delete": "Delete",
 	"mod_host_screen_delete_prompt": "Delete {label}?",
-	"mod_host_screen_delete_confirm": "Confirm delete"
+	"mod_host_screen_delete_confirm": "Confirm delete",
+	"wake_barge_in_label": "Interrupt her reply with the wake word",
+	"wake_barge_in_desc": "Experimental and off by default. Headphones only; it does not promise to work with speakers."
 }

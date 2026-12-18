@@ -175,7 +175,8 @@ pub fn run() {
             mod_host::runtime::mod_host_process_resume,
             mod_host::runtime::mod_host_process_status,
             mod_host::runtime::mod_host_conversation_state,
-            mod_host::runtime::mod_host_wake_stop_ack
+            mod_host::runtime::mod_host_wake_stop_ack,
+            mod_host::runtime::mod_host_set_wake_barge_in
         ])
         .build(tauri::generate_context!())
         .expect(TAURI_STARTUP_ERROR);

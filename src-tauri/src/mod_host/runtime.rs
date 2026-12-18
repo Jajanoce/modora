@@ -1763,6 +1763,16 @@ fn caller_for(window: &tauri::WebviewWindow, state: &ModHostState) -> Result<Cal
     Caller::authenticate(window, state.policy()).map_err(|error| error.to_owned())
 }
 
+fn set_wake_barge_in_for(
+    caller: Caller,
+    state: &ModHostState,
+    enabled: bool,
+) -> Result<(), &'static str> {
+    caller.require_main()?;
+    state.set_wake_barge_in(enabled);
+    Ok(())
+}
+
 fn report_conversation_state(
     caller: Caller,
     reports: &ConversationReports,
@@ -1948,6 +1958,16 @@ pub(crate) fn mod_host_wake_stop_ack(
     let caller = caller_for(&window, &state)?;
     acknowledge_wake_stop_at(&caller, &reports, &state, &token, Instant::now())
         .map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_set_wake_barge_in(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    set_wake_barge_in_for(caller, &state, enabled).map_err(str::to_owned)
 }
 
 #[cfg(test)]
@@ -6849,6 +6869,80 @@ mod tests {
         assert!(sink.wake_stops().is_empty());
         state.process_stop(&main_caller(), "fixture.worker").unwrap();
         worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_barge_in_command_is_default_off_main_only_and_clears_when_disabled() {
+        fn gate_open(state: &ModHostState) -> bool {
+            state
+                .read(|host, process| Ok(process.wake_barge_in_authorized(Some(host))))
+                .unwrap()
+        }
+
+        // Default stays off: speaking playback never routes a wake stop until a trusted command.
+        let host = WakeHost::new("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        host.quiet(8);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("wake-granted"));
+        assert!(!gate_open(&host.state));
+
+        // Non-main window labels are rejected before the gate can change.
+        for label in ["popup", "overlay"] {
+            assert_eq!(
+                set_wake_barge_in_for(caller(label), &host.state, true),
+                Err("E_UNAUTHORIZED"),
+                "{label}"
+            );
+        }
+        host.quiet(8);
+        assert!(!gate_open(&host.state));
+        assert!(host.sink.wake_stops().is_empty());
+
+        // The authoritative main caller enables the gate and the speaking window routes.
+        assert_eq!(
+            set_wake_barge_in_for(caller("main"), &host.state, true),
+            Ok(())
+        );
+        let (target, event) = host.wait_event();
+        assert_eq!(target, WakeStopTarget::Main);
+        assert!(gate_open(&host.state));
+
+        // Non-main callers cannot disable the open gate either.
+        assert_eq!(
+            set_wake_barge_in_for(caller("overlay"), &host.state, false),
+            Err("E_UNAUTHORIZED")
+        );
+        assert!(gate_open(&host.state));
+
+        // Main disabling takes effect immediately and clears the pending stop.
+        assert_eq!(
+            set_wake_barge_in_for(caller("main"), &host.state, false),
+            Ok(())
+        );
+        assert!(!gate_open(&host.state));
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.stop();
+
+        // Overlay cannot change the gate, while a main-enabled gate still routes overlay playback.
+        let overlay = WakeHost::new("wake-handoff");
+        assert_eq!(
+            set_wake_barge_in_for(caller("overlay"), &overlay.state, true),
+            Err("E_UNAUTHORIZED")
+        );
+        assert!(!gate_open(&overlay.state));
+        assert_eq!(
+            set_wake_barge_in_for(caller("main"), &overlay.state, true),
+            Ok(())
+        );
+        overlay.report("overlay", true, false, Some(1), Some("mount-a"));
+        overlay.start();
+        let (target, event) = overlay.wait_event();
+        assert_eq!(target, WakeStopTarget::Overlay);
+        assert_eq!(overlay.ack_now("overlay", &event.token), Ok(()));
+        overlay.stop();
     }
 
 }
