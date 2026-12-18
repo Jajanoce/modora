@@ -235,6 +235,51 @@ impl<S: ConversationSink> Facade<S> {
         self.wake_barge_in_consumed = true;
     }
 
+    /// Creates the exact-epoch capture authorization for a platform wake
+    /// handoff without a second `WakeDetected`. Platform-only; never IPC.
+    pub(in crate::mod_host) fn authorize_handoff_capture(
+        &mut self,
+        mod_id: &str,
+        lease: u64,
+    ) -> bool {
+        if mod_id != WAKE_BARGE_IN_MOD_ID || self.flags.blocks_intents() {
+            return false;
+        }
+        if self.detection.as_ref().is_some_and(|detection| {
+            detection.mod_id == mod_id
+                && detection.lease == lease
+                && detection.state == DetectionState::CaptureRequested
+        }) {
+            return false;
+        }
+        let Some(id) = next_intent_id() else {
+            self.drop_intent();
+            return false;
+        };
+        self.detection = Some(Detection {
+            mod_id: mod_id.into(),
+            lease,
+            id: id.to_string(),
+            timestamp: 0,
+            state: DetectionState::CaptureRequested,
+        });
+        true
+    }
+
+    /// Rolls back a handoff capture authorization whose wire write failed.
+    pub(in crate::mod_host) fn clear_handoff_capture(&mut self, mod_id: &str, lease: u64) -> bool {
+        if self.detection.as_ref().is_some_and(|detection| {
+            detection.mod_id == mod_id
+                && detection.lease == lease
+                && detection.state == DetectionState::CaptureRequested
+        }) {
+            self.detection = None;
+            true
+        } else {
+            false
+        }
+    }
+
     fn drop_intent(&mut self) {
         self.dropped = self.dropped.saturating_add(1);
     }
@@ -918,5 +963,37 @@ mod tests {
         assert_eq!(facade.take_wake_barge_in().map(|notice| notice.lease), Some(9));
         assert!(facade.sink.accepted.is_empty());
         assert!(facade.sink.requested.is_empty());
+    }
+
+    #[test]
+    fn wake_handoff_authorizes_one_exact_epoch_without_wake_detection() {
+        let mut facade = Facade::new(Sink::default());
+        assert!(facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 2));
+        assert!(!facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 2));
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(9), || {
+            panic!("capture from transcript")
+        });
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(2), || {
+            panic!("capture from transcript")
+        });
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(2), || {
+            panic!("capture from transcript")
+        });
+        assert_eq!(facade.sink.accepted.len(), 1);
+        assert_eq!(facade.sink.accepted[0].lease, 2);
+        assert_eq!(facade.sink.accepted[0].mod_id, WAKE_BARGE_IN_MOD_ID);
+        assert_eq!(facade.dropped(), 2);
+        facade.set_flags(speaking());
+        assert!(!facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        facade.set_flags(ConversationFlags::default());
+        assert!(facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        assert!(facade.clear_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        assert!(!facade.clear_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        assert!(facade.authorize_handoff_capture(WAKE_BARGE_IN_MOD_ID, 3));
+        facade.handle(WAKE_BARGE_IN_MOD_ID, transcript(3), || {
+            panic!("capture from transcript")
+        });
+        assert_eq!(facade.sink.accepted.len(), 2);
+        assert_eq!(facade.sink.accepted[1].lease, 3);
     }
 }

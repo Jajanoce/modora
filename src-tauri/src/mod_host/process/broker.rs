@@ -8,6 +8,10 @@ use std::{
 
 pub(super) const RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Bound on the trusted playback-stop handoff from an accepted wake notice to
+/// one exact-epoch capture; expiry leaves ordinary arbitration to decide.
+pub(super) const WAKE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The one v0 capture profile. Automatic arbitration and explicit user Start
 /// both take their grant parameters from here, so the pair never drifts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +200,13 @@ struct Lease {
     phase: Phase,
     paused_before_revoke: bool,
     wake_notice_sent: bool,
+    wake_notice_ts: Option<u64>,
+    /// True for the restricted wake-only lease, including through its revoke.
+    wake_only_lease: bool,
+    /// The wake-only lease replaced a normal owner previously suspended by TTS.
+    restore_normal: bool,
+    /// Bounded trusted handoff deadline on the current wake cycle.
+    handoff: Option<Instant>,
 }
 impl Lease {
     fn matches(&self, id: &str, port: &impl Port) -> bool {
@@ -264,6 +275,9 @@ impl<'a> Broker<'a> {
     /// Experimental wake-only admission switch; default off.
     pub(super) fn set_wake_barge_in(&mut self, enabled: bool) {
         self.wake_barge_in = enabled;
+        if !enabled {
+            self.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+        }
     }
 
     /// The current restricted wake-only epoch for `id`, if one is active.
@@ -382,7 +396,7 @@ impl<'a> Broker<'a> {
         rate: u32,
         now: Instant,
     ) -> Result<u64, Error> {
-        self.grant_with_phase(id, worker, device, rate, now, Phase::Live)
+        self.grant_with_phase(id, worker, device, rate, now, Phase::Live, false)
     }
 
     fn grant_with_phase(
@@ -393,6 +407,7 @@ impl<'a> Broker<'a> {
         rate: u32,
         now: Instant,
         phase: Phase,
+        restore_normal: bool,
     ) -> Result<u64, Error> {
         if !worker.matches_id(id) || !worker.available() {
             return Err(Error::State);
@@ -419,6 +434,10 @@ impl<'a> Broker<'a> {
             phase,
             paused_before_revoke: false,
             wake_notice_sent: false,
+            wake_notice_ts: None,
+            wake_only_lease: phase == Phase::WakeOnly,
+            restore_normal: phase == Phase::WakeOnly && restore_normal,
+            handoff: None,
         });
         // WakeOnly stays projected as TTS-suspended: no general listening/capture
         // state is exposed while playback holds the microphone.
@@ -473,8 +492,21 @@ impl<'a> Broker<'a> {
             {
                 return Ok(false);
             }
+            let restore_normal = if suspended.wake_only_lease {
+                suspended.restore_normal
+            } else {
+                true
+            };
             let (device, rate) = (suspended.device.clone(), suspended.rate);
-            let result = self.grant_with_phase(id, worker, &device, rate, now, Phase::WakeOnly);
+            let result = self.grant_with_phase(
+                id,
+                worker,
+                &device,
+                rate,
+                now,
+                Phase::WakeOnly,
+                restore_normal,
+            );
             if result.is_ok() || self.owner.is_some() {
                 self.suspended = None;
                 self.deferred_resume = false;
@@ -488,8 +520,190 @@ impl<'a> Broker<'a> {
             V0_CAPTURE.sample_rate,
             now,
             Phase::WakeOnly,
+            false,
         )
         .map(|_| true)
+    }
+
+    /// T4 trusted seam: accepts an explicit playback-stop acknowledgement for
+    /// the exact current wake-only epoch's accepted first detection. It starts
+    /// the real TTS revoke barrier and bounds the pending handoff; a missing,
+    /// wrong, duplicate or stale acknowledgement never opens a normal grant.
+    pub(super) fn acknowledge_wake_handoff(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        wake_lease: u64,
+        ts_ms: u64,
+        now: Instant,
+    ) -> Result<bool, Error> {
+        if !self.wake_barge_in
+            || self.safe_mode
+            || id != WAKE_BARGE_IN_MOD_ID
+            || self.guard_blocked
+        {
+            return Ok(false);
+        }
+        let phase = {
+            let Some(lease) = self.owner.as_ref().filter(|lease| lease.matches(id, worker))
+            else {
+                return Ok(false);
+            };
+            if lease.epoch != wake_lease
+                || lease.wake_notice_ts != Some(ts_ms)
+                || !lease.wake_notice_sent
+                || !lease.wake_only_lease
+                || lease.handoff.is_some()
+            {
+                return Ok(false);
+            }
+            lease.phase
+        };
+        let deadline = now
+            .checked_add(WAKE_HANDOFF_TIMEOUT)
+            .ok_or(Error::Protocol)?;
+        match phase {
+            Phase::WakeOnly => {
+                self.revoke(id, worker, RevokeReason::Tts, now)?;
+                if let Some(owner) = self
+                    .owner
+                    .as_mut()
+                    .filter(|lease| lease.id == id && lease.epoch == wake_lease)
+                {
+                    owner.handoff = Some(deadline);
+                }
+                self.deferred_resume = true;
+                Ok(true)
+            }
+            Phase::Releasing {
+                reason: RevokeReason::Tts,
+                ..
+            } => {
+                if let Some(owner) = self
+                    .owner
+                    .as_mut()
+                    .filter(|lease| lease.id == id && lease.epoch == wake_lease)
+                {
+                    owner.handoff = Some(deadline);
+                }
+                self.deferred_resume = true;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The exact fresh normal epoch ready for the one handoff capture, only
+    /// after playback stopped, confirmation cleared, gate enabled and the
+    /// worker confirmed Listening under host authorization.
+    pub(super) fn handoff_capture_epoch(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        now: Instant,
+    ) -> Option<u64> {
+        self.expire_handoffs(now);
+        if self.safe_mode || !self.wake_barge_in || self.guard_blocked || self.speaking {
+            return None;
+        }
+        let lease = self
+            .owner
+            .as_ref()
+            .filter(|lease| lease.matches(id, worker))?;
+        if lease.id != id
+            || lease.wake_only_lease
+            || lease.phase != Phase::Live
+            || lease.handoff.is_none()
+            || self.state(Some(id)) != AudioState::Listening
+        {
+            return None;
+        }
+        Some(lease.epoch)
+    }
+
+    /// Sends the single handoff `Capture` on the exact fresh normal epoch and
+    /// clears the pending state even on a write failure, preserving one-shot.
+    pub(super) fn capture_handoff(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        now: Instant,
+    ) -> Result<Option<u64>, Error> {
+        let Some(epoch) = self.handoff_capture_epoch(id, worker, now) else {
+            return Ok(None);
+        };
+        let result = self.request_capture(id, worker);
+        if let Some(owner) = self
+            .owner
+            .as_mut()
+            .filter(|lease| lease.id == id && lease.epoch == epoch)
+        {
+            owner.handoff = None;
+        }
+        match result {
+            Ok(()) => Ok(Some(epoch)),
+            Err(error) => {
+                self.capture_diagnostics.record(error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Explicit invalidation (guard, gate disable, stop or failed handoff).
+    pub(super) fn cancel_wake_handoff(&mut self, id: &str) {
+        let mut cleared = false;
+        let mut restore = false;
+        let mut drop_suspended = false;
+        if let Some(owner) = self.owner.as_mut().filter(|lease| lease.id == id) {
+            if owner.handoff.take().is_some() {
+                cleared = true;
+                restore = restore || owner.restore_normal;
+            }
+        }
+        if let Some((lease, _)) = self.suspended.as_mut().filter(|(lease, _)| lease.id == id) {
+            if lease.handoff.take().is_some() {
+                cleared = true;
+                restore = restore || lease.restore_normal;
+                if lease.wake_only_lease && !lease.restore_normal {
+                    drop_suspended = true;
+                }
+            }
+        }
+        if drop_suspended {
+            self.suspended = None;
+        }
+        if cleared {
+            self.deferred_resume = restore && !drop_suspended;
+        }
+    }
+
+    fn expire_handoffs(&mut self, now: Instant) {
+        let mut cleared = false;
+        let mut restore = false;
+        let mut drop_suspended = false;
+        if let Some(owner) = self.owner.as_mut() {
+            if owner.handoff.is_some_and(|deadline| now >= deadline) {
+                owner.handoff = None;
+                cleared = true;
+                restore = restore || owner.restore_normal;
+            }
+        }
+        if let Some((lease, _)) = self.suspended.as_mut() {
+            if lease.handoff.is_some_and(|deadline| now >= deadline) {
+                lease.handoff = None;
+                cleared = true;
+                restore = restore || lease.restore_normal;
+                if lease.wake_only_lease && !lease.restore_normal {
+                    drop_suspended = true;
+                }
+            }
+        }
+        if drop_suspended {
+            self.suspended = None;
+        }
+        if cleared {
+            self.deferred_resume = restore && !drop_suspended;
+        }
     }
 
     fn owned(&mut self, id: &str, worker: &impl Port) -> Result<&mut Lease, Error> {
@@ -560,6 +774,9 @@ impl<'a> Broker<'a> {
     /// permission only: the pending intent is retained for the clear.
     pub(super) fn hold_resume(&mut self, blocked: bool) {
         self.guard_blocked = blocked;
+        if blocked {
+            self.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+        }
     }
 
     pub(super) fn sync_tts(
@@ -572,40 +789,57 @@ impl<'a> Broker<'a> {
         // One voice state: a second playback never writes another revoke, and a
         // pending regrant never runs while it is active.
         self.speaking = speaking;
-        let owner = self
+        let wake_phase = self
             .owner
             .as_ref()
-            .filter(|lease| lease.matches(id, worker));
-        if owner.is_some_and(|lease| lease.phase == Phase::WakeOnly) {
+            .filter(|lease| lease.matches(id, worker) && lease.wake_only_lease)
+            .map(|lease| lease.phase);
+        if wake_phase == Some(Phase::WakeOnly) {
             // Leaving playback, opening the confirmation hard block or disabling
             // the experimental gate ends the restricted epoch through the one
-            // revoke barrier; the deferred resume grants a fresh normal epoch
-            // only after ack/deadline and only when no hold remains.
+            // revoke barrier. Only a prior normal owner is restored on a plain
+            // stop; an initially empty slot leaves ordinary arbitration to decide.
             if !speaking || self.guard_blocked || !self.wake_barge_in {
+                let restore = self
+                    .owner
+                    .as_ref()
+                    .is_some_and(|lease| lease.restore_normal);
                 let result = self.revoke(id, worker, RevokeReason::Tts, now);
-                self.deferred_resume = true;
+                self.deferred_resume = restore;
                 result?;
             }
             return Ok(());
         }
         if speaking {
+            let owner = self
+                .owner
+                .as_ref()
+                .filter(|lease| lease.matches(id, worker));
             if owner.is_some_and(|lease| matches!(lease.phase, Phase::Releasing { .. })) {
                 return Ok(());
             }
-            if owner.is_some() {
+            if let Some(lease) = owner {
+                if lease.handoff.is_some() && !lease.wake_only_lease {
+                    // A new playback before the handoff capture cancels it.
+                    self.cancel_wake_handoff(id);
+                }
                 return self.revoke(id, worker, RevokeReason::Tts, now);
             }
             return Ok(());
         }
-        let releasing = owner.is_some_and(|lease| {
-            matches!(
-                lease.phase,
-                Phase::Releasing {
-                    reason: RevokeReason::Tts,
-                    ..
-                }
-            )
-        });
+        let releasing = self
+            .owner
+            .as_ref()
+            .filter(|lease| lease.matches(id, worker))
+            .is_some_and(|lease| {
+                matches!(
+                    lease.phase,
+                    Phase::Releasing {
+                        reason: RevokeReason::Tts,
+                        ..
+                    }
+                )
+            });
         let suspended = self
             .suspended
             .as_ref()
@@ -624,6 +858,13 @@ impl<'a> Broker<'a> {
     /// Without a lease the choice is recorded so arbitration never grants until
     /// the user resumes explicitly.
     pub(super) fn pause(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|lease| lease.matches(id, worker) && lease.handoff.is_some())
+        {
+            self.cancel_wake_handoff(id);
+        }
         // A pause accepted while a voice/STT revoke is in flight belongs to the
         // user, not to the suspension: retain it across the clear.
         if let Some(owner) = self.owner.as_mut().filter(|lease| lease.matches(id, worker)) {
@@ -802,9 +1043,23 @@ impl<'a> Broker<'a> {
             return Ok(None);
         }
         let (lease, _) = self.suspended.take().unwrap();
+        let handoff = lease.handoff;
+        let allow_handoff =
+            handoff.is_some() && self.wake_barge_in && !self.guard_blocked && !self.safe_mode;
+        if lease.wake_only_lease && !lease.restore_normal && !allow_handoff {
+            // An initially empty wake-only slot ended without a valid handoff:
+            // drop the record and let ordinary arbitration decide any normal lease.
+            self.deferred_resume = false;
+            return Ok(None);
+        }
         self.deferred_resume = false;
-        self.grant(id, worker, &lease.device, lease.rate, now)
-            .map(Some)
+        let epoch = self.grant(id, worker, &lease.device, lease.rate, now)?;
+        if allow_handoff {
+            if let Some(owner) = self.owner.as_mut() {
+                owner.handoff = handoff;
+            }
+        }
+        Ok(Some(epoch))
     }
 
     pub(super) fn capture(&mut self, id: &str, worker: &mut impl Port) -> Result<(), Error> {
@@ -864,11 +1119,12 @@ impl<'a> Broker<'a> {
         if lease.phase == Phase::WakeOnly {
             // The restricted phase forwards exactly one current-epoch wake event.
             // Every transcript, turn, cancel, status and stale epoch is dropped.
-            let accepted = matches!(&event, ModToHost::WakeDetected { lease: epoch, .. }
-                if *epoch == lease.epoch && !lease.wake_notice_sent);
-            if accepted {
-                lease.wake_notice_sent = true;
-                return Some(event);
+            if let ModToHost::WakeDetected { lease: epoch, ts_ms, .. } = &event {
+                if *epoch == lease.epoch && !lease.wake_notice_sent {
+                    lease.wake_notice_sent = true;
+                    lease.wake_notice_ts = Some(*ts_ms);
+                    return Some(event);
+                }
             }
             return None;
         }
@@ -936,14 +1192,23 @@ impl<'a> Broker<'a> {
         self.paused_owners.remove(id);
         let voice_revoke = matches!(reason, RevokeReason::Tts | RevokeReason::Stt);
         let user_paused = voice_revoke && lease.paused_before_revoke;
-        if voice_revoke && !(reaped && self.deferred_resume) {
+        let suspend = if lease.wake_only_lease {
+            voice_revoke && !reaped && (lease.restore_normal || lease.handoff.is_some())
+        } else {
+            voice_revoke && !(reaped && self.deferred_resume)
+        };
+        if suspend {
             if !reaped && user_paused {
                 let mut paused = lease.clone();
                 // Revocation ended the active epoch, not the user's pause.
                 paused.phase = Phase::Paused;
                 self.paused_owners.insert(id.into(), paused);
             }
+            let wake_handoff = lease.wake_only_lease;
             self.suspended = Some((lease, reason));
+            if wake_handoff {
+                self.deferred_resume = true;
+            }
         } else {
             self.deferred_resume = false;
         }
@@ -968,6 +1233,7 @@ impl<'a> Broker<'a> {
         worker: &mut impl Port,
         now: Instant,
     ) -> Result<(), Error> {
+        self.expire_handoffs(now);
         if let Some(paused) = self
             .paused_owners
             .get(id)
@@ -1043,6 +1309,7 @@ impl<'a> Broker<'a> {
         now: Instant,
     ) -> Result<Vec<ModToHost>, Error> {
         let id = worker.broker_id().to_owned();
+        self.expire_handoffs(now);
         let mut events = Vec::new();
         let tick = worker.tick_with(now, |event| events.push(event));
         // Deliver in wire order before resuming or applying expiry. The receipt record
@@ -2259,6 +2526,18 @@ mod tests {
             assert_eq!(b.event(WAKE_MOD, &mut w, event, now), None);
         }
         b.poll(WAKE_MOD, &mut w, now).unwrap();
+        // An initially empty wake-only slot has no prior owner to restore and
+        // no trusted handoff acknowledgement: only ordinary arbitration grants.
+        assert_eq!(granted(&w), 1);
+        assert_eq!(b.owner_id(), None);
+        assert_eq!(
+            b.arbitrate(&[Candidate {
+                id: WAKE_MOD,
+                eligible: true
+            }]),
+            Some(WAKE_MOD)
+        );
+        assert_eq!(b.acquire_v0(WAKE_MOD, &mut w, now), Ok(2));
         assert_eq!(
             w.messages.last(),
             Some(&granted_frame(2, "default", 16_000))
@@ -2311,5 +2590,143 @@ mod tests {
         assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(false));
         assert!(w.messages.is_empty());
         assert_eq!(b.owner_id(), Some("other.mod"));
+    }
+
+    #[test]
+    fn wake_handoff_requires_exact_ack_and_captures_one_exact_fresh_epoch() {
+        let (mut b, mut w) = wake_broker();
+        let now = Instant::now();
+        open_wake_only(&mut b, &mut w, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 2, 10, now), Ok(false));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 11, now), Ok(false));
+        assert_eq!(b.acknowledge_wake_handoff("other", &mut w, 1, 10, now), Ok(false));
+        assert_eq!(w.messages.last(), Some(&granted_frame(1, V0_CAPTURE.device, V0_CAPTURE.sample_rate)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(true));
+        assert_eq!(w.messages.last(), Some(&tts_revoked(1)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(false));
+        assert_eq!(w.messages.iter().filter(|m| matches!(m, HostToMod::LeaseRevoked { .. })).count(), 1);
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 1, "fresh normal lease was granted during playback");
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 2);
+        assert_eq!(w.messages.last(), Some(&granted_frame(2, V0_CAPTURE.device, V0_CAPTURE.sample_rate)));
+        assert_eq!(b.handoff_capture_epoch(WAKE_MOD, &mut w, now), None);
+        assert_eq!(b.event(WAKE_MOD, &mut w, listening(), now), None);
+        assert_eq!(b.handoff_capture_epoch(WAKE_MOD, &mut w, now), Some(2));
+        assert_eq!(b.capture_handoff(WAKE_MOD, &mut w, now), Ok(Some(2)));
+        assert_eq!(w.messages.last(), Some(&HostToMod::Capture {}));
+        assert_eq!(b.capture_handoff(WAKE_MOD, &mut w, now), Ok(None));
+        assert_eq!(w.messages.iter().filter(|m| matches!(m, HostToMod::Capture {})).count(), 1);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 11), now), None);
+        assert_eq!(b.event(WAKE_MOD, &mut w, transcript(2), now), Some(transcript(2)));
+    }
+
+    #[test]
+    fn wake_handoff_pending_state_expires_and_cancels_without_capture() {
+        let now = Instant::now();
+        let (mut b, mut w) = wake_broker();
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(true));
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 2);
+        let expired = now + WAKE_HANDOFF_TIMEOUT + Duration::from_millis(1);
+        b.poll(WAKE_MOD, &mut w, expired).unwrap();
+        assert_eq!(b.event(WAKE_MOD, &mut w, listening(), expired), None);
+        assert_eq!(b.handoff_capture_epoch(WAKE_MOD, &mut w, expired), None);
+        assert_eq!(b.capture_handoff(WAKE_MOD, &mut w, expired), Ok(None));
+        assert!(!w.messages.iter().any(|m| matches!(m, HostToMod::Capture {})));
+
+        let (mut b, mut w) = wake_broker();
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        b.hold_resume(true);
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(false));
+        assert_eq!(w.messages.last(), Some(&granted_frame(1, V0_CAPTURE.device, V0_CAPTURE.sample_rate)));
+
+        let (mut b, mut w) = wake_broker();
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(true));
+        b.hold_resume(true);
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 1);
+        assert!(!w.messages.iter().any(|m| matches!(m, HostToMod::Capture {})));
+
+        let (mut b, mut w) = wake_broker();
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(true));
+        b.set_wake_barge_in(false);
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 1);
+        assert!(!w.messages.iter().any(|m| matches!(m, HostToMod::Capture {})));
+    }
+
+    #[test]
+    fn wake_handoff_distinguishes_prior_normal_restoration_from_empty_slot() {
+        let now = Instant::now();
+        let (mut b, mut w) = wake_broker();
+        assert_eq!(b.acquire_v0(WAKE_MOD, &mut w, now), Ok(1));
+        b.event(WAKE_MOD, &mut w, listening(), now);
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(w.messages.last(), Some(&granted_frame(2, V0_CAPTURE.device, V0_CAPTURE.sample_rate)));
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        assert_eq!(w.messages.last(), Some(&tts_revoked(2)));
+        w.filter = LeaseGate::Acked(2, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(2), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 3);
+        assert_eq!(w.messages.last(), Some(&granted_frame(3, V0_CAPTURE.device, V0_CAPTURE.sample_rate)));
+        assert_eq!(b.handoff_capture_epoch(WAKE_MOD, &mut w, now), None);
+
+        let (mut b, mut w) = wake_broker();
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        assert_eq!(w.messages.last(), Some(&tts_revoked(1)));
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 1);
+        assert_eq!(b.owner_id(), None);
+        assert_eq!(b.arbitrate(&[Candidate { id: WAKE_MOD, eligible: true }]), Some(WAKE_MOD));
+
+        let (mut b, mut w) = wake_broker();
+        b.sync_tts(WAKE_MOD, &mut w, true, now).unwrap();
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        b.sync_tts(WAKE_MOD, &mut w, false, now).unwrap();
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(granted(&w), 1);
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(false));
+        assert_eq!(b.owner_id(), None);
+        assert_eq!(b.arbitrate(&[Candidate { id: WAKE_MOD, eligible: true }]), Some(WAKE_MOD));
     }
 }
