@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
@@ -42,4 +42,8 @@ test('landing page no longer imports or renders HomeStories', () => {
 	const page = read('src/routes/+page.svelte');
 	assert.doesNotMatch(page, /HomeStories/);
 	assert.doesNotMatch(page, /data\.posts/);
+});
+
+test('HomeStories component file is removed', () => {
+	assert.equal(existsSync(`${root}/src/lib/components/marketing/HomeStories.svelte`), false);
 });
