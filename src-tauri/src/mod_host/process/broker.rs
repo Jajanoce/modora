@@ -10,7 +10,7 @@ pub(super) const RELEASE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Bound on the trusted playback-stop handoff from an accepted wake notice to
 /// one exact-epoch capture; expiry leaves ordinary arbitration to decide.
-pub(super) const WAKE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
+pub(in crate::mod_host) const WAKE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The one v0 capture profile. Automatic arbitration and explicit user Start
 /// both take their grant parameters from here, so the pair never drifts.
@@ -481,6 +481,17 @@ impl<'a> Broker<'a> {
         if self.state(Some(id)) == AudioState::Paused || self.paused_owners.contains_key(id) {
             return Ok(false);
         }
+        // An accepted wake handoff waiting while playback still holds the slot
+        // is not replaced by a fresh wake-only epoch; it belongs to this same
+        // playback and resumes through the normal-lease restoration once the
+        // trusted stop report lands.
+        if self
+            .suspended
+            .as_ref()
+            .is_some_and(|(lease, _)| lease.id == id && lease.handoff.is_some())
+        {
+            return Ok(false);
+        }
         if let Some((suspended, reason)) = &self.suspended {
             if suspended.id != id
                 || *reason != RevokeReason::Tts
@@ -647,6 +658,62 @@ impl<'a> Broker<'a> {
                 Err(error)
             }
         }
+    }
+
+    /// True only for the exact restricted wake-only owner, its single accepted
+    /// wake notice and a current worker generation.
+    pub(super) fn wake_stop_notice_current(
+        &self,
+        id: &str,
+        worker: &impl Port,
+        wake_lease: u64,
+        ts_ms: u64,
+    ) -> bool {
+        self.owner.as_ref().is_some_and(|lease| {
+            lease.id == id
+                && lease.matches(id, worker)
+                && lease.epoch == wake_lease
+                && lease.wake_only_lease
+                && lease.phase == Phase::WakeOnly
+                && lease.wake_notice_sent
+                && lease.wake_notice_ts == Some(ts_ms)
+        })
+    }
+
+    /// Whether the current owner or suspended lease still carries a bounded
+    /// wake handoff.
+    pub(super) fn wake_handoff_pending(&self, id: &str) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|lease| lease.id == id && lease.handoff.is_some())
+            || self
+                .suspended
+                .as_ref()
+                .is_some_and(|(lease, _)| lease.id == id && lease.handoff.is_some())
+    }
+
+    /// A new playback or conflicting owner invalidates the whole wake cycle:
+    /// the pending handoff is dropped and an active restricted epoch crosses
+    /// the normal TTS revoke barrier so the new playback can get a fresh one.
+    /// A revoke already in flight is not written again.
+    pub(super) fn invalidate_wake_cycle(
+        &mut self,
+        id: &str,
+        worker: &mut impl Port,
+        now: Instant,
+    ) -> Result<bool, Error> {
+        self.cancel_wake_handoff(id);
+        let active_wake_only = self.owner.as_ref().is_some_and(|lease| {
+            lease.id == id
+                && lease.matches(id, worker)
+                && lease.wake_only_lease
+                && lease.phase == Phase::WakeOnly
+        });
+        if !active_wake_only {
+            return Ok(false);
+        }
+        self.revoke(id, worker, RevokeReason::Tts, now)?;
+        Ok(true)
     }
 
     /// Explicit invalidation (guard, gate disable, stop or failed handoff).
@@ -2729,4 +2796,79 @@ mod tests {
         assert_eq!(b.owner_id(), None);
         assert_eq!(b.arbitrate(&[Candidate { id: WAKE_MOD, eligible: true }]), Some(WAKE_MOD));
     }
+    #[test]
+    fn wake_handoff_invalidate_cycle_cancels_pending_and_active_wake_only_epoch() {
+        let (mut b, mut w) = wake_broker();
+        let now = Instant::now();
+        open_wake_only(&mut b, &mut w, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        assert!(b.wake_stop_notice_current(WAKE_MOD, &w, 1, 10));
+        assert!(!b.wake_stop_notice_current(WAKE_MOD, &w, 1, 11));
+        assert!(!b.wake_stop_notice_current(WAKE_MOD, &w, 2, 10));
+        assert_eq!(b.invalidate_wake_cycle(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(w.messages.last(), Some(&tts_revoked(1)));
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), None);
+        assert!(!b.wake_stop_notice_current(WAKE_MOD, &w, 1, 10));
+        assert!(!b.wake_handoff_pending(WAKE_MOD));
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(b.owner_id(), None);
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), Some(2));
+    }
+
+    #[test]
+    fn wake_handoff_invalidate_cycle_clears_suspended_handoff_for_new_playback() {
+        let (mut b, mut w) = wake_broker();
+        let now = Instant::now();
+        open_wake_only(&mut b, &mut w, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(true));
+        assert!(b.wake_handoff_pending(WAKE_MOD));
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert!(b.wake_handoff_pending(WAKE_MOD));
+        assert_eq!(b.handoff_capture_epoch(WAKE_MOD, &mut w, now), None);
+        // The accepted handoff sits suspended while playback is still speaking.
+        assert_eq!(b.invalidate_wake_cycle(WAKE_MOD, &mut w, now), Ok(false));
+        assert!(!b.wake_handoff_pending(WAKE_MOD));
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), Some(2));
+    }
+
+    #[test]
+    fn wake_handoff_invalidate_cycle_clears_releasing_handoff_without_second_revoke() {
+        let (mut b, mut w) = wake_broker();
+        let now = Instant::now();
+        open_wake_only(&mut b, &mut w, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, wake(1, 10), now), Some(wake(1, 10)));
+        assert_eq!(b.acknowledge_wake_handoff(WAKE_MOD, &mut w, 1, 10, now), Ok(true));
+        assert_eq!(
+            w.messages
+                .iter()
+                .filter(|message| matches!(message, HostToMod::LeaseRevoked { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(b.invalidate_wake_cycle(WAKE_MOD, &mut w, now), Ok(false));
+        assert!(!b.wake_handoff_pending(WAKE_MOD));
+        assert_eq!(
+            w.messages
+                .iter()
+                .filter(|message| matches!(message, HostToMod::LeaseRevoked { .. }))
+                .count(),
+            1,
+            "invalidation must not write a second revoke"
+        );
+        w.filter = LeaseGate::Acked(1, now);
+        assert_eq!(b.event(WAKE_MOD, &mut w, released(1), now), None);
+        b.poll(WAKE_MOD, &mut w, now).unwrap();
+        assert_eq!(b.invalidate_wake_cycle(WAKE_MOD, &mut w, now), Ok(false));
+        assert_eq!(b.admit_wake_only(WAKE_MOD, &mut w, now), Ok(true));
+        assert_eq!(b.wake_only_epoch(WAKE_MOD), Some(2));
+        assert_eq!(b.handoff_capture_epoch(WAKE_MOD, &mut w, now), None);
+    }
+
 }

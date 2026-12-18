@@ -252,6 +252,82 @@ mod imp {
             self.wake_barge_in_notice.as_ref()
         }
 
+        /// The exact live, authorized wake worker generation that currently owns
+        /// `notice`. Missing, stale, disabled, unconfirmed, revoked or
+        /// registry-invalidated state yields none.
+        pub(in crate::mod_host) fn wake_stop_worker_generation(
+            &self,
+            host: Option<&Host>,
+            notice: &WakeBargeInNotice,
+        ) -> Option<u64> {
+            let host = host?;
+            if !self.wake_barge_in || notice.mod_id != WAKE_BARGE_IN_MOD_ID {
+                return None;
+            }
+            let flags = self.facade.flags();
+            if !flags.speaking || flags.confirmation_pending {
+                return None;
+            }
+            if !self.wake_barge_in_eligible(host, WAKE_BARGE_IN_MOD_ID) {
+                return None;
+            }
+            let worker = self.workers.get(WAKE_BARGE_IN_MOD_ID)?;
+            if worker.cleanup_failed || !worker.lease_ready() {
+                return None;
+            }
+            if !self.broker.wake_stop_notice_current(
+                WAKE_BARGE_IN_MOD_ID,
+                worker,
+                notice.lease,
+                notice.ts_ms,
+            ) {
+                return None;
+            }
+            Some(worker.generation)
+        }
+
+        /// Whether the approved wake worker still passes the live registry gate.
+        pub(in crate::mod_host) fn wake_barge_in_authorized(&self, host: Option<&Host>) -> bool {
+            host.is_some_and(|host| {
+                self.wake_barge_in && self.wake_barge_in_eligible(host, WAKE_BARGE_IN_MOD_ID)
+            })
+        }
+
+        pub(in crate::mod_host) fn wake_handoff_pending(&self) -> bool {
+            self.broker.wake_handoff_pending(WAKE_BARGE_IN_MOD_ID)
+        }
+
+        pub(in crate::mod_host) fn cancel_wake_handoff(&mut self) {
+            self.broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+        }
+
+        /// Invalidates pending host state and the broker cycle when a new
+        /// playback starts, including true -> true identity changes. The old
+        /// wake-only epoch crosses the TTS barrier so the new playback can get
+        /// a fresh one-shot; a revoke already in flight is not duplicated.
+        pub(in crate::mod_host) fn invalidate_wake_playback(&mut self, now: Instant) {
+            self.wake_barge_in_notice = None;
+            if !self.wake_barge_in {
+                self.broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+                return;
+            }
+            self.discard_wake_slot();
+            self.broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
+            {
+                let Self { workers, broker, .. } = self;
+                if let Some(worker) = workers.get_mut(WAKE_BARGE_IN_MOD_ID) {
+                    if !worker.cleanup_failed {
+                        match broker.invalidate_wake_cycle(WAKE_BARGE_IN_MOD_ID, worker, now) {
+                            Ok(_) => {}
+                            Err(BrokerError::Worker(cause)) => worker.record_transport(cause),
+                            Err(_) => {}
+                        }
+                    }
+                }
+            }
+            self.prune_wake_notice();
+        }
+
         /// T4 trusted seam: confirms that playback for the exact accepted
         /// one-shot notice really stopped. It opens only the bounded internal
         /// handoff to one fresh normal-lease capture; it is never an IPC command.
@@ -1102,6 +1178,8 @@ mod imp {
                 self.shutdown_unconfirmed = true;
             }
             let mut workers: Vec<_> = std::mem::take(&mut self.workers).into_values().collect();
+            self.wake_barge_in_notice = None;
+            self.broker.cancel_wake_handoff(WAKE_BARGE_IN_MOD_ID);
             if Supervisor::stop_all(&mut workers).is_err() {
                 self.shutdown_unconfirmed = true;
             }
@@ -1256,6 +1334,11 @@ mod imp {
         pub(in crate::mod_host) fn set_wake_barge_in(&mut self, _: bool) {}
         pub(in crate::mod_host) fn take_wake_barge_in(&mut self) -> Option<WakeBargeInNotice> { None }
         pub(in crate::mod_host) fn acknowledge_wake_barge_in(&mut self, _: Option<&Host>, _: &WakeBargeInNotice, _: Instant) -> bool { false }
+        pub(in crate::mod_host) fn wake_stop_worker_generation(&self, _: Option<&Host>, _: &WakeBargeInNotice) -> Option<u64> { None }
+        pub(in crate::mod_host) fn wake_barge_in_authorized(&self, _: Option<&Host>) -> bool { false }
+        pub(in crate::mod_host) fn wake_handoff_pending(&self) -> bool { false }
+        pub(in crate::mod_host) fn cancel_wake_handoff(&mut self) {}
+        pub(in crate::mod_host) fn invalidate_wake_playback(&mut self, _: Instant) {}
         pub(in crate::mod_host) fn view(&self, _: &str) -> ProcessView { ProcessView { state: "stopped", mic: "stopped", generation: 0, sequence: 0, failures: 0, last_error: Some("E_UNSUPPORTED") } }
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
