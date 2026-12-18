@@ -10,7 +10,7 @@
 	import { DOCS_URL } from '$lib/config/site';
 	import { isTauri } from '$lib/services/platform';
 
-	const LOCAL_LLM_DOCS_URL = `${DOCS_URL}/guides/local-llm-setup#allowing-utsuwa-to-reach-ollama`;
+	const LOCAL_LLM_DOCS_URL = `${DOCS_URL}/guides/local-llm-setup#allowing-modora-to-reach-ollama`;
 
 	// Always open the docs subdomain; on desktop route it to the system browser.
 	function openLocalLlmDocs(e: MouseEvent) {
