@@ -231,7 +231,7 @@
 
 			await mainWindow.show();
 			await mainWindow.setFocus();
-			if (openSettings) await mainWindow.emitTo('main', 'utsuwa-open-character-settings');
+			if (openSettings) await mainWindow.emitTo('main', 'modora-open-character-settings');
 
 			const overlay = getCurrentWindow();
 			await overlay.hide();

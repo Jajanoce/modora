@@ -349,7 +349,7 @@ export async function downloadSaveFile(
 	// Date plus time so two exports on the same day never overwrite each other
 	// on desktop, where the file is written directly instead of auto-renamed.
 	const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
-	const filename = `utsuwa-save-${stamp}.json`;
+	const filename = `modora-save-${stamp}.json`;
 	const savedToDownloads = await saveToDownloads(filename, blob);
 	return { filename, savedToDownloads };
 }

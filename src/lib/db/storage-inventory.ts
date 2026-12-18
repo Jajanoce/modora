@@ -1,37 +1,37 @@
-// Every place Utsuwa persists data on the device. Store modules import their
+// Every place Modora persists data on the device. Store modules import their
 // names from here so "Clear All Data" can't miss a new one (the test scans src
 // for storage names defined anywhere else).
 export const STORAGE_INVENTORY = {
-	indexedDb: 'utsuwa-db',
+	indexedDb: 'modora-db',
 	localforage: {
-		vrm: { name: 'utsuwa-vrm', storeName: 'models' },
-		keepsakes: { name: 'utsuwa-keepsakes', storeName: 'images' },
-		backgrounds: { name: 'utsuwa-backgrounds', storeName: 'images' },
-		animations: { name: 'utsuwa-animations', storeName: 'files' }
+		vrm: { name: 'modora-vrm', storeName: 'models' },
+		keepsakes: { name: 'modora-keepsakes', storeName: 'images' },
+		backgrounds: { name: 'modora-backgrounds', storeName: 'images' },
+		animations: { name: 'modora-animations', storeName: 'files' }
 	},
 	localStorage: {
-		settings: 'utsuwa-settings',
-		modsDeveloperMode: 'utsuwa-mods-developer-mode',
-		wakeBargeIn: 'utsuwa-wake-barge-in',
-		mcp: 'utsuwa-mcp-v1',
-		display: 'utsuwa-display',
-		animations: 'utsuwa-animations',
-		overlayPosition: 'utsuwa-overlay-position',
-		overlaySize: 'utsuwa-overlay-size',
-		overlayLocked: 'utsuwa-overlay-locked',
-		imagePrivacyAck: 'utsuwa-image-privacy-ack',
-		imageSearchTool: 'utsuwa-image-search-tool-v1',
-		legacyPersonaCards: 'utsuwa-persona-cards',
-		legacyPersonaActiveId: 'utsuwa-persona-active-id',
+		settings: 'modora-settings',
+		modsDeveloperMode: 'modora-mods-developer-mode',
+		wakeBargeIn: 'modora-wake-barge-in',
+		mcp: 'modora-mcp-v1',
+		display: 'modora-display',
+		animations: 'modora-animations',
+		overlayPosition: 'modora-overlay-position',
+		overlaySize: 'modora-overlay-size',
+		overlayLocked: 'modora-overlay-locked',
+		imagePrivacyAck: 'modora-image-privacy-ack',
+		imageSearchTool: 'modora-image-search-tool-v1',
+		legacyPersonaCards: 'modora-persona-cards',
+		legacyPersonaActiveId: 'modora-persona-active-id',
 		// Read before hydration by src/app.html, which can't import this
 		colorMode: 'colorMode'
 	},
-	localStorageModulePrefix: 'utsuwa-module-',
+	localStorageModulePrefix: 'modora-module-',
 	broadcast: {
-		character: 'utsuwa-character-state',
-		reminders: 'utsuwa-reminders',
-		memory: 'utsuwa-memory',
-		images: 'utsuwa-images'
+		character: 'modora-character-state',
+		reminders: 'modora-reminders',
+		memory: 'modora-memory',
+		images: 'modora-images'
 	}
 } as const;
 
@@ -40,12 +40,12 @@ export interface ClearTargets {
 	localStorage: string[];
 }
 
-// Everything under the utsuwa- prefix goes, so stray keys from older builds do too.
+// Everything under the modora- prefix goes, so stray keys from older builds do too.
 export function listClearTargets(localStorageKeys: Iterable<string>): ClearTargets {
 	return {
 		localforage: Object.values(STORAGE_INVENTORY.localforage),
 		localStorage: [...localStorageKeys].filter(
-			(key) => key.startsWith('utsuwa-') || key === STORAGE_INVENTORY.localStorage.colorMode
+			(key) => key.startsWith('modora-') || key === STORAGE_INVENTORY.localStorage.colorMode
 		)
 	};
 }

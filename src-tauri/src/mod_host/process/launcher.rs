@@ -1100,9 +1100,9 @@ pub(in crate::mod_host::process) mod tests {
         time::Duration,
     };
 
-    const MODE: &str = "UTSUWA_I3A_TEST_WORKER";
+    const MODE: &str = "MODORA_I3A_TEST_WORKER";
     const MOD_ID: &str = "fixture.worker";
-    const MOD_ID_ENV: &str = "UTSUWA_I3A_TEST_MOD_ID";
+    const MOD_ID_ENV: &str = "MODORA_I3A_TEST_MOD_ID";
     const WORKER_TEST: &str = "mod_host::process::launcher::tests::worker_child";
     const WORKER_ARGS: [&str; 3] = ["--exact", WORKER_TEST, "--nocapture"];
 

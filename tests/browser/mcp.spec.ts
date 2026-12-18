@@ -32,7 +32,7 @@ test('MCP server settings persist and use the shared responsive controls', async
 	await page.getByLabel('Name', { exact: true }).fill('Home tools');
 	await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
 	await expect(page.getByRole('switch', { name: 'Enable Home tools', exact: true })).not.toBeChecked();
-	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('utsuwa-mcp-v1')!));
+	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('modora-mcp-v1')!));
 	expect(saved[0]).toMatchObject({ name: 'Home tools', enabled: false, auth: { type: 'bearer', token: 'test-token' } });
 	const actions = page.locator('.server-actions');
 	await expect.poll(async () => {
@@ -55,7 +55,7 @@ test('switching from bearer HTTP to stdio does not require a hidden token', asyn
 	await page.getByLabel('Arguments', { exact: true }).fill('-y example-mcp');
 	await page.locator('.form-actions').getByRole('button', { name: 'Add Server', exact: true }).click();
 	await expect(page.getByRole('switch', { name: 'Enable Local tools', exact: true })).toBeVisible();
-	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('utsuwa-mcp-v1')!));
+	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('modora-mcp-v1')!));
 	expect(saved[0]).toMatchObject({ transport: 'stdio', command: 'npx', args: ['-y', 'example-mcp'] });
 	expect(saved[0].auth).toBeUndefined();
 });

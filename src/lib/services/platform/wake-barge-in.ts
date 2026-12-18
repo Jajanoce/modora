@@ -1,7 +1,7 @@
 import { STORAGE_INVENTORY } from '../../db/storage-inventory.ts';
 
 export const WAKE_BARGE_IN_COMMAND = 'mod_host_set_wake_barge_in';
-export const WAKE_BARGE_IN_MOD_ID = 'utsuwa.wake';
+export const WAKE_BARGE_IN_MOD_ID = 'modora.wake';
 export const WAKE_BARGE_IN_STORAGE_KEY = STORAGE_INVENTORY.localStorage.wakeBargeIn;
 
 export interface WakeBargeInStorage {

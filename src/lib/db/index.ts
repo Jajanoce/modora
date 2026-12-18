@@ -33,7 +33,7 @@ export interface DBReminder extends Omit<Reminder, 'id'> {
 const LEGACY_PERSONA_CARDS_KEY = STORAGE_INVENTORY.localStorage.legacyPersonaCards;
 const LEGACY_PERSONA_ACTIVE_KEY = STORAGE_INVENTORY.localStorage.legacyPersonaActiveId;
 
-class UtsuwaDatabase extends Dexie {
+class ModoraDatabase extends Dexie {
 	characterStates!: EntityTable<DBCharacterState, 'id'>;
 	facts!: EntityTable<DBFact, 'id'>;
 	sessions!: EntityTable<DBSessionSummary, 'id'>;
@@ -160,4 +160,4 @@ class UtsuwaDatabase extends Dexie {
 	}
 }
 
-export const db = new UtsuwaDatabase();
+export const db = new ModoraDatabase();

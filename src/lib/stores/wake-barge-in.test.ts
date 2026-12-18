@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
-const STORAGE_KEY = 'utsuwa-wake-barge-in';
+const STORAGE_KEY = 'modora-wake-barge-in';
 const COMMAND = 'mod_host_set_wake_barge_in';
 
 type InvokeHandler = (cmd: string, args: Record<string, unknown>) => Promise<unknown> | unknown;

@@ -68,7 +68,7 @@ test('Wake Word mod card is the only place with the wake barge-in switch', () =>
 	assert.match(conditionSource, /class="setting-label">\{m\.wake_barge_in_label\(\)\}/);
 	assert.match(conditionSource, /class="setting-desc">\{m\.wake_barge_in_desc\(\)\}/);
 	assert.equal((source.match(/wakeBargeIn\.listen\(\)/g) ?? []).length, 1);
-	assert.equal(WAKE_BARGE_IN_MOD_ID, 'utsuwa.wake');
+	assert.equal(WAKE_BARGE_IN_MOD_ID, 'modora.wake');
 
 	const style = source.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
 	assert.ok(!style.includes('setting-row'), 'no new row CSS');

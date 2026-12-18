@@ -47,7 +47,7 @@ test('keep-awake persists, reports platform release and can retry or turn off', 
 	await page.getByRole('button', { name: 'Screen awake. Turn off keep screen awake' }).click();
 	await expect(page.getByRole('button', { name: /Turn off keep screen awake/ })).toHaveCount(0);
 	expect(
-		await page.evaluate(() => JSON.parse(localStorage.getItem('utsuwa-display')!).keepScreenAwake)
+		await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!).keepScreenAwake)
 	).toBe(false);
 });
 
@@ -78,7 +78,7 @@ test('display changes synchronize between windows without overwriting camera set
 	).toBeVisible();
 	await page.getByRole('button', { name: 'Screen awake. Turn off keep screen awake' }).click();
 	await expect(second.getByRole('switch', { name: 'Keep screen awake' })).not.toBeChecked();
-	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('utsuwa-display')!));
+	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!));
 	expect(saved.camera.panX).toBe(0.25);
 	expect(saved.overlayCamera.panX).toBe(-0.5);
 	await second.close();

@@ -79,7 +79,7 @@ impl ConversationFlags {
 /// The only mod id the internal wake-only admission may ever target. Approval,
 /// registry identity and capabilities are revalidated by the runtime owner;
 /// this constant is the closed identity used by both broker and facade.
-pub(in crate::mod_host) const WAKE_BARGE_IN_MOD_ID: &str = "utsuwa.wake";
+pub(in crate::mod_host) const WAKE_BARGE_IN_MOD_ID: &str = "modora.wake";
 
 /// Typed one-shot notice for T3's frontend cancellation wiring. It is not an
 /// ordinary transcript `Intent`: it carries no text, is not routed by
