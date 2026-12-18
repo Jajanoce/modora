@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: What Utsuwa is and where to start.
+description: What Modora is and where to start.
 ---
 
 # Introduction
@@ -13,13 +13,13 @@ description: What Utsuwa is and where to start.
 - Local-first: your data stays on your device
 - Runs in the browser, or as a desktop app for macOS, Windows, and Linux with a transparent overlay mode
 
-## What is Utsuwa?
+## What is Modora?
 
 Most AI companions are text-only chats or closed platforms. You don't own the character, and you don't own the data.
 
-Utsuwa gives you a 3D avatar that speaks, remembers your conversations, and reacts to how you treat her. There are no accounts and no subscriptions. Everything is stored on your device.
+Modora gives you a 3D avatar that speaks, remembers your conversations, and reacts to how you treat her. There are no accounts and no subscriptions. Everything is stored on your device.
 
-"Utsuwa" means "vessel" in Japanese: a container for an AI to inhabit visually. The app is the vessel. You choose what goes inside.
+The upstream project is named Utsuwa, which means "vessel" in Japanese: a container for an AI to inhabit visually. The app is the vessel. You choose what goes inside.
 
 ## What She Can Do
 
@@ -38,8 +38,8 @@ Every option is covered in the [Settings Reference](/docs/guides/settings-refere
 
 ## Getting Started
 
-- **Web**: open [app.utsuwa.ai](https://app.utsuwa.ai) and follow the [Web Guide](/docs/guides/web-guide). Nothing to install.
-- **Desktop**: get the installer from the [download page](https://utsuwa.ai/download) and follow the [Desktop Guide](/docs/guides/desktop-guide) for the overlay and hotkeys.
+- **Web**: open [app.modora.dev](https://app.modora.dev) and follow the [Web Guide](/docs/guides/web-guide). Nothing to install.
+- **Desktop**: get the installer from the [download page](https://modora.dev/download) and follow the [Desktop Guide](/docs/guides/desktop-guide) for the overlay and hotkeys.
 
 ## Under the Hood
 
@@ -47,4 +47,4 @@ The [Architecture Overview](/docs/technology/architecture) and [Companion System
 
 ## Contributing
 
-Utsuwa is open source and welcomes contributions. See [Contributing](/docs/community/contributing).
+Modora is open source and welcomes contributions. See [Contributing](/docs/community/contributing).

@@ -1,11 +1,11 @@
 ---
 title: Architecture Overview
-description: How Utsuwa's VRM scene, chat pipeline, voice, memory, storage, and desktop shell fit together.
+description: How Modora's VRM scene, chat pipeline, voice, memory, storage, and desktop shell fit together.
 ---
 
 # Architecture Overview
 
-Utsuwa is a SvelteKit app that runs in the browser or inside a Tauri desktop shell. The companion engine, memory, and all saved data live on the user's device. A small set of SvelteKit server routes exists for the web build: they relay requests that a browser cannot make directly. The desktop build has no server routes and calls providers itself.
+Modora is a SvelteKit app that runs in the browser or inside a Tauri desktop shell. The companion engine, memory, and all saved data live on the user's device. A small set of SvelteKit server routes exists for the web build: they relay requests that a browser cannot make directly. The desktop build has no server routes and calls providers itself.
 
 ## System Diagram
 
@@ -25,7 +25,7 @@ Utsuwa is a SvelteKit app that runs in the browser or inside a Tauri desktop she
 │  three-vrm     tts, stt, mcp, settings, modules, photomode           │
 │                   │                                                  │
 │                   ▼                                                  │
-│  IndexedDB: Dexie (utsuwa-db) + localforage (models, keepsakes,      │
+│  IndexedDB: Dexie (modora-db) + localforage (models, keepsakes,      │
 │             backgrounds, animations)    localStorage: settings       │
 └──────────────────────────────────┬───────────────────────────────────┘
                                    │
@@ -54,7 +54,7 @@ The avatar renders with Three.js through Threlte, the Svelte wrapper for Three.j
 - `src/lib/services/avatar/body-motion.ts`: tap nudges, camera jiggle for the spring bones, and photo-mode head tracking
 - `src/lib/engine/expression-compose.ts`: layers the mood face, flash, blink, and lip-sync visemes into per-frame expression weights
 - `src/lib/stores/vrm.svelte.ts`: runtime state of the loaded avatar: expressions, head tracking for UI positioning, talking and thinking flags, and flash requests
-- `src/lib/stores/vrm-gallery.svelte.ts`: saved models, selection, and thumbnails. Uploaded models persist in the `utsuwa-vrm` localforage store
+- `src/lib/stores/vrm-gallery.svelte.ts`: saved models, selection, and thumbnails. Uploaded models persist in the `modora-vrm` localforage store
 - `src/lib/services/vrm-animations.ts`: loads `.vrma` files and caches one parsed animation per URL
 
 **Libraries:** `@pixiv/three-vrm` and `@pixiv/three-vrm-animation` for VRM and VRMA, `@threlte/core` for the render loop, and `@threlte/xr` for AR mode.
@@ -84,7 +84,7 @@ The face combines several layers. Higher layers win over lower ones:
 Settings > Animations manages the built-in emotes, the idle pool, an optional thinking clip, and uploaded `.vrma` files.
 
 **Key files:**
-- `src/lib/stores/animation-library.svelte.ts`: metadata in localStorage (`utsuwa-animations`) so other windows get a `storage` event; blobs in the `utsuwa-animations` localforage store
+- `src/lib/stores/animation-library.svelte.ts`: metadata in localStorage (`modora-animations`) so other windows get a `storage` event; blobs in the `modora-animations` localforage store
 - `src/lib/stores/animation-library-parser.ts`: built-in entries, stored-metadata validation, and idle pool resolution
 - `src/lib/services/storage/animations.ts`: upload checks (`.vrma` only, 25 MB, 60 seconds)
 - `src/lib/engine/action-gate.ts`: decides whether a requested action plays
@@ -136,7 +136,7 @@ Apply ─────────────── stats, stage transition, act
 
 The model ends each reply with a JSON block. When the block is missing, `companion-turn.ts` makes a second call through `completeJson()` in `transport.ts` that returns only JSON. See [Companion System](/docs/technology/companion-system#llm-output-format) for both paths.
 
-**Showing images:** The paperclip button or a drag and drop attaches a photo. `content.ts` serializes it as OpenAI-style `image_url` data URLs or Anthropic base64 `source` blocks. `src/lib/services/providers/vision.ts` gates the feature to vision-capable models. Kept photos go to the `utsuwa-keepsakes` localforage store through `src/lib/services/storage/keepsakes.ts`.
+**Showing images:** The paperclip button or a drag and drop attaches a photo. `content.ts` serializes it as OpenAI-style `image_url` data URLs or Anthropic base64 `source` blocks. `src/lib/services/providers/vision.ts` gates the feature to vision-capable models. Kept photos go to the `modora-keepsakes` localforage store through `src/lib/services/storage/keepsakes.ts`.
 
 **MCP tools:** When MCP servers are enabled, the send loop adds their tools to the request and runs up to 5 tool rounds per reply. See [MCP Servers](/docs/guides/mcp).
 
@@ -203,9 +203,9 @@ Embeddings come from `Xenova/paraphrase-multilingual-MiniLM-L12-v2` running in t
 Stores use Svelte 5 runes (`$state`, `$derived`, `$effect`).
 
 **Key stores:**
-- `src/lib/stores/character.svelte.ts`: the companion's state, mode, saves, and cross-window sync over the `utsuwa-character-state` BroadcastChannel
+- `src/lib/stores/character.svelte.ts`: the companion's state, mode, saves, and cross-window sync over the `modora-character-state` BroadcastChannel
 - `src/lib/stores/persona.svelte.ts`: name and personality prompt
-- `src/lib/stores/settings.svelte.ts`: provider keys, base URLs, and hotkeys (`utsuwa-settings` in localStorage)
+- `src/lib/stores/settings.svelte.ts`: provider keys, base URLs, and hotkeys (`modora-settings` in localStorage)
 - `src/lib/stores/modules.svelte.ts`: the chat and speech switches and their provider settings. Internally these are the `consciousness` and `speech` modules
 - `src/lib/stores/display.svelte.ts`: theme, chat layout, typing indicator, wake lock, mood expressions, and personalized moments
 - `src/lib/stores/animation-library.svelte.ts`: the animation library and base behavior
@@ -241,7 +241,7 @@ Photo mode adds poses, expressions, backgrounds, filters, frames, stickers, head
 - `src/lib/stores/photomode.svelte.ts`: mode state, lens override, and capture options
 - `src/lib/services/poses.ts`: loads `static/poses/manifest.json`; adding a pose is a data change
 - `src/lib/services/scene-backgrounds.ts`: gradient and pattern presets shared by the live scene and captures
-- `src/lib/services/storage/scene-background-images.ts`: the uploaded background image in the `utsuwa-backgrounds` localforage store
+- `src/lib/services/storage/scene-background-images.ts`: the uploaded background image in the `modora-backgrounds` localforage store
 - `src/lib/services/photo-capture.ts`: compositing for backgrounds, frames, vignette, and stickers
 - `src/lib/components/photomode/`: the dock, sticker layer, and frame preview
 
@@ -261,7 +261,7 @@ A capture renders one supersampled frame, then composites the rest on a 2D canva
 
 ### Storage Layer
 
-**Dexie** (`src/lib/db/index.ts`, database `utsuwa-db`, schema version 6):
+**Dexie** (`src/lib/db/index.ts`, database `modora-db`, schema version 6):
 
 | Table | Contents |
 |-------|----------|
@@ -276,12 +276,12 @@ A capture renders one supersampled frame, then composites the rest on a 2D canva
 
 | Store | Contents |
 |-------|----------|
-| `utsuwa-vrm` | Uploaded VRM models |
-| `utsuwa-keepsakes` | Shown photos and photo mode captures, with thumbnails |
-| `utsuwa-backgrounds` | The uploaded scene background |
-| `utsuwa-animations` | Uploaded `.vrma` files |
+| `modora-vrm` | Uploaded VRM models |
+| `modora-keepsakes` | Shown photos and photo mode captures, with thumbnails |
+| `modora-backgrounds` | The uploaded scene background |
+| `modora-animations` | Uploaded `.vrma` files |
 
-**localStorage** holds settings: `utsuwa-settings`, `utsuwa-display`, `utsuwa-animations` (metadata), `utsuwa-mcp-v1`, and one `utsuwa-module-*` key per module.
+**localStorage** holds settings: `modora-settings`, `modora-display`, `modora-animations` (metadata), `modora-mcp-v1`, and one `modora-module-*` key per module.
 
 The save file from `src/lib/db/export.ts` covers the Dexie character, facts, sessions, turns, and completed events. Reminders, localforage stores, and settings are not exported.
 

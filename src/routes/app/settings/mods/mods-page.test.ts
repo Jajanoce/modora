@@ -128,7 +128,7 @@ test('settings reference documents the switch under Mods, not STT', () => {
 	const sttSection = doc.slice(sttStart, mcpStart);
 	assert.ok(!sttSection.includes('Wake-word interruption'));
 	const modsSection = doc.slice(modsStart, developerStart);
-	assert.ok(modsSection.includes('utsuwa.wake'));
+	assert.ok(modsSection.includes('modora.wake'));
 	assert.ok(modsSection.includes('Interrupt her reply with the wake word'));
 	assert.ok(modsSection.includes('Headphones only'));
 });

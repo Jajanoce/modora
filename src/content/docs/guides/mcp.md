@@ -5,9 +5,9 @@ description: "Give your companion external tools through the Model Context Proto
 
 # MCP Servers
 
-Utsuwa can connect to external [MCP (Model Context Protocol)](https://modelcontextprotocol.io) servers and use their tools during chat: read a sensor value from Home Assistant, search the web, look up a repository. The model decides when a tool helps and calls it.
+Modora can connect to external [MCP (Model Context Protocol)](https://modelcontextprotocol.io) servers and use their tools during chat: read a sensor value from Home Assistant, search the web, look up a repository. The model decides when a tool helps and calls it.
 
-MCP is plain JSON-RPC 2.0, so Utsuwa ships a small built-in client with no SDK and no extra services.
+MCP is plain JSON-RPC 2.0, so Modora ships a small built-in client with no SDK and no extra services.
 
 ## How it runs
 
@@ -21,7 +21,7 @@ Browser-side calls to MCP servers are blocked by CORS, mixed-content and Private
 
 ## Enabling MCP (web build)
 
-MCP is **off by default**. Set the environment variable on the Utsuwa server:
+MCP is **off by default**. Set the environment variable on the Modora server:
 
 ```bash
 MCP_ENABLED=server
@@ -59,7 +59,7 @@ Tokens are stored locally (like other API keys) and are only sent to the server 
 Home Assistant ships an official **MCP Server** integration that exposes the Assist API. Enable it in HA under **Settings > Devices & services > Add integration > Model Context Protocol Server** (it exposes `http://<your-ha>:8123/api/mcp`).
 
 1. Create a long-lived access token in HA: **Profile > Security > Long-lived access tokens**.
-2. Add a server in Utsuwa:
+2. Add a server in Modora:
    - **Name**: `Home Assistant`
    - **Transport**: `HTTP`
    - **URL**: `http://homeassistant.local:8123/api/mcp`
@@ -67,11 +67,11 @@ Home Assistant ships an official **MCP Server** integration that exposes the Ass
 3. Press **Refresh** under *Available Tools*. You should see tools like `GetLiveContext` and `HassTurnOn`.
 4. Ask your companion *"What's the temperature in the living room?"* She calls the tool and answers with the result.
 
-> Home Assistant's router is strict about trailing slashes (`/api/mcp` works, `/api/mcp/` returns 404). Utsuwa probes both URL variants automatically, so either form works.
+> Home Assistant's router is strict about trailing slashes (`/api/mcp` works, `/api/mcp/` returns 404). Modora probes both URL variants automatically, so either form works.
 
 ### Brave Search (stdio)
 
-Brave publishes an official MCP server (`@brave/brave-search-mcp-server`) that needs a Brave Search API key. It runs as a local process on the Utsuwa server:
+Brave publishes an official MCP server (`@brave/brave-search-mcp-server`) that needs a Brave Search API key. It runs as a local process on the Modora server:
 
 - **Name**: `Brave Search`
 - **Transport**: `stdio`
@@ -82,9 +82,9 @@ Brave publishes an official MCP server (`@brave/brave-search-mcp-server`) that n
   BRAVE_API_KEY=your-brave-api-key
   ```
 
-Requires Node.js 22+ on the Utsuwa host. The first request downloads the package via `npx`; if the cold start exceeds the 15-second stdio timeout, press **Refresh** again. The cache is warm afterwards.
+Requires Node.js 22+ on the Modora host. The first request downloads the package via `npx`; if the cold start exceeds the 15-second stdio timeout, press **Refresh** again. The cache is warm afterwards.
 
-> stdio is fail-closed: set `MCP_STDIO_ALLOWED_COMMANDS=npx -y @brave/brave-search-mcp-server` and `MCP_STDIO_ENV_ALLOWLIST=BRAVE_API_KEY` in the Utsuwa server environment, otherwise this server shows a "stdio is disabled" error.
+> stdio is fail-closed: set `MCP_STDIO_ALLOWED_COMMANDS=npx -y @brave/brave-search-mcp-server` and `MCP_STDIO_ENV_ALLOWLIST=BRAVE_API_KEY` in the Modora server environment, otherwise this server shows a "stdio is disabled" error.
 
 > The URL `https://api.search.brave.com/res/v1/web/search` is Brave's REST API, **not** an MCP endpoint. Pointing an HTTP MCP server at it fails with a `422` asking for `x-subscription-token`, because MCP clients speak JSON-RPC with a bearer token. Use the stdio server above instead.
 
@@ -120,7 +120,7 @@ The desktop app is the MCP host itself: there is no backend to gate, so no `MCP_
 
 The Tauri HTTP permission is intentionally unrestricted (`http://*:*`, `https://*:*`, so any host on any port): MCP servers are configured at runtime, so a static allowlist cannot know them. The plugin only issues the requests the MCP client makes. Tool results go to the model and are never rendered as HTML in the UI. If you consider the desktop app's network surface sensitive, keep only the servers you trust enabled.
 
-The per-server switch is the desktop off switch: turn all servers off and the companion stops using MCP tools. A local server that only offers stdio (like Brave) can still be used on desktop by running it in HTTP mode yourself and pointing Utsuwa at it:
+The per-server switch is the desktop off switch: turn all servers off and the companion stops using MCP tools. A local server that only offers stdio (like Brave) can still be used on desktop by running it in HTTP mode yourself and pointing Modora at it:
 
 ```bash
 npx -y @brave/brave-search-mcp-server --transport http --port 8080
@@ -132,7 +132,7 @@ Brave's HTTP mode is unauthenticated and binds to loopback only. That is fine fo
 
 ## Using tools in chat
 
-Once at least one server is enabled and its tools are listed, Utsuwa sends them to the model with every reply. The model can call several tools before answering: up to **5 tool rounds** per reply, with at most 8 tool calls per round. Results are fed back automatically and the final answer streams as usual (including voice). On the last round the model is told that the tool budget is spent and answers with the results it already has. HTTP requests time out after 15 seconds, including reading the response body. Expired HTTP sessions reconnect automatically. A single tool result is capped at 8000 characters.
+Once at least one server is enabled and its tools are listed, Modora sends them to the model with every reply. The model can call several tools before answering: up to **5 tool rounds** per reply, with at most 8 tool calls per round. Results are fed back automatically and the final answer streams as usual (including voice). On the last round the model is told that the tool budget is spent and answers with the results it already has. HTTP requests time out after 15 seconds, including reading the response body. Expired HTTP sessions reconnect automatically. A single tool result is capped at 8000 characters.
 
 If a local or SLIM model ignores tool results, enable **Inject text tool results as user messages** on that server.
 
@@ -187,7 +187,7 @@ A stdio server runs when some entry matches it:
 | `npx` | `npx` with no arguments | `npx -y anything` |
 | `*` | every command line | nothing |
 
-A bare command name like `npx` allows it only with no arguments, so older `npx,node,uvx`-style lists no longer work. The server config comes from the browser, and `node -e ...` would be arbitrary code. Utsuwa logs a startup warning for each bare command entry and another when `*` allows everything.
+A bare command name like `npx` allows it only with no arguments, so older `npx,node,uvx`-style lists no longer work. The server config comes from the browser, and `node -e ...` would be arbitrary code. Modora logs a startup warning for each bare command entry and another when `*` allows everything.
 
 Because commas separate entries, a command line that itself contains a comma cannot be listed.
 
@@ -209,12 +209,12 @@ Variables that change how code loads are dropped even when listed, in any case: 
 | --- | --- |
 | MCP entry missing in settings | MCP is disabled on the server (`MCP_ENABLED` is not `server` or `both`). |
 | `401` for an HTTP server | Token missing, invalid or expired. |
-| `404` for an HTTP server | Wrong endpoint path. Utsuwa already retries with/without a trailing slash; check the server's documented MCP URL. |
+| `404` for an HTTP server | Wrong endpoint path. Modora already retries with/without a trailing slash; check the server's documented MCP URL. |
 | `422` asking for a specific header | The URL points at a REST API, not at an MCP endpoint. |
 | `MCP stdio timeout` | Command too slow to start. The first `npx` run downloads the package; press **Refresh** again. |
-| `spawn ... ENOENT` | Command not found on the Utsuwa host (check the command name and Node.js version). |
+| `spawn ... ENOENT` | Command not found on the Modora host (check the command name and Node.js version). |
 | Empty tool list, no error | The server is reachable but exposes no tools (or all are filtered server-side). |
-| stdio server shows "stdio is disabled" | No stdio allowlist is set. Add the full command line to `MCP_STDIO_ALLOWED_COMMANDS` (e.g. `npx -y mcp-searxng`) in the Utsuwa server environment and restart it. |
+| stdio server shows "stdio is disabled" | No stdio allowlist is set. Add the full command line to `MCP_STDIO_ALLOWED_COMMANDS` (e.g. `npx -y mcp-searxng`) in the Modora server environment and restart it. |
 | stdio server shows "is not allowed" | The command and arguments do not match an allowlist entry exactly. Copy them into `MCP_STDIO_ALLOWED_COMMANDS`, or end the entry with ` *` to allow extra arguments. |
 | stdio server ignores its env vars | The variable names are not in `MCP_STDIO_ENV_ALLOWLIST`. |
 | Tool result says "requires manual user confirmation" | The tool is listed in `PUBLIC_MCP_CONFIRM_TOOLS`. Confirm the action with the user, or remove the name from the list. |
@@ -222,10 +222,10 @@ Variables that change how code loads are dropped even when listed, in any case: 
 ## Security notes
 
 - Tool results are treated as untrusted data: they are never executed, only passed to the model. Prompt hardening states the same rule to the model, **Ask before running tools** puts every call in front of you, and `PUBLIC_MCP_CONFIRM_TOOLS` can block selected tools from running at all.
-- Tokens never reach the model and are never logged by Utsuwa. They do travel to your own server inside the proxy request body, so a reverse proxy or body-logging layer in front of the deployment could capture them. Keep access logs clean.
+- Tokens never reach the model and are never logged by Modora. They do travel to your own server inside the proxy request body, so a reverse proxy or body-logging layer in front of the deployment could capture them. Keep access logs clean.
 - On the server-side HTTP path, link-local and cloud-metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::/32`, `100.100.100.200`, `metadata.google.internal`, also via DNS resolution) are rejected before any request. Only same-origin 307/308 redirects are followed, and every destination is checked before sending credentials or tool arguments. Cross-origin redirects, including HTTPS-to-HTTP changes, are rejected. 301/302/303 are reported as errors instead of changing the JSON-RPC POST into a GET. IPv4-mapped IPv6 addresses are checked against the same blocked ranges. Loopback and RFC1918 stay reachable by design, because self-hosted MCP servers like Home Assistant live on the local network. Never enable MCP on a deployment untrusted users can reach.
 - HTTP servers may only use `http:`/`https:` URLs; other schemes are rejected before any request is made (web proxy and desktop transport alike). The desktop transport additionally blocks literal link-local/metadata hosts; hostname resolution checks exist only where DNS is available (server build).
-- stdio servers run commands on the Utsuwa host and receive only a minimal, allowlisted slice of the app environment (`PATH`, `HOME`, `LANG`, temp/cert vars) plus the per-server variables named in `MCP_STDIO_ENV_ALLOWLIST`. App secrets like `DATABASE_URL` or provider keys are never inherited. They are **fail-closed**: nothing runs unless `MCP_STDIO_ALLOWED_COMMANDS` lists the exact command line (or `*`). Critical variables such as `PATH` and `NODE_OPTIONS` from a server config are always ignored.
-- The `/api/mcp/*` routes are **unauthenticated**, like the rest of the app: Utsuwa has no per-user accounts, so anyone who can reach the deployment can add servers and trigger tool calls. Because the client supplies the server config, the HTTP path also works as a proxy into loopback/RFC1918 (that is what makes self-hosted Home Assistant possible). Never expose an MCP-enabled deployment without an authenticating reverse proxy. Utsuwa logs a startup warning whenever MCP is enabled, and another when stdio is disabled or allows every command.
+- stdio servers run commands on the Modora host and receive only a minimal, allowlisted slice of the app environment (`PATH`, `HOME`, `LANG`, temp/cert vars) plus the per-server variables named in `MCP_STDIO_ENV_ALLOWLIST`. App secrets like `DATABASE_URL` or provider keys are never inherited. They are **fail-closed**: nothing runs unless `MCP_STDIO_ALLOWED_COMMANDS` lists the exact command line (or `*`). Critical variables such as `PATH` and `NODE_OPTIONS` from a server config are always ignored.
+- The `/api/mcp/*` routes are **unauthenticated**, like the rest of the app: Modora has no per-user accounts, so anyone who can reach the deployment can add servers and trigger tool calls. Because the client supplies the server config, the HTTP path also works as a proxy into loopback/RFC1918 (that is what makes self-hosted Home Assistant possible). Never expose an MCP-enabled deployment without an authenticating reverse proxy. Modora logs a startup warning whenever MCP is enabled, and another when stdio is disabled or allows every command.
 - The model can call any tool you expose. Expose only what you are comfortable with (Home Assistant's MCP integration lets you pick which entities are exposed).
 - Disabling a server (or all servers) takes effect immediately: no further requests are made and its tools leave the chat.

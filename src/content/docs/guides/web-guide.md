@@ -1,25 +1,25 @@
 ---
 title: Web Guide
-description: A tour of Utsuwa in the browser, from first setup to the main screen, voice, photos, photo mode, AR, reminders, memory, and backups.
+description: A tour of Modora in the browser, from first setup to the main screen, voice, photos, photo mode, AR, reminders, memory, and backups.
 ---
 
 # Web Guide
 
-This guide walks you through Utsuwa in a browser, on the hosted app or your own instance. Each section is short and links to a deeper page. For the desktop app, see the [Desktop Guide](/docs/guides/desktop-guide).
+This guide walks you through Modora in a browser, on the hosted app or your own instance. Each section is short and links to a deeper page. For the desktop app, see the [Desktop Guide](/docs/guides/desktop-guide).
 
 ## Getting started
 
 ### The hosted app
 
-Open [app.utsuwa.ai](https://app.utsuwa.ai). There is nothing to install. Your data stays in that browser on that device. Another browser or device starts empty until you import a save.
+Open [app.modora.dev](https://app.modora.dev). There is nothing to install. Your data stays in that browser on that device. Another browser or device starts empty until you import a save.
 
 ### Self-hosting
 
 You need Node.js 22 or newer and pnpm.
 
+The public Modora repository is not published yet, so there is nothing to clone at this time. Once you have the source, run these commands from the repository root:
+
 ```bash
-git clone https://github.com/JuiceBoxxGames/utsuwa.git
-cd utsuwa
 pnpm install
 pnpm dev
 ```
@@ -64,7 +64,7 @@ Your companion fills the screen. Controls sit in the corners and along the botto
 | Button | What it does |
 |---|---|
 | Bell | Your reminders and timers. A badge counts the open ones. See [Reminders and timers](#reminders-and-timers). |
-| Info | App version, links to GitHub and these docs, and checks for speech recognition, 3D graphics, and local storage. |
+| Info | App version, links to Terms of Use and these docs, and checks for speech recognition, 3D graphics, and local storage. |
 | Controls (sliders) | Opens four more buttons: **Settings** (gear), **Camera** (video icon), the **theme** button, and **AR** (cube). |
 
 The desktop app adds a blue overlay button here. See the [Desktop Guide](/docs/guides/desktop-guide#main-window-and-overlay).
@@ -97,7 +97,7 @@ Turn on **Speech (TTS)** in Settings > TTS and pick ElevenLabs, OpenAI TTS, Fish
 
 ### Voice input
 
-Click the microphone, speak, and click stop. Utsuwa transcribes what you said and sends it. It uses the first of these that is set up in Settings > STT:
+Click the microphone, speak, and click stop. Modora transcribes what you said and sends it. It uses the first of these that is set up in Settings > STT:
 
 1. A local Whisper server
 2. Groq
@@ -115,7 +115,7 @@ With a vision-capable model, she can see images you show her.
 - The first time, a notice tells you where photos go. With a cloud provider, the photo is sent to that provider. With Ollama or LM Studio, it stays on your machine.
 - After she replies, the photo is kept on your device on the photoboard, with her impression as a note.
 
-Photos need a vision model, such as GPT-4o, Claude, Gemini, DeepSeek Flash, or Gemma, LLaVA, or Qwen-VL on Ollama or LM Studio. Ollama, LM Studio, and OpenRouter-style providers report which of their models take images. For the rest, Utsuwa guesses from the model name. If it guesses wrong, flip **Can see images** under the model in Settings > LLM Model. With a text-only model, the paperclip shows a hint instead.
+Photos need a vision model, such as GPT-4o, Claude, Gemini, DeepSeek Flash, or Gemma, LLaVA, or Qwen-VL on Ollama or LM Studio. Ollama, LM Studio, and OpenRouter-style providers report which of their models take images. For the rest, Modora guesses from the model name. If it guesses wrong, flip **Can see images** under the model in Settings > LLM Model. With a text-only model, the paperclip shows a hint instead.
 
 If your chat model can't see images, or image tokens cost too much there, turn on **Vision** in Settings > LLM Model and pick a separate model for photos. It describes each photo, and your chat model replies from the description. The privacy notice then names the vision model's provider, since that's where the photo goes.
 
@@ -164,8 +164,8 @@ Everything lives on your device. Settings > Data > **Download Save File** export
 
 ## Keep the screen awake
 
-Settings > Display > **Keep screen awake** stops the display from sleeping while Utsuwa is visible, where the browser supports it. It is off by default and can use more battery.
+Settings > Display > **Keep screen awake** stops the display from sleeping while Modora is visible, where the browser supports it. It is off by default and can use more battery.
 
 ## Themes
 
-Utsuwa has light and dark themes. The theme button in **Controls** cycles **System**, **Light**, and **Dark**. You can also set it in Settings > Display > **Color theme**. System follows your device.
+Modora has light and dark themes. The theme button in **Controls** cycles **System**, **Light**, and **Dark**. You can also set it in Settings > Display > **Color theme**. System follows your device.

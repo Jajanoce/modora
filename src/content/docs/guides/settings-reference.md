@@ -1,6 +1,6 @@
 ---
 title: Settings Reference
-description: Every settings page in Utsuwa, section by section, with what each control does and its default.
+description: Every settings page in Modora, section by section, with what each control does and its default.
 ---
 
 # Settings Reference
@@ -89,7 +89,7 @@ Settings > Display controls appearance and how conversations show up.
 
 | Control | What it does | Default |
 |---|---|---|
-| Keep screen awake | Keeps the display on while Utsuwa is visible. The line under it reports the real state: active, inactive, or not supported. If the browser declines, a **Try again** button appears. | Off |
+| Keep screen awake | Keeps the display on while Modora is visible. The line under it reports the real state: active, inactive, or not supported. If the browser declines, a **Try again** button appears. | Off |
 | Mood expressions | Her resting face follows her mood, and she can flash brief reactions. Turn it off if your model's expressions read too strong. See [Expressions and Moments](/docs/guides/expressions-and-moments). | On |
 | Personalized moments | She writes event scenes from what you have shared, in your language. Off plays the built-in scenes. | On |
 
@@ -257,7 +257,7 @@ The save file does not include API keys and settings, avatars, animations, backg
 
 Settings > Mods appears in the sidebar when **Enable Mods administration** is enabled in Settings > Developer, and only in the main desktop window. It lists one card per installed mod with source, import time, approval, and integrity details.
 
-The built-in Wake Word mod card (`utsuwa.wake`) contains the experimental wake-word interruption switch.
+The built-in Wake Word mod card (`modora.wake`) contains the experimental wake-word interruption switch.
 
 | Control | What it does | Default |
 |---|---|---|

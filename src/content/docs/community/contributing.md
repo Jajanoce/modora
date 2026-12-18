@@ -1,11 +1,11 @@
 ---
 title: Contributing
-description: How to set up Utsuwa for development and get a pull request merged.
+description: How to set up Modora for development and get a pull request merged.
 ---
 
 # Contributing
 
-Contributions to Utsuwa are welcome. This page covers setup, the checks every pull request must pass, and the conventions reviewers look for. The full version lives in [CONTRIBUTING.md](https://github.com/JuiceBoxxGames/utsuwa/blob/main/CONTRIBUTING.md) in the repository.
+Contributions to Modora are welcome. This page covers setup, the checks every pull request must pass, and the conventions reviewers look for. The full version lives in `CONTRIBUTING.md` in the repository.
 
 ## Prerequisites
 
@@ -15,22 +15,17 @@ Contributions to Utsuwa are welcome. This page covers setup, the checks every pu
 
 ## Development Setup
 
-1. Fork the repository.
-2. Clone your fork:
-   ```bash
-   git clone https://github.com/YOUR_USERNAME/utsuwa.git
-   cd utsuwa
-   ```
-3. Install dependencies:
+1. The public Modora repository is not published yet, so there is no repository to fork or clone at this time. Once it is published, fork it and clone your fork.
+2. Install dependencies:
    ```bash
    pnpm install
    ```
-4. Start the development server:
+3. Start the development server:
    ```bash
    pnpm dev
    ```
-5. Open [http://localhost:5173](http://localhost:5173).
-6. For the desktop app, run `pnpm tauri dev` instead (requires Rust).
+4. Open [http://localhost:5173](http://localhost:5173).
+5. For the desktop app, run `pnpm tauri dev` instead (requires Rust).
 
 ## Checks
 
@@ -66,7 +61,7 @@ Only the landing page is translated so far, with Paraglide JS. Messages live in 
 
 ## Reporting Bugs
 
-Open an issue with:
+Modora has no public issue tracker yet. When you report a bug, include:
 
 - A clear title
 - Steps to reproduce
@@ -74,11 +69,11 @@ Open an issue with:
 - Your environment: web or desktop, browser, OS, Node version
 - Screenshots if they help
 
-Report security issues privately as described in [SECURITY.md](https://github.com/JuiceBoxxGames/utsuwa/blob/main/SECURITY.md), not in a public issue.
+Report security issues privately as described in `SECURITY.md` in the repository, not in a public issue.
 
 ## Suggesting Features
 
-Open an issue with the feature, the problem it solves, and any implementation ideas. For changes to what Utsuwa ships in its prompts or how the hosted deployment behaves, open an issue before writing code. These are product decisions.
+Share the feature, the problem it solves, and any implementation ideas. For changes to what Modora ships in its prompts or how the hosted deployment behaves, discuss them before writing code. These are product decisions.
 
 ## Pull Requests
 
@@ -127,4 +122,4 @@ See the [Architecture Overview](/docs/technology/architecture) for how the piece
 
 ## License
 
-By contributing to Utsuwa, you agree that your contributions are licensed under the AGPL-3.0-or-later, and you confirm you have the right to submit the work. You keep the copyright to your contribution.
+By contributing to Modora, you agree that your contributions are licensed under the AGPL-3.0-or-later, and you confirm you have the right to submit the work. You keep the copyright to your contribution.

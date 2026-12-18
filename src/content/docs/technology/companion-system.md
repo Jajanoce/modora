@@ -1,6 +1,6 @@
 ---
 title: Companion System
-description: How Utsuwa tracks relationship state, mood, memory, events, and the model's output.
+description: How Modora tracks relationship state, mood, memory, events, and the model's output.
 ---
 
 # Companion System Architecture
@@ -450,7 +450,7 @@ Small and roleplay-tuned models often skip or mangle the block. When no usable b
 
 ## Animation Library
 
-Settings > Animations lists seven built-in emotes and any `.vrma` files the user uploads. Uploads are parsed with the real loader before anything is saved, with a 25 MB and 60-second cap. Blobs live in the `utsuwa-animations` localforage store. Names, descriptions, and the "Companion can use" switches live in localStorage under `utsuwa-animations`, so other windows pick up edits.
+Settings > Animations lists seven built-in emotes and any `.vrma` files the user uploads. Uploads are parsed with the real loader before anything is saved, with a 25 MB and 60-second cap. Blobs live in the `modora-animations` localforage store. Names, descriptions, and the "Companion can use" switches live in localStorage under `modora-animations`, so other windows pick up edits.
 
 Enabled entries are listed in the `<avatar>` prompt layer by id and description, and the JSON block gains `"action": null | "animation_id"`. `src/lib/engine/action-gate.ts` then drops unknown ids, repeats of the same animation within 20 seconds, and any action within 8 seconds of the previous one. Photo mode and an emote already playing always win, so a requested action is skipped, not queued.
 
@@ -536,7 +536,7 @@ All data is stored on the device in IndexedDB through Dexie (`src/lib/db/index.t
 ### Database Schema
 
 ```typescript
-// database: 'utsuwa-db'
+// database: 'modora-db'
 
 // v2: single character (migrated from v1 multi-persona)
 db.version(2).stores({
