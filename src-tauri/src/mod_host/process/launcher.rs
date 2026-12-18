@@ -1102,8 +1102,18 @@ pub(in crate::mod_host::process) mod tests {
 
     const MODE: &str = "UTSUWA_I3A_TEST_WORKER";
     const MOD_ID: &str = "fixture.worker";
+    const MOD_ID_ENV: &str = "UTSUWA_I3A_TEST_MOD_ID";
     const WORKER_TEST: &str = "mod_host::process::launcher::tests::worker_child";
     const WORKER_ARGS: [&str; 3] = ["--exact", WORKER_TEST, "--nocapture"];
+
+    fn wake_detected(lease: u64, engine: &str, ts_ms: u64) -> ModToHost {
+        ModToHost::WakeDetected {
+            lease,
+            engine: engine.into(),
+            score: 0.5,
+            ts_ms,
+        }
+    }
 
     #[test]
     fn worker_child() {
@@ -1174,19 +1184,25 @@ pub(in crate::mod_host::process) mod tests {
             } else {
                 generation
             },
-            mod_id: if mode == "id" { "other.worker" } else { MOD_ID }.into(),
+            mod_id: if mode == "id" {
+                "other.worker".into()
+            } else {
+                std::env::var(MOD_ID_ENV).unwrap_or_else(|_| MOD_ID.into())
+            },
             session_token: if mode == "token" {
                 "0".repeat(32)
             } else {
                 session_token
             },
-            capabilities: if mode.starts_with("conversation") && mode != "conversation-denied" {
+            capabilities: if (mode.starts_with("conversation") && mode != "conversation-denied")
+                || (mode.starts_with("wake") && mode != "wake-no-intent")
+            {
                 vec![
                     Capability::AudioFrames,
                     Capability::StatusPublish,
                     Capability::ConversationIntent,
                 ]
-            } else if mode == "conversation-denied" {
+            } else if matches!(mode.as_str(), "conversation-denied" | "wake-no-intent") {
                 vec![Capability::AudioFrames, Capability::StatusPublish]
             } else if matches!(mode.as_str(), "superset" | "supervisor-status") {
                 vec![Capability::StatusPublish]
@@ -1293,6 +1309,52 @@ pub(in crate::mod_host::process) mod tests {
                     HostToMod::LeaseGranted { .. } => fs::write("granted", b"granted").unwrap(),
                     HostToMod::LeaseRevoked { lease, .. } => {
                         emit(ModToHost::LeaseReleased { lease })
+                    }
+                    HostToMod::Ping { nonce } => emit(ModToHost::Pong { nonce }),
+                    HostToMod::Quit {} => return,
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if mode.starts_with("wake") {
+            let mut epoch = 0;
+            while let Some(payload) = read_frame(&mut input).unwrap() {
+                let Decode::Known(command) = HostToMod::decode(&payload) else {
+                    panic!("fixture command")
+                };
+                let mut emit =
+                    |message: ModToHost| write_frame(&mut out, &message.encode().unwrap()).unwrap();
+                match command {
+                    HostToMod::LeaseGranted { lease, .. } => {
+                        epoch = lease;
+                        fs::write("wake-granted", lease.to_string()).unwrap();
+                        emit(ModToHost::Status {
+                            state: Status::Listening,
+                        });
+                        emit(wake_detected(lease, "fixture", lease));
+                        if mode == "wake-duplicate" {
+                            emit(wake_detected(lease, "fixture", lease + 100));
+                        }
+                    }
+                    HostToMod::Capture {} => {
+                        fs::write("capture-received", epoch.to_string()).unwrap();
+                        emit(ModToHost::ProposeTranscript {
+                            lease: epoch,
+                            text: "  wake capture  ".into(),
+                            confidence: 0.75,
+                        });
+                    }
+                    HostToMod::LeaseRevoked { lease, .. } => {
+                        fs::write("lease-revoked", lease.to_string()).unwrap();
+                        emit(wake_detected(lease, "stale", lease + 500));
+                        emit(ModToHost::ProposeTranscript {
+                            lease,
+                            text: "stale wake transcript".into(),
+                            confidence: 0.1,
+                        });
+                        emit(ModToHost::RequestTurn { lease });
+                        emit(ModToHost::LeaseReleased { lease });
                     }
                     HostToMod::Ping { nonce } => emit(ModToHost::Pong { nonce }),
                     HostToMod::Quit {} => return,
@@ -1448,10 +1510,15 @@ pub(in crate::mod_host::process) mod tests {
         pub(in crate::mod_host::process) package: PathBuf,
         pub(in crate::mod_host::process) data: PathBuf,
         pub(in crate::mod_host::process) manifest: ProcessManifest,
+        id: String,
     }
 
     impl Fixture {
         pub(in crate::mod_host::process) fn new() -> Self {
+            Self::new_for(MOD_ID)
+        }
+
+        pub(in crate::mod_host::process) fn new_for(id: &str) -> Self {
             let temp = tempfile::tempdir().unwrap();
             let package = temp.path().join("package");
             fs::create_dir(&package).unwrap();
@@ -1460,7 +1527,7 @@ pub(in crate::mod_host::process) mod tests {
             // Reuse the test ELF without modifying its permissions or copying it per test.
             fs::hard_link(std::env::current_exe().unwrap(), &path).unwrap();
             let digest = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
-            let raw = serde_json::json!({"schemaVersion":2,"kind":"process","id":MOD_ID,"version":"1.0.0",
+            let raw = serde_json::json!({"schemaVersion":2,"kind":"process","id":id,"version":"1.0.0",
                 "hostApi":{"min":"1.0.0","max":"1.0.0"},"entry":"worker",
                 "platforms":[{"os":"linux","arch":std::env::consts::ARCH,"digest":digest}],
                 "capabilities":["audio.frames"],"settings":{}});
@@ -1471,6 +1538,7 @@ pub(in crate::mod_host::process) mod tests {
                 package,
                 data,
                 manifest,
+                id: id.to_owned(),
             }
         }
 
@@ -1488,6 +1556,7 @@ pub(in crate::mod_host::process) mod tests {
             generation: u64,
             timeout: Duration,
         ) -> Result<RunningWorker, StartupError> {
+            let id = self.id.clone();
             launch_fixture(
                 &self.manifest,
                 &self.package,
@@ -1496,6 +1565,9 @@ pub(in crate::mod_host::process) mod tests {
                 timeout,
                 |cmd: &mut Command| {
                     cmd.args(WORKER_ARGS).env(MODE, mode);
+                    if id != MOD_ID {
+                        cmd.env(MOD_ID_ENV, &id);
+                    }
                     unsafe {
                         cmd.pre_exec(|| {
                             if libc::dup2(1, 3) == -1 || libc::dup2(2, 1) == -1 {

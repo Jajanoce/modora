@@ -70,7 +70,10 @@ pub(crate) use imp::TestWorker;
 mod imp {
     use super::super::{
         broker::{AudioState, Broker, Candidate, Error as BrokerError, RELEASE_TIMEOUT},
-        facade::{ConversationFlags, Facade, Intent, IntentBuffer},
+        facade::{
+            ConversationFlags, Facade, Intent, IntentBuffer, WakeBargeInNotice,
+            WAKE_BARGE_IN_MOD_ID,
+        },
         launcher::{LaunchError, RunningWorker, StartupError},
         supervisor::{LaunchTicket, State, Supervisor, SupervisorError, Timing},
     };
@@ -155,6 +158,13 @@ mod imp {
         /// The private activation gate: a production construction is dormant
         /// until the registered runtime attaches its conversation mailbox.
         enabled: bool,
+        /// Experimental wake barge-in admission. Default off; no public command,
+        /// persisted preference, UI or mod protocol change enables it. Future
+        /// T3 host wiring owns the opt-in through `set_wake_barge_in`.
+        wake_barge_in: bool,
+        /// The single queued typed notice; only delivered while it still
+        /// matches the current wake-only owner/epoch and playback state.
+        wake_barge_in_notice: Option<WakeBargeInNotice>,
         /// Latches an unconfirmed shutdown reap so no later call can claim a
         /// clean run after the owned workers map is already empty.
         shutdown_unconfirmed: bool,
@@ -188,6 +198,8 @@ mod imp {
                 pending: Vec::new(),
                 safe_mode,
                 enabled: false,
+                wake_barge_in: false,
+                wake_barge_in_notice: None,
                 shutdown_unconfirmed: false,
                 in_flight: 0,
                 restarts: Vec::new(),
@@ -205,6 +217,89 @@ mod imp {
         /// supervision and restart, so no grant can precede the attachment.
         pub(in crate::mod_host) fn enable(&mut self) {
             self.enabled = true;
+        }
+
+        /// T3 integration seam: enables the experimental wake-only admission.
+        /// It stays off unless trusted host wiring calls this explicitly; T1
+        /// exposes no command, preference or UI for it. Disabling it revokes any
+        /// active wake-only epoch on the next drive through the TTS barrier.
+        pub(in crate::mod_host) fn set_wake_barge_in(&mut self, enabled: bool) {
+            self.wake_barge_in = enabled;
+            self.broker.set_wake_barge_in(enabled);
+            if !enabled {
+                self.prune_wake_notice();
+            }
+        }
+
+        /// T3 integration seam: drains the single typed one-shot notice, if any,
+        /// after releasing the slot lock like `take_intents`. It is never an
+        /// ordinary transcript intent and never authorizes capture by itself.
+        pub(in crate::mod_host) fn take_wake_barge_in(&mut self) -> Option<WakeBargeInNotice> {
+            if self.wake_barge_in_notice.is_none() {
+                self.collect_wake_notice();
+            }
+            let notice = self.wake_barge_in_notice.take()?;
+            if self.wake_notice_is_current(&notice) {
+                Some(notice)
+            } else {
+                self.discard_wake_slot();
+                None
+            }
+        }
+
+        #[cfg(test)]
+        pub(in crate::mod_host) fn pending_wake_barge_in(&self) -> Option<&WakeBargeInNotice> {
+            self.wake_barge_in_notice.as_ref()
+        }
+
+        /// A queued notice is valid only for the exact wake mod, an enabled
+        /// experimental gate, active playback without confirmation, the broker's
+        /// current wake-only epoch, and a live lease-ready worker.
+        fn wake_notice_is_current(&self, notice: &WakeBargeInNotice) -> bool {
+            let flags = self.facade.flags();
+            notice.mod_id == WAKE_BARGE_IN_MOD_ID
+                && self.wake_barge_in
+                && flags.speaking
+                && !flags.confirmation_pending
+                && self.broker.wake_only_epoch(&notice.mod_id) == Some(notice.lease)
+                && self.workers.get(&notice.mod_id).is_some_and(|worker| {
+                    !worker.cleanup_failed && worker.lease_ready()
+                })
+        }
+
+        fn collect_wake_notice(&mut self) {
+            if let Some(notice) = self.facade.take_wake_barge_in() {
+                if self.wake_notice_is_current(&notice) {
+                    self.wake_barge_in_notice = Some(notice);
+                } else {
+                    self.discard_wake_slot();
+                }
+            }
+            self.prune_wake_notice();
+        }
+
+        fn prune_wake_notice(&mut self) {
+            if self
+                .wake_barge_in_notice
+                .as_ref()
+                .is_some_and(|notice| !self.wake_notice_is_current(notice))
+            {
+                self.discard_wake_slot();
+            }
+        }
+
+        /// Drops queued wake-only state and re-arms the facade one-shot slot
+        /// without changing the current flags or guards, so a discarded notice
+        /// can never replay and a fresh epoch can start cleanly.
+        fn discard_wake_slot(&mut self) {
+            self.wake_barge_in_notice = None;
+            let flags = self.facade.flags();
+            if flags.speaking || flags.confirmation_pending {
+                self.facade.set_flags(ConversationFlags::default());
+                self.facade.set_flags(flags);
+            } else {
+                let _ = self.facade.take_wake_barge_in();
+            }
         }
 
         fn base(&self, id: &str) -> Base {
@@ -557,6 +652,7 @@ mod imp {
                     let _ = broker.poll(id, worker, Instant::now());
                 }
             }
+            self.prune_wake_notice();
             self.observe(id);
             result
         }
@@ -682,11 +778,54 @@ mod imp {
             if !self.facade.blocks_intents() {
                 self.arbitrate(host, now);
             }
-            self.broker.hold_resume(self.facade.blocks_intents());
+            // Confirmation is the hard hold; playback is checked separately by
+            // the wake-only admission so unrelated grants stay closed.
+            let flags = self.facade.flags();
+            self.broker.hold_resume(flags.confirmation_pending);
             for id in &ids {
                 self.reserve_restart(id, now);
                 self.drive(id, now);
+                // Recheck registry eligibility and current flags every tick;
+                // wake-only admission runs only after the drive synced playback
+                // and never bypasses the broker's own guards.
+                if id == WAKE_BARGE_IN_MOD_ID
+                    && self.wake_barge_in
+                    && flags.speaking
+                    && !flags.confirmation_pending
+                {
+                    self.admit_wake_only(host, now);
+                }
                 self.observe(id);
+            }
+        }
+
+        /// The only experimental wake-only target: exact approved mod identity,
+        /// live lease readiness and both audio.frames and conversation.intent.
+        fn wake_barge_in_eligible(&self, host: &Host, id: &str) -> bool {
+            if id != WAKE_BARGE_IN_MOD_ID || !self.authorized(host, id) {
+                return false;
+            }
+            let Some(worker) = self.workers.get(id) else {
+                return false;
+            };
+            let capabilities = &worker.launch_manifest().capabilities;
+            worker.lease_ready()
+                && capabilities.iter().any(|cap| cap == "audio.frames")
+                && capabilities.iter().any(|cap| cap == "conversation.intent")
+        }
+
+        fn admit_wake_only(&mut self, host: &Host, now: Instant) {
+            if !self.wake_barge_in_eligible(host, WAKE_BARGE_IN_MOD_ID) {
+                return;
+            }
+            let Self { workers, broker, .. } = self;
+            let Some(worker) = workers.get_mut(WAKE_BARGE_IN_MOD_ID) else {
+                return;
+            };
+            if let Err(BrokerError::Worker(cause)) =
+                broker.admit_wake_only(WAKE_BARGE_IN_MOD_ID, worker, now)
+            {
+                worker.record_transport(cause);
             }
         }
 
@@ -797,6 +936,7 @@ mod imp {
             if let Some(worker) = workers.get_mut(id) {
                 let _ = facade.drive(broker, worker, now);
             }
+            self.collect_wake_notice();
         }
 
         /// Applies one ordered flag change before the drive: a transient speaking
@@ -810,7 +950,8 @@ mod imp {
             // The registry gate precedes the flag change that could regrant.
             self.fence(host);
             self.facade.set_flags(flags);
-            self.broker.hold_resume(flags.blocks_intents());
+            self.broker.hold_resume(flags.confirmation_pending);
+            self.prune_wake_notice();
             let Some(id) = self.broker.owner_id().map(str::to_owned) else {
                 return;
             };
@@ -819,11 +960,13 @@ mod imp {
             if !host.is_some_and(|host| self.authorized(host, &id)) {
                 return;
             }
+            let wake_only = self.broker.wake_only_epoch(&id).is_some();
             let Some(worker) = self.workers.get_mut(&id) else {
                 return;
             };
-            // The clear is deferred while a guard still blocks the microphone.
-            if flags.speaking || !flags.blocks_intents() {
+            // The clear is deferred while a guard still blocks the microphone;
+            // a wake-only epoch is always rechecked on playback/guard changes.
+            if flags.speaking || !flags.blocks_intents() || wake_only {
                 let result = self.broker.sync_tts(&id, worker, flags.speaking, now);
                 self.settle(&id, result);
             }
@@ -846,6 +989,7 @@ mod imp {
             self.workers.remove(id);
             let next = self.sequence.entry(id.to_owned()).or_insert(0);
             *next = next.saturating_add(1);
+            self.prune_wake_notice();
         }
 
         /// Stops and reaps every owned worker. The boolean reports whether
@@ -859,6 +1003,7 @@ mod imp {
             if Supervisor::stop_all(&mut workers).is_err() {
                 self.shutdown_unconfirmed = true;
             }
+            self.prune_wake_notice();
             !self.shutdown_unconfirmed
         }
 
@@ -931,7 +1076,19 @@ mod imp {
             mode: impl Fn(u64) -> &'static str + Send + Sync + 'static,
             capabilities: &[&str],
         ) -> std::sync::Arc<TestWorker> {
-            let mut installer = super::super::launcher::tests::Fixture::new();
+            self.inject_fixture_for("fixture.worker", mode, capabilities)
+        }
+
+        /// Same fixture with an explicit mod id, for the wake-only admission
+        /// path that only accepts the approved `utsuwa.wake` identity.
+        #[cfg(test)]
+        pub(in crate::mod_host) fn inject_fixture_for(
+            &mut self,
+            id: &str,
+            mode: impl Fn(u64) -> &'static str + Send + Sync + 'static,
+            capabilities: &[&str],
+        ) -> std::sync::Arc<TestWorker> {
+            let mut installer = super::super::launcher::tests::Fixture::new_for(id);
             for capability in capabilities {
                 installer.manifest.capabilities.push((*capability).to_owned());
             }
@@ -981,7 +1138,7 @@ mod imp {
 
 #[cfg(not(target_os = "linux"))]
 mod imp {
-    use super::super::facade::{ConversationFlags, Intent};
+    use super::super::facade::{ConversationFlags, Intent, WakeBargeInNotice};
     use super::{Launched, ProcessStatus, ProcessView, Reserved, Settled};
     use crate::mod_host::host::{Host, Snapshot};
     use std::time::Instant;
@@ -994,6 +1151,8 @@ mod imp {
         pub(in crate::mod_host) fn in_flight(&self) -> usize { 0 }
         pub(in crate::mod_host) fn still_reserved(&self, _: &str, _: u64) -> bool { false }
         pub(in crate::mod_host) fn enable(&mut self) {}
+        pub(in crate::mod_host) fn set_wake_barge_in(&mut self, _: bool) {}
+        pub(in crate::mod_host) fn take_wake_barge_in(&mut self) -> Option<WakeBargeInNotice> { None }
         pub(in crate::mod_host) fn view(&self, _: &str) -> ProcessView { ProcessView { state: "stopped", mic: "stopped", generation: 0, sequence: 0, failures: 0, last_error: Some("E_UNSUPPORTED") } }
         pub(in crate::mod_host) fn start(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
         pub(in crate::mod_host) fn stop(&mut self, _: &Host, _: &str) -> Result<ProcessView, &'static str> { Err("E_UNSUPPORTED") }
@@ -1018,7 +1177,11 @@ mod imp {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{ProcessRuntime, ProcessView, TestWorker};
-    use crate::mod_host::{host::Host, import::sha256, process::facade::ConversationFlags};
+    use crate::mod_host::{
+        host::Host,
+        import::sha256,
+        process::facade::{ConversationFlags, Intent, WakeBargeInNotice},
+    };
     use serde_json::json;
     use std::{
         fs,
@@ -1032,6 +1195,10 @@ mod tests {
     }
 
     fn host_with(directory: &Path, capabilities: &[&str]) -> Host {
+        host_for(directory, "fixture.worker", capabilities)
+    }
+
+    fn host_for(directory: &Path, id: &str, capabilities: &[&str]) -> Host {
         let source = directory.join("process");
         fs::create_dir_all(source.join("bin")).unwrap();
         let entry = source.join("bin/worker");
@@ -1039,7 +1206,7 @@ mod tests {
         fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
         let path = source.join("mod.json");
         let bytes = serde_json::to_vec(&json!({
-            "schemaVersion": 2, "kind": "process", "id": "fixture.worker",
+            "schemaVersion": 2, "kind": "process", "id": id,
             "version": "1.0.0", "hostApi": {"min": "1.0.0", "max": "1.0.0"},
             "entry": "bin/worker",
             "platforms": [{"os": "linux", "arch": std::env::consts::ARCH,
@@ -1051,7 +1218,7 @@ mod tests {
         let mut host = Host::open(&directory.join("host"), Vec::new()).unwrap();
         let approved = host.approve_import(&path, 1, 0).unwrap();
         let installed = host.install(&path, 2, approved.revision).unwrap();
-        host.activate("fixture.worker", installed.revision).unwrap();
+        host.activate(id, installed.revision).unwrap();
         host
     }
 
@@ -1545,5 +1712,278 @@ mod tests {
         assert_eq!(second.generation, first.generation + 1);
         assert!(second.sequence > stopped.sequence);
         assert_eq!(worker.starts(), 2);
+    }
+
+    const WAKE_ID: &str = "utsuwa.wake";
+    const WAKE_CAPS: &[&str] = &["audio.frames", "status.publish", "conversation.intent"];
+    const WAKE_FIXTURE_CAPS: &[&str] = &["status.publish", "conversation.intent"];
+
+    fn wake_setup(
+        mode: &'static str,
+        fixture_caps: &[&str],
+    ) -> (tempfile::TempDir, Host, ProcessRuntime, std::sync::Arc<TestWorker>) {
+        let temp = tempfile::tempdir().unwrap();
+        let host = host_for(temp.path(), WAKE_ID, WAKE_CAPS);
+        let mut runtime = ProcessRuntime::new(false);
+        runtime.enable();
+        let worker = runtime.inject_fixture_for(WAKE_ID, move |_| mode, fixture_caps);
+        (temp, host, runtime, worker)
+    }
+
+    fn speaking() -> ConversationFlags {
+        ConversationFlags {
+            speaking: true,
+            confirmation_pending: false,
+        }
+    }
+
+    fn tick_until(
+        runtime: &mut ProcessRuntime,
+        host: &Host,
+        message: &str,
+        mut ready: impl FnMut(&mut ProcessRuntime) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            runtime.tick(host, Instant::now());
+            if ready(runtime) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{message}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_file(runtime: &mut ProcessRuntime, host: &Host, path: &Path, message: &str) {
+        tick_until(runtime, host, message, |_| path.exists());
+    }
+
+    fn wait_notice(runtime: &mut ProcessRuntime, host: &Host, message: &str) -> WakeBargeInNotice {
+        let mut notice = None;
+        tick_until(runtime, host, message, |runtime| {
+            notice = runtime.take_wake_barge_in();
+            notice.is_some()
+        });
+        notice.unwrap()
+    }
+
+    fn wait_intents(runtime: &mut ProcessRuntime, host: &Host, message: &str) -> Vec<Intent> {
+        let mut intents = Vec::new();
+        tick_until(runtime, host, message, |runtime| {
+            intents = runtime.take_intents();
+            !intents.is_empty()
+        });
+        intents
+    }
+
+    fn idle_ticks(runtime: &mut ProcessRuntime, host: &Host, count: usize) {
+        for _ in 0..count {
+            runtime.tick(host, Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn queue_wake_notice(host: &Host, runtime: &mut ProcessRuntime) {
+        runtime.apply_flags(Some(host), speaking(), Instant::now());
+        runtime.start(host, WAKE_ID).unwrap();
+        tick_until(runtime, host, "wake-only notice was never queued", |runtime| {
+            runtime.pending_wake_barge_in().is_some()
+        });
+        assert_eq!(runtime.pending_wake_barge_in().unwrap().mod_id, WAKE_ID);
+    }
+
+    fn assert_no_stale_notice(runtime: &mut ProcessRuntime) {
+        assert!(runtime.pending_wake_barge_in().is_none(), "stale queued notice survived invalidation");
+        assert!(runtime.take_wake_barge_in().is_none(), "stale queued notice survived invalidation");
+    }
+
+    #[test]
+    fn verifier_queued_notice_after_stop() {
+        let (_temp, host, mut runtime, worker) = wake_setup("wake", WAKE_FIXTURE_CAPS);
+        runtime.set_wake_barge_in(true);
+        queue_wake_notice(&host, &mut runtime);
+        let queued = runtime.pending_wake_barge_in().cloned().unwrap();
+        assert_eq!((queued.mod_id.as_str(), queued.lease, queued.ts_ms), (WAKE_ID, 1, 1));
+        runtime.stop(&host, WAKE_ID).unwrap();
+        assert_no_stale_notice(&mut runtime);
+        worker.assert_reaped();
+        // A fresh owner/epoch after stop starts a new one-shot, never a replay.
+        runtime.start(&host, WAKE_ID).unwrap();
+        tick_until(&mut runtime, &host, "fresh wake-only notice was never queued", |runtime| {
+            runtime.pending_wake_barge_in().is_some()
+        });
+        let fresh = runtime.take_wake_barge_in().unwrap();
+        assert_eq!((fresh.lease, fresh.ts_ms), (2, 2));
+        assert!(runtime.take_wake_barge_in().is_none());
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn queued_notice_is_discarded_by_ownership_and_gate_invalidations() {
+        // stop_for_registry uses the same bounded stop path.
+        let (_temp, host, mut runtime, worker) = wake_setup("wake", WAKE_FIXTURE_CAPS);
+        runtime.set_wake_barge_in(true);
+        queue_wake_notice(&host, &mut runtime);
+        runtime.stop_for_registry(WAKE_ID).unwrap();
+        assert_no_stale_notice(&mut runtime);
+        worker.assert_reaped();
+        // Registry deactivation fences the owner through the next tick.
+        let (_temp, mut host, mut runtime, worker) = wake_setup("wake", WAKE_FIXTURE_CAPS);
+        runtime.set_wake_barge_in(true);
+        queue_wake_notice(&host, &mut runtime);
+        let revision = host.get_snapshot().revision;
+        host.deactivate(WAKE_ID, revision).unwrap();
+        tick_until(&mut runtime, &host, "deactivated wake holder was not fenced", |runtime| {
+            runtime.view(WAKE_ID).state == "stopped"
+        });
+        assert_no_stale_notice(&mut runtime);
+        worker.assert_reaped();
+        // Disabling and re-enabling while still speaking rotates to epoch 2;
+        // epoch 1's queued notice is never delivered or replayed.
+        let (_temp, host, mut runtime, worker) = wake_setup("wake", WAKE_FIXTURE_CAPS);
+        runtime.set_wake_barge_in(true);
+        queue_wake_notice(&host, &mut runtime);
+        runtime.set_wake_barge_in(false);
+        assert_no_stale_notice(&mut runtime);
+        wait_file(
+            &mut runtime,
+            &host,
+            &worker.data().join("lease-revoked"),
+            "disabling the gate did not revoke wake-only",
+        );
+        assert_no_stale_notice(&mut runtime);
+        runtime.set_wake_barge_in(true);
+        tick_until(&mut runtime, &host, "fresh wake-only notice was never queued", |runtime| {
+            runtime.pending_wake_barge_in().is_some()
+        });
+        let fresh = runtime.take_wake_barge_in().unwrap();
+        assert_eq!((fresh.lease, fresh.ts_ms), (2, 2));
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_only_admission_is_default_off_and_exact_wake_mod_is_admitted_after_opt_in() {
+        let (_temp, mut host, mut runtime, worker) = wake_setup("wake", WAKE_FIXTURE_CAPS);
+        runtime.apply_flags(Some(&host), speaking(), Instant::now());
+        runtime.start(&host, WAKE_ID).unwrap();
+        idle_ticks(&mut runtime, &host, 8);
+        assert!(!worker.data().join("wake-granted").exists(), "default-off admitted wake");
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(runtime.take_intents().is_empty());
+        // Future T3 host wiring flips only this internal gate.
+        runtime.set_wake_barge_in(true);
+        wait_file(
+            &mut runtime,
+            &host,
+            &worker.data().join("wake-granted"),
+            "eligible wake was never admitted",
+        );
+        let notice = wait_notice(&mut runtime, &host, "no typed wake-only notice");
+        assert_eq!((notice.mod_id.as_str(), notice.lease, notice.ts_ms), (WAKE_ID, 1, 1));
+        assert_eq!(runtime.view(WAKE_ID).mic, "tts-suspended");
+        idle_ticks(&mut runtime, &host, 4);
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        // Approval/activation is rechecked every tick: deactivation fences the holder.
+        let revision = host.get_snapshot().revision;
+        host.deactivate(WAKE_ID, revision).unwrap();
+        tick_until(&mut runtime, &host, "deactivated wake holder was not fenced", |runtime| {
+            runtime.view(WAKE_ID).state == "stopped"
+        });
+        assert!(runtime.take_wake_barge_in().is_none());
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_only_accepts_one_notice_then_playback_end_rotates_to_a_fresh_normal_epoch() {
+        let (_temp, host, mut runtime, worker) = wake_setup("wake-duplicate", WAKE_FIXTURE_CAPS);
+        runtime.set_wake_barge_in(true);
+        runtime.apply_flags(Some(&host), speaking(), Instant::now());
+        runtime.start(&host, WAKE_ID).unwrap();
+        let notice = wait_notice(&mut runtime, &host, "no wake-only notice");
+        assert_eq!((notice.lease, notice.ts_ms), (1, 1));
+        idle_ticks(&mut runtime, &host, 6);
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        // Leaving playback revokes epoch 1 and only fresh epoch 2 captures the question.
+        runtime.apply_flags(Some(&host), ConversationFlags::default(), Instant::now());
+        let intents = wait_intents(
+            &mut runtime,
+            &host,
+            "ordinary flow did not resume on a fresh epoch",
+        );
+        assert_eq!(intents.len(), 1);
+        assert_eq!((intents[0].lease, intents[0].text.as_str()), (2, "  wake capture  "));
+        assert_eq!(fs::read_to_string(worker.data().join("capture-received")).unwrap(), "2");
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(runtime.take_intents().is_empty());
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    fn wake_only_rejects_unrelated_and_underpermissioned_mods() {
+        let cases: [(&str, &[&str], &[&str], &'static str, &str); 2] = [
+            ("fixture.worker", &["audio.frames"], &[], "microphone", "granted"),
+            (
+                WAKE_ID,
+                &["audio.frames", "status.publish"],
+                &["status.publish"],
+                "wake-no-intent",
+                "wake-granted",
+            ),
+        ];
+        for (id, host_caps, fixture_caps, mode, denied_marker) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let host = host_for(temp.path(), id, host_caps);
+            let mut runtime = ProcessRuntime::new(false);
+            runtime.enable();
+            runtime.set_wake_barge_in(true);
+            let worker = runtime.inject_fixture_for(id, move |_| mode, fixture_caps);
+            runtime.apply_flags(Some(&host), speaking(), Instant::now());
+            runtime.start(&host, id).unwrap();
+            idle_ticks(&mut runtime, &host, 8);
+            assert!(!worker.data().join(denied_marker).exists(), "{id}: {denied_marker}");
+            assert!(runtime.take_wake_barge_in().is_none(), "{id}");
+            runtime.stop(&host, id).unwrap();
+            worker.assert_reaped();
+        }
+    }
+
+    #[test]
+    fn wake_only_confirmation_is_a_hard_block_and_rechecks_on_clear() {
+        let (_temp, host, mut runtime, worker) = wake_setup("wake", WAKE_FIXTURE_CAPS);
+        runtime.set_wake_barge_in(true);
+        runtime.apply_flags(Some(&host), speaking(), Instant::now());
+        runtime.start(&host, WAKE_ID).unwrap();
+        wait_notice(&mut runtime, &host, "wake-only epoch never admitted");
+        runtime.apply_flags(
+            Some(&host),
+            ConversationFlags { speaking: true, confirmation_pending: true },
+            Instant::now(),
+        );
+        wait_file(
+            &mut runtime,
+            &host,
+            &worker.data().join("lease-revoked"),
+            "confirmation did not revoke wake-only",
+        );
+        idle_ticks(&mut runtime, &host, 6);
+        assert_eq!(fs::read_to_string(worker.data().join("wake-granted")).unwrap(), "1");
+        assert!(runtime.take_wake_barge_in().is_none());
+        assert!(runtime.take_intents().is_empty());
+        // Clearing confirmation during the same playback grants a fresh epoch 2.
+        runtime.apply_flags(Some(&host), speaking(), Instant::now());
+        let notice = wait_notice(&mut runtime, &host, "fresh wake-only epoch not admitted");
+        assert_eq!((notice.lease, notice.ts_ms), (2, 2));
+        assert_eq!(fs::read_to_string(worker.data().join("wake-granted")).unwrap(), "2");
+        assert!(!worker.data().join("capture-received").exists());
+        assert!(runtime.take_intents().is_empty());
+        runtime.stop(&host, WAKE_ID).unwrap();
+        worker.assert_reaped();
     }
 }
