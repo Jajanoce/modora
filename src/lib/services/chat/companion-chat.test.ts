@@ -50,7 +50,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	const fixtures = {
 		chatStore,
 		characterStore: { state: createDefaultCharacterState(), isReady: false },
-		personaStore: { activeCard: { id: 'test', name: 'Utsuwa', systemPrompt: 'Friendly', extensions: {} } },
+		personaStore: { activeCard: { id: 'test', name: 'Modora', systemPrompt: 'Friendly', extensions: {} } },
 		settingsStore: { getProviderConfig: () => ({ apiKey: 'test-key', baseUrl: 'https://provider.invalid/v1/' }) },
 		modulesStore: {
 			isModuleEnabled: (id: string) => (id === 'vision' ? visionEnabled : id !== 'consciousness' || chatEnabled),

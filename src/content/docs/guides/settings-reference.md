@@ -23,7 +23,7 @@ Settings > Character has two tabs: **Profile** and **State & activity**.
 
 | Control | What it does | Default |
 |---|---|---|
-| Name | What you call your companion. Saves when you leave the field. An empty name saves as "Utsuwa". | Utsuwa |
+| Name | What you call your companion. Saves when you leave the field. An empty name saves as "Modora". | Modora |
 
 **Appearance**
 

@@ -39,7 +39,7 @@ Every option is covered in the [Settings Reference](/docs/guides/settings-refere
 ## Getting Started
 
 - **Web**: open [app.modora.dev](https://app.modora.dev) and follow the [Web Guide](/docs/guides/web-guide). Nothing to install.
-- **Desktop**: get the installer from the [download page](https://modora.dev/download) and follow the [Desktop Guide](/docs/guides/desktop-guide) for the overlay and hotkeys.
+- **Desktop**: desktop builds are not published yet. You can run Modora in the browser at [app.modora.dev](https://app.modora.dev), or build it from a local source checkout (see the [Desktop Guide](/docs/guides/desktop-guide)).
 
 ## Under the Hood
 

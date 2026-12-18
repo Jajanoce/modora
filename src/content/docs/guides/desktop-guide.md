@@ -9,7 +9,7 @@ The desktop app is the full Modora app plus an **overlay**: a transparent, alway
 
 ## Install
 
-Desktop builds are not published yet. You can build the app from source (see [Build from source](#build-from-source)) or run it in the browser at [app.modora.dev](https://app.modora.dev).
+Desktop builds are not published yet. The public Modora repository is not published either, so there is nothing to clone; if you have a local source checkout, you can build the app from source (see [Build from source](#build-from-source)). You can also run it in the browser at [app.modora.dev](https://app.modora.dev).
 
 Once desktop builds are published, use the file for your platform:
 
