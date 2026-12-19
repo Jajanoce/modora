@@ -12,13 +12,7 @@
 		<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
 		<script>
 			(function() {
-				// Marketing pages are light only. Mirrors isLightOnlyRoute in
-				// src/lib/utils/light-only.ts; keep them in sync.
-				const host = location.hostname;
-				const path = location.pathname;
-				if (!/^(docs|app)\./.test(host) && (path === '/' || /^\/(ja|download|privacy|terms)(\/|$)/.test(path))) {
-					return;
-				}
+				// Apply the saved theme before paint to avoid a dark-mode flash.
 				const colorMode = localStorage.getItem('colorMode') || 'system';
 				let shouldBeDark;
 				if (colorMode === 'system') {

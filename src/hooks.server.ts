@@ -1,6 +1,6 @@
 /**
- * Security headers and the locale middleware (`handle`), plus server startup
- * notices (`init`, runs once when the server boots).
+ * Security headers (`handle`), plus server startup notices (`init`, runs once
+ * when the server boots).
  *
  * MCP is opt-in, but the `/api/mcp/*` routes are unauthenticated (like the
  * rest of the app) and stdio is effectively remote code execution for anyone
@@ -10,8 +10,6 @@ import type { Handle, ServerInit } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { isServerMcpEnabled } from '$lib/services/mcp/protocol';
 import { parseStdioAllowlist } from '$lib/services/mcp/stdio-policy';
-import { paraglideMiddleware } from '$lib/paraglide/server';
-import { isLightOnlyRoute } from '$lib/utils/light-only';
 
 // No script CSP yet: the inline theme script and wasm would need nonces.
 // vercel.json repeats these for the prerendered pages, which skip this hook.
@@ -39,20 +37,9 @@ function withSecurityHeaders(response: Response): Response {
 	}
 }
 
-// Marketing pages get the locale middleware and the right <html lang>. The
-// app, docs, and API never go through it.
+// Apply security headers to every app, overlay, and API response.
 export const handle: Handle = async ({ event, resolve }) => {
-	if (!isLightOnlyRoute(event.url.hostname, event.url.pathname)) {
-		return withSecurityHeaders(await resolve(event));
-	}
-	const response = await paraglideMiddleware(event.request, ({ request, locale }) => {
-		event.request = request;
-		return resolve(event, {
-			transformPageChunk: ({ html }) =>
-				locale === 'en' ? html : html.replace('<html lang="en"', `<html lang="${locale}"`)
-		});
-	});
-	return withSecurityHeaders(response);
+	return withSecurityHeaders(await resolve(event));
 };
 
 export const init: ServerInit = () => {

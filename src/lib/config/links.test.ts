@@ -1,69 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
 const read = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
 const brandKeys = ['nav_home', 'home_meta_title', 'hero_lede', 'letter_lede', 'letter_body', 'mark_note', 'mark_label', 'sc_label', 'footer_copyright'];
 
-test('links use Modora production subdomains and fall back to path links elsewhere', async (t) => {
-	const globals = globalThis as unknown as Record<string, unknown>;
-	const server = await createServer({
-		root, configFile: false, server: { middlewareMode: true }, appType: 'custom',
-		resolve: { alias: [
-			{ find: '$app/state', replacement: '\0modora-links:$app/state' },
-			{ find: '$lib', replacement: `${root}/src/lib` }
-		] },
-		optimizeDeps: { noDiscovery: true, entries: [] },
-		plugins: [{
-			name: 'modora-links-app-state',
-			resolveId(id) { if (id === '\0modora-links:$app/state') return id; },
-			load(id) {
-				if (id === '\0modora-links:$app/state') {
-					return 'export const page = { get url() { return globalThis.__modoraLinksPage?.url; } };';
-				}
-			}
-		}]
-	});
-	try {
-		const { sectionUrl, mainUrl, localPath } = await server.ssrLoadModule('/src/lib/config/links.ts');
-		const at = (href: string) => { globals.__modoraLinksPage = { url: new URL(href) }; };
+test('localPath builds path-based app links', async () => {
+	const { localPath } = await import('./links.ts');
+	assert.equal(localPath('app'), '/app');
+	assert.equal(localPath('app', '/settings'), '/app/settings');
+	assert.equal(localPath('app', 'settings/persona?view=state'), '/app/settings/persona?view=state');
+});
 
-		await t.test('production hosts use modora.dev subdomains', () => {
-			at('https://modora.dev/');
-			assert.equal(sectionUrl('docs', '/guides/voice'), 'https://docs.modora.dev/guides/voice');
-			assert.equal(sectionUrl('app'), 'https://app.modora.dev');
-			assert.equal(mainUrl('/download'), 'https://modora.dev/download');
-			at('https://app.modora.dev/settings');
-			assert.equal(mainUrl('/terms'), 'https://modora.dev/terms');
-			assert.equal(sectionUrl('docs', 'guides'), 'https://docs.modora.dev/guides');
-			assert.equal(localPath('app', '/settings'), '/settings');
-			assert.equal(localPath('docs', '/guides'), '/docs/guides');
-		});
-
-		await t.test('local dev, previews, and former hosts stay path-based', () => {
-			for (const host of ['http://localhost:5173/', 'https://modora-git-branch.vercel.app/', 'https://docs.utsuwa.ai/', 'https://app.utsuwa.ai/settings']) {
-				at(host);
-				assert.equal(sectionUrl('docs', '/guides'), '/docs/guides', host);
-				assert.equal(sectionUrl('app'), '/app', host);
-				assert.equal(mainUrl('/download'), '/download', host);
-				assert.equal(mainUrl('/terms'), '/terms', host);
-				assert.equal(localPath('docs', '/guides'), '/docs/guides', host);
-			}
-		});
-
-		await t.test('prerender defaults to production links', () => {
-			delete globals.__modoraLinksPage;
-			assert.equal(sectionUrl('docs', '/overview'), 'https://docs.modora.dev/overview');
-			assert.equal(mainUrl(), 'https://modora.dev');
-			at('https://sveltekit-prerender/');
-			assert.equal(mainUrl('/terms'), 'https://modora.dev/terms');
-		});
-	} finally {
-		await server.close();
-		delete globals.__modoraLinksPage;
+test('local LLM help links point to the README, not the removed guide', () => {
+	for (const path of [
+		'src/lib/components/onboarding/steps/ServicesStep.svelte',
+		'src/lib/components/settings/LlmSettings.svelte'
+	]) {
+		const source = read(path);
+		assert.match(source, /import \{ GITHUB_REPO \} from '\$lib\/config\/site';/, path);
+		assert.match(source, /`\$\{GITHUB_REPO\}#readme`/, path);
+		assert.doesNotMatch(source, /guides\/local-llm-setup/, path);
 	}
 });
 
@@ -84,11 +41,11 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 	assert.match(info, /import \{ GITHUB_REPO \} from '\$lib\/config\/site';/);
 	assert.match(info, /DOCUMENTATION_URL = .*GITHUB_REPO.*#readme/);
 	assert.match(info, /href=\{DOCUMENTATION_URL\}/);
-	assert.doesNotMatch(info, /mainUrl\('\/terms'\)|DOCS_URL|Terms of Use/);
+	assert.doesNotMatch(info, /Terms of Use/);
 	assert.doesNotMatch(info, /Utsuwa|JuiceBoxxGames/);
 	const site = read('src/lib/config/site.ts');
 	assert.match(site, /SITE_URL = 'https:\/\/modora\.dev'/);
-	assert.match(site, /DOCS_URL = 'https:\/\/docs\.modora\.dev'/);
+	assert.doesNotMatch(site, /docs/i);
 	assert.match(site, /UPSTREAM_REPO = 'https:\/\/github\.com\/JuiceBoxxGames\/utsuwa'/);
 	assert.match(site, /GITHUB_REPO = 'https:\/\/github\.com\/Jajanoce\/modora'/);
 	assert.match(site, /GITHUB_RELEASES = `\$\{GITHUB_REPO\}\/releases`/);
@@ -112,11 +69,4 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 		pkgSource,
 		/"author": "Modora contributors",\n\t"repository": \{\n\t\t"type": "git",\n\t\t"url": "git\+https:\/\/github\.com\/Jajanoce\/modora\.git"\n\t\},\n\t"bugs": \{\n\t\t"url": "https:\/\/github\.com\/Jajanoce\/modora\/issues"\n\t\},\n\t"homepage": "https:\/\/github\.com\/Jajanoce\/modora#readme",\n/
 	);
-	for (const path of [
-		'src/lib/config/links.ts', 'src/lib/config/host-routing.ts', 'src/hooks.ts'
-	]) {
-		const source = read(path);
-		assert.doesNotMatch(source, /utsuwa\.ai|Utsuwa|JuiceBoxxGames/i, path);
-		assert.match(source, /modora\.dev/, path);
-	}
 });

@@ -7,16 +7,16 @@
 	import { createFetchSignature } from '$lib/stores/ai-services-settings-logic';
 	import { getLLMProvider, getTTSProvider } from '$lib/services/providers/registry';
 	import { debounce } from '$lib/services/providers/use-model-fetch';
-	import { DOCS_URL } from '$lib/config/site';
+	import { GITHUB_REPO } from '$lib/config/site';
 	import { isTauri } from '$lib/services/platform';
 
-	const LOCAL_LLM_DOCS_URL = `${DOCS_URL}/guides/local-llm-setup#allowing-modora-to-reach-ollama`;
+	const LOCAL_LLM_HELP_URL = `${GITHUB_REPO}#readme`;
 
-	// Always open the docs subdomain; on desktop route it to the system browser.
-	function openLocalLlmDocs(e: MouseEvent) {
+	// Open the README in the system browser on desktop.
+	function openLocalLlmHelp(e: MouseEvent) {
 		if (isTauri()) {
 			e.preventDefault();
-			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(LOCAL_LLM_DOCS_URL));
+			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(LOCAL_LLM_HELP_URL));
 		}
 	}
 
@@ -69,7 +69,7 @@
 
 {#snippet troubleHelp()}
 	<p class="provider-help">
-		Having trouble? Click <a href={LOCAL_LLM_DOCS_URL} target="_blank" rel="noopener" onclick={openLocalLlmDocs}>here</a>
+		Having trouble? See the <a href={LOCAL_LLM_HELP_URL} target="_blank" rel="noopener" onclick={openLocalLlmHelp}>README</a> for local LLM setup.
 	</p>
 {/snippet}
 
