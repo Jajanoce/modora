@@ -1,13 +1,13 @@
-# OmniVoice Proxy
+# Proxy de OmniVoice
 
-This directory contains a minimal OpenAI-compatible FastAPI proxy for the local [OmniVoice](https://github.com/k2-fsa/OmniVoice) text-to-speech model.
+Este directorio contiene un proxy FastAPI mínimo, compatible con OpenAI, para el modelo local de texto a voz [OmniVoice](https://github.com/k2-fsa/OmniVoice).
 
-For installation instructions, connection details, and troubleshooting, see the [OmniVoice setup guide](../../src/content/docs/guides/omnivoice.md).
+Para ver las instrucciones de instalación, los detalles de conexión y la solución de problemas, consulta la [guía de configuración de OmniVoice](../../src/content/docs/guides/omnivoice.md).
 
-## Files
+## Archivos
 
-- `omnivoice-proxy.py` — FastAPI server that exposes `/v1/audio/speech`, `/v1/models`, `/v1/voices`, and `/health`.
-- `Dockerfile` / `docker-compose.yaml` — Container setup for running the proxy with Docker (NVIDIA GPU).
-- `docker-compose.cpu.yaml` — CPU-only variant for machines without a GPU or `nvidia-container-toolkit`.
-- `requirements.txt` — Python dependencies for running the proxy outside of Docker.
-- `test-omnivoice.py` — Integration test that checks the endpoints and synthesises a short clip.
+- `omnivoice-proxy.py`: servidor FastAPI que expone `/v1/audio/speech`, `/v1/models`, `/v1/voices` y `/health`.
+- `Dockerfile` / `docker-compose.yaml`: configuración de contenedor para ejecutar el proxy con Docker (GPU NVIDIA).
+- `docker-compose.cpu.yaml`: variante solo para CPU, para máquinas sin GPU o sin `nvidia-container-toolkit`.
+- `requirements.txt`: dependencias de Python para ejecutar el proxy fuera de Docker.
+- `test-omnivoice.py`: prueba de integración que comprueba los endpoints y sintetiza un clip corto.

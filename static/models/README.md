@@ -1,15 +1,15 @@
-# Bundled avatar models
+# Modelos de avatar incluidos
 
-These models are not covered by this repository's AGPL-3.0 license. Each has its
-own license from its creator:
+Estos modelos no están cubiertos por la licencia AGPL-3.0 de este repositorio. Cada uno tiene su
+propia licencia otorgada por su creador:
 
-| File | In-app name | Character | Author | License |
+| Archivo | Nombre en la app | Personaje | Autor | Licencia |
 | --- | --- | --- | --- | --- |
-| `AvatarSample_B.vrm` | Tsuki | AvatarSample_B | VRoid Project (pixiv inc.) | [VRoid sample model conditions of use](https://vroid.pixiv.help/hc/en-us/articles/4402394424089) |
+| `AvatarSample_B.vrm` | Tsuki | AvatarSample_B | VRoid Project (pixiv inc.) | [Condiciones de uso de los modelos de muestra de VRoid](https://vroid.pixiv.help/hc/en-us/articles/4402394424089) |
 | `Vita.vrm` | Yuki | Vita | VRoid Project (pixiv inc.) | CC0 |
 | `Victoria_Rubin.vrm` | Momo | Victoria Rubin | VRoid Project (pixiv inc.) | CC0 |
 
-AvatarSample_B may be used and redistributed free of charge for any purpose,
-commercial or not, but may not be sold, relicensed as CC0, or used to build a
-character-creation service. See the linked conditions of use for the full
-terms.
+AvatarSample_B se puede usar y redistribuir sin costo para cualquier fin,
+comercial o no, pero no se puede vender, relicenciar como CC0 ni usar para crear un
+servicio de creación de personajes. Consulta las condiciones de uso enlazadas para ver los
+términos completos.

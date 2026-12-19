@@ -1,10 +1,10 @@
-# T3 Code UI
+# Interfaz de T3 Code
 
-The app theme, control styling, and settings layout adapt T3 Code by T3 Tools Inc.
+El tema de la app, el estilo de los controles y el diseño de la configuración adaptan T3 Code, de T3 Tools Inc.
 
-Source: https://github.com/pingdotgg/t3code/tree/c14f6015bfe479d313355cb234af1a5c16dbb15f
+Fuente: https://github.com/pingdotgg/t3code/tree/c14f6015bfe479d313355cb234af1a5c16dbb15f
 
-Reference files include `packages/shared/src/themePalettes.ts`, `apps/web/src/index.css`, `apps/web/src/components/ui/button.tsx`, `switch.tsx`, `input.tsx`, `select.tsx`, `tooltip.tsx`, `checkbox.tsx`, `radio-group.tsx`, `dialog-styles.ts`, and `apps/web/src/components/settings/SettingsGroup.tsx` and `settingsLayout.tsx`.
+Los archivos de referencia incluyen `packages/shared/src/themePalettes.ts`, `apps/web/src/index.css`, `apps/web/src/components/ui/button.tsx`, `switch.tsx`, `input.tsx`, `select.tsx`, `tooltip.tsx`, `checkbox.tsx`, `radio-group.tsx`, `dialog-styles.ts`, y `apps/web/src/components/settings/SettingsGroup.tsx` y `settingsLayout.tsx`.
 
 MIT License
 

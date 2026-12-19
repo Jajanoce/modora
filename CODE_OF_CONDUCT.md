@@ -1,33 +1,33 @@
-# Code of Conduct
+# Código de conducta
 
-## Our Standards
+## Nuestros estándares
 
-We are committed to providing a welcoming and inclusive environment for everyone. We expect all participants to:
+Nos comprometemos a ofrecer un entorno acogedor e inclusivo para todas las personas. Esperamos que todas las personas participantes:
 
-- Be respectful and considerate in all interactions
-- Welcome newcomers and help them learn
-- Accept constructive feedback gracefully
-- Focus on what is best for the community
-- Show empathy towards others
+- Sean respetuosas y consideradas en todas las interacciones
+- Den la bienvenida a quienes llegan por primera vez y les ayuden a aprender
+- Acepten con buena disposición las críticas constructivas
+- Se enfoquen en lo que es mejor para la comunidad
+- Muestren empatía hacia los demás
 
-## Unacceptable Behavior
+## Comportamiento inaceptable
 
-The following behaviors are not tolerated:
+No se toleran los siguientes comportamientos:
 
-- Trolling, insulting, or derogatory comments
-- Personal or political attacks
-- Public or private harassment
-- Publishing others' private information without permission
-- Other conduct which could reasonably be considered inappropriate
+- Troleo, insultos o comentarios despectivos
+- Ataques personales o políticos
+- Acoso público o privado
+- Publicar información privada de otras personas sin su permiso
+- Cualquier otra conducta que razonablemente pueda considerarse inapropiada
 
-## Enforcement
+## Aplicación
 
-Project maintainers are responsible for clarifying and enforcing standards of acceptable behavior. They may take appropriate action in response to any behavior that violates this code of conduct.
+Quienes mantienen el proyecto son responsables de aclarar y hacer cumplir los estándares de comportamiento aceptable. Pueden tomar las medidas apropiadas ante cualquier comportamiento que viole este código de conducta.
 
-## Reporting
+## Reportes
 
-If you experience or witness unacceptable behavior, please report it by opening an issue or contacting the maintainers directly.
+Si sufres o presencias un comportamiento inaceptable, repórtalo abriendo un issue o contactando directamente a quienes mantienen el proyecto.
 
-## Attribution
+## Atribución
 
-This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org/).
+Este código de conducta está adaptado del [Contributor Covenant](https://www.contributor-covenant.org/).
