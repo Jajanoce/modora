@@ -21,7 +21,7 @@
 
 ---
 
-**Modora es una app de escritorio de código abierto para Linux: una compañera de IA con avatares 3D VRM y un gestor de mods (Mod Host).** Es una plataforma donde puedes tener una compañera virtual que aprende y crece contigo, con mecánicas opcionales inspiradas en los [simuladores de citas](https://es.wikipedia.org/wiki/Simulador_de_citas) japoneses. Modora prioriza la privacidad: tus datos se guardan localmente y nunca salen de tu dispositivo.
+**Modora es una app de escritorio de código abierto para Linux diseñada alrededor de los mods: una plataforma especializada para crear, desarrollar y gestionar mods sobre una compañera de IA con avatares 3D VRM.** Su núcleo prioriza el ecosistema de extensiones mediante **Mod Host** (gestión integrada de mods de interfaz y mods de proceso aislados), junto con una compañera virtual que aprende y crece contigo y mecánicas opcionales inspiradas en los [simuladores de citas](https://es.wikipedia.org/wiki/Simulador_de_citas) japoneses. Todo se guarda localmente en tu dispositivo.
 
 Modora se desarrolla para Linux, con **CachyOS** como plataforma principal y compatibilidad con otras distribuciones de Linux cuando no requiere esfuerzo adicional. Windows, macOS, la versión web y la versión móvil no forman parte de sus objetivos.
 
