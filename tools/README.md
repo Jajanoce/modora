@@ -4,4 +4,4 @@ This directory contains optional helpers and integrations that are not part of t
 
 ## Contents
 
-- [`omnivoice/`](./omnivoice) — OpenAI-compatible FastAPI proxy for the local [OmniVoice](https://github.com/k2-fsa/OmniVoice) text-to-speech model. See the [OmniVoice setup guide](../src/content/docs/guides/omnivoice.md) for installation and usage instructions.
+- [`omnivoice/`](./omnivoice) — OpenAI-compatible FastAPI proxy for the local [OmniVoice](https://github.com/k2-fsa/OmniVoice) text-to-speech model. See the [Modora README](https://github.com/Jajanoce/modora#readme) for installation and usage instructions.

@@ -8,7 +8,6 @@ import { WAKE_BARGE_IN_MOD_ID } from '../../../../lib/services/platform/wake-bar
 
 const PAGE = fileURLToPath(new URL('./+page.svelte', import.meta.url));
 const STT = fileURLToPath(new URL('../../../../lib/components/settings/SttSettings.svelte', import.meta.url));
-const DOC = fileURLToPath(new URL('../../../../content/docs/guides/settings-reference.md', import.meta.url));
 
 interface AstNode {
 	type: string;
@@ -115,20 +114,4 @@ test('Wake Word card reuses the existing Mods alert for unsaved warnings', () =>
 	const source = readFileSync(PAGE, 'utf8');
 	assert.match(source, /<p role="alert">\{error\}<\/p>/, 'existing Mods error alert preserved');
 	assert.match(source, /\{#if wakeBargeIn\.warning\}<p role="alert">\{wakeBargeIn\.warning === 'remove' \? m\.wake_barge_in_off_unsaved\(\) : m\.wake_barge_in_enable_unsaved\(\)\}<\/p>\{\/if\}/);
-});
-
-test('settings reference documents the switch under Mods, not STT', () => {
-	const doc = readFileSync(DOC, 'utf8');
-	const sttStart = doc.indexOf('\n## STT');
-	const mcpStart = doc.indexOf('\n## MCP');
-	const modsStart = doc.indexOf('\n## Mods');
-	const developerStart = doc.indexOf('\n## Developer');
-	assert.ok(sttStart >= 0 && mcpStart > sttStart);
-	assert.ok(modsStart > mcpStart && developerStart > modsStart, 'Mods section before Developer');
-	const sttSection = doc.slice(sttStart, mcpStart);
-	assert.ok(!sttSection.includes('Wake-word interruption'));
-	const modsSection = doc.slice(modsStart, developerStart);
-	assert.ok(modsSection.includes('modora.wake'));
-	assert.ok(modsSection.includes('Interrupt her reply with the wake word'));
-	assert.ok(modsSection.includes('Headphones only'));
 });

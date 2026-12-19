@@ -95,35 +95,3 @@ test('model search keeps text input and Escape returns focus to its trigger', as
 	await page.getByRole('menuitem', { name: 'GPT-4o mini', exact: true }).click();
 	await expect(trigger).toHaveText('GPT-4o mini');
 });
-
-test('docs drawer takes focus, closes with Escape, and returns focus to its toggle', async ({ page }) => {
-	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto('/docs');
-	await page.waitForFunction(() => document.readyState === 'complete' && '__SVELTEKIT_APP_VERSION__' in globalThis);
-	const toggle = page.getByRole('button', { name: 'Open menu', exact: true });
-	await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-	const drawer = page.getByRole('complementary', { name: 'Documentation menu', exact: true });
-	// A click that lands before hydration does nothing, so retry until the drawer opens
-	await expect(async () => {
-		if ((await page.locator('#docs-menu-toggle').getAttribute('aria-expanded')) !== 'true') {
-			await page.locator('#docs-menu-toggle').click();
-		}
-		await expect(drawer).toBeVisible({ timeout: 500 });
-	}).toPass();
-	await expect(page.getByRole('button', { name: 'Close menu', exact: true })).toHaveAttribute('aria-expanded', 'true');
-	await expect.poll(() => drawer.evaluate(el => el.contains(document.activeElement))).toBe(true);
-	await expect(page.locator('main.docs-main')).toHaveAttribute('inert', '');
-	await snap(page, 'docs-drawer.png');
-	// Tabbing moves through the drawer, starting at search
-	await page.keyboard.press('Tab');
-	await expect(drawer.getByRole('textbox', { name: 'Search docs', exact: true })).toBeFocused();
-	await page.keyboard.press('Escape');
-	await expect(drawer).toBeHidden();
-	await expect(page.getByRole('button', { name: 'Open menu', exact: true })).toBeFocused();
-	await expect(page.locator('main.docs-main')).not.toHaveAttribute('inert', '');
-	// The scrim closes it for pointer users and still hands focus back
-	await page.getByRole('button', { name: 'Open menu', exact: true }).click();
-	await page.mouse.click(370, 400);
-	await expect(drawer).toBeHidden();
-	await expect(page.getByRole('button', { name: 'Open menu', exact: true })).toBeFocused();
-});

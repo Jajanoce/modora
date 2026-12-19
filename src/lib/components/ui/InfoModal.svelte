@@ -2,8 +2,7 @@
 	import { Icon } from '$lib/components/ui';
 	import { onMount } from 'svelte';
 	import { Dialog } from 'bits-ui';
-	import { mainUrl } from '$lib/config/links';
-	import { DOCS_URL } from '$lib/config/site';
+	import { GITHUB_REPO } from '$lib/config/site';
 	import { isTauri } from '$lib/services/platform/platform';
 	import { updaterStore } from '$lib/stores/updater.svelte';
 
@@ -58,11 +57,11 @@
 		storageStatus = 'indexedDB' in window ? 'Available' : 'Unavailable';
 	});
 
-	// Always open the docs subdomain; on desktop route it to the system browser.
-	function handleDocsClick(e: MouseEvent) {
+	// Open the repository; on desktop route it to the system browser.
+	function handleGithubClick(e: MouseEvent) {
 		if (isTauri()) {
 			e.preventDefault();
-			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(DOCS_URL));
+			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(GITHUB_REPO));
 		}
 	}
 </script>
@@ -74,7 +73,7 @@
  {#snippet child({ props })}
  <div {...props} class="modal-container ui-dialog">
   <Dialog.Title class="sr-only">About Modora</Dialog.Title>
-  <Dialog.Description class="sr-only">App information, documentation, and device support.</Dialog.Description>
+  <Dialog.Description class="sr-only">App information, repository link, and device support.</Dialog.Description>
 		<button class="close-btn btn btn-ghost btn-icon" onclick={onClose} aria-label="Close">
 			<Icon name="x" size={16} />
 		</button>
@@ -105,19 +104,15 @@
 
 		<!-- Links -->
 		<nav class="link-list">
-			<a href={mainUrl('/terms')} class="link-row">
-				<span class="row-icon"><Icon name="file-text" size={18} /></span>
-				<span class="row-label">Terms of Use</span>
-			</a>
 			<a
-				href={DOCS_URL}
+				href={GITHUB_REPO}
 				target="_blank"
 				rel="noopener"
-				onclick={handleDocsClick}
+				onclick={handleGithubClick}
 				class="link-row"
 			>
-				<span class="row-icon"><Icon name="file-text" size={18} /></span>
-				<span class="row-label">Documentation</span>
+				<span class="row-icon"><Icon name="github" size={18} /></span>
+				<span class="row-label">GitHub</span>
 				<span class="row-ext"><Icon name="external-link" size={14} /></span>
 			</a>
 		</nav>
@@ -162,13 +157,15 @@
 		align-items: center;
 		text-align: center;
 		gap: 0.6rem;
-		padding: 0.75rem 0 1.25rem;
+		padding: 1.75rem 0 1.25rem;
 	}
 
 	.app-logo {
 		display: block;
-		height: 30px;
+		height: 78px;
 		width: auto;
+		max-width: 100%;
+		object-fit: contain;
 	}
 
 	/* Day lockup on light backgrounds, night lockup on dark ones */

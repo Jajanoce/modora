@@ -1,9 +1,10 @@
+import { redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 
-// The worker runs first on "/" (wrangler.jsonc run_worker_first), so the
-// docs and app subdomains still get their own root instead of this page.
+// The web landing page is gone; the desktop app boots at "/app" and dev or
+// preview visits to the root go straight to the app.
 export const prerender = true;
 
-export const load: PageLoad = async () => {
-	return {};
+export const load: PageLoad = () => {
+	redirect(307, '/app');
 };

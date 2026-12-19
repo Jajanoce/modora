@@ -2,7 +2,7 @@
 
 This directory contains a minimal OpenAI-compatible FastAPI proxy for the local [OmniVoice](https://github.com/k2-fsa/OmniVoice) text-to-speech model.
 
-For installation instructions, connection details, and troubleshooting, see the [OmniVoice setup guide](../../src/content/docs/guides/omnivoice.md).
+For installation instructions, connection details, and troubleshooting, see the [Modora README](https://github.com/Jajanoce/modora#readme).
 
 ## Files
 

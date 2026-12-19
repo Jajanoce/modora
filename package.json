@@ -1,6 +1,6 @@
 {
 	"name": "modora",
-	"version": "0.21.4",
+	"version": "0.1.0-alpha.1",
 	"packageManager": "pnpm@10.28.2",
 	"description": "An open-source VRM avatar companion app with AI chat, voice, memory, and relationship mechanics",
 	"author": "Modora contributors",
@@ -20,7 +20,6 @@
 	"scripts": {
 		"dev": "vite dev",
 		"build": "vite build",
-		"postbuild": "pagefind --site build",
 		"preview": "vite preview",
 		"prepare": "(paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide && svelte-kit sync) || echo ''",
 		"lint": "paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -42,10 +41,6 @@
 		"@tauri-apps/plugin-fs": "~2.7.1",
 		"@tauri-apps/plugin-global-shortcut": "~2.4.1",
 		"@types/three": "^0.186.0",
-		"mdsvex": "^0.12.8",
-		"pagefind": "^1.5.2",
-		"rehype-slug": "^6.0.0",
-		"shiki": "^3.21.0",
 		"svelte": "^5.57.3",
 		"svelte-check": "^4.7.7",
 		"tailwindcss": "^4.3.3",
