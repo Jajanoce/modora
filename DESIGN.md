@@ -2,17 +2,15 @@
 
 The app uses layered neutral fills, compact controls, and a single blue accent. Shape and hierarchy come from background color, spacing, and rounded corners. Resting controls and panels do not need visible strokes.
 
-These rules cover the main app, settings, desktop overlay, documentation, and their portaled menus and dialogs. The docs share the app tokens and components; the marketing site and legal pages keep their own stylesheet and layout.
+These rules cover the main app, settings, desktop overlay, and their portaled menus and dialogs.
 
 ## Shared styles
 
-- `src/app.css` holds the Tailwind import (preflight and `sr-only`), global resets, selection, the reduced-motion clamp, the scrollbar, and the tokens shared by the site and the app: status, stat, tier, and mood colors, fonts, and `--ease-brand`.
+- `src/app.css` holds the Tailwind import (preflight and `sr-only`), global resets, selection, the reduced-motion clamp, the scrollbar, and the app tokens: status, stat, tier, and mood colors, fonts, and `--ease-brand`.
 - `src/lib/styles/app-theme.css` owns the app palette, typography, radius scale, the `.btn` family, and focus defaults.
 - `src/lib/styles/app-controls.css` owns fields and their layout helpers, selects, dropdowns, sliders, native checkboxes and radios, badges, floating panels, and dialogs.
 - `src/routes/app/settings/settings-page.css` owns the settings column, page header, section panel, and the one `setting-row` family.
-- `src/lib/styles/site.css` owns the marketing site and legal pages: their palette, radius and shadow scale, pill and hero buttons, grain, Japanese typography, view transitions, and legal prose. The landing, download, and legal routes import it.
-- `src/lib/styles/prose.css` owns the docs prose (`.docs-site .prose`) and the Shiki code colors.
-- The `html:has(.app, .overlay-app, .docs-site)` scope includes content portaled to the document body and stops applying outside the app and docs.
+- The `html:has(.app, .overlay-app)` scope includes content portaled to the document body and stops applying outside the app.
 - Components consume tokens. Do not add per-component hex colors or duplicate shared control styling. Keep semantic status colors, graph categories, and authored media separate from interface colors.
 
 ## Palette
