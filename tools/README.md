@@ -1,7 +1,7 @@
-# Tools
+# Herramientas
 
-This directory contains optional helpers and integrations that are not part of the main Modora application, but make self-hosting easier.
+Este directorio contiene herramientas auxiliares e integraciones opcionales que no forman parte de la aplicación principal de Modora, pero que facilitan el autoalojamiento.
 
-## Contents
+## Contenido
 
-- [`omnivoice/`](./omnivoice) — OpenAI-compatible FastAPI proxy for the local [OmniVoice](https://github.com/k2-fsa/OmniVoice) text-to-speech model. See the [OmniVoice setup guide](../src/content/docs/guides/omnivoice.md) for installation and usage instructions.
+- [`omnivoice/`](./omnivoice): proxy FastAPI compatible con OpenAI para el modelo local de texto a voz [OmniVoice](https://github.com/k2-fsa/OmniVoice). Consulta la [guía de configuración de OmniVoice](../src/content/docs/guides/omnivoice.md) para ver las instrucciones de instalación y uso.
