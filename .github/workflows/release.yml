@@ -16,13 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Universal binary covers both Apple Silicon and Intel Macs.
-          - platform: macos-latest
-            args: '--target universal-apple-darwin'
           # 22.04 builds against an older glibc/webkit, so the AppImage runs on more distros.
           - platform: ubuntu-22.04
-            args: ''
-          - platform: windows-latest
             args: ''
 
     runs-on: ${{ matrix.platform }}
@@ -42,8 +37,6 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
@@ -85,15 +78,7 @@ jobs:
           # Manual runs keep the installers as workflow artifacts so they can be tested before a release.
           uploadWorkflowArtifacts: ${{ github.ref_type != 'tag' }}
           releaseBody: |
-            Desktop builds for macOS, Windows, and Linux.
+            Linux desktop builds for Modora.
 
             **Downloads**
-            - macOS: `.dmg` (universal: Apple Silicon + Intel)
-            - Windows: `.exe` installer
             - Linux: `.AppImage`, `.deb`, or `.rpm`
-
-            > These builds are **unsigned** while the desktop app is in beta, so your OS will warn you the first time you open it.
-            > - **macOS:** right-click the app → **Open** → **Open** (or run `xattr -dr com.apple.quarantine /Applications/Modora.app`).
-            > - **Windows:** on the SmartScreen prompt, click **More info** → **Run anyway**.
-            >
-            > See the [Desktop Guide](https://docs.modora.dev/guides/desktop-guide) for details.
