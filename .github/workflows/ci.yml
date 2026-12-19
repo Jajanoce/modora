@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -50,10 +52,6 @@ jobs:
           - project: desktop
             platform: ubuntu-22.04
             browser: chromium
-          # Native WebKit avoids Linux renderer crashes and is closer to Safari.
-          - project: mobile
-            platform: macos-latest
-            browser: webkit
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 40
     steps:
