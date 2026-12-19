@@ -27,6 +27,8 @@ Aunque se usa Utsuwa como base, el propósito principal de este proyecto es prio
 
 Modora se desarrolla para Linux, con **CachyOS** como plataforma principal y compatibilidad con otras distribuciones de Linux cuando no requiere esfuerzo adicional. Windows, macOS, la versión web y la versión móvil no forman parte de sus objetivos.
 
+También está previsto integrar futuras actualizaciones del proyecto original de Utsuwa, aunque de forma poco frecuente y solo cuando el autor considere que es necesario o encuentre algo útil en esas versiones más recientes.
+
 **Desarrollo con agentes de IA:** el desarrollo técnico de Modora lo ejecutan agentes de IA, mientras que el autor asume la gestión completa del proyecto, define el rumbo, la hoja de ruta, las prioridades y pide que no se cometan errores.
 
 <p align="center">
