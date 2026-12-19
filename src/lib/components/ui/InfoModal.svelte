@@ -157,12 +157,12 @@
 		align-items: center;
 		text-align: center;
 		gap: 0.6rem;
-		padding: 0.75rem 0 1.25rem;
+		padding: 1.75rem 0 1.25rem;
 	}
 
 	.app-logo {
 		display: block;
-		height: 52px;
+		height: 78px;
 		width: auto;
 		max-width: 100%;
 		object-fit: contain;

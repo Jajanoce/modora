@@ -6,7 +6,7 @@
 	let { onNext }: Props = $props();
 </script>
 
-<div class="ob-step ob-step--center">
+<div class="ob-step ob-step--center welcome-step">
 	<div class="logo-container">
 		<img src="/brand-assets/logo.svg" alt="Modora" class="logo logo-day" />
 		<img src="/brand-assets/logo-dark.svg" alt="" aria-hidden="true" class="logo logo-night" />
@@ -20,13 +20,17 @@
 	</div>
 
 <style>
+	.welcome-step {
+		padding-top: 2rem;
+	}
+
 	.logo-container {
 		display: flex;
 		justify-content: center;
 	}
 
 	.logo {
-		height: 52px;
+		height: 88px;
 		width: auto;
 		max-width: 100%;
 		object-fit: contain;
