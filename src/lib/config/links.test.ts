@@ -56,8 +56,10 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 	const info = read('src/lib/components/ui/InfoModal.svelte');
 	assert.match(info, /About Modora/);
 	assert.match(info, /import \{ GITHUB_REPO \} from '\$lib\/config\/site';/);
-	assert.match(info, /DOCUMENTATION_URL = .*GITHUB_REPO.*#readme/);
-	assert.match(info, /href=\{DOCUMENTATION_URL\}/);
+	assert.match(info, /href=\{GITHUB_REPO\}/);
+	assert.match(info, /<Icon name="github" size=\{18\} \/>/);
+	assert.match(info, /<span class="row-label">GitHub<\/span>/);
+	assert.doesNotMatch(info, /DOCUMENTATION_URL|Documentation/);
 	assert.doesNotMatch(info, /Terms of Use/);
 	assert.doesNotMatch(info, /Utsuwa|JuiceBoxxGames/);
 	const site = read('src/lib/config/site.ts');

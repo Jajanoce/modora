@@ -26,8 +26,10 @@
 	}
 
 	.logo {
-		height: 30px;
+		height: 52px;
 		width: auto;
+		max-width: 100%;
+		object-fit: contain;
 	}
 
 	/* Day lockup on light backgrounds, night lockup on dark ones */
