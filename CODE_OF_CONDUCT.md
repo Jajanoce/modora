@@ -1,9 +1,9 @@
-# Código de conducta
+# Code of Conduct
 
-## Nuestros estándares
+## Our Standards
 
-Usar el sentido común.
+Use common sense.
 
-## Aplicación
+## Enforcement
 
-Que cada quien se resuelva su vida.
+Everyone should sort out their own life.

@@ -1,60 +1,60 @@
-# Política de seguridad
+# Security Policy
 
-## Reportar una vulnerabilidad
+## Reporting a Vulnerability
 
-Si descubres una vulnerabilidad de seguridad en Modora, repórtala contactando directamente a quien mantiene el proyecto.
+If you discover a security vulnerability in Modora, please report it by contacting the project maintainer directly.
 
-Incluye:
-- Una descripción de la vulnerabilidad
-- Pasos para reproducirla
-- Impacto potencial
-- Cualquier corrección sugerida (si corresponde)
+Please include:
+- A description of the vulnerability
+- Steps to reproduce it
+- Potential impact
+- Any suggested fixes (if applicable)
 
-## Consideraciones de seguridad
+## Security Considerations
 
-Modora es una app de escritorio para Linux. Todos tus datos se guardan localmente en tu equipo y no hay ningún servidor de Modora que los reciba o los procese.
+Modora is a Linux desktop app. All your data is stored locally on your computer, and there is no Modora server that receives or processes it.
 
-### Almacenamiento de claves de API
+### API Key Storage
 
-Modora guarda localmente en tu dispositivo las claves de API de los proveedores de LLM y TTS. Esto significa que:
+Modora stores API keys for LLM and TTS providers locally on your device. This means:
 
-- Las claves se guardan solo localmente en tu dispositivo
-- Las claves no se envían a ningún servidor salvo a los proveedores de API correspondientes
-- Las claves persisten hasta que las eliminas en Configuración o borras los datos de la app
+- Keys are stored locally on your device only
+- Keys are not sent to any server other than the respective API providers
+- Keys persist until you remove them in Settings or clear the app's data
 
-**Recomendaciones:**
-- Usa Modora solo en dispositivos de confianza
-- Cuando sea posible, considera usar claves de API con límites de uso
-- Elimina las claves de API en Configuración si usas un dispositivo compartido
+**Recommendations:**
+- Use Modora on trusted devices only
+- Consider using API keys with usage limits when possible
+- Remove API keys in Settings if using a shared device
 
-### Acceso a archivos en escritorio
+### Desktop File Access
 
-La app de escritorio no tiene acceso permanente de lectura a tus archivos. Solo lee los archivos que arrastras a la ventana (el plugin de sistema de archivos añade a su alcance las rutas soltadas) y solo escribe en tu carpeta de Descargas.
+The desktop app has no standing read access to your files. It reads only files you drag into the window (the file system plugin adds dropped paths to its scope), and writes only to your Downloads folder.
 
-En Linux, WebKitGTK no tiene un aviso propio para el micrófono, así que la app de escritorio concede acceso al micrófono a sus propias ventanas sin preguntar. La grabación solo empieza cuando pulsas el botón del micrófono o el atajo de pulsar para hablar. La cámara y los demás permisos mantienen los valores por defecto del webview.
+On Linux, WebKitGTK has no microphone prompt of its own, so the desktop app grants microphone access to its own windows without asking. Recording only starts when you press the mic button or the push-to-talk shortcut. Camera and other permissions keep the webview's defaults.
 
-### Peticiones de red en escritorio
+### Desktop Network Requests
 
-La app de escritorio envía las peticiones a los proveedores (chat, listas de modelos, voz, transcripción) mediante el plugin HTTP de Tauri, que se ejecuta en el núcleo nativo de la app, así que la política CORS de un proveedor no se aplica. Estas peticiones no llevan cabecera `Origin`, como cualquier cliente nativo. Omitirla requiere la función `unsafe-headers` del plugin, que también permite que los propios scripts de la app definan otras cabeceras normalmente prohibidas en estas peticiones; la Content-Security-Policy de escritorio bloquea los scripts en línea y remotos, que es lo que mantiene esa capacidad fuera de alcance. El alcance del plugin permite cualquier URL `http`/`https` porque los proveedores y los servidores MCP se configuran en tiempo de ejecución.
+The desktop app sends provider requests (chat, model lists, speech, transcription) through the Tauri HTTP plugin, which runs in the app's native core, so a provider's CORS policy does not apply. These requests carry no `Origin` header, like any native client. Dropping it needs the plugin's `unsafe-headers` feature, which also lets the app's own scripts set other normally forbidden headers on these requests; the desktop Content-Security-Policy blocks inline and remote scripts, which is what keeps that capability out of reach. The plugin's scope allows any `http`/`https` URL because providers and MCP servers are configured at runtime.
 
-### Herramientas MCP
+### MCP Tools
 
-Los servidores MCP se configuran localmente en la app de escritorio (transportes stdio o HTTP). Por defecto, la app pregunta antes de cada llamada a una herramienta e indica al modelo que los resultados de las herramientas son datos no confiables. Conecta solo servidores MCP en los que confíes.
+MCP servers are configured locally in the desktop app (stdio or HTTP transports). By default, the app asks before each tool call and tells the model that tool results are untrusted data. Only connect MCP servers you trust.
 
-### Servicios de terceros
+### Third-Party Services
 
-Cuando configuras claves de API, Modora se comunica directamente con:
-- Proveedores de LLM (OpenAI, Anthropic, Google, etc.)
-- Proveedores de TTS (ElevenLabs, OpenAI, etc.)
+When you configure API keys, Modora communicates directly with:
+- LLM providers (OpenAI, Anthropic, Google, etc.)
+- TTS providers (ElevenLabs, OpenAI, etc.)
 
-Revisa las políticas de privacidad y los términos de servicio de los proveedores que decidas usar.
+Please review the privacy policies and terms of service of any providers you choose to use.
 
-## Versiones compatibles
+## Supported Versions
 
-| Versión | Compatible         |
+| Version | Supported          |
 | ------- | ------------------ |
 | 0.x.x   | :white_check_mark: |
 
-## Actualizaciones
+## Updates
 
-Las actualizaciones de seguridad no siguen un calendario frecuente ni recurrente; se publicarán de forma ocasional según disponibilidad y prioridad del proyecto. Puedes seguir el repositorio para enterarte cuando haya cambios relevantes.
+Security updates do not follow a frequent or recurring schedule; they will be released occasionally, depending on availability and the project's priorities. You can watch the repository to find out when there are relevant changes.
