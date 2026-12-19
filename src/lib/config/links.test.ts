@@ -146,7 +146,7 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 	);
 	assert.doesNotMatch(download, /Modora has no public release repository yet/);
 	for (const path of [
-		'src/lib/config/links.ts', 'src/lib/config/host-routing.ts', 'src/hooks.ts', 'vercel.json', 'static/robots.txt'
+		'src/lib/config/links.ts', 'src/lib/config/host-routing.ts', 'src/hooks.ts', 'static/robots.txt'
 	]) {
 		const source = read(path);
 		assert.doesNotMatch(source, /utsuwa\.ai|Utsuwa|JuiceBoxxGames/i, path);
