@@ -34,7 +34,7 @@ test('brain shortcut opens the graph and empty memories lead to Facts', async ({
 for (const motion of ['reduce', 'no-preference'] as const) {
 	test(`graph selection, category filters, expansion and fact navigation with ${motion} motion`, async ({
 		page
-	}, info) => {
+	}) => {
 		await page.emulateMedia({ reducedMotion: motion });
 		await page.goto('/app/settings/memory');
 		await waitForHydration(page);
@@ -79,7 +79,7 @@ for (const motion of ['reduce', 'no-preference'] as const) {
 		expect(
 			(await page.getByRole('button', { name: 'Inspect a memory', exact: true }).boundingBox())!
 				.height
-		).toBeGreaterThanOrEqual(info.project.name === 'mobile' ? 44 : 32);
+		).toBeGreaterThanOrEqual(32);
 		await canvas.scrollIntoViewIfNeeded();
 		// Click a real rendered node, not the graph library's callback.
 		let point: { x: number; y: number } | null = null;
@@ -125,11 +125,7 @@ for (const motion of ['reduce', 'no-preference'] as const) {
 			)
 			.toBe(true);
 		await snap(page, 'memory-graph-overview.png', { animations: 'disabled' });
-		if (info.project.name === 'mobile') {
-			await canvas.tap({ position: point! });
-		} else {
-			await canvas.click({ position: point! });
-		}
+		await canvas.click({ position: point! });
 		const detail = page.getByRole('complementary', { name: 'Memory details' });
 		await expect(detail).toContainText('Our Friday tea ritual <b>stays plain text</b>');
 		await expect(detail.locator('b')).toHaveCount(0);

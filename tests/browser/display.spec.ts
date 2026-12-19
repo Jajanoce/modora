@@ -14,12 +14,10 @@ for (const side of ['left', 'right']) {
 		const canvas = page.locator('.stage-container canvas').first();
 		const box = (await panel.boundingBox())!;
 		const scene = (await stage.boundingBox())!;
-		const mobile = page.viewportSize()!.width <= 720;
 		await expect(canvas).toBeVisible();
 		expect((await canvas.boundingBox())!.width).toBe(page.viewportSize()!.width);
 		expect((await canvas.boundingBox())!.height).toBe(page.viewportSize()!.height);
-		if (mobile) expect(scene.y + scene.height).toBeLessThanOrEqual(box.y + 1);
-		else if (side === 'left') expect(box.x + box.width).toBeLessThanOrEqual(scene.x + 1);
+		if (side === 'left') expect(box.x + box.width).toBeLessThanOrEqual(scene.x + 1);
 		else expect(scene.x + scene.width).toBeLessThanOrEqual(box.x + 1);
 		expect(box.x).toBeGreaterThanOrEqual(0);
 		expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
