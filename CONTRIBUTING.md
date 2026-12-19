@@ -33,7 +33,7 @@ Always test your changes in the Linux desktop app, not just in the frontend deve
 
 - On GitHub, the default branch is **`main`**. Create your branch from `main` (`feat/...`, `fix/...`, `docs/...`) and open your pull request against `main`.
 - PRs should be small and focused.
-- Before a change is integrated, `pnpm check` (0 errors and 0 warnings), `pnpm test`, and, if it touches Rust or Mod Host, `cargo test --lib --offline --locked` in `src-tauri/` are verified. CI runs these checks on every pull request.
+- Before a change is integrated, run `pnpm check` (0 errors and 0 warnings), `pnpm test`, and, if it touches Rust or Mod Host, `cargo test --lib --offline --locked` in `src-tauri/` locally. CI runs `pnpm check`, `pnpm test`, `pnpm build`, and `cargo check --manifest-path src-tauri/Cargo.toml`, plus the browser suite on pull requests; it does not run `cargo test`.
 
 ## What Gets Reviewed Quickly
 
@@ -58,7 +58,7 @@ Before pushing:
 ```bash
 pnpm check   # svelte-check, must be 0 errors and 0 warnings
 pnpm test    # full unit suite, must be green
-cd src-tauri && cargo test --lib --offline --locked   # if your change touches Rust or Mod Host
+cd src-tauri && cargo test --lib --offline --locked   # recommended local check for Rust or Mod Host; CI runs cargo check
 ```
 
 A red check means no review until it's green. Say in the PR description how you tested your changes in the desktop app.
@@ -133,7 +133,7 @@ Modora's interface strings live in `messages/{locale}.json` (see [Adding Strings
    ```bash
    pnpm check
    pnpm test
-   cd src-tauri && cargo test --lib --offline --locked   # if you touch Rust or Mod Host
+   cd src-tauri && cargo test --lib --offline --locked   # recommended local check for Rust or Mod Host; CI runs cargo check
    ```
 4. Use conventional commit style (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`)
 5. Push to your fork and open a Pull Request against `main` with a description of what changed and how you tested it

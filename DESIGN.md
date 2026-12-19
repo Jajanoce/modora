@@ -80,10 +80,6 @@ Use one readable column with a maximum width of 960px. The desktop sidebar provi
 
 Character settings has Profile and State & activity views. Reuse `CompanionStateSummary.svelte` in the character page, mood popup, and overlay so labels, values, and mode-specific visibility stay consistent.
 
-## Docs
-
-The docs shell mirrors settings: header and sidebar on the sidebar fill, content on the canvas in a 12px-radius panel, sidebar rows with the settings row states, and the shared field recipe for search. Body copy is 15px with a 1.7 line height, the one place above 14px, because docs are long-form reading. Headings are 28, 20, and 16px at weight 600. Code blocks and callouts are nested panels with 8px corners; callouts add a 3px accent bar on the left. Inline code uses the control fill with 4px corners. Border tokens are transparent, so table rows and rules divide with neutral fills. The docs follow the shared color mode, so switching themes there also switches the app and overlay.
-
 ## Chat and overlay
 
 Chat window messages have rounded, filled neutral bubbles. Assistant replies use the control fill; user messages use the stronger selected fill. Keep message text selectable, long content wrapped, and copy actions accessible. The typing indicator uses the assistant bubble treatment.
