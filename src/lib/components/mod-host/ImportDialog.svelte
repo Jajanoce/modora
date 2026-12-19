@@ -43,7 +43,7 @@
 <section class="section" aria-label="Import local package">
 	<h3>Import local package</h3>
 	<p class="hint">Enter the local path to a JSON package.</p>
-	<label>Package path <input type="text" value={path} oninput={(e) => setPath(e.currentTarget.value)} disabled={busy} /></label>
+	<label>Package path <input type="text" class="settings-field" value={path} oninput={(e) => setPath(e.currentTarget.value)} disabled={busy} /></label>
 	<button type="button" class="btn btn-sm btn-secondary" disabled={busy || !path.trim()} onclick={inspectPath}>Inspect package</button>
 	<button type="button" class="btn btn-sm btn-secondary" disabled={busy} onclick={close}>Cancel import</button>
 	{#if current}

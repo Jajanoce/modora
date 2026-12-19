@@ -64,15 +64,15 @@
 					onchange={(event) => setValue(field.id, event.currentTarget.checked)} disabled={pending}
 					aria-invalid={issue ? 'true' : undefined} />
 			{:else if field.type === 'integer'}
-				<input type="number" name={field.id} value={text} min={field.min} max={field.max} step="1"
+				<input type="number" class="settings-field" name={field.id} value={text} min={field.min} max={field.max} step="1"
 					oninput={(event) => setValue(field.id, event.currentTarget.value)} disabled={pending}
 					aria-invalid={issue ? 'true' : undefined} />
 			{:else if field.type === 'string'}
-				<input type="text" name={field.id} value={text}
+				<input type="text" class="settings-field" name={field.id} value={text}
 					oninput={(event) => setValue(field.id, event.currentTarget.value)} disabled={pending}
 					aria-invalid={issue ? 'true' : undefined} />
 			{:else if field.type === 'enum'}
-				<select name={field.id} value={text}
+				<select class="settings-field" name={field.id} value={text}
 					onchange={(event) => setValue(field.id, event.currentTarget.value)} disabled={pending}
 					aria-invalid={issue ? 'true' : undefined}>
 					<option value=""></option>

@@ -47,11 +47,11 @@
 				{#if field.type === 'boolean'}
 					<input type="checkbox" {name} checked={value === true} {disabled} />
 				{:else if field.type === 'integer'}
-					<input type="number" {name} value={Number(value)} min={field.min} max={field.max} step="1" required {disabled} />
+					<input type="number" class="settings-field" {name} value={Number(value)} min={field.min} max={field.max} step="1" required {disabled} />
 				{:else if field.type === 'string'}
-					<input type="text" {name} value={String(value)} maxlength={field.maxLength} {disabled} />
+					<input type="text" class="settings-field" {name} value={String(value)} maxlength={field.maxLength} {disabled} />
 				{:else}
-					<select {name} value={String(value)} {disabled}>
+					<select class="settings-field" {name} value={String(value)} {disabled}>
 						{#each field.values as choice (choice)}<option value={choice}>{choice}</option>{/each}
 					</select>
 				{/if}
