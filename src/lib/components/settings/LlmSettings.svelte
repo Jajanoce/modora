@@ -5,7 +5,7 @@
 	import { getLLMProvider } from '$lib/services/providers/registry';
 	import type { VisionSource } from '$lib/services/providers/vision';
 	import { Icon, ProviderDropdown, ModelDropdown, ContextSizeSlider } from '$lib/components/ui';
-	import { DOCS_URL } from '$lib/config/site';
+	import { GITHUB_REPO } from '$lib/config/site';
 	import { isTauri } from '$lib/services/platform';
 	import type { LlmSettingsState } from '$lib/stores/ai-services-settings.svelte';
 	import SettingsSection from './SettingsSection.svelte';
@@ -18,12 +18,12 @@
 	const title = $derived(vision ? 'Vision' : 'Chat (LLM)');
 	const switchLabel = $derived(vision ? 'Separate vision model' : 'Chat (LLM)');
 
-	const LOCAL_LLM_DOCS_URL = `${DOCS_URL}/guides/local-llm-setup#allowing-modora-to-reach-ollama`;
+	const LOCAL_LLM_HELP_URL = `${GITHUB_REPO}#readme`;
 
-	function openLocalLlmDocs(e: MouseEvent) {
+	function openLocalLlmHelp(e: MouseEvent) {
 		if (isTauri()) {
 			e.preventDefault();
-			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(LOCAL_LLM_DOCS_URL));
+			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(LOCAL_LLM_HELP_URL));
 		}
 	}
 
@@ -42,12 +42,12 @@
 
 {#snippet troubleHelp()}
 	<p class="hint">
-		Having trouble? Click <a
-			href={LOCAL_LLM_DOCS_URL}
+		Having trouble? See the <a
+			href={LOCAL_LLM_HELP_URL}
 			target="_blank"
 			rel="noopener"
-			onclick={openLocalLlmDocs}>here</a
-		>
+			onclick={openLocalLlmHelp}>README</a
+		> for setup help.
 	</p>
 {/snippet}
 
