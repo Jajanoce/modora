@@ -1,18 +1,18 @@
-## Descripción
-Breve descripción de los cambios de este PR.
+## Description
+Brief description of the changes in this PR.
 
-## Issue relacionado
-Cierra # (número del issue)
+## Related Issue
+Fixes # (issue number)
 
-## Tipo de cambio
-- [ ] Corrección de bug (cambio que no rompe compatibilidad y corrige un problema)
-- [ ] Nueva funcionalidad (cambio que no rompe compatibilidad y añade funcionalidad)
-- [ ] Cambio que rompe compatibilidad (corrección o funcionalidad que haría que algo existente dejara de funcionar como se espera)
-- [ ] Actualización de documentación
+## Type of Change
+- [ ] Bug fix (non-breaking change which fixes an issue)
+- [ ] New feature (non-breaking change which adds functionality)
+- [ ] Breaking change (fix or feature that would cause existing functionality to not work as expected)
+- [ ] Documentation update
 
-## Lista de comprobación
-- [ ] Mi código sigue las guías de estilo de este proyecto
-- [ ] He revisado mi propio código
-- [ ] He probado mis cambios
-- [ ] Mis cambios no generan nuevas advertencias
-- [ ] He ejecutado `pnpm lint`
+## Checklist
+- [ ] My code follows the style guidelines of this project
+- [ ] I have performed a self-review of my code
+- [ ] I have tested my changes
+- [ ] My changes generate no new warnings
+- [ ] I have run `pnpm lint`
