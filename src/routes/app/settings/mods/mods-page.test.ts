@@ -8,6 +8,7 @@ import { WAKE_BARGE_IN_MOD_ID } from '../../../../lib/services/platform/wake-bar
 
 const PAGE = fileURLToPath(new URL('./+page.svelte', import.meta.url));
 const STT = fileURLToPath(new URL('../../../../lib/components/settings/SttSettings.svelte', import.meta.url));
+const MOD_SETTINGS_FORM = fileURLToPath(new URL('../../../../lib/components/mod-host/ModSettingsForm.svelte', import.meta.url));
 
 interface AstNode {
 	type: string;
@@ -114,4 +115,25 @@ test('Wake Word card reuses the existing Mods alert for unsaved warnings', () =>
 	const source = readFileSync(PAGE, 'utf8');
 	assert.match(source, /<p role="alert">\{error\}<\/p>/, 'existing Mods error alert preserved');
 	assert.match(source, /\{#if wakeBargeIn\.warning\}<p role="alert">\{wakeBargeIn\.warning === 'remove' \? m\.wake_barge_in_off_unsaved\(\) : m\.wake_barge_in_enable_unsaved\(\)\}<\/p>\{\/if\}/);
+});
+
+test('Mods page header hosts the refresh action as a compact secondary button', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	const header = source.match(/<header class="page-header[^"]*">[\s\S]*?<\/header>/)?.[0] ?? '';
+	assert.match(header, /class="btn btn-sm btn-secondary"[^>]*onclick=\{refresh\}[^>]*>Refresh<\/button>/);
+});
+
+test('Mod card uses a status badge and a separated lifecycle action row', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="ui-badge mod-status"/);
+	assert.match(source, /class="mod-lifecycle"/);
+	assert.match(source, /class="btn btn-sm btn-ghost mod-uninstall"/);
+});
+
+test('Boolean mod settings render as a row with a switch-style toggle', () => {
+	const source = readFileSync(MOD_SETTINGS_FORM, 'utf8');
+	const row = source.match(/<label class="setting-row mod-setting-row">[\s\S]*?<\/label>/)?.[0] ?? '';
+	assert.match(row, /class="setting-info"/);
+	assert.match(row, /class="settings-toggle"/);
+	assert.match(row, /type="checkbox"/);
 });

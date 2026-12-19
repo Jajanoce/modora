@@ -285,3 +285,47 @@ html:has(.app, .overlay-app) .ui-dialog {
 textarea.settings-field { resize: vertical; }
 .settings-range { width: 100%; min-width: 0; margin: 0; }
 .settings-label { display: block; font-size: 14px; font-weight: 500; color: var(--text-primary); margin-bottom: 8px; }
+
+/* Native selects keep the shared settings-field box; appearance neutralizes the OS widget
+   so their height, border, radius, and padding match text and numeric inputs. */
+.settings-select { position: relative; display: block; width: 100%; min-width: 0; }
+html:has(.app, .overlay-app) .settings-select > select.settings-field {
+	appearance: none; -webkit-appearance: none; width: 100%; height: 32px; padding-right: 32px; cursor: pointer;
+}
+html:has(.app, .overlay-app) .settings-select > select.settings-field:hover:not(:disabled) { background: var(--control-hover); }
+.settings-select::after {
+	content: ''; position: absolute; right: 12px; top: 50%; width: 6px; height: 6px;
+	border-right: 1.5px solid var(--text-secondary); border-bottom: 1.5px solid var(--text-secondary);
+	transform: translateY(-70%) rotate(45deg); pointer-events: none;
+}
+@media (pointer: coarse) {
+	html:has(.app, .overlay-app) .settings-select > select.settings-field { height: 44px; }
+}
+
+/* Native boolean settings retain checkbox semantics with the same geometry as Switch.svelte. */
+html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle {
+	appearance: none; -webkit-appearance: none; flex: 0 0 30px; width: 30px; height: 18px; margin: 0;
+	border: 0; border-radius: var(--radius-full); background: var(--bg-tertiary);
+	position: relative; cursor: pointer; vertical-align: middle; transition: background 200ms ease-out;
+}
+html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle::before {
+	content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+	border-radius: 50%; background: var(--bg-page); box-shadow: var(--shadow-xs);
+	transition: transform 200ms ease-out, background 200ms ease-out;
+}
+html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:checked {
+	background: var(--accent); border-color: transparent; background-image: none;
+}
+html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:checked::before {
+	background: var(--accent-contrast); transform: translateX(12px);
+}
+html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:disabled { opacity: 0.64; cursor: not-allowed; }
+@media (pointer: coarse) {
+	html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle { flex-basis: 38px; width: 38px; height: 22px; }
+	html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle::before { width: 18px; height: 18px; }
+	html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:checked::before { transform: translateX(16px); }
+}
+@media (prefers-reduced-motion: reduce) {
+	html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle,
+	html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle::before { transition: none; }
+}
