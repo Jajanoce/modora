@@ -29,7 +29,7 @@ Modora is developed for Linux, with **CachyOS** as the primary platform and supp
 
 There are also plans to integrate future updates from the original Utsuwa project, though infrequently and only when the author considers it necessary or finds something useful in those newer releases.
 
-**Development with AI agents:** Modora's technical development is executed by AI agents, while the author handles full project management, sets the direction, roadmap, and priorities, and asks that no mistakes be made.
+**Development with AI agents:** Modora's technical development is executed by AI agents, while the author handles full project management, sets the direction, roadmap, and priorities, asking that no mistakes be made.
 
 <p align="center">
   <img alt="The Modora app: a 3D VRM companion with chat, mood, and voice" src="static/brand-assets/thumbnail.jpg" width="100%">
