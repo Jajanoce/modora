@@ -55,7 +55,7 @@
 </script>
 
 <section class="letter letter--{tone}" aria-label={title}>
-	<!-- Decorative mark: on hover, focus, or tap it breaks into its component shapes -->
+	<!-- Decorative mark: the Modora seal; hover, focus, or tap shows its note -->
 	<button
 		type="button"
 		class="mark"
@@ -66,12 +66,13 @@
 		onmouseleave={() => (markOpen = false)}
 		onblur={() => (markOpen = false)}
 	>
-		<span class="mark-glyph" aria-hidden="true">器</span>
-		<span class="mark-parts" aria-hidden="true">
-			<span class="part p1">口</span><span class="part p2">口</span><span class="part dog">犬</span><span
-				class="part p3">口</span
-			><span class="part p4">口</span>
-		</span>
+		<!-- Day seal on the white page, night seal on the sky -->
+		<img
+			class="mark-seal"
+			src={tone === 'sky' ? '/brand-assets/seal-dark.svg' : '/brand-assets/seal-light.svg'}
+			alt=""
+			aria-hidden="true"
+		/>
 		<span class="sr-only">{m.mark_label()}</span>
 	</button>
 	<span id="mark-note-{tone}" class="mark-note" role="tooltip">
@@ -141,7 +142,7 @@
 		z-index: 2;
 	}
 
-	/* Decorative mark: hover, focus, or tap it and it comes apart into its component shapes */
+	/* Decorative mark: the Modora seal, with its note on hover, focus, or tap */
 	.mark {
 		position: relative;
 		width: 64px;
@@ -160,68 +161,22 @@
 		outline-offset: 4px;
 	}
 
-	.mark-glyph,
-	.part {
-		position: absolute;
-		inset: 0;
-		display: grid;
-		place-items: center;
-		line-height: 1;
+	.mark-seal {
+		display: block;
+		width: 48px;
+		height: auto;
+		margin: 8px auto 0;
+		opacity: 0.9;
 		transition:
-			opacity 0.45s cubic-bezier(0.16, 1, 0.3, 1),
-			transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+			opacity 0.3s ease,
+			transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
-	.mark-glyph {
-		font-size: 40px;
-		font-weight: 300;
-		opacity: 0.7;
-	}
-
-	.part {
-		font-size: 18px;
-		opacity: 0;
-	}
-
-	.dog {
-		font-size: 22px;
-	}
-
-	.mark:hover .mark-glyph,
-	.mark:focus-visible .mark-glyph,
-	.mark.open .mark-glyph {
-		opacity: 0;
-		transform: scale(0.85);
-	}
-
-	.mark:hover .part,
-	.mark:focus-visible .part,
-	.mark.open .part {
-		opacity: 0.85;
-	}
-
-	.mark:hover .p1,
-	.mark:focus-visible .p1,
-	.mark.open .p1 {
-		transform: translate(-22px, -20px);
-	}
-
-	.mark:hover .p2,
-	.mark:focus-visible .p2,
-	.mark.open .p2 {
-		transform: translate(22px, -20px);
-	}
-
-	.mark:hover .p3,
-	.mark:focus-visible .p3,
-	.mark.open .p3 {
-		transform: translate(-22px, 20px);
-	}
-
-	.mark:hover .p4,
-	.mark:focus-visible .p4,
-	.mark.open .p4 {
-		transform: translate(22px, 20px);
+	.mark:hover .mark-seal,
+	.mark:focus-visible .mark-seal,
+	.mark.open .mark-seal {
+		opacity: 1;
+		transform: scale(1.06);
 	}
 
 	.letter .mark-note {

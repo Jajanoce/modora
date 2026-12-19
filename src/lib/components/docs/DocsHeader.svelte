@@ -26,7 +26,8 @@
 			</button>
 		{/if}
 		<a href={localPath('docs')} class="logo desktop-logo">
-			<img src="/brand-assets/logo.svg" alt="Modora" class="logo-img" />
+			<img src="/brand-assets/logo.svg" alt="Modora" class="logo-img logo-day" />
+			<img src="/brand-assets/logo-dark.svg" alt="" aria-hidden="true" class="logo-img logo-night" />
 		</a>
 	</div>
 	<div class="header-right">
@@ -81,9 +82,17 @@
 		width: auto;
 	}
 
-	/* The logo art is white; darken it on light backgrounds. */
-	:global(html:not(.dark)) .logo-img {
-		filter: brightness(0);
+	/* Day lockup on light backgrounds, night lockup on dark ones */
+	.logo-night {
+		display: none;
+	}
+
+	:global(html.dark) .logo-day {
+		display: none;
+	}
+
+	:global(html.dark) .logo-night {
+		display: block;
 	}
 
 	.nav-link {
