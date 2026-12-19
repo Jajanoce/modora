@@ -333,6 +333,14 @@ Modora se apoya en estos excelentes proyectos:
 - **[force-graph](https://github.com/vasturiano/force-graph)**: visualización de grafos dirigidos por fuerzas para el grafo de memoria
 - **[simple-icons](https://github.com/simple-icons/simple-icons)**: iconos SVG para los logotipos de los proveedores
 
+### Modelos y servicios de IA usados en el desarrollo
+
+- **OpenAI**: ChatGPT, Codex y modelos GPT (`gpt-6.1-terra`, `gpt-6.2-sol`)
+- **Anthropic**: Claude Code y modelos Claude (`claude-sonnet-5-5`, `claude-opus-5-5`)
+- **xAI**: Grok Bot y modelos Grok (`grok-4.7`)
+- **DeepSeek** (vía OpenCode): `deepseek-v4.1-flash`
+- **Gentle Shell / Gentle AI** (con **Engram**): orquestación multiagente y memoria del proyecto
+
 ## Licencia
 
 Modora tiene licencia [GNU AGPL-3.0-or-later](LICENSE). En términos sencillos: puedes usarla, modificarla, alojarla por tu cuenta y redistribuirla libremente, y si ofreces una versión modificada a otras personas, incluso a través de una red, debes compartir tus cambios bajo la misma licencia.
