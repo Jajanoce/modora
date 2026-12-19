@@ -1,6 +1,6 @@
 {
 	"name": "modora",
-	"version": "0.21.4",
+	"version": "0.1.0-alpha.1",
 	"packageManager": "pnpm@10.28.2",
 	"description": "An open-source VRM avatar companion app with AI chat, voice, memory, and relationship mechanics",
 	"author": "Modora contributors",
