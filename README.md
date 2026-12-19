@@ -26,7 +26,7 @@
 Modora se desarrolla para Linux, con **CachyOS** como plataforma principal y compatibilidad con otras distribuciones de Linux cuando no requiere esfuerzo adicional. Windows, macOS, la versión web y la versión móvil no forman parte de sus objetivos.
 
 <p align="center">
-  <img alt="La app Modora: una compañera 3D VRM con chat, estado de ánimo y voz" src="static/marketing/companion-light.webp" width="100%">
+  <img alt="La app Modora: una compañera 3D VRM con chat, estado de ánimo y voz" src="static/brand-assets/thumbnail.jpg" width="100%">
 </p>
 
 ## Características
