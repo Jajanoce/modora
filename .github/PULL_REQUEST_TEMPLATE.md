@@ -1,18 +1,22 @@
 ## Description
-Brief description of the changes in this PR.
 
-## Related Issue
-Fixes # (issue number)
+Brief description of what this PR changes and why.
 
-## Type of Change
-- [ ] Bug fix (non-breaking change which fixes an issue)
-- [ ] New feature (non-breaking change which adds functionality)
-- [ ] Breaking change (fix or feature that would cause existing functionality to not work as expected)
-- [ ] Documentation update
+## Related issue
+
+Fixes # (issue number, if any)
+
+## Type of change
+
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Breaking change
+- [ ] Documentation
 
 ## Checklist
-- [ ] My code follows the style guidelines of this project
-- [ ] I have performed a self-review of my code
-- [ ] I have tested my changes
-- [ ] My changes generate no new warnings
-- [ ] I have run `pnpm lint`
+
+- [ ] I read [CONTRIBUTING.md](../CONTRIBUTING.md)
+- [ ] `pnpm check` passes with 0 errors and 0 warnings
+- [ ] `pnpm test` passes
+- [ ] If I changed Rust or Mod Host: `cargo test --lib --offline --locked` passes in `src-tauri/`
+- [ ] I tested my changes in the Linux desktop app and described how

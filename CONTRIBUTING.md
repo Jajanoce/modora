@@ -13,7 +13,11 @@ Thank you for your interest in contributing to Modora! Modora is a **Linux deskt
 
 ### Development Setup
 
-1. The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access). If you have access, fork it and clone your fork.
+1. Fork the public [Modora repository](https://github.com/Jajanoce/modora) on GitHub and clone your fork:
+   ```bash
+   git clone https://github.com/<your-username>/modora.git
+   cd modora
+   ```
 2. Install dependencies:
    ```bash
    pnpm install
@@ -27,11 +31,9 @@ Always test your changes in the Linux desktop app, not just in the frontend deve
 
 ## Branches and Merges
 
-- Development happens on **feature branches created from `core/develop`** (`feat/...`, `fix/...`, `docs/...`).
-- PRs should be small and focused, and target `core/develop`.
-- Before a change is integrated, `pnpm check` (0 errors and 0 warnings), `pnpm test`, and, if it touches Rust or Mod Host, `cargo test --lib --offline --locked` in `src-tauri/` are verified.
-- Merges preserve history: they are done with `--no-ff`, with no squash, rebase, or amend on shared branches.
-- Only `core/stable` is published to `main`. `main` reflects the stable version and does not receive direct PRs.
+- On GitHub, the default branch is **`main`**. Create your branch from `main` (`feat/...`, `fix/...`, `docs/...`) and open your pull request against `main`.
+- PRs should be small and focused.
+- Before a change is integrated, `pnpm check` (0 errors and 0 warnings), `pnpm test`, and, if it touches Rust or Mod Host, `cargo test --lib --offline --locked` in `src-tauri/` are verified. CI runs these checks on every pull request.
 
 ## What Gets Reviewed Quickly
 
@@ -97,9 +99,11 @@ One standing decision, so nobody has to rediscover it: **Modora core does not sh
 
 ## How to Contribute
 
+You don't need to write code to help. Bug reports, suggestions, and translations are all valuable contributions.
+
 ### Reporting Bugs
 
-If you find a bug, please create an issue with:
+Found something that doesn't work? Please [open a bug report](https://github.com/Jajanoce/modora/issues/new?template=bug_report.md) and include:
 
 - A clear, descriptive title
 - Steps to reproduce the issue
@@ -107,21 +111,32 @@ If you find a bug, please create an issue with:
 - Your environment (Linux distribution and version, Node version, app version)
 - Screenshots if applicable
 
-### Suggesting Features
+### Suggesting Features and Ideas
 
-Feature requests are welcome! Please create an issue with:
+Feature requests, recommendations, and general suggestions are welcome! [Open a feature request or suggestion](https://github.com/Jajanoce/modora/issues/new?template=feature_request.md), or start a thread in [Discussions](https://github.com/Jajanoce/modora/discussions) if you'd like to talk an idea through first. Please include:
 
 - A clear description of the feature
 - The problem it solves or use case it addresses
 - Any implementation ideas you have
 
+For bigger changes, opening an issue or discussion before writing code helps make sure the idea fits the project.
+
+### Translations
+
+Modora's interface strings live in `messages/{locale}.json` (see [Adding Strings (Translations)](#adding-strings-translations)). Improving an existing translation or adding a new locale is a great first contribution. If you're not comfortable with Git, you can also share suggestions in an issue.
+
 ### Pull Requests
 
-1. Create a branch from `core/develop`: `feat/your-feature-name`, `fix/description`, or `docs/description`
+1. Fork the repository, then create a branch from `main`: `feat/your-feature-name`, `fix/description`, or `docs/description`
 2. Make your changes, following the sections above
-3. Run `pnpm check` and `pnpm test` (and `cargo test --lib --offline --locked` in `src-tauri/` if you touch Rust or Mod Host)
+3. Run the checks:
+   ```bash
+   pnpm check
+   pnpm test
+   cd src-tauri && cargo test --lib --offline --locked   # if you touch Rust or Mod Host
+   ```
 4. Use conventional commit style (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`)
-5. Push to your fork and open the PR against `core/develop` with a description of what changed and how you tested it
+5. Push to your fork and open a Pull Request against `main` with a description of what changed and how you tested it
 
 ## Project Structure
 
@@ -148,15 +163,15 @@ src-tauri/              # Tauri desktop app (Rust)
 
 ## Releases
 
-Modora is released for Linux only. When a release is published, the installers will be for Linux:
+Modora is released for Linux only. Alpha releases are published on [GitHub Releases](https://github.com/Jajanoce/modora/releases) with these packages:
 
 - **Linux**: `.AppImage`, `.deb`, and `.rpm`
 
-Desktop builds are not published yet. In the meantime, you can build the app from source with `pnpm tauri build`.
+You can also build the app from source with `pnpm tauri build`.
 
 ## Questions?
 
-If you have questions about contributing, feel free to open an issue for discussion.
+If you have questions about contributing, feel free to ask in [Discussions](https://github.com/Jajanoce/modora/discussions) or open an issue.
 
 ## License
 

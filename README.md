@@ -198,7 +198,7 @@ This section is for developers. If you want to build or run Modora locally:
 #### Installation
 
 > [!NOTE]
-> The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access). If you have access, clone it and run the following commands from the repository root.
+> The Modora source is public at the [Modora repository](https://github.com/Jajanoce/modora). Clone it and run the following commands from the repository root. Pull requests, bug reports, and ideas are welcome; see [Contributing](#contributing).
 
 ```bash
 # Install dependencies
@@ -276,12 +276,9 @@ modora/
 │   │   ├── styles/         # Shared CSS (prose, etc.)
 │   │   ├── types/          # TypeScript types
 │   │   └── utils/          # Utility functions
-│   ├── content/
-│   │   └── docs/           # Documentation markdown content
 │   └── routes/
 │       ├── app/            # Main application routes
 │       ├── api/            # API routes
-│       ├── docs/           # Documentation routes
 │       └── overlay/        # Desktop overlay route
 ├── src-tauri/               # Tauri desktop app (Rust), including Mod Host
 ├── static/
@@ -314,16 +311,25 @@ pnpm tauri build  # Build the desktop app packages
 - [x] Mod Host v1: mod manager built into the desktop app
 - [x] Mod Host v2 on Linux: mod runtime in isolated processes
 - [x] Rebrand to Modora and repository documentation cleanup
+- [x] **Linux packaging and releases**: alpha releases (`.AppImage`, `.deb`, `.rpm`) are published on [GitHub Releases](https://github.com/Jajanoce/modora/releases)
 
 ### In Progress / Planned
 
 - [ ] **Final cleanup of web and cross-platform leftovers**: keep the project focused solely on the Linux desktop app
-- [ ] **Linux packaging and releases**: priority on CachyOS / Arch and standard formats (`.AppImage`, `.deb`, `.rpm`)
 - [ ] **Own mods on top of Mod Host**: Profile Manager, Bubble Control, and Wake Word
+
+## Official Mods
+
+These mods are maintained alongside Modora and extend it through Mod Host:
+
+- [Wake Word](https://github.com/Jajanoce/wake-word): wake-word detection and local voice transcription.
+- [Bubble Control](https://github.com/Jajanoce/bubble-control): controls whether the companion's speech bubble is shown.
+
+Each mod has its own repository for issues and pull requests.
 
 ## Contributing
 
-Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) for details on how to submit pull requests, report issues, and contribute to the project.
+This repository is public, and contributions are welcome: pull requests, bug reports, and ideas alike. Please read our [Contributing Guide](CONTRIBUTING.md) for details on how to submit pull requests, report issues, suggest improvements, and contribute in other ways. You can also start a conversation in [Discussions](https://github.com/Jajanoce/modora/discussions).
 
 ## Security
 

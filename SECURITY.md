@@ -2,7 +2,15 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in Modora, please report it by contacting the project maintainer directly.
+If you discover a security vulnerability in Modora, please report it privately through GitHub's **Private Vulnerability Reporting**:
+
+1. Open the [**Security** tab](https://github.com/Jajanoce/modora/security) of this repository.
+2. Click **Report a vulnerability**.
+3. Describe the issue and submit the report.
+
+This opens a private advisory that only you and the maintainers can see. Please **do not** open a public issue for security problems.
+
+You can also open the report directly at <https://github.com/Jajanoce/modora/security/advisories/new>.
 
 Please include:
 - A description of the vulnerability
