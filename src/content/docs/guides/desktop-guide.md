@@ -9,7 +9,7 @@ The desktop app is the full Modora app plus an **overlay**: a transparent, alway
 
 ## Install
 
-Desktop builds are not published yet. The public Modora repository is not published either, so there is nothing to clone; if you have a local source checkout, you can build the app from source (see [Build from source](#build-from-source)). You can also run it in the browser at [app.modora.dev](https://app.modora.dev).
+Desktop builds are not published yet. The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access); if you have access, clone it and build the app from source (see [Build from source](#build-from-source)). You can also run it in the browser at [app.modora.dev](https://app.modora.dev).
 
 Once desktop builds are published, use the file for your platform:
 
@@ -37,7 +37,7 @@ The builds are not code-signed yet, so your system warns you the first time. Thi
 
 You need Node.js 22 or newer, pnpm, and the [Rust toolchain](https://rustup.rs/). On Linux, also install the system libraries Tauri needs, listed in the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
-The public Modora repository is not published yet, so there is nothing to clone at this time. Once you have the source, run these commands from the repository root:
+The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access). If you have access, clone it, then run these commands from the repository root:
 
 ```bash
 pnpm install
