@@ -1,7 +1,23 @@
+use std::{ffi::OsString, sync::Arc};
 use tauri::Manager;
 
+mod mod_host;
 mod window_policy;
+use mod_host::runtime::{
+    clear_conversation_window, mods_dir, AppEvents, ConversationReports, ConversationState,
+    ModHostState, OriginPolicy,
+};
 use window_policy::{close_action, CloseAction, WindowEventKind};
+
+// Preserve the Core startup prefix from 6b3f184, restored by 6574ceb.
+const TAURI_STARTUP_ERROR: &str = "error while running tauri application";
+
+/// Explicit safe-mode flag, independent of the host's unclean-start detection.
+fn mod_safe_mode_requested(arguments: impl IntoIterator<Item = OsString>) -> bool {
+    arguments
+        .into_iter()
+        .any(|argument| argument.as_os_str() == "--mod-safe-mode")
+}
 
 #[tauri::command]
 fn show_overlay(app: tauri::AppHandle) -> Result<(), String> {
@@ -73,11 +89,39 @@ pub fn run() {
         _ => tauri::webview::PermissionResponse::Default,
     });
 
-    builder
+    let app = builder
+        .setup(|app| {
+            let policy = OriginPolicy::from_config(app.config());
+            let events = Arc::new(AppEvents::new(app.handle().clone()));
+            let state = match app.path().app_data_dir() {
+                Ok(directory) => ModHostState::start(
+                    &mods_dir(&directory),
+                    mod_safe_mode_requested(std::env::args_os()),
+                    policy,
+                    events,
+                ),
+                // A missing app-data directory must not prevent Core from starting.
+                Err(_) => ModHostState::unavailable("E_STORAGE", policy, events),
+            };
+            // Seed the ordered mailbox with the current flags before any command
+            // can report a transition, then manage both halves and the per-window
+            // aggregation used by trusted chat windows.
+            let conversation = ConversationState::default();
+            let reports = ConversationReports::default();
+            mod_host::runtime::attach_reports(&state, &reports);
+            mod_host::runtime::attach_conversation(&state, &conversation);
+            app.manage(state);
+            app.manage(reports);
+            app.manage(conversation);
+            Ok(())
+        })
         .on_window_event(|window, event| {
             let kind = match event {
                 tauri::WindowEvent::CloseRequested { .. } => WindowEventKind::CloseRequested,
-                tauri::WindowEvent::Destroyed => WindowEventKind::Destroyed,
+                tauri::WindowEvent::Destroyed => {
+                    clear_conversation_window(window.app_handle(), window.label());
+                    WindowEventKind::Destroyed
+                }
                 _ => WindowEventKind::Other,
             };
             let overlay_visible = window
@@ -105,8 +149,78 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             show_overlay,
             toggle_overlay,
-            quit_app
+            quit_app,
+            mod_host::runtime::mod_host_get_snapshot,
+            mod_host::runtime::mod_host_list,
+            mod_host::runtime::mod_host_projection,
+            mod_host::runtime::mod_host_screen_load,
+            mod_host::runtime::mod_host_screen_create,
+            mod_host::runtime::mod_host_screen_edit,
+            mod_host::runtime::mod_host_screen_delete,
+            mod_host::runtime::mod_host_screen_select,
+            mod_host::runtime::mod_host_inspect_import,
+            mod_host::runtime::mod_host_approve_import,
+            mod_host::runtime::mod_host_install,
+            mod_host::runtime::mod_host_update,
+            mod_host::runtime::mod_host_activate,
+            mod_host::runtime::mod_host_deactivate,
+            mod_host::runtime::mod_host_rollback,
+            mod_host::runtime::mod_host_uninstall,
+            mod_host::runtime::mod_host_set_settings,
+            mod_host::runtime::mod_host_purge,
+            mod_host::runtime::mod_host_revoke,
+            mod_host::runtime::mod_host_process_start,
+            mod_host::runtime::mod_host_process_stop,
+            mod_host::runtime::mod_host_process_pause,
+            mod_host::runtime::mod_host_process_resume,
+            mod_host::runtime::mod_host_process_status,
+            mod_host::runtime::mod_host_conversation_state,
+            mod_host::runtime::mod_host_wake_stop_ack,
+            mod_host::runtime::mod_host_set_wake_barge_in
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect(TAURI_STARTUP_ERROR);
+
+    // Clear the host's run marker only on the actual integration shutdown, so
+    // killed or crashed runs remain detectable and can trigger automatic safe mode.
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(state) = app_handle.try_state::<ModHostState>() {
+                state.shutdown();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mod_safe_mode_requested, TAURI_STARTUP_ERROR};
+
+    #[test]
+    fn safe_mode_requires_the_explicit_launch_flag() {
+        assert!(!mod_safe_mode_requested(["modora".into()]));
+        assert!(mod_safe_mode_requested([
+            "modora".into(),
+            "--mod-safe-mode".into()
+        ]));
+        assert!(!mod_safe_mode_requested(["--mod-safe-mode=false".into()]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn safe_mode_accepts_non_unicode_launch_arguments() {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+        let executable = OsString::from_vec(vec![0xff]);
+        assert!(mod_safe_mode_requested([
+            executable.clone(),
+            "--mod-safe-mode".into()
+        ]));
+        assert!(!mod_safe_mode_requested([executable]));
+    }
+
+    #[test]
+    fn tauri_startup_keeps_the_original_fatal_prefix() {
+        assert_eq!(TAURI_STARTUP_ERROR, "error while running tauri application");
+    }
 }

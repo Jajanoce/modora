@@ -1,6 +1,6 @@
 /** Safe navigation target for the "open Settings" cross-window event (INC-OVERLAY-SETTINGS-001). */
 export const DEFAULT_SETTINGS_PATH = '/app/settings';
-export const OPEN_SETTINGS_EVENT = 'utsuwa-open-settings';
+export const OPEN_SETTINGS_EVENT = 'modora-open-settings';
 
 /**
  * Resolves the in-app path carried by the event payload. Only paths under /app/settings are

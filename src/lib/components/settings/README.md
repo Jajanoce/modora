@@ -1,4 +1,4 @@
-Settings pages use the Utsuwa app theme in `src/lib/styles/app-theme.css`. Keep provider values, persistence, validation, and event handlers in their existing stores and page components when changing presentation.
+Settings pages use the Modora app theme in `src/lib/styles/app-theme.css`. Keep provider values, persistence, validation, and event handlers in their existing stores and page components when changing presentation.
 
 - `SettingsSection.svelte` renders a section heading, optional description and actions, and a filled neutral group beneath them. Use `outlined` for a distinct nested fill inside an existing card, as in OmniVoice.
 - `../ui/Switch.svelte` renders boolean controls. Pass the current value, the existing change handler, and a label. Its compact track has an expanded pointer target and supports keyboard input.

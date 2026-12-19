@@ -8,7 +8,6 @@ from PIL import Image, ImageSequence
 root = Path(__file__).resolve().parents[1]
 static = root / 'static'
 sources = [
-    *static.joinpath('blog').glob('*'),
     *static.joinpath('marketing').glob('*.webp'),
 ]
 manifest = {}
@@ -23,7 +22,6 @@ for source in sorted(sources):
         destination.mkdir(parents=True, exist_ok=True)
         widths = {
             'marketing': [768, 1440],
-            'blog': [96, 480, 960, 1920],
         }[group]
         variants = []
         for width in sorted({min(width, original.width) for width in widths}):

@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isLightOnlyRoute } from './light-only.ts';
 
-const marketing = ['/', '/ja', '/blog', '/blog/', '/blog/moving-to-agpl', '/download', '/privacy', '/terms'];
+const marketing = ['/', '/ja', '/download', '/privacy', '/terms'];
 
 test('marketing pages are light only on the apex, previews, and local dev', () => {
-	for (const host of ['utsuwa.ai', 'utsuwa-git-branch.vercel.app', 'localhost']) {
+	for (const host of ['modora.dev', 'modora-git-branch.vercel.app', 'localhost']) {
 		for (const path of marketing) {
 			assert.equal(isLightOnlyRoute(host, path), true, `${host}${path}`);
 		}
@@ -19,9 +19,14 @@ test('the app, docs, and overlay keep the saved theme', () => {
 });
 
 test('docs and app subdomains serve their own section at the root', () => {
-	assert.equal(isLightOnlyRoute('app.utsuwa.ai', '/'), false);
-	assert.equal(isLightOnlyRoute('docs.utsuwa.ai', '/'), false);
-	assert.equal(isLightOnlyRoute('docs.utsuwa.ai', '/blog'), false);
+	assert.equal(isLightOnlyRoute('app.modora.dev', '/'), false);
+	assert.equal(isLightOnlyRoute('docs.modora.dev', '/'), false);
+	assert.equal(isLightOnlyRoute('docs.modora.dev', '/blog'), false);
+});
+
+test('the removed blog route is no longer a marketing page', () => {
+	assert.equal(isLightOnlyRoute('localhost', '/blog'), false);
+	assert.equal(isLightOnlyRoute('localhost', '/blog/moving-to-agpl'), false);
 });
 
 test('lookalike paths are not treated as marketing pages', () => {

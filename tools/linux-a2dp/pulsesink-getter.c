@@ -49,7 +49,7 @@ main (int argc, char **argv)
   if (argc > 1)
     factory_name = argv[1];
 
-  element = gst_element_factory_make (factory_name, "utsuwa-a2dp-probe");
+  element = gst_element_factory_make (factory_name, "modora-a2dp-probe");
   if (element == NULL) {
     g_printerr ("factory=%s missing\n", factory_name);
     return 2;

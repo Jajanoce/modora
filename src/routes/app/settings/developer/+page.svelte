@@ -8,6 +8,7 @@
 	import { Icon } from '$lib/components/ui';
 	import * as THREE from 'three';
 	import localforage from 'localforage';
+	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
 	import { STORAGE_INVENTORY } from '$lib/db/storage-inventory';
 	import { debugEventsStore, testEvents } from '$lib/stores/debug-events.svelte';
 	import { goto } from '$app/navigation';
@@ -251,6 +252,15 @@
 
 		<!-- Controls Panel -->
 		<div class="controls-panel">
+			<section class="section">
+				<h3>Mods</h3>
+				<label class="setting-row">
+					<span>Enable Mods administration</span>
+					<input type="checkbox" checked={modsDeveloperMode.enabled}
+						onchange={(event) => modsDeveloperMode.setEnabled(event.currentTarget.checked)} />
+				</label>
+				<p class="hint">Shows the experimental Mods settings for this profile.</p>
+			</section>
 			<!-- Temporary VRM Model Upload -->
 			<section class="section">
 				<h3>Temporary VRM Model</h3>

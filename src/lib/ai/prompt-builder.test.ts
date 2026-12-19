@@ -15,12 +15,14 @@ import {
 } from './prompt-builder.ts';
 import { shouldUseSpeechTools } from '../services/tts/tool-definitions.ts';
 import { ensureToolPairs } from '../services/mcp/loop.ts';
+import { DEFAULT_SYSTEM_PROMPT } from '../types/character.ts';
 import type { CharacterState } from '$lib/types/character';
+import { createDefaultCharacterState } from '../engine/character-defaults.ts';
 import type { RelevantContext } from '$lib/types/memory';
 
 function makeState(overrides: Partial<CharacterState> = {}): CharacterState {
 	return {
-		name: 'Utsuwa',
+		name: 'Modora',
 		systemPrompt: 'Warm, playful, a little teasing.',
 		extensions: {},
 		mood: { primary: 'content', intensity: 60, causes: ['good morning chat'] },
@@ -55,7 +57,7 @@ function makeContext(overrides: Partial<PromptContext> = {}): PromptContext {
 	return {
 		persona: {
 			id: 'default',
-			name: 'Utsuwa',
+			name: 'Modora',
 			systemPrompt: 'Warm, playful, a little teasing.',
 			extensions: {}
 		},
@@ -671,12 +673,24 @@ test('a stored fact can never close the memory tag', () => {
 	}
 });
 
+test('new characters default to the Modora name', () => {
+	assert.equal(createDefaultCharacterState().name, 'Modora');
+});
+
+test('the default system prompt names the companion Modora', () => {
+	assert.equal(
+		DEFAULT_SYSTEM_PROMPT,
+		'You are a friendly AI assistant named Modora. You communicate through a VRM avatar and can express emotions through facial expressions and gestures. Be helpful, conversational, and engaging.'
+	);
+	assert.equal(createDefaultCharacterState().systemPrompt, DEFAULT_SYSTEM_PROMPT);
+});
+
 test('a custom system prompt replaces the built-in framing in both modes', () => {
 	for (const appMode of ['dating_sim', 'companion'] as const) {
 		const ctx = makeContext({ state: makeState({ appMode }) });
 		ctx.persona = { ...ctx.persona, customSystemPrompt: 'You are {{char}}. Never sound like an assistant.' };
 		const prompt = buildSystemPrompt(ctx);
-		assert.ok(prompt.includes('<system>\nYou are Utsuwa. Never sound like an assistant.'), appMode);
+		assert.ok(prompt.includes('<system>\nYou are Modora. Never sound like an assistant.'), appMode);
 		assert.ok(!prompt.includes('roleplaying as'), appMode);
 		assert.ok(!prompt.includes('helpful AI companion'), appMode);
 		assert.ok(!prompt.includes('Be helpful'), appMode);
@@ -694,7 +708,7 @@ test('a blank custom system prompt keeps the default framing', () => {
 		const base = buildSystemPrompt(ctx);
 		ctx.persona = { ...ctx.persona, customSystemPrompt: '  \n ' };
 		assert.equal(buildSystemPrompt(ctx), base, appMode);
-		assert.ok(base.includes(defaultSystemRules(appMode, 'Utsuwa')), appMode);
+		assert.ok(base.includes(defaultSystemRules(appMode, 'Modora')), appMode);
 	}
 });
 

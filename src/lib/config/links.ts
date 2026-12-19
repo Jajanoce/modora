@@ -1,9 +1,9 @@
 import { page } from '$app/state';
 
 /**
- * Host-aware link builder for the subdomain split (docs.utsuwa.ai, app.utsuwa.ai).
+ * Host-aware link builder for the subdomain split (docs.modora.dev, app.modora.dev).
  *
- * - On the real utsuwa.ai (apex or any subdomain): links resolve to the right
+ * - On the real modora.dev (apex or any subdomain): links resolve to the right
  *   subdomain via absolute URLs. Same-origin links stay client-side (SPA) nav,
  *   cross-subdomain links do a normal full navigation.
  * - In local dev (localhost) and on preview deploys (*.workers.dev): everything
@@ -14,7 +14,7 @@ import { page } from '$app/state';
  */
 
 type Section = 'docs' | 'app';
-const APEX = 'utsuwa.ai';
+const APEX = 'modora.dev';
 
 function hostname(): string {
 	return page.url?.hostname ?? '';

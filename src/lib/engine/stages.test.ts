@@ -11,7 +11,7 @@ import type { CharacterState } from '$lib/types/character';
 
 function makeState(overrides: Partial<CharacterState> = {}): CharacterState {
 	return {
-		name: 'Utsuwa',
+		name: 'Modora',
 		systemPrompt: '',
 		extensions: {},
 		mood: { primary: 'neutral', intensity: 50, causes: [] },

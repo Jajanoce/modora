@@ -30,7 +30,7 @@ You can rewrite a built-in description and turn **Companion can use** off. You c
 ### Uploading your own
 
 1. Click **Upload** in the **Your animations** section.
-2. Pick a `.vrma` file. The button reads **Checking...** while Utsuwa reads it.
+2. Pick a `.vrma` file. The button reads **Checking...** while Modora reads it.
 3. The new row appears with the file name and the clip length in seconds.
 
 An upload must meet these limits:

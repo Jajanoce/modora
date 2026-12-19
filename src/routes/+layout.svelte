@@ -22,7 +22,6 @@
 		path === '/' ||
 		path === '/ja' ||
 		path.startsWith('/docs') ||
-		path.startsWith('/blog') ||
 		path.startsWith('/download');
 
 	// The desktop build must only ever show the app. The window now boots at
@@ -72,7 +71,7 @@
 			.matchMedia('(prefers-color-scheme: dark)')
 			.addEventListener('change', () => syncTheme(location.hostname, location.pathname));
 
-		// In the desktop app, marketing/docs/blog links open in the system
+		// In the desktop app, marketing/docs links open in the system
 		// browser instead of navigating the webview.
 		document.addEventListener('click', (e) => {
 			if (!isDesktopBuild()) return;
@@ -97,7 +96,7 @@
 		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
 			const current = getCurrentWindow();
 			if (current.label !== 'main') return;
-			const stopCharacter = await current.listen('utsuwa-open-character-settings', () => { void goto('/app/settings/persona?view=state'); });
+			const stopCharacter = await current.listen('modora-open-character-settings', () => { void goto('/app/settings/persona?view=state'); });
 			const stopSettings = await current.listen<{ path?: string } | undefined>(OPEN_SETTINGS_EVENT, (event) => { void goto(resolveSettingsTarget(event.payload)); });
 			const stop = () => { stopCharacter(); stopSettings(); };
 			if (disposed) stop(); else unlisten = stop;
@@ -112,7 +111,7 @@
 </script>
 
 <svelte:head>
-	<title>Utsuwa</title>
+	<title>Modora</title>
 </svelte:head>
 
 {#if !redirecting}

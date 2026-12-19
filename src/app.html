@@ -4,15 +4,19 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 
-		<link rel="icon" href="/favicon-light.png" type="image/png" media="(prefers-color-scheme: light)" />
-		<link rel="icon" href="/favicon-dark.png" type="image/png" media="(prefers-color-scheme: dark)" />
+		<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48" />
+		<link rel="icon" href="/favicon-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)" />
+		<link rel="icon" href="/favicon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)" />
+		<link rel="icon" href="/favicon-light.png" type="image/png" sizes="32x32" media="(prefers-color-scheme: light)" />
+		<link rel="icon" href="/favicon-dark.png" type="image/png" sizes="32x32" media="(prefers-color-scheme: dark)" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
 		<script>
 			(function() {
 				// Marketing pages are light only. Mirrors isLightOnlyRoute in
 				// src/lib/utils/light-only.ts; keep them in sync.
 				const host = location.hostname;
 				const path = location.pathname;
-				if (!/^(docs|app)\./.test(host) && (path === '/' || /^\/(ja|blog|download|privacy|terms)(\/|$)/.test(path))) {
+				if (!/^(docs|app)\./.test(host) && (path === '/' || /^\/(ja|download|privacy|terms)(\/|$)/.test(path))) {
 					return;
 				}
 				const colorMode = localStorage.getItem('colorMode') || 'system';

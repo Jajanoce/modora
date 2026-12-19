@@ -12,8 +12,6 @@
   Cache-Control: public, max-age=2592000, immutable
 /poses/*
   Cache-Control: public, max-age=2592000, immutable
-/blog/*
-  Cache-Control: public, max-age=2592000, immutable
 /landing-page/*
   Cache-Control: public, max-age=2592000, immutable
 /brand-assets/*

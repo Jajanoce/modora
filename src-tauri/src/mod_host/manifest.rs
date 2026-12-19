@@ -1,0 +1,1189 @@
+use super::screen::Screen;
+use semver::Version;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+const SCHEMA: &str = "E_SCHEMA";
+const CAPABILITY: &str = "E_CAPABILITY";
+const BUBBLE: &str = "bubble.visibility";
+const EXCLUSIVE: &str = "ui.bubble.visibility";
+const SCREENS: &str = "ui.screens";
+const MODES: [&str; 3] = ["observe", "hide-when-present", "show-normal"];
+const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
+/// One max-size v3 screen adds at most 32 fields of at most 7 JSON keys each
+/// (`id`, `label`, `required`, `type` plus `min`, `max`, `default` on an
+/// integer) on top of the original global 64-key budget shared by the header,
+/// `hostApi`, `settings` and `screen`.
+const SCREENS_MAX_KEYS: usize = super::strict_json::MAX_KEYS + 32 * 7;
+
+/// Manifest kind carried by a validated candidate and by the mod projection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ModKind {
+    #[default]
+    Contribution,
+    Process,
+    Screens,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Manifest {
+    schema_version: u32,
+    pub(super) id: String,
+    #[serde(deserialize_with = "version")]
+    pub(super) version: Version,
+    host_api: ApiRange,
+    pub(super) capabilities: Vec<String>,
+    pub(super) exclusive: Vec<String>,
+    pub(super) settings: BTreeMap<String, Setting>,
+    #[serde(default, deserialize_with = "present_contribution")]
+    pub(super) contribution: Option<Contribution>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApiRange {
+    #[serde(deserialize_with = "version")]
+    min: Version,
+    #[serde(deserialize_with = "version")]
+    max: Version,
+}
+
+fn version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Version, D::Error> {
+    Version::parse(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+}
+
+fn present_contribution<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Contribution>, D::Error> {
+    Contribution::deserialize(d).map(Some)
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Contribution {
+    kind: String,
+    windows: Vec<String>,
+    pub(super) mode_setting: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum Setting {
+    Boolean {
+        default: bool,
+    },
+    Integer {
+        min: i64,
+        max: i64,
+        default: i64,
+    },
+    String {
+        #[serde(rename = "maxLength")]
+        max_length: usize,
+        default: String,
+    },
+    Enum {
+        values: Vec<String>,
+        default: String,
+    },
+}
+
+impl Setting {
+    pub(super) fn accepts(&self, value: &Value) -> bool {
+        match self {
+            Self::Boolean { .. } => value.is_boolean(),
+            Self::Integer { min, max, .. } => {
+                value.as_i64().is_some_and(|v| (*min..=*max).contains(&v))
+            }
+            Self::String { max_length, .. } => {
+                *max_length <= 2048 && value.as_str().is_some_and(|v| v.len() <= *max_length)
+            }
+            Self::Enum { values, .. } => {
+                unique(values)
+                    && value
+                        .as_str()
+                        .is_some_and(|v| values.iter().any(|choice| choice == v))
+            }
+        }
+    }
+
+    pub(super) fn default_value(&self) -> Value {
+        match self {
+            Self::Boolean { default } => Value::from(*default),
+            Self::Integer { default, .. } => Value::from(*default),
+            Self::String { default, .. } | Self::Enum { default, .. } => {
+                Value::from(default.clone())
+            }
+        }
+    }
+}
+
+fn unique(values: &[String]) -> bool {
+    values.iter().collect::<BTreeSet<_>>().len() == values.len()
+}
+
+/// The one compatibility rule shared by every manifest variant: a supported host
+/// API must span the declared range with a matching major.
+fn compatible(min: &Version, max: &Version) -> bool {
+    SUPPORTED.iter().any(|api| {
+        api.major == min.major
+            && api.major == max.major
+            && !api.cmp_precedence(min).is_lt()
+            && !api.cmp_precedence(max).is_gt()
+    })
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() <= 255
+        && id.contains('.')
+        && id.split('.').all(|part| {
+            let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+            part.as_bytes().first().copied().is_some_and(alnum)
+                && part.as_bytes().last().copied().is_some_and(alnum)
+                && part.bytes().all(|c| alnum(c) || c == b'-')
+        })
+}
+
+pub(super) fn validate(bytes: &[u8]) -> Result<Manifest, &'static str> {
+    let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
+    let manifest: Manifest = serde_json::from_value(json).map_err(|_| SCHEMA)?;
+    if manifest.schema_version != 1
+        || !valid_id(&manifest.id)
+        || manifest
+            .host_api
+            .min
+            .cmp_precedence(&manifest.host_api.max)
+            .is_gt()
+        || manifest
+            .settings
+            .values()
+            .any(|field| !field.accepts(&field.default_value()))
+    {
+        return Err(SCHEMA);
+    }
+    if !compatible(&manifest.host_api.min, &manifest.host_api.max) {
+        return Err("E_UNSUPPORTED_API");
+    }
+    let bubble = manifest.capabilities.iter().any(|cap| cap == BUBBLE);
+    if !unique(&manifest.capabilities)
+        || manifest.capabilities.iter().any(|cap| cap != BUBBLE)
+        || !unique(&manifest.exclusive)
+        || manifest.exclusive.iter().any(|claim| claim != EXCLUSIVE)
+        || (!manifest.exclusive.is_empty() && !bubble)
+        || (manifest.contribution.is_some() && !bubble)
+    {
+        return Err(CAPABILITY);
+    }
+    if let Some(contribution) = &manifest.contribution {
+        let mode = manifest.settings.get(&contribution.mode_setting);
+        if contribution.kind != "speech-bubble"
+            || contribution.windows.len() != 2
+            || !contribution.windows.iter().any(|w| w == "main")
+            || !contribution.windows.iter().any(|w| w == "overlay")
+            || !matches!(mode, Some(Setting::Enum { values, .. }) if values.iter().all(|v| MODES.contains(&v.as_str())))
+        {
+            return Err(SCHEMA);
+        }
+    }
+    Ok(manifest)
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ProcessManifest {
+    schema_version: u32,
+    kind: String,
+    pub(super) id: String,
+    #[serde(deserialize_with = "version")]
+    pub(super) version: Version,
+    host_api: ApiRange,
+    pub(super) entry: String,
+    pub(super) platforms: Vec<ProcessPlatform>,
+    pub(super) capabilities: Vec<String>,
+    pub(super) settings: BTreeMap<String, Setting>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProcessPlatform {
+    pub(super) os: String,
+    pub(super) arch: String,
+    pub(super) digest: String,
+}
+
+impl ProcessManifest {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        const CAPABILITIES: [&str; 3] = ["audio.frames", "conversation.intent", "status.publish"];
+        let json = super::strict_json::parse(bytes).map_err(|_| SCHEMA)?;
+        let manifest: Self = serde_json::from_value(json).map_err(|_| SCHEMA)?;
+        let ApiRange { min, max } = &manifest.host_api;
+        let mut targets = BTreeSet::new();
+        if manifest.schema_version != 2
+            || manifest.kind != "process"
+            || !valid_id(&manifest.id)
+            || min.cmp_precedence(max).is_gt()
+            || !valid_process_entry(&manifest.entry)
+            || manifest.platforms.is_empty()
+            || manifest.platforms.iter().any(|platform| {
+                platform.os != "linux"
+                    || !matches!(platform.arch.as_str(), "x86_64" | "aarch64")
+                    || platform.digest.len() != 64
+                    || !platform
+                        .digest
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                    || !targets.insert((platform.os.as_str(), platform.arch.as_str()))
+            })
+            || manifest
+                .settings
+                .values()
+                .any(|field| !field.accepts(&field.default_value()))
+        {
+            return Err(SCHEMA);
+        }
+        if !compatible(min, max) {
+            return Err("E_UNSUPPORTED_API");
+        }
+        if manifest.capabilities.is_empty()
+            || !unique(&manifest.capabilities)
+            || manifest
+                .capabilities
+                .iter()
+                .any(|cap| !CAPABILITIES.contains(&cap.as_str()))
+        {
+            return Err(CAPABILITY);
+        }
+        Ok(manifest)
+    }
+}
+
+fn valid_process_entry(entry: &str) -> bool {
+    // This is lexical and platform-neutral; the import path checks symlinks.
+    !entry.contains(['\\', '\0'])
+        && !matches!(entry.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+        && entry
+            .split('/')
+            .all(|part| !part.is_empty() && part != "..")
+}
+
+/// v3: one standard screen. It carries no executable and no contribution, so
+/// only the declaration and its closed contract live here.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ScreensManifest {
+    schema_version: u32,
+    kind: String,
+    pub(super) id: String,
+    #[serde(deserialize_with = "version")]
+    pub(super) version: Version,
+    host_api: ApiRange,
+    pub(super) capabilities: Vec<String>,
+    pub(super) settings: BTreeMap<String, Setting>,
+    pub(super) screen: Screen,
+}
+
+impl ScreensManifest {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_MAX_KEYS)
+            .map_err(|_| SCHEMA)?;
+        Self::from_value(json)
+    }
+
+    fn from_value(json: Value) -> Result<Self, &'static str> {
+        let manifest: Self = serde_json::from_value(json).map_err(|_| SCHEMA)?;
+        if manifest.schema_version != 3
+            || manifest.kind != "screens"
+            || !valid_id(&manifest.id)
+            || manifest
+                .host_api
+                .min
+                .cmp_precedence(&manifest.host_api.max)
+                .is_gt()
+            || manifest
+                .settings
+                .values()
+                .any(|field| !field.accepts(&field.default_value()))
+            || !manifest.screen.validate()
+        {
+            return Err(SCHEMA);
+        }
+        if !compatible(&manifest.host_api.min, &manifest.host_api.max) {
+            return Err("E_UNSUPPORTED_API");
+        }
+        // Exactly one capability, unique by construction: screens own only data.
+        if manifest.capabilities.len() != 1 || manifest.capabilities[0] != SCREENS {
+            return Err(CAPABILITY);
+        }
+        Ok(manifest)
+    }
+}
+
+/// A validated manifest, tagged by the `schemaVersion` that selected its parser.
+#[derive(Debug, PartialEq)]
+pub(super) enum ParsedManifest {
+    Contribution(Manifest),
+    Process(ProcessManifest),
+    Screens(ScreensManifest),
+}
+
+impl ParsedManifest {
+    pub(super) fn kind(&self) -> ModKind {
+        match self {
+            Self::Contribution(_) => ModKind::Contribution,
+            Self::Process(_) => ModKind::Process,
+            Self::Screens(_) => ModKind::Screens,
+        }
+    }
+
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Contribution(manifest) => &manifest.id,
+            Self::Process(manifest) => &manifest.id,
+            Self::Screens(manifest) => &manifest.id,
+        }
+    }
+
+    pub(super) fn version(&self) -> &Version {
+        match self {
+            Self::Contribution(manifest) => &manifest.version,
+            Self::Process(manifest) => &manifest.version,
+            Self::Screens(manifest) => &manifest.version,
+        }
+    }
+
+    pub(super) fn capabilities(&self) -> &[String] {
+        match self {
+            Self::Contribution(manifest) => &manifest.capabilities,
+            Self::Process(manifest) => &manifest.capabilities,
+            Self::Screens(manifest) => &manifest.capabilities,
+        }
+    }
+
+    pub(super) fn settings(&self) -> &BTreeMap<String, Setting> {
+        match self {
+            Self::Contribution(manifest) => &manifest.settings,
+            Self::Process(manifest) => &manifest.settings,
+            Self::Screens(manifest) => &manifest.settings,
+        }
+    }
+
+    pub(super) fn contribution(&self) -> Option<&Manifest> {
+        match self {
+            Self::Contribution(manifest) => Some(manifest),
+            Self::Process(_) | Self::Screens(_) => None,
+        }
+    }
+
+    pub(super) fn process(&self) -> Option<&ProcessManifest> {
+        match self {
+            Self::Contribution(_) | Self::Screens(_) => None,
+            Self::Process(manifest) => Some(manifest),
+        }
+    }
+}
+
+/// Strict additive dispatch: v1 keeps its parser and exact codes, v2 uses the
+/// process parser, v3 uses the screens parser, and any other `schemaVersion`
+/// stays a schema rejection.
+pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'static str> {
+    // Bounded provisional parse at the widest manifest budget (288 keys: the
+    // original 64 plus 32 screen fields * 7 keys, with the same 64 KiB input,
+    // depth and string limits) so a v3 screens manifest reaches its own parser;
+    // v1/v2 still reparse under the exact global 64-key guard below.
+    let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_MAX_KEYS)
+        .map_err(|_| SCHEMA)?;
+    match json.get("schemaVersion").and_then(Value::as_u64) {
+        Some(1) => validate(bytes).map(ParsedManifest::Contribution),
+        Some(2) => ProcessManifest::parse(bytes).map(ParsedManifest::Process),
+        Some(3) => ScreensManifest::from_value(json).map(ParsedManifest::Screens),
+        _ => Err(SCHEMA),
+    }
+}
+
+#[cfg(test)]
+fn key_count(value: &Value) -> usize {
+    match value {
+        Value::Object(entries) => entries.len() + entries.values().map(key_count).sum::<usize>(),
+        Value::Array(values) => values.iter().map(key_count).sum(),
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn add_settings(document: &mut Value, prefix: &str, count: usize, kind: &str) {
+        for index in 0..count {
+            let key = format!("{prefix}{index}");
+            document["settings"][key] = match kind {
+                "boolean" => json!({"type":"boolean","default":true}),
+                "integer" => json!({"type":"integer","min":0,"max":1,"default":0}),
+                "string" => json!({"type":"string","maxLength":4,"default":""}),
+                _ => unreachable!(),
+            };
+        }
+    }
+
+    fn fixture() -> Value {
+        json!({"schemaVersion":1,"id":"fixture.visibility","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},
+            "capabilities":["bubble.visibility"],"exclusive":["ui.bubble.visibility"],
+            "settings":{"mode":{"type":"enum","values":["observe","hide-when-present","show-normal"],"default":"observe"}},
+            "contribution":{"kind":"speech-bubble","windows":["main","overlay"],"modeSetting":"mode"}})
+    }
+
+    fn check(value: &Value) -> Result<Manifest, &'static str> {
+        validate(&serde_json::to_vec(value).unwrap())
+    }
+
+    fn process_fixture() -> Value {
+        json!({"schemaVersion":2,"kind":"process","id":"fixture.process","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},"entry":"bin/worker",
+            "platforms":[
+                {"os":"linux","arch":"x86_64","digest":"a".repeat(64)},
+                {"os":"linux","arch":"aarch64","digest":"7".repeat(64)}],
+            "capabilities":["audio.frames","conversation.intent","status.publish"],
+            "settings":{"enabled":{"type":"boolean","default":true}}})
+    }
+
+    fn check_process(document: &Value) -> Result<(), &'static str> {
+        ProcessManifest::parse(&serde_json::to_vec(document).unwrap()).map(|_| ())
+    }
+
+    #[test]
+    fn process_accepts_a_valid_manifest() {
+        assert_eq!(check_process(&process_fixture()), Ok(()));
+    }
+
+    #[test]
+    fn process_requires_schema_two_and_process_kind() {
+        let mut wrong_version = process_fixture();
+        wrong_version["schemaVersion"] = json!(1);
+        let mut wrong_kind = process_fixture();
+        wrong_kind["kind"] = json!("speech-bubble");
+        let mut wrong_shape = fixture();
+        wrong_shape["schemaVersion"] = json!(2);
+        for document in [wrong_version, wrong_kind, wrong_shape] {
+            assert_eq!(check_process(&document), Err("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn process_rejects_unknown_fields() {
+        for field in ["url", "args"] {
+            let mut document = process_fixture();
+            document[field] = json!([]);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"), "{field}");
+        }
+        let mut document = process_fixture();
+        document["platforms"][0]["url"] = json!("https://example.invalid/worker");
+        assert_eq!(check_process(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn process_rejects_invalid_id_version_and_api() {
+        for (field, value, error) in [
+            ("id", json!("Fixture.invalid"), "E_SCHEMA"),
+            ("version", json!("1.01.0"), "E_SCHEMA"),
+            ("hostApi", json!({"min":"1.1.0","max":"1.0.0"}), "E_SCHEMA"),
+            (
+                "hostApi",
+                json!({"min":"2.0.0","max":"2.0.0"}),
+                "E_UNSUPPORTED_API",
+            ),
+        ] {
+            let mut document = process_fixture();
+            document[field] = value;
+            assert_eq!(check_process(&document), Err(error), "{field}");
+        }
+    }
+
+    #[test]
+    fn process_rejects_non_package_entry_paths() {
+        for entry in [
+            "",
+            "/worker",
+            "C:/worker",
+            "../worker",
+            "bin/../worker",
+            "bin//worker",
+            "bin/",
+            "bin\\worker",
+            "bin/wo\0rker",
+        ] {
+            let mut document = process_fixture();
+            document["entry"] = json!(entry);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"), "{entry:?}");
+        }
+    }
+
+    #[test]
+    fn process_requires_a_platform_and_rejects_unknown_platforms() {
+        let mut document = process_fixture();
+        document["platforms"] = json!([]);
+        assert_eq!(check_process(&document), Err("E_SCHEMA"));
+        for (field, value) in [("os", "windows"), ("arch", "riscv64")] {
+            let mut document = process_fixture();
+            document["platforms"][0][field] = json!(value);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"), "{value}");
+        }
+    }
+
+    #[test]
+    fn process_rejects_a_duplicate_platform_even_with_a_different_digest() {
+        let mut document = process_fixture();
+        document["platforms"][1]["arch"] = json!("x86_64");
+        assert_eq!(check_process(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn process_requires_a_lowercase_hex_sha256_digest() {
+        for digest in ["a".repeat(63), "A".repeat(64), "g".repeat(64)] {
+            let mut document = process_fixture();
+            document["platforms"][0]["digest"] = json!(digest);
+            assert_eq!(check_process(&document), Err("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn process_rejects_an_unknown_capability() {
+        let mut document = process_fixture();
+        document["capabilities"] = json!(["bubble.visibility"]);
+        assert_eq!(check_process(&document), Err("E_CAPABILITY"));
+    }
+
+    #[test]
+    fn process_rejects_duplicate_capabilities() {
+        let mut document = process_fixture();
+        document["capabilities"] = json!(["audio.frames", "audio.frames"]);
+        assert_eq!(check_process(&document), Err("E_CAPABILITY"));
+    }
+
+    #[test]
+    fn process_requires_at_least_one_capability() {
+        let mut document = process_fixture();
+        document["capabilities"] = json!([]);
+        assert_eq!(check_process(&document), Err("E_CAPABILITY"));
+    }
+
+    #[test]
+    fn process_reuses_v1_settings_validation() {
+        let settings = json!({"level":{"type":"integer","min":1,"max":2,"default":3}});
+        let mut v1 = fixture();
+        v1.as_object_mut().unwrap().remove("contribution");
+        v1["settings"] = settings.clone();
+        let mut v2 = process_fixture();
+        v2["settings"] = settings;
+        assert_eq!(check(&v1).map(|_| ()), Err("E_SCHEMA"));
+        assert_eq!(check_process(&v2), check(&v1).map(|_| ()));
+    }
+
+    #[test]
+    fn v2_bytes_are_still_rejected_by_v1_validation_and_import() {
+        let bytes = serde_json::to_vec(&process_fixture()).unwrap();
+        assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
+        let package = tempfile::tempdir().unwrap();
+        let file = package.path().join("mod.json");
+        std::fs::write(&file, &bytes).unwrap();
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        assert_eq!(
+            super::super::import::Candidate::read(&file).err(),
+            Some("E_ENTRY")
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    fn v1_cases() -> Vec<(&'static str, Vec<u8>, Result<(), &'static str>)> {
+        let mut cases = vec![("valid", serde_json::to_vec(&fixture()).unwrap(), Ok(()))];
+        for (name, pointer, value, error) in [
+            ("schema-version", "/schemaVersion", json!(2), "E_SCHEMA"),
+            ("identity", "/id", json!("Fixture.invalid"), "E_SCHEMA"),
+            ("semver", "/version", json!("1.01.0"), "E_SCHEMA"),
+            ("reversed-api", "/hostApi/min", json!("1.1.0"), "E_SCHEMA"),
+            (
+                "unsupported-api",
+                "/hostApi",
+                json!({"min":"2.0.0","max":"2.0.0"}),
+                "E_UNSUPPORTED_API",
+            ),
+            (
+                "settings-default",
+                "/settings/mode/default",
+                json!("invalid"),
+                "E_SCHEMA",
+            ),
+            (
+                "unknown-capability",
+                "/capabilities",
+                json!(["audio"]),
+                "E_CAPABILITY",
+            ),
+            (
+                "duplicate-capability",
+                "/capabilities",
+                json!([BUBBLE, BUBBLE]),
+                "E_CAPABILITY",
+            ),
+            (
+                "duplicate-claim",
+                "/exclusive",
+                json!([EXCLUSIVE, EXCLUSIVE]),
+                "E_CAPABILITY",
+            ),
+            (
+                "unknown-claim",
+                "/exclusive/0",
+                json!("unknown"),
+                "E_CAPABILITY",
+            ),
+            ("unbacked-claim", "/capabilities", json!([]), "E_CAPABILITY"),
+            (
+                "unbacked-contribution",
+                "/capabilities",
+                json!([]),
+                "E_CAPABILITY",
+            ),
+            (
+                "null-contribution",
+                "/contribution",
+                Value::Null,
+                "E_SCHEMA",
+            ),
+            (
+                "contribution-kind",
+                "/contribution/kind",
+                json!("unknown"),
+                "E_SCHEMA",
+            ),
+            (
+                "missing-main",
+                "/contribution/windows",
+                json!(["overlay", "overlay"]),
+                "E_SCHEMA",
+            ),
+            (
+                "missing-overlay",
+                "/contribution/windows",
+                json!(["main", "main"]),
+                "E_SCHEMA",
+            ),
+            (
+                "window-count",
+                "/contribution/windows",
+                json!(["main"]),
+                "E_SCHEMA",
+            ),
+            (
+                "missing-mode",
+                "/contribution/modeSetting",
+                json!("absent"),
+                "E_SCHEMA",
+            ),
+            (
+                "invalid-mode",
+                "/settings/mode/values",
+                json!(["observe", "invalid"]),
+                "E_SCHEMA",
+            ),
+        ] {
+            let mut document = fixture();
+            if name == "unbacked-claim" {
+                document.as_object_mut().unwrap().remove("contribution");
+            } else if name == "unbacked-contribution" {
+                document["exclusive"] = json!([]);
+            }
+            *document.pointer_mut(pointer).unwrap() = value;
+            cases.push((name, serde_json::to_vec(&document).unwrap(), Err(error)));
+        }
+        let mut document = fixture();
+        document["kind"] = json!("process");
+        document["entry"] = json!("bin/worker");
+        document["platforms"] = json!([]);
+        cases.push((
+            "v2-fields-on-v1",
+            serde_json::to_vec(&document).unwrap(),
+            Err("E_SCHEMA"),
+        ));
+        let valid = serde_json::to_string(&fixture()).unwrap();
+        let duplicate = format!("{{\"schemaVersion\":1,{}", &valid[1..]);
+        cases.push((
+            "duplicate-json-key",
+            duplicate.into_bytes(),
+            Err("E_SCHEMA"),
+        ));
+        cases
+    }
+
+    #[test]
+    fn v1_contract_preserves_acceptance_and_exact_errors() {
+        for (name, bytes, expected) in v1_cases() {
+            assert_eq!(validate(&bytes).map(|_| ()), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_schema_versions() {
+        assert!(check(&fixture()).is_ok());
+        let mut document = fixture();
+        document["provenance"] = json!("curated");
+        assert_eq!(check(&document), Err("E_SCHEMA"));
+        let mut document = fixture();
+        document["schemaVersion"] = json!(2);
+        assert_eq!(check(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn rejects_invalid_identity_and_incompatible_api_with_distinct_errors() {
+        let mut document = fixture();
+        document["id"] = json!("Fixture.invalid");
+        assert_eq!(check(&document), Err("E_SCHEMA"));
+        let mut document = fixture();
+        document["version"] = json!("1.01.0");
+        assert_eq!(check(&document), Err("E_SCHEMA"));
+        let mut document = fixture();
+        document["hostApi"] = json!({"min":"2.0.0","max":"2.0.0"});
+        assert_eq!(check(&document), Err("E_UNSUPPORTED_API"));
+    }
+
+    #[test]
+    fn rejects_unsupported_capability_and_unbacked_claim() {
+        let mut document = fixture();
+        document["capabilities"] = json!(["audio"]);
+        assert_eq!(check(&document), Err("E_CAPABILITY"));
+        document["capabilities"] = json!([]);
+        assert_eq!(check(&document), Err("E_CAPABILITY"));
+    }
+
+    #[test]
+    fn accepts_data_only_typed_settings_without_coercion() {
+        let mut document = fixture();
+        document.as_object_mut().unwrap().remove("contribution");
+        document["capabilities"] = json!([]);
+        document["exclusive"] = json!([]);
+        document["settings"] = json!({"a":{"type":"boolean","default":true},
+            "b":{"type":"integer","min":1,"max":2,"default":2},
+            "c":{"type":"string","maxLength":4,"default":"text"}});
+        assert!(check(&document).is_ok());
+        document["settings"]["b"]["default"] = json!("2");
+        assert_eq!(check(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn requires_global_bubble_contribution_with_a_valid_mode_setting() {
+        let mut document = fixture();
+        document["contribution"]["windows"] = json!(["main"]);
+        assert_eq!(check(&document), Err("E_SCHEMA"));
+        let mut document = fixture();
+        document["settings"]["mode"]["values"] = json!(["observe", "invalid"]);
+        assert_eq!(check(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn candidate_dispatch_keeps_v1_and_v2_variants() {
+        let v1 = serde_json::to_vec(&fixture()).unwrap();
+        let v2 = serde_json::to_vec(&process_fixture()).unwrap();
+        assert!(matches!(
+            validate_candidate(&v1),
+            Ok(ParsedManifest::Contribution(_))
+        ));
+        assert!(matches!(
+            validate_candidate(&v2),
+            Ok(ParsedManifest::Process(_))
+        ));
+    }
+
+    #[test]
+    fn v1_and_v2_keep_their_exact_64_key_cap_in_direct_and_candidate_parsers() {
+        // Data-only v1: 7 root + 2 hostApi + 4 mode setting = 13 keys;
+        // 17 boolean settings add 51 keys, so 64 is accepted and 67 rejected.
+        let mut v1 = fixture();
+        v1.as_object_mut().unwrap().remove("contribution");
+        v1["capabilities"] = json!([]);
+        v1["exclusive"] = json!([]);
+        add_settings(&mut v1, "b", 17, "boolean");
+        assert_eq!(key_count(&v1), 64);
+        let bytes = serde_json::to_vec(&v1).unwrap();
+        assert_eq!(validate(&bytes).map(|_| ()), Ok(()));
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Contribution(_))
+        ));
+        add_settings(&mut v1, "c", 1, "boolean");
+        assert_eq!(key_count(&v1), 67);
+        let bytes = serde_json::to_vec(&v1).unwrap();
+        assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+
+        // v2: 9 root + 2 hostApi + 6 platform + 3 setting = 20 keys;
+        // 8 integer and 1 string setting add 44 keys (64 accepted),
+        // and one more boolean setting brings it to 67 (rejected).
+        let mut v2 = process_fixture();
+        add_settings(&mut v2, "i", 8, "integer");
+        add_settings(&mut v2, "s", 1, "string");
+        assert_eq!(key_count(&v2), 64);
+        let bytes = serde_json::to_vec(&v2).unwrap();
+        assert!(ProcessManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Process(_))
+        ));
+        add_settings(&mut v2, "b", 1, "boolean");
+        assert_eq!(key_count(&v2), 67);
+        let bytes = serde_json::to_vec(&v2).unwrap();
+        assert_eq!(ProcessManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+}
+
+#[cfg(test)]
+mod screens_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn screens_fixture() -> Value {
+        json!({"schemaVersion":3,"kind":"screens","id":"fixture.screens","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},
+            "capabilities":["ui.screens"],
+            "settings":{"enabled":{"type":"boolean","default":true}},
+            "screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":50,
+                "fields":[
+                    {"id":"name","label":"Name","type":"string","maxLength":80,"default":""},
+                    {"id":"notes","label":"Notes","type":"text","maxLength":2048,"default":""},
+                    {"id":"level","label":"Level","type":"integer","min":1,"max":10,"default":1},
+                    {"id":"ready","label":"Ready","required":true,"type":"boolean","default":false},
+                    {"id":"kind","label":"Kind","type":"enum","values":["a","b"],"default":"a"}],
+                "actions":["create","edit","delete","select"]}})
+    }
+
+    fn check_screens(document: &Value) -> Result<(), &'static str> {
+        validate_candidate(&serde_json::to_vec(document).unwrap()).map(|_| ())
+    }
+
+    /// Replaces one pointer, so each rejection keeps every other declaration valid.
+    fn at(pointer: &str, value: Value) -> Result<(), &'static str> {
+        let mut document = screens_fixture();
+        *document.pointer_mut(pointer).unwrap() = value;
+        check_screens(&document)
+    }
+
+    #[test]
+    fn screens_manifest_is_recognized() {
+        assert_eq!(check_screens(&screens_fixture()), Ok(()));
+    }
+
+    #[test]
+    fn screens_manifest_maps_to_its_own_variant() {
+        let bytes = serde_json::to_vec(&screens_fixture()).unwrap();
+        let parsed = validate_candidate(&bytes).unwrap();
+        assert_eq!(parsed.kind(), ModKind::Screens);
+        assert_eq!(parsed.id(), "fixture.screens");
+        assert_eq!(parsed.version().to_string(), "1.0.0");
+        assert_eq!(parsed.capabilities().to_vec(), vec![SCREENS.to_string()]);
+        assert_eq!(parsed.settings().len(), 1);
+        assert!(parsed.contribution().is_none() && parsed.process().is_none());
+    }
+
+    #[test]
+    fn screens_rejections_keep_exact_errors() {
+        for (pointer, value) in [
+            ("/schemaVersion", json!(2)),
+            ("/kind", json!("process")),
+            ("/id", json!("Fixture.screens")),
+            ("/version", json!("1.01.0")),
+            ("/hostApi/min", json!("1.1.0")),
+            ("/settings/enabled/default", json!("yes")),
+            ("/screen/id", json!("List")),
+            ("/screen/title", json!(" ")),
+            ("/screen/title", json!("x".repeat(81))),
+            ("/screen/title", json!("a\tb")),
+            ("/screen/maxRecords", json!(0)),
+            ("/screen/maxRecords", json!(1001)),
+            ("/screen/fields", json!([])),
+            ("/screen/fields/0/id", json!("Name")),
+            ("/screen/fields/1/id", json!("name")),
+            ("/screen/fields/0/label", json!("")),
+            ("/screen/fields/0/label", json!("x".repeat(81))),
+            ("/screen/fields/0/label", json!("a\u{7}b")),
+            ("/screen/fields/0/type", json!("date")),
+            ("/screen/fields/0/maxLength", json!(2049)),
+            ("/screen/fields/0/default", json!("x".repeat(81))),
+            ("/screen/fields/1/maxLength", json!(8193)),
+            ("/screen/fields/2/min", json!(11)),
+            ("/screen/fields/2/default", json!(11)),
+            ("/screen/fields/4/values", json!(["a", "a"])),
+            ("/screen/fields/4/default", json!("c")),
+            ("/screen/titleField", json!("absent")),
+            ("/screen/titleField", json!("level")),
+            ("/screen/actions/0", json!("save")),
+            ("/screen/actions/1", json!("create")),
+            ("/screen/actions", json!([])),
+        ] {
+            assert_eq!(at(pointer, value), Err("E_SCHEMA"), "{pointer}");
+        }
+        assert_eq!(
+            at("/hostApi", json!({"min":"2.0.0","max":"2.0.0"})),
+            Err("E_UNSUPPORTED_API")
+        );
+        for (name, capabilities) in [
+            ("empty", json!([])),
+            ("duplicate", json!(["ui.screens", "ui.screens"])),
+            ("extra", json!(["ui.screens", "bubble.visibility"])),
+            ("v1-only", json!(["bubble.visibility"])),
+        ] {
+            assert_eq!(
+                at("/capabilities", capabilities),
+                Err("E_CAPABILITY"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn screens_reject_keys_that_belong_to_older_variants() {
+        for key in ["contribution", "exclusive", "entry", "platforms", "unknown"] {
+            let mut document = screens_fixture();
+            document[key] = json!([]);
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{key}");
+        }
+        let mut document = screens_fixture();
+        document["screen"]["extra"] = json!(true);
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        let mut document = screens_fixture();
+        document["screen"]["fields"][0]["hint"] = json!("extra");
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        let mut document = screens_fixture();
+        document["screen"]["fields"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("default");
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_reject_duplicate_json_keys() {
+        let valid = serde_json::to_string(&screens_fixture()).unwrap();
+        let duplicate = format!("{{\"schemaVersion\":3,{}", &valid[1..]);
+        assert_eq!(
+            validate_candidate(duplicate.as_bytes()).err(),
+            Some("E_SCHEMA")
+        );
+    }
+
+    #[test]
+    fn screens_bytes_are_still_rejected_by_v1_and_v2_parsers() {
+        let bytes = serde_json::to_vec(&screens_fixture()).unwrap();
+        assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(ProcessManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    fn field(id: &str, kind: &str, required: Option<bool>) -> Value {
+        let mut field = match kind {
+            "string" => json!({"id":id,"label":"Field","type":"string","maxLength":8,"default":""}),
+            "integer" => json!({"id":id,"label":"Field","type":"integer","min":0,"max":8,"default":0}),
+            "boolean" => json!({"id":id,"label":"Field","type":"boolean","default":false}),
+            _ => unreachable!(),
+        };
+        if let Some(required) = required {
+            field["required"] = json!(required);
+        }
+        field
+    }
+
+    fn fields_document(fields: Vec<Value>) -> Value {
+        json!({"schemaVersion":3,"kind":"screens","id":"fixture.screens","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},
+            "capabilities":["ui.screens"],"settings":{},
+            "screen":{"id":"list","title":"Fixture","titleField":"f0","maxRecords":50,
+                "fields":fields,"actions":["create","edit","delete","select"]}})
+    }
+
+    fn min_fields(count: usize) -> Vec<Value> {
+        let mut fields = vec![field("f0", "string", None)];
+        fields.extend((1..count).map(|index| field(&format!("f{index}"), "boolean", None)));
+        fields
+    }
+
+    fn max_fields(count: usize) -> Vec<Value> {
+        let mut fields = vec![field("f0", "string", Some(true))];
+        fields.extend((1..count).map(|index| field(&format!("f{index}"), "integer", Some(true))));
+        fields
+    }
+
+    fn max_field_document() -> Value {
+        fields_document(max_fields(32))
+    }
+
+    fn settings(integer: usize, boolean: usize) -> Value {
+        let mut entries = serde_json::Map::new();
+        for index in 0..integer {
+            entries.insert(
+                format!("i{index}"),
+                json!({"type":"integer","min":0,"max":1,"default":0}),
+            );
+        }
+        for index in 0..boolean {
+            entries.insert(
+                format!("b{index}"),
+                json!({"type":"boolean","default":false}),
+            );
+        }
+        Value::Object(entries)
+    }
+
+    #[test]
+    fn screens_key_budget_covers_the_worst_valid_field_shape_and_stays_bounded() {
+        let min = fields_document(min_fields(32));
+        let max = max_field_document();
+        assert_eq!(key_count(&min), 145);
+        assert_eq!(key_count(&max), 239);
+        assert_eq!(64 + 32 * 7, 288);
+        for document in [&min, &max] {
+            let bytes = serde_json::to_vec(document).unwrap();
+            assert!(ScreensManifest::parse(&bytes).is_ok());
+            assert!(matches!(
+                validate_candidate(&bytes),
+                Ok(ParsedManifest::Screens(_))
+            ));
+        }
+        let mut at_limit = max.clone();
+        at_limit["settings"] = settings(8, 3);
+        assert_eq!(key_count(&at_limit), 288);
+        let bytes = serde_json::to_vec(&at_limit).unwrap();
+        assert!(ScreensManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Screens(_))
+        ));
+        let mut over_limit = max;
+        over_limit["settings"] = settings(10, 0);
+        assert_eq!(key_count(&over_limit), 289);
+        let bytes = serde_json::to_vec(&over_limit).unwrap();
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_with_32_fields_accept_the_schema_key_late_in_the_document() {
+        let document = max_field_document();
+        let screen = serde_json::to_string(&document["screen"]).unwrap();
+        let bytes = format!(
+            "{{\"kind\":\"screens\",\"id\":\"fixture.screens\",\"version\":\"1.0.0\",\"hostApi\":{{\"min\":\"1.0.0\",\"max\":\"1.0.0\"}},\"capabilities\":[\"ui.screens\"],\"settings\":{{}},\"screen\":{screen},\"schemaVersion\":3}}"
+        )
+        .into_bytes();
+        assert!(ScreensManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Screens(_))
+        ));
+    }
+
+    #[test]
+    fn screens_with_33_fields_are_rejected_inside_the_scoped_key_budget() {
+        for fields in [min_fields(33), max_fields(33)] {
+            let document = fields_document(fields);
+            assert!(key_count(&document) <= 288);
+            let bytes = serde_json::to_vec(&document).unwrap();
+            assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn screens_over_64_keys_still_reject_duplicates_and_unknown_keys() {
+        let document = max_field_document();
+        let valid = serde_json::to_string(&document).unwrap();
+        assert!(key_count(&document) > 64);
+        assert!(ScreensManifest::parse(valid.as_bytes()).is_ok());
+        assert!(validate_candidate(valid.as_bytes()).is_ok());
+
+        let duplicate_schema = valid.replacen(
+            "\"schemaVersion\":3",
+            "\"schemaVersion\":3,\"schemaVersion\":3",
+            1,
+        );
+        assert_ne!(duplicate_schema, valid);
+        for bytes in [duplicate_schema.as_bytes()] {
+            assert_eq!(ScreensManifest::parse(bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(bytes).err(), Some("E_SCHEMA"));
+        }
+
+        let duplicate_nested = valid.replacen(
+            "\"id\":\"f0\"",
+            "\"id\":\"f0\",\"\\u0069d\":\"f0\"",
+            1,
+        );
+        assert_ne!(duplicate_nested, valid);
+        for bytes in [duplicate_nested.as_bytes()] {
+            assert_eq!(ScreensManifest::parse(bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(bytes).err(), Some("E_SCHEMA"));
+        }
+
+        let mut unknown_root = document.clone();
+        unknown_root["unknown"] = json!(true);
+        let mut unknown_field = document;
+        unknown_field["screen"]["fields"][0]["hint"] = json!("extra");
+        for document in [unknown_root, unknown_field] {
+            assert!(key_count(&document) > 64);
+            let bytes = serde_json::to_vec(&document).unwrap();
+            assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+            assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn screens_with_32_fields_keep_exact_errors_and_do_not_mutate_input() {
+        let bytes = serde_json::to_vec(&max_field_document()).unwrap();
+        let original = bytes.clone();
+        assert!(ScreensManifest::parse(&bytes).is_ok());
+        assert!(matches!(
+            validate_candidate(&bytes),
+            Ok(ParsedManifest::Screens(_))
+        ));
+        assert_eq!(bytes, original);
+
+        let mut unsupported = max_field_document();
+        unsupported["hostApi"] = json!({"min":"2.0.0","max":"2.0.0"});
+        let bytes = serde_json::to_vec(&unsupported).unwrap();
+        let original = bytes.clone();
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_UNSUPPORTED_API"));
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_UNSUPPORTED_API"));
+        assert_eq!(bytes, original);
+
+        let mut capability = max_field_document();
+        capability["capabilities"] = json!(["bubble.visibility"]);
+        let bytes = serde_json::to_vec(&capability).unwrap();
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_CAPABILITY"));
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_CAPABILITY"));
+
+        let mut wrong = max_field_document();
+        wrong["screen"]["fields"][0]["type"] = json!("date");
+        let bytes = serde_json::to_vec(&wrong).unwrap();
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn scoped_screens_key_limit_is_the_derived_constant() {
+        assert_eq!(SCREENS_MAX_KEYS, 64 + 32 * 7);
+        assert_eq!(SCREENS_MAX_KEYS, 288);
+    }
+
+    #[test]
+    fn screens_import_accepts_a_32_field_manifest() {
+        let bytes = serde_json::to_vec(&max_field_document()).unwrap();
+        let package = tempfile::tempdir().unwrap();
+        let file = package.path().join("mod.json");
+        std::fs::write(&file, &bytes).unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let candidate = super::super::import::Candidate::read(&file).unwrap();
+        assert_eq!(candidate.manifest.kind(), ModKind::Screens);
+        assert_eq!(candidate.bytes, original);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+    }
+}

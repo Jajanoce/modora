@@ -1,19 +1,21 @@
 ---
 title: Desktop Guide
-description: Install the Utsuwa desktop app on macOS, Windows, or Linux, keep it updated, and use the transparent overlay and global hotkeys.
+description: Install the Modora desktop app on macOS, Windows, or Linux, keep it updated, and use the transparent overlay and global hotkeys.
 ---
 
 # Desktop Guide
 
-The desktop app is the full Utsuwa app plus an **overlay**: a transparent, always-on-top window where your companion floats over your other apps. It runs on macOS, Windows, and Linux, and it is in beta.
+The desktop app is the full Modora app plus an **overlay**: a transparent, always-on-top window where your companion floats over your other apps. It runs on macOS, Windows, and Linux, and it is in beta.
 
 ## Install
 
-Download the build for your platform from [GitHub Releases](https://github.com/JuiceBoxxGames/utsuwa/releases).
+Desktop builds are not published yet. The public Modora repository is not published either, so there is nothing to clone; if you have a local source checkout, you can build the app from source (see [Build from source](#build-from-source)). You can also run it in the browser at [app.modora.dev](https://app.modora.dev).
+
+Once desktop builds are published, use the file for your platform:
 
 | Platform | File | Install |
 |---|---|---|
-| macOS | `.dmg` (universal: Apple Silicon and Intel) | Open the disk image and drag Utsuwa to Applications. Needs macOS 10.15 or later. |
+| macOS | `.dmg` (universal: Apple Silicon and Intel) | Open the disk image and drag Modora to Applications. Needs macOS 10.15 or later. |
 | Windows | `.exe` | Run the installer. |
 | Linux | `.AppImage` | Make it executable with `chmod +x`, then run it. |
 | Linux | `.deb` or `.rpm` | Install with your package manager. |
@@ -22,22 +24,22 @@ Download the build for your platform from [GitHub Releases](https://github.com/J
 
 The builds are not code-signed yet, so your system warns you the first time. This is expected.
 
-- **macOS**: right-click Utsuwa in Applications, choose **Open**, then **Open** again. If macOS only offers to move it to the Trash, open System Settings > Privacy & Security and click **Open Anyway** next to the Utsuwa message. You can also clear the quarantine flag once in Terminal:
+- **macOS**: right-click Modora in Applications, choose **Open**, then **Open** again. If macOS only offers to move it to the Trash, open System Settings > Privacy & Security and click **Open Anyway** next to the Modora message. You can also clear the quarantine flag once in Terminal:
 
   ```bash
-  xattr -dr com.apple.quarantine /Applications/Utsuwa.app
+  xattr -dr com.apple.quarantine /Applications/Modora.app
   ```
 
 - **Windows**: on the SmartScreen prompt, click **More info**, then **Run anyway**.
-- **Linux**: an AppImage only needs the executable bit: `chmod +x Utsuwa.AppImage`.
+- **Linux**: an AppImage only needs the executable bit: `chmod +x Modora.AppImage`.
 
 ### Build from source
 
 You need Node.js 22 or newer, pnpm, and the [Rust toolchain](https://rustup.rs/). On Linux, also install the system libraries Tauri needs, listed in the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
+The public Modora repository is not published yet, so there is nothing to clone at this time. Once you have the source, run these commands from the repository root:
+
 ```bash
-git clone https://github.com/JuiceBoxxGames/utsuwa.git
-cd utsuwa
 pnpm install
 pnpm tauri dev
 ```
@@ -81,7 +83,7 @@ Move the pointer over the overlay to show its controls. They also appear when yo
 | Quick voice input | Bottom (microphone) | Click to record, click again to send. |
 | Open chat | Bottom (chat icon) | Expands a chat input. It collapses when you send. |
 | Settings | Gear button on the control rail, next to **Back to app** | Opens Settings in the main window while the overlay stays visible. |
-| Quit | Power button on the control rail | Ends Utsuwa completely, including both windows. Click twice within three seconds to confirm. |
+| Quit | Power button on the control rail | Ends Modora completely, including both windows. Click twice within three seconds to confirm. |
 
 Her replies appear in a bubble docked above the bottom controls, since a bubble that followed her head would move with the window. `Esc` closes the camera panel or the chat input.
 
@@ -103,7 +105,7 @@ These shortcuts work system-wide while the app is running, even when another app
 
 - `Ctrl` is the Control key on every platform, including macOS.
 - The shortcuts are fixed. There is no setting to change them.
-- If another app already uses one of these combinations, that shortcut does not work in Utsuwa.
+- If another app already uses one of these combinations, that shortcut does not work in Modora.
 - The hotkeys belong to the overlay. Push-to-talk sends your message from the overlay, and her reply appears there.
 - `Ctrl+Shift+U` only shows or hides the overlay. It does not bring back the main window. Use **Back to app** for that.
 - Push-to-talk needs a voice input provider. See below.

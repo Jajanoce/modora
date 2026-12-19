@@ -1,11 +1,11 @@
 ---
 title: Settings Reference
-description: Every settings page in Utsuwa, section by section, with what each control does and its default.
+description: Every settings page in Modora, section by section, with what each control does and its default.
 ---
 
 # Settings Reference
 
-Open settings from the **Controls** button (sliders icon, top right), then the gear. The sidebar lists the pages in this order: Character, Display, Animations, LLM Model, TTS, STT, MCP, Memory, Data, Developer.
+Open settings from the **Controls** button (sliders icon, top right), then the gear. The sidebar lists the pages in this order: Character, Display, Animations, LLM Model, TTS, STT, MCP, Memory, Data, Mods (when Mods administration is enabled in Developer settings), Developer.
 
 - Type in **Search settings** to filter the sidebar. Press `/` to jump to the search field.
 - Press `Esc` or choose **Back to companion** to return to the main screen.
@@ -23,7 +23,7 @@ Settings > Character has two tabs: **Profile** and **State & activity**.
 
 | Control | What it does | Default |
 |---|---|---|
-| Name | What you call your companion. Saves when you leave the field. An empty name saves as "Utsuwa". | Utsuwa |
+| Name | What you call your companion. Saves when you leave the field. An empty name saves as "Modora". | Modora |
 
 **Appearance**
 
@@ -89,7 +89,7 @@ Settings > Display controls appearance and how conversations show up.
 
 | Control | What it does | Default |
 |---|---|---|
-| Keep screen awake | Keeps the display on while Utsuwa is visible. The line under it reports the real state: active, inactive, or not supported. If the browser declines, a **Try again** button appears. | Off |
+| Keep screen awake | Keeps the display on while Modora is visible. The line under it reports the real state: active, inactive, or not supported. If the browser declines, a **Try again** button appears. | Off |
 | Mood expressions | Her resting face follows her mood, and she can flash brief reactions. Turn it off if your model's expressions read too strong. See [Expressions and Moments](/docs/guides/expressions-and-moments). | On |
 | Personalized moments | She writes event scenes from what you have shared, in your language. Off plays the built-in scenes. | On |
 
@@ -252,6 +252,16 @@ Settings > Data backs up and restores your save. The page header reads **Data Ma
 | Clear All Data | Asks for confirmation with **Yes, Delete Everything**, then reloads. See [what it removes](/docs/guides/memory#what-clear-all-data-removes). |
 
 The save file does not include API keys and settings, avatars, animations, background images, photos, or reminders.
+
+## Mods
+
+Settings > Mods appears in the sidebar when **Enable Mods administration** is enabled in Settings > Developer, and only in the main desktop window. It lists one card per installed mod with source, import time, approval, and integrity details.
+
+The built-in Wake Word mod card (`modora.wake`) contains the experimental wake-word interruption switch.
+
+| Control | What it does | Default |
+|---|---|---|
+| Interrupt her reply with the wake word | Experimental and off by default. Headphones only; it does not promise to work with speakers. While she is replying, the wake word stops the reply and listens so you can ask without competing with the audio. If the desktop host rejects a change, the switch keeps its previous state. | Off |
 
 ## Developer
 

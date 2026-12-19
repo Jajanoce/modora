@@ -87,11 +87,11 @@ If you see "Failed to load VRM model":
 
 ### "WebGL is unavailable on this device or browser."
 
-Utsuwa needs WebGL to draw your companion. Turn on hardware acceleration in your browser settings, update your graphics drivers, or try another browser. The info button (top right) shows whether 3D graphics are supported.
+Modora needs WebGL to draw your companion. Turn on hardware acceleration in your browser settings, update your graphics drivers, or try another browser. The info button (top right) shows whether 3D graphics are supported.
 
 ### Model displays incorrectly
 
-1. **Shaders.** Materials made for a specific engine's custom shaders may not look the same in Utsuwa.
+1. **Shaders.** Materials made for a specific engine's custom shaders may not look the same in Modora.
 2. **Bones.** Animations need the standard VRM humanoid bones. A model with missing bones can move oddly.
 3. **Compare.** Load the model with **Upload VRM** in Settings > Developer to test it without saving it.
 
@@ -158,7 +158,7 @@ She writes in the language of your most recent messages, or English when there a
 
 1. **Speech (TTS)** must be on in Settings > TTS, with a provider and, for cloud providers, a key.
 2. **Check the tab and system volume.** Make sure the browser tab is not muted.
-3. **Send a message by tapping.** Browsers only start audio after you interact. Utsuwa unlocks audio when you tap Send or the mic.
+3. **Send a message by tapping.** Browsers only start audio after you interact. Modora unlocks audio when you tap Send or the mic.
 4. **iPhone and iPad.** The ring/silent switch mutes her voice even when other media plays. Flip it to ring.
 5. **Settings are per device.** A phone where you never set up a TTS provider stays silent.
 
@@ -190,26 +190,26 @@ If you picked **Local TTS** and hear nothing:
 
 1. **Is the server running?** For example: `curl http://localhost:8880/v1/audio/voices`
 2. **Is the voice valid?** The **Voice** field must hold a name your server knows, such as `af_bella` for Kokoro.
-3. **Is the base URL right?** It should point at the server's `/v1`. Utsuwa fixes a missing or extra trailing slash.
+3. **Is the base URL right?** It should point at the server's `/v1`. Modora fixes a missing or extra trailing slash.
 
 The messages tell you which case you are in:
 
 - "Could not reach a local TTS server at `<url>`..." means the request never got through: the server is off, the address is wrong, or the server blocked this site's origin.
 - "Local TTS server returned `<status>` at `<url>`. Check the model and voice are valid for this server." means the server answered but rejected the request.
 
-On the hosted website, the server must run on `localhost` (one on another machine is blocked as mixed content) and must allow the `https://app.utsuwa.ai` origin. Your browser may ask to allow access to your local network. Allow it. See [Local TTS Setup](/docs/guides/local-tts-setup).
+On the hosted website, the server must run on `localhost` (one on another machine is blocked as mixed content) and must allow the `https://app.modora.dev` origin. Your browser may ask to allow access to your local network. Allow it. See [Local TTS Setup](/docs/guides/local-tts-setup).
 
 ### Local TTS blocked on a self-hosted web build
 
-If your own Utsuwa server runs next to your TTS engine and the browser still cannot reach the engine, let the server relay speech. Set this on the Utsuwa server and restart it:
+If your own Modora server runs next to your TTS engine and the browser still cannot reach the engine, let the server relay speech. Set this on the Modora server and restart it:
 
 ```bash
 ALLOW_LOCAL_PROVIDER_HOSTS=true
 ```
 
-When the browser's direct request fails, the app then retries once through the server. This works for Local TTS and OmniVoice. The engine only has to be reachable from the Utsuwa server.
+When the browser's direct request fails, the app then retries once through the server. This works for Local TTS and OmniVoice. The engine only has to be reachable from the Modora server.
 
-If the relay also fails, you see "The Utsuwa server could not reach the local TTS server at `<url>` (could not connect)." or "(timed out)". Check that the engine is running and reachable from the machine that runs Utsuwa. Without the variable, you keep seeing the "Could not reach a local TTS server" message.
+If the relay also fails, you see "The Modora server could not reach the local TTS server at `<url>` (could not connect)." or "(timed out)". Check that the engine is running and reachable from the machine that runs Modora. Without the variable, you keep seeing the "Could not reach a local TTS server" message.
 
 ## Voice Input Issues
 
@@ -231,7 +231,7 @@ Web Speech only listens for US English. For other languages, use a local server,
 Your browser or system is blocking the microphone. You may also see "Microphone access denied. Check system permissions."
 
 1. **Browser**: click the site controls in the address bar and allow the microphone.
-2. **macOS**: open System Settings > Privacy & Security > Microphone and turn it on for your browser or Utsuwa.
+2. **macOS**: open System Settings > Privacy & Security > Microphone and turn it on for your browser or Modora.
 
 Related messages: "No microphone found. Please connect a microphone." and "Microphone is busy or in use by another app."
 
@@ -251,9 +251,9 @@ The full message names the address and the `/v1/audio/transcriptions` endpoint i
 
 The desktop builds are unsigned during the beta, so your system warns you the first time. This is expected.
 
-1. **macOS**: right-click the app, choose **Open**, then **Open**. If macOS only offers the Trash, use System Settings > Privacy & Security > **Open Anyway**. Or run `xattr -dr com.apple.quarantine /Applications/Utsuwa.app` once.
+1. **macOS**: right-click the app, choose **Open**, then **Open**. If macOS only offers the Trash, use System Settings > Privacy & Security > **Open Anyway**. Or run `xattr -dr com.apple.quarantine /Applications/Modora.app` once.
 2. **Windows**: on the SmartScreen prompt, click **More info**, then **Run anyway**.
-3. **Linux**: make the AppImage executable with `chmod +x Utsuwa.AppImage`.
+3. **Linux**: make the AppImage executable with `chmod +x Modora.AppImage`.
 
 If you built from source and it will not start, check that Rust is installed with `rustc --version`. See the [Desktop Guide](/docs/guides/desktop-guide).
 
@@ -261,14 +261,14 @@ If you built from source and it will not start, check that Rust is installed wit
 
 The desktop app calls local servers from its native core, with no browser origin or CORS involved, so the server only needs to be running.
 
-1. **Ollama**: start it with `ollama serve` and pull a model. No `OLLAMA_ORIGINS` setup is needed on desktop. If you are on a version before 0.21.4 on Windows, update the app or see [Local LLM Setup](/docs/guides/local-llm-setup#allowing-utsuwa-to-reach-ollama).
+1. **Ollama**: start it with `ollama serve` and pull a model. No `OLLAMA_ORIGINS` setup is needed on desktop. If you are on a version before 0.21.4 on Windows, update the app or see [Local LLM Setup](/docs/guides/local-llm-setup#allowing-modora-to-reach-ollama).
 2. **LM Studio**: load a model and click Start Server. The error reads "Could not reach LM Studio at `<url>`. Open it, load a model, and click Start Server."
 3. **Local TTS**: start your TTS server, for example Kokoro-FastAPI on `http://localhost:8880`.
 4. **Ports**: the port in Settings > LLM Model or Settings > TTS must match the port your server uses.
 
 ### No sound on desktop
 
-1. **System audio**: check your volume, and that Utsuwa is not muted in the system mixer.
+1. **System audio**: check your volume, and that Modora is not muted in the system mixer.
 2. **TTS**: a provider must be set up with a voice. See [Text-to-Speech Issues](#text-to-speech-issues).
 
 ### The overlay disappeared
@@ -318,7 +318,7 @@ For local models on the web, the browser connects straight to your local server:
 1. **Ollama**: start it with `ollama serve`.
 2. **LM Studio**: load a model and click Start Server.
 3. **Base URL**: `http://localhost:11434` for Ollama, `http://localhost:1234/v1` for LM Studio.
-4. **Ollama origin**: Ollama rejects origins it does not allow. On the hosted website, run `OLLAMA_ORIGINS=https://app.utsuwa.ai ollama serve`. For any other address, use the origin the error message shows. See [Local LLM Setup](/docs/guides/local-llm-setup#allowing-utsuwa-to-reach-ollama) and Ollama's [FAQ on web origins](https://docs.ollama.com/faq#how-can-i-allow-additional-web-origins-to-access-ollama).
+4. **Ollama origin**: Ollama rejects origins it does not allow. On the hosted website, run `OLLAMA_ORIGINS=https://app.modora.dev ollama serve`. For any other address, use the origin the error message shows. See [Local LLM Setup](/docs/guides/local-llm-setup#allowing-modora-to-reach-ollama) and Ollama's [FAQ on web origins](https://docs.ollama.com/faq#how-can-i-allow-additional-web-origins-to-access-ollama).
 5. **Installed model**: if Ollama says the model is not found, run `ollama list`, pull a model, refresh the dropdown, and pick an installed one.
 
 ### The endpoint returned a web page
@@ -333,8 +333,8 @@ The model list took too long to load. Check the provider and your connection, th
 
 If your issue is not covered here:
 
-1. Search [GitHub Issues](https://github.com/JuiceBoxxGames/utsuwa/issues) for similar problems.
-2. Open a new issue with:
+1. Modora has no public repository or issue tracker yet. You can search the upstream [Utsuwa issue tracker](https://github.com/JuiceBoxxGames/utsuwa/issues) for similar problems; it is not Modora's tracker.
+2. When you report a problem, include:
    - Web or desktop, and your browser or OS
    - The app version from the info button
    - Steps to reproduce

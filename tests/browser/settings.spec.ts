@@ -219,8 +219,8 @@ test('the separate vision model keeps its own provider and model next to chat', 
 	await expect(vision).toBeChecked();
 	await expect(page.locator('#vision-custom-model')).toHaveValue('llava:13b');
 	const saved = await page.evaluate(() => ({
-		chat: JSON.parse(localStorage.getItem('utsuwa-module-consciousness') ?? '{}').settings?.activeProvider,
-		vision: JSON.parse(localStorage.getItem('utsuwa-module-vision') ?? '{}').settings
+		chat: JSON.parse(localStorage.getItem('modora-module-consciousness') ?? '{}').settings?.activeProvider,
+		vision: JSON.parse(localStorage.getItem('modora-module-vision') ?? '{}').settings
 	}));
 	expect(saved).toEqual({ chat: 'openai', vision: { activeProvider: 'openai-compatible', activeModel: 'llava:13b' } });
 });
@@ -269,7 +269,7 @@ test('vision follows what the provider reports, and the user can override it', a
 	await expect(sees).not.toBeChecked();
 	await expect(page.getByText('Reported by OpenAI-Compatible.')).toBeVisible();
 	const overrides = await page.evaluate(
-		() => JSON.parse(localStorage.getItem('utsuwa-settings') ?? '{}').providerConfigs?.['openai-compatible']?.visionOverrides
+		() => JSON.parse(localStorage.getItem('modora-settings') ?? '{}').providerConfigs?.['openai-compatible']?.visionOverrides
 	);
 	expect(overrides).toEqual({});
 	await page.goto('/app');

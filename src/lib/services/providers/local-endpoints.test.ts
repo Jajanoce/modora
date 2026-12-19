@@ -36,9 +36,9 @@ test('cloud STT base URL is only trimmed, not path-normalized', () => {
 });
 
 test('local STT connection hint names the endpoint and origin', () => {
-	const hint = getLocalSTTConnectionHint('http://localhost:8000/v1', 'https://utsuwa.ai');
+	const hint = getLocalSTTConnectionHint('http://localhost:8000/v1', 'https://modora.dev');
 	assert.match(hint, /audio\/transcriptions/);
-	assert.match(hint, /utsuwa\.ai/);
+	assert.match(hint, /modora\.dev/);
 });
 
 test('identifies local LLM providers', () => {
@@ -70,9 +70,9 @@ test('provides local provider troubleshooting hints', () => {
 		getLocalProviderConnectionHint(
 			'ollama',
 			'http://localhost:11434',
-			'https://utsuwa-git-fix-ollama-local-provider.vercel.app'
+			'https://modora-git-fix-ollama-local-provider.vercel.app'
 		),
-		/OLLAMA_ORIGINS="https:\/\/utsuwa-git-fix-ollama-local-provider\.vercel\.app"/
+		/OLLAMA_ORIGINS="https:\/\/modora-git-fix-ollama-local-provider\.vercel\.app"/
 	);
 	assert.match(getLocalProviderConnectionHint('lmstudio', 'http://localhost:1234/v1'), /Start Server/);
 });
@@ -93,12 +93,12 @@ test('normalizes local TTS base URL to a trailing-slash /v1 path', () => {
 });
 
 test('provides local TTS troubleshooting hint with CORS guidance on the web', () => {
-	const hint = getLocalTTSConnectionHint('http://localhost:8880', 'https://app.utsuwa.ai');
+	const hint = getLocalTTSConnectionHint('http://localhost:8880', 'https://app.modora.dev');
 	assert.match(hint, /audio\/speech/);
 	assert.match(hint, /CORS/);
 	assert.match(
-		getLocalTTSConnectionHint('http://localhost:8880', 'https://utsuwa.app'),
-		/https:\/\/utsuwa\.app/
+		getLocalTTSConnectionHint('http://localhost:8880', 'https://modora.app'),
+		/https:\/\/modora\.app/
 	);
 });
 
@@ -120,7 +120,7 @@ test('normalizes OmniVoice base URL to a trailing-slash /v1 path', () => {
 });
 
 test('provides OmniVoice troubleshooting hint with CORS guidance on the web', () => {
-	const hint = getOmniVoiceConnectionHint('http://localhost:8880', 'https://app.utsuwa.ai');
+	const hint = getOmniVoiceConnectionHint('http://localhost:8880', 'https://app.modora.dev');
 	assert.match(hint, /OmniVoice proxy/);
 	assert.match(hint, /audio\/speech/);
 	assert.match(hint, /CORS/);

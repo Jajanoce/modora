@@ -17,13 +17,17 @@
 <header class="site-header" class:on-page={variant === 'page'}>
 	<div class="site-header-inner">
 		<a href="/" class="brand" aria-label={m.nav_home()}>
-			<img src="/brand-assets/logo.svg" alt="Utsuwa" class="brand-logo" />
+			<!-- Hero sits on the sky, so it uses the night lockup; white pages use the day one -->
+			<img
+				src={variant === 'hero' ? '/brand-assets/logo-dark.svg' : '/brand-assets/logo.svg'}
+				alt="Modora"
+				class="brand-logo"
+			/>
 		</a>
 
 		<nav class="hero-links" aria-label={m.nav_main()}>
 			<a href="/#features">{m.nav_features()}</a>
 			<a href={sectionUrl('docs')}>{m.nav_docs()}</a>
-			<a href="/blog">{m.nav_blog()}</a>
 			<a href="/download">{m.nav_download()}</a>
 		</nav>
 
@@ -119,7 +123,7 @@
 	.brand-logo {
 		height: 1.375rem;
 		width: auto;
-		filter: brightness(0) invert(1) drop-shadow(0 1px 10px rgba(0, 40, 100, 0.2));
+		filter: drop-shadow(0 1px 10px rgba(0, 40, 100, 0.2));
 	}
 
 
@@ -265,10 +269,6 @@
 		);
 	}
 
-	.on-page .brand-logo {
-		filter: brightness(0);
-		opacity: 0.9;
-	}
 
 	.on-page .hero-links {
 		border-color: color-mix(in srgb, var(--text-primary) 8%, transparent);

@@ -29,6 +29,8 @@
 		return null;
 	});
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
+	import { shouldSuppress } from '$lib/stores/mod-host-logic';
+	import { modHostStore } from '$lib/stores/mod-host.svelte';
 	import ChatWindow from '$lib/components/chat/ChatWindow.svelte';
 	import { type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import ThinkingImages from '$lib/components/chat/ThinkingImages.svelte';
@@ -49,7 +51,12 @@
 	import { isLocalLLMProvider } from '$lib/services/providers/local-endpoints';
 	import { settingsStore } from '$lib/stores/settings.svelte';
 	import { onDestroy, onMount } from 'svelte';
-	import { sendCompanionMessage, type SendCompanionMessageOptions } from '$lib/services/chat/companion-chat';
+	import {
+		companionConversationFlags,
+		connectCompanionConversation,
+		sendCompanionMessage,
+		type SendCompanionMessageOptions
+	} from '$lib/services/chat/companion-chat';
 	import { reminderStore } from '$lib/stores/reminders.svelte';
 	import { type PreparedImage } from '$lib/services/storage/keepsakes';
 	import { isTauri } from '$lib/services/platform';
@@ -57,6 +64,7 @@
 	import { fadeFast } from '$lib/utils/motion';
 	import { startCompanionSession } from '$lib/services/session/companion-session';
 	import { createEventSession } from '$lib/services/session/event-session.svelte';
+
 
 	let canvasRef: HTMLCanvasElement | null = null;
 
@@ -106,6 +114,10 @@
 	});
 
 	const showBubble = $derived(displayStore.chatDisplayMode === 'bubble');
+	// A bubble with real content: non-empty text or a visible typing indicator, the
+	// same condition that renders it natively. The projection can only hide one.
+	const hasRealContent = $derived(Boolean(latestResponse || (isTyping && typingDotsVisible)));
+	const suppressBubble = $derived(shouldSuppress(modHostStore.projection, hasRealContent));
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
 	const dockedChat = $derived(windowMode && !photomodeStore.active);
 	let availableHeight = $state(0);
@@ -154,6 +166,22 @@
 			onEvent: events.open
 		})
 	);
+
+	// Read-only bubble projection (ADR-001): this window never mutates mod state.
+	onMount(() => modHostStore.start());
+
+	let modConversation = $state.raw<ReturnType<typeof connectCompanionConversation>>();
+	onMount(() => {
+		const conversation = connectCompanionConversation(
+			isTauri(),
+			(text) => handleSend(text)
+		);
+		modConversation = conversation;
+		return () => conversation.dispose();
+	});
+	$effect(() => {
+		modConversation?.update(companionConversationFlags());
+	});
 
 	// Shown-image previews are blob: URLs (shared between the chat history and the
 	// thinking overlay). Free them all when leaving the app so a long session's
@@ -275,6 +303,7 @@
 			{#if showBubble && (latestResponse || (isTyping && typingDotsVisible))}
 			<SpeechBubble
 				message={latestResponse}
+				suppressed={suppressBubble}
 				isTyping={isTyping && typingDotsVisible}
 				phase={thinkingPhase}
 				onHide={handleBubbleHide}
