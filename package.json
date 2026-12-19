@@ -4,6 +4,14 @@
 	"packageManager": "pnpm@10.28.2",
 	"description": "An open-source VRM avatar companion app with AI chat, voice, memory, and relationship mechanics",
 	"author": "Modora contributors",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Jajanoce/modora.git"
+	},
+	"bugs": {
+		"url": "https://github.com/Jajanoce/modora/issues"
+	},
+	"homepage": "https://github.com/Jajanoce/modora#readme",
 	"license": "AGPL-3.0-or-later",
 	"engines": {
 		"node": ">=22.0.0"

@@ -17,7 +17,7 @@ Open [app.modora.dev](https://app.modora.dev). There is nothing to install. Your
 
 You need Node.js 22 or newer and pnpm.
 
-The public Modora repository is not published yet, so there is nothing to clone at this time. Once you have the source, run these commands from the repository root:
+The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access). If you have access, clone it, then run these commands from the repository root:
 
 ```bash
 pnpm install

@@ -333,7 +333,7 @@ The model list took too long to load. Check the provider and your connection, th
 
 If your issue is not covered here:
 
-1. Modora has no public repository or issue tracker yet. You can search the upstream [Utsuwa issue tracker](https://github.com/JuiceBoxxGames/utsuwa/issues) for similar problems; it is not Modora's tracker.
+1. Report Modora problems at the [Modora issue tracker](https://github.com/Jajanoce/modora/issues). The Modora repository is private for now (only accessible to people with access).
 2. When you report a problem, include:
    - Web or desktop, and your browser or OS
    - The app version from the info button

@@ -199,7 +199,7 @@ If you prefer to run Modora locally or host your own instance:
 #### Installation
 
 > [!NOTE]
-> The public Modora repository is not published yet, so there is no repository to clone at this time. Once it is published, clone it and run the following commands from the repository root.
+> The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access). If you have access, clone it and run the following commands from the repository root.
 
 ```bash
 # Install dependencies

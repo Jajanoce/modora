@@ -15,7 +15,7 @@ Contributions to Modora are welcome. This page covers setup, the checks every pu
 
 ## Development Setup
 
-1. The public Modora repository is not published yet, so there is no repository to fork or clone at this time. Once it is published, fork it and clone your fork.
+1. The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access). If you have access, fork it and clone your fork.
 2. Install dependencies:
    ```bash
    pnpm install
