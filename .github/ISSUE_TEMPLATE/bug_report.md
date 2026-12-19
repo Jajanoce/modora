@@ -1,31 +1,31 @@
 ---
-name: Reporte de bug
-about: Crea un reporte para ayudarnos a mejorar
+name: Bug report
+about: Create a report to help us improve
 title: '[Bug] '
 labels: bug
 assignees: ''
 ---
 
-## Describe el bug
-Una descripción clara y concisa de cuál es el bug.
+## Describe the bug
+A clear and concise description of what the bug is.
 
-## Cómo reproducirlo
-Pasos para reproducir el comportamiento:
-1. Ve a '...'
-2. Haz clic en '...'
-3. Observa el error
+## To Reproduce
+Steps to reproduce the behavior:
+1. Go to '...'
+2. Click on '...'
+3. See error
 
-## Comportamiento esperado
-Una descripción clara y concisa de lo que esperabas que ocurriera.
+## Expected behavior
+A clear and concise description of what you expected to happen.
 
-## Capturas de pantalla
-Si corresponde, añade capturas de pantalla para ayudar a explicar el problema.
+## Screenshots
+If applicable, add screenshots to help explain your problem.
 
-## Entorno
-- Distribución de Linux: [p. ej. CachyOS, Arch Linux, Ubuntu 24.04]
-- Entorno de escritorio: [p. ej. Hyprland, KDE Plasma, GNOME]
-- Versión de Modora: [p. ej. 0.0.1]
-- Paquete usado: [p. ej. AppImage, .deb, .rpm, compilado desde el código fuente]
+## Environment
+- App Version: [Web or Desktop]
+- Browser: [e.g. Chrome 120, Firefox 121] (web only)
+- OS: [e.g. macOS 14, Windows 11]
+- Modora Version: [e.g. 0.0.1]
 
-## Contexto adicional
-Añade aquí cualquier otro contexto sobre el problema.
+## Additional context
+Add any other context about the problem here.

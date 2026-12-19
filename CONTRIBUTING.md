@@ -1,175 +1,163 @@
-# Contribuir a Modora
+# Contributing to Modora
 
-¡Gracias por tu interés en contribuir a Modora! Los PR de la comunidad son bienvenidos y se revisan con cuidado. Este documento te explica qué esperar y qué hace que un PR se mergee rápido.
+Thank you for your interest in contributing to Modora! Modora is a **Linux desktop app**. This document explains how to set up your environment, how work is done in the project, and what makes a PR get reviewed quickly.
 
-## Primeros pasos
+## Getting Started
 
-### Requisitos previos
+### Prerequisites
 
-- Linux (CachyOS como distribución principal)
-- Node.js 22 o superior
+- Linux, with **CachyOS** as the primary distribution (other Linux distributions are supported when it requires no extra effort)
+- Node.js 22 or higher
 - pnpm
-- [Toolchain de Rust](https://rustup.rs/) y las dependencias de sistema de Tauri para Linux (necesarios para desarrollar la app de escritorio)
+- [Rust toolchain](https://rustup.rs/) and Tauri's system dependencies for Linux (WebKitGTK and GTK)
 
-### Configuración del entorno de desarrollo
+### Development Setup
 
-1. El código fuente de Modora está en el [repositorio de Modora](https://github.com/Jajanoce/modora), que por ahora es privado (solo accesible para personas con acceso). Si tienes acceso, haz un fork y clona tu fork.
-2. Instala las dependencias:
+1. The Modora source lives at the [Modora repository](https://github.com/Jajanoce/modora), which is private for now (only accessible to people with access). If you have access, fork it and clone your fork.
+2. Install dependencies:
    ```bash
    pnpm install
    ```
-3. Inicia el servidor de desarrollo del frontend:
+3. Start the desktop app in development mode:
    ```bash
-   pnpm dev
+   pnpm tauri dev
    ```
-4. Abre [http://localhost:5173](http://localhost:5173) en tu navegador
-5. Para desarrollar la app de escritorio, ejecuta `pnpm tauri dev` en su lugar (requiere Rust)
 
-## Qué se mergea rápido
+Always test your changes in the Linux desktop app, not just in the frontend development server.
 
-Una lista corta, aprendida de PR reales. Seguirla es la diferencia entre una ronda de revisión y tres.
+## Branches and Merges
 
-**Una sola cosa por PR.** A un PR que junta una funcionalidad, un refactor y un cambio de configuración se le pedirá que se divida. Los PR pequeños y enfocados se revisan rápido; cada parte avanza a su propio ritmo.
+- Development happens on **feature branches created from `core/develop`** (`feat/...`, `fix/...`, `docs/...`).
+- PRs should be small and focused, and target `core/develop`.
+- Before a change is integrated, `pnpm check` (0 errors and 0 warnings), `pnpm test`, and, if it touches Rust or Mod Host, `cargo test --lib --offline --locked` in `src-tauri/` are verified.
+- Merges preserve history: they are done with `--no-ff`, with no squash, rebase, or amend on shared branches.
+- Only `core/stable` is published to `main`. `main` reflects the stable version and does not receive direct PRs.
 
-**Pruebas para la lógica pura.** El motor y los módulos auxiliares son deliberadamente puros y fáciles de probar, y CI ejecuta la suite completa en cada PR. Si añades o cambias una función pura (cualquier cosa en `src/lib/engine/`, construcción de prompts, análisis, presupuestos, recorte, deduplicación), añade pruebas en el mismo PR. Patrón: `*.test.ts` junto al módulo, runner `node:test`, y las importaciones relativas necesitan la extensión `.ts` para ejecutarse con `node --test`. Aquí los casos límite son de primera clase: entradas vacías, valores en los límites y rarezas del reloj son exactamente lo que cubren las suites existentes.
+## What Gets Reviewed Quickly
 
-**Las restricciones viven en el pipeline, no en la interfaz.** Ocultar un control para algunos proveedores no limita el alcance de la funcionalidad. Si un ajuste solo debe aplicarse a ciertos proveedores o plataformas, hazlo cumplir donde se consume el valor (el pipeline de chat, la ruta del servidor), no solo donde se muestra la casilla. Un interruptor oculto que igual se ejecuta es un bug.
+A short list, learned from real PRs. Following it is the difference between one review round and three.
 
-**No cambies los valores por defecto a espaldas de los usuarios existentes.** Si tu cambio altera lo que ocurre para quienes nunca tocan tu nuevo ajuste (composición del prompt, parámetros de las peticiones, recorte), indícalo explícitamente en la descripción del PR o, mejor aún, deja el comportamiento anterior como valor por defecto.
+**One thing per PR.** A PR that bundles a feature, a refactor, and a settings change will be asked to split. Small focused PRs get reviewed fast; each piece moves at its own speed.
 
-**Nada de configuración local de tu fork en upstream.** Las reglas personales de ignorar archivos, los archivos de editores y herramientas y el mantenimiento de tu fork van en tu fork (o en `.git/info/exclude`), no en el `.gitignore` de upstream.
+**Tests for pure logic.** The engine and helper modules are deliberately pure and testable, and CI runs the full suite on every PR. If you add or change a pure function (anything in `src/lib/engine/`, prompt building, parsing, budgets, truncation, dedup), add tests in the same PR. Pattern: `*.test.ts` next to the module, `node:test` runner, and relative imports need the `.ts` extension to run under `node --test`. Edge cases are first-class here: empty inputs, boundary values, and clock weirdness are exactly what the existing suites cover.
 
-**Ambas superficies de proveedores, o ninguna.** La configuración de proveedores se muestra actualmente en dos lugares: el onboarding (`ServicesStep`) y la configuración (`LlmSettings`, `TtsSettings`, `SttSettings`). Mientras no compartan componentes, un cambio en la interfaz de proveedores debe mantener ambas coherentes. Indícalo en el PR si deliberadamente cambiaste solo una.
+**Constraints live in the pipeline, not the UI.** Hiding a control for some providers does not scope the feature. If a setting should only apply to certain providers, enforce that where the value is consumed (the chat pipeline), not just where the checkbox renders. A hidden toggle that still fires is a bug.
 
-**Sigue el estilo del código que te rodea.** TypeScript en todas partes, runes de Svelte 5 (`$state`, `$derived`, `$effect`), tokens de diseño en lugar de colores fijos (`var(--accent)`, no hexadecimales) y comentarios mínimos que expliquen el porqué, no el qué.
+**Don't change defaults out from under existing users.** If your change alters what happens for people who never touch your new setting (prompt composition, request parameters, truncation), call it out explicitly in the PR description, or better, make the old behavior the default.
 
-Antes de hacer push:
+**No personal configuration from your fork in the repository.** Personal ignore rules, editor and tool files, and your fork's housekeeping belong in your fork (or `.git/info/exclude`), not in the repository's `.gitignore`.
+
+**Both provider surfaces, or neither.** Provider configuration currently renders in two places: onboarding (`ServicesStep`) and settings (`LlmSettings`, `TtsSettings`, `SttSettings`). Until they share components, a provider UI change should keep the two consistent. Say so in the PR if you deliberately did only one.
+
+**Match the code around you.** TypeScript everywhere, Svelte 5 runes (`$state`, `$derived`, `$effect`), design tokens instead of hardcoded colors (`var(--accent)`, not hex), and minimal comments that explain why, not what.
+
+Before pushing:
 
 ```bash
-pnpm check   # svelte-check, debe dar 0 errores y 0 advertencias
-pnpm test    # suite unitaria completa, debe pasar en verde
-pnpm test:browser  # pruebas de navegador con Playwright (tests/browser)
-VISUAL_REVIEW=1 pnpm test:browser  # además guarda capturas de revisión en test-results/
+pnpm check   # svelte-check, must be 0 errors and 0 warnings
+pnpm test    # full unit suite, must be green
+cd src-tauri && cargo test --lib --offline --locked   # if your change touches Rust or Mod Host
 ```
 
-CI ejecuta `pnpm check`, `pnpm test`, las pruebas de navegador con Playwright y un `cargo check` de Rust en cada PR. Una comprobación en rojo significa que no habrá revisión hasta que esté en verde. Modora es una app de escritorio para Linux, así que prueba tus cambios en la app de escritorio (`pnpm tauri dev`) e indica en la descripción cómo los probaste.
+A red check means no review until it's green. Say in the PR description how you tested your changes in the desktop app.
 
-**Actualiza Tauri de JS y de Rust a la vez.** Los paquetes `@tauri-apps/*` de `package.json` y los crates `tauri*` de `src-tauri/Cargo.toml` deben mantenerse en las mismas versiones menores, así que actualiza las dependencias de npm y de cargo juntas.
+**Bump Tauri JS and Rust together.** The `@tauri-apps/*` packages in `package.json` and the `tauri*` crates in `src-tauri/Cargo.toml` must stay on the same minor versions, so update the npm and cargo dependencies together.
 
-## Añadir la integración de un proveedor
+## Adding a Provider Integration
 
-Los proveedores de LLM, TTS y STT siguen un patrón establecido. Si vas a añadir o ampliar uno:
+LLM, TTS, and STT providers follow an established pattern. If you're adding or extending one:
 
-- Las URL base por defecto viven en un solo lugar: `src/lib/services/providers/provider-defaults.ts`. Nunca dupliques una URL en un componente o una ruta.
-- Los servidores locales y autoalojados necesitan normalización de la URL base y manejo del origen, como las integraciones existentes de Ollama y TTS local. Lee primero una de ellas y replícala.
-- Los proveedores en la nube y locales se llaman directamente desde la app de escritorio. Asegúrate de que tu cambio funcione en la app de escritorio de Linux, incluidas las cabeceras de autenticación cuando no hay clave de API.
-- Los proveedores fijos en la nube siempre usan su endpoint oficial. Las URL base proporcionadas por el usuario son solo para proveedores locales y personalizados.
+- Default base URLs live in one place: `src/lib/services/providers/provider-defaults.ts`. Never duplicate a URL into a component.
+- Local servers need base-URL normalization, like the existing Ollama and local-TTS integrations. Read one of those first and mirror it.
+- Cloud and local providers are called directly from the desktop app. Make sure your change works in the Linux desktop app, including auth headers when there is no API key.
+- Fixed cloud providers always use their official endpoint. User-supplied base URLs are for local and custom providers only.
 
-## Añadir cadenas de texto (traducciones)
+## Adding Strings (Translations)
 
-Modora usa [Paraglide JS](https://paraglidejs.com) para las traducciones.
+Modora uses [Paraglide JS](https://paraglidejs.com) for translations.
 
-- Los mensajes viven en `messages/{locale}.json`. `messages/en.json` es la fuente de verdad: cada clave nueva va ahí, y una clave que falte en ese archivo hace fallar `pnpm check`.
-- Los demás idiomas pueden ir por detrás. Una clave que falta en un archivo que no es el inglés recurre al inglés, así que un PR de funcionalidad solo necesita `en.json`. Las traducciones pueden llegar en el mismo PR o en uno posterior.
-- Los borradores traducidos automáticamente sirven como punto de partida, pero un hablante nativo debería revisar un idioma antes de publicarlo.
-- Todo lo que se envía al modelo (prompt de sistema, encuadre, descripciones de herramientas) se mantiene en inglés independientemente del idioma de la interfaz, para que el comportamiento del prompt no cambie con el idioma.
-- Úsalos en los componentes como `m.key_name()` desde `$lib/paraglide/messages`, con parámetros con nombre como `m.mod_host_screen_delete_prompt({ label })`.
-- El código de `src/lib/paraglide/` se genera y git lo ignora. `pnpm check` y `pnpm build` lo regeneran, y `pnpm dev` lo compila al arrancar. Un servidor de desarrollo en ejecución puede no detectar cambios en los mensajes, así que ejecuta `pnpm check` (o reinicia el servidor) después de modificarlos.
-- Qué URL llevan prefijo de idioma se define en `project.inlang/paraglide.config.js`. Tanto el plugin de Vite como `pnpm check` lo leen, así que cambia el enrutamiento ahí y no en `vite.config.ts`.
+- Messages live in `messages/{locale}.json`. `messages/en.json` is the source of truth: every new key goes there, and a key missing from it fails `pnpm check`.
+- Other locales are allowed to lag behind. A key missing from a non-English file falls back to English, so a feature PR only needs `en.json`. Translations can come in the same PR or a follow-up.
+- Machine-translated drafts are fine as a starting point, but a native speaker should read a locale before it ships.
+- Everything sent to the model (system prompt, framing, tool descriptions) stays in English regardless of the UI language, so prompt behavior doesn't change with the locale.
+- Use them in components as `m.key_name()` from `$lib/paraglide/messages`, with named parameters like `m.mod_host_screen_delete_prompt({ label })`.
+- The code in `src/lib/paraglide/` is generated and ignored by git. `pnpm check` and `pnpm build` regenerate it. Run `pnpm check` after changing messages.
 
-## Decisiones de alcance y contenido
+## Scope and Content Decisions
 
-Algunos cambios son decisiones de producto, no de código: cualquier cosa que cambie lo que Modora incluye en sus prompts, cómo se posiciona el proyecto o qué transmite la app. Abre un issue para discutirlo antes de escribir código; ahorra tiempo a todos.
+Some changes are product decisions, not code decisions: anything that changes what Modora ships in its prompts, how the project positions itself, or what the app transmits. Open an issue to discuss before writing code; it saves everyone time.
 
-Una decisión permanente, para que nadie tenga que redescubrirla: **el núcleo de Modora no incluye preámbulos de contenido ni textos para anular filtros.** La personalidad y el encuadre del prompt de sistema (Configuración > Personaje) son totalmente editables por el usuario, en su máquina y con sus propias palabras, y ahí es donde corresponden el tono y los límites de contenido. A los PR que incorporen textos de preámbulo a la app se les pedirá convertirlos en documentación.
+One standing decision, so nobody has to rediscover it: **Modora core does not ship content preambles or filter-override text.** The persona and the system prompt framing (Settings > Character) are fully user-editable, on the user's machine, in the user's words, and that is where tone and content boundaries belong. PRs that bundle preamble text into the app will be asked to convert to documentation instead.
 
-## Qué esperar de la revisión
+## Review Expectations
 
-- Las revisiones comprueban primero la corrección (incluidos los casos límite y los efectos entre archivos) y después el alcance, la duplicación y la coherencia. Espera comentarios concretos y accionables; espera que te pidan pruebas.
-- `main` es producción y avanza rápido, incluidos los refactors de los mantenedores. Si un refactor está a punto de tocar una zona que cambia tu PR abierto, recibirás un aviso en el hilo de tu PR; aun así, puede que haga falta un rebase.
-- Las funcionalidades importantes deben actualizar la documentación en el mismo PR: `README.md` y, para todo lo que afecte al motor de la compañera o a la memoria, `src/content/docs/technology/companion-system.md`.
-- Problemas de seguridad: repórtalos de forma privada según [SECURITY.md](SECURITY.md), no en un issue público.
+- Reviews check correctness first (including edge cases and cross-file effects), then scoping, duplication, and consistency. Expect specific, actionable comments; expect to be asked for tests.
+- Significant features should update the documentation in the same PR, starting with `README.md`.
+- Security issues: please report them privately per [SECURITY.md](SECURITY.md), not in a public issue.
 
-## Cómo contribuir
+## How to Contribute
 
-### Reportar bugs
+### Reporting Bugs
 
-Si encuentras un bug, crea un issue con:
+If you find a bug, please create an issue with:
 
-- Un título claro y descriptivo
-- Pasos para reproducir el problema
-- Comportamiento esperado frente al real
-- Tu entorno (distribución de Linux y versión, versión de Node)
-- Capturas de pantalla si corresponde
+- A clear, descriptive title
+- Steps to reproduce the issue
+- Expected vs. actual behavior
+- Your environment (Linux distribution and version, Node version, app version)
+- Screenshots if applicable
 
-### Sugerir funcionalidades
+### Suggesting Features
 
-¡Las solicitudes de funcionalidades son bienvenidas! Crea un issue con:
+Feature requests are welcome! Please create an issue with:
 
-- Una descripción clara de la funcionalidad
-- El problema que resuelve o el caso de uso que aborda
-- Cualquier idea de implementación que tengas
+- A clear description of the feature
+- The problem it solves or use case it addresses
+- Any implementation ideas you have
 
-### Pull requests
+### Pull Requests
 
-1. Crea una rama nueva: `feature/nombre-de-tu-funcionalidad`, `fix/descripcion` o `docs/descripcion`
-2. Haz tus cambios siguiendo las secciones anteriores
-3. Ejecuta `pnpm check` y `pnpm test`
-4. Usa el estilo de commits convencionales para el título del PR (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`); los PR se mergean con squash, así que el título se convierte en el commit
-5. Haz push a tu fork y abre el PR con una descripción de qué cambió y cómo lo probaste
+1. Create a branch from `core/develop`: `feat/your-feature-name`, `fix/description`, or `docs/description`
+2. Make your changes, following the sections above
+3. Run `pnpm check` and `pnpm test` (and `cargo test --lib --offline --locked` in `src-tauri/` if you touch Rust or Mod Host)
+4. Use conventional commit style (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`)
+5. Push to your fork and open the PR against `core/develop` with a description of what changed and how you tested it
 
-## Estructura del proyecto
-
-El código del producto es lo que toca la mayoría de las contribuciones:
+## Project Structure
 
 ```
 src/
 ├── lib/
-│   ├── ai/            # Análisis de respuestas del LLM y construcción de prompts   [producto]
-│   ├── components/    # Componentes reutilizables de Svelte                       [producto, excepto marketing/]
-│   ├── config/        # Configuración de la app y la documentación
-│   ├── data/          # Definiciones de eventos y datos estáticos                 [producto]
-│   ├── db/            # Base de datos IndexedDB (Dexie)                           [producto]
-│   ├── engine/        # Motor de la compañera: estado, memoria, eventos           [producto, puro + probado]
-│   ├── services/      # Servicios de LLM, TTS, STT y almacenamiento               [producto]
-│   ├── stores/        # Stores con runes de Svelte 5                              [producto]
-│   ├── styles/        # CSS compartido
-│   ├── types/         # Definiciones de tipos de TypeScript
-│   └── utils/         # Funciones de utilidad
-├── content/
-│   └── docs/          # Contenido de la documentación
-├── routes/
-│   ├── app/           # Aplicación principal                                      [producto]
-│   ├── api/           # Rutas del servidor (proxy de chat, detección de modelos)  [producto]
-│   ├── docs/          # Rutas de la documentación
-│   ├── overlay/       # Ventana overlay de escritorio                             [producto]
-│   └── +page.svelte   # Página de inicio
-└── app.css            # Estilos globales y tokens de diseño
-src-tauri/              # Shell de escritorio Tauri (Rust), incluido el Mod Host
+│   ├── ai/            # LLM response parsing and prompt building
+│   ├── components/    # Reusable Svelte components (includes mod-host/)
+│   ├── config/        # App configuration
+│   ├── data/          # Event definitions and static data
+│   ├── db/            # IndexedDB database (Dexie)
+│   ├── engine/        # Companion engine: state, memory, events (pure + tested)
+│   ├── services/      # LLM, TTS, STT, and storage services
+│   ├── stores/        # Svelte 5 rune stores
+│   ├── styles/        # Shared CSS
+│   ├── types/         # TypeScript type definitions
+│   └── utils/         # Utility functions
+└── routes/
+    ├── app/           # Main application
+    └── overlay/       # Desktop overlay window
+src-tauri/              # Tauri desktop app (Rust)
+└── src/mod_host/       # Mod Host: desktop mod manager and runtime
 ```
 
-## Versiones publicadas
+## Releases
 
-Las compilaciones de escritorio se generan automáticamente con CI. No hace falta compilar instaladores en tu propia máquina para publicar una versión.
+Modora is released for Linux only. When a release is published, the installers will be for Linux:
 
-Los mantenedores preparan una versión haciendo push de una etiqueta de versión:
+- **Linux**: `.AppImage`, `.deb`, and `.rpm`
 
-```bash
-# Primero actualiza la versión en package.json, src-tauri/Cargo.toml y src-tauri/tauri.conf.json
-git tag v0.9.0
-git push origin v0.9.0
-```
+Desktop builds are not published yet. In the meantime, you can build the app from source with `pnpm tauri build`.
 
-Luego, el [workflow `Release`](.github/workflows/release.yml) compila la app y adjunta los instaladores a un GitHub Release en **borrador**:
+## Questions?
 
-- **Linux**: `.AppImage`, `.deb` y `.rpm`
+If you have questions about contributing, feel free to open an issue for discussion.
 
-Un mantenedor revisa el borrador, edita las notas de la versión y la publica. También puedes lanzar el workflow manualmente desde la pestaña Actions para verificar una compilación sin preparar una versión.
+## License
 
-## ¿Preguntas?
-
-Si tienes preguntas sobre cómo contribuir, no dudes en abrir un issue para conversar.
-
-## Licencia
-
-Al contribuir a Modora, aceptas que tus contribuciones tengan licencia AGPL-3.0-or-later y confirmas que tienes derecho a enviar ese trabajo. Conservas los derechos de autor de tu contribución.
+By contributing to Modora, you agree that your contributions are licensed under the AGPL-3.0-or-later, and you confirm you have the right to submit the work. You keep the copyright to your contribution.
