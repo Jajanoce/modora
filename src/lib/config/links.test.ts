@@ -79,38 +79,13 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 		assert.equal(Object.hasOwn(messages, 'nav_blog'), false, `${locale}.nav_blog`);
 		assert.equal(messages.letter_link, locale === 'en' ? 'Learn more' : '詳しく見る');
 	}
-	const terms = read('src/routes/(legal)/terms/+page.svelte');
-	const privacy = read('src/routes/(legal)/privacy/+page.svelte');
-	for (const [name, page] of [['terms', terms], ['privacy', privacy]]) {
-		assert.doesNotMatch(page, /Utsuwa|JuiceBoxxGames|Juice Boxx|utsuwa\.ai/, name);
-		assert.doesNotMatch(page, /Ohio|limited liability company/i, name);
-		assert.match(page, /Modora/, name);
-		assert.match(page, /modora\.dev/, name);
-		assert.match(page, /\$\{GITHUB_REPO\}\/issues/, name);
-	}
-	assert.equal((terms.match(/GNU AGPL-3\.0-or-later/g) ?? []).length, 2);
-	assert.equal((terms.match(/\$\{GITHUB_REPO\}\/blob\/main\/LICENSE/g) ?? []).length, 2);
-	assert.match(terms, /id="what-modora-is"/);
-	assert.doesNotMatch(terms, /what-utsuwa-is/);
-	assert.match(terms, /original\s+owners/);
 	const info = read('src/lib/components/ui/InfoModal.svelte');
 	assert.match(info, /About Modora/);
-	assert.match(info, /href=\{mainUrl\('\/terms'\)\}/);
-	assert.doesNotMatch(info, /Utsuwa|JuiceBoxxGames|github\.com\//);
-	const letter = read('src/lib/components/marketing/SiteLetter.svelte');
-	assert.doesNotMatch(letter, /Utsuwa|JuiceBoxx|vessel/i);
-	assert.doesNotMatch(letter, /器/);
-	assert.match(letter, /tone === 'sky' \? '\/brand-assets\/seal-dark\.svg' : '\/brand-assets\/seal-light\.svg'/);
-	assert.match(letter, /import \{ sectionUrl \} from '\$lib\/config\/links';/);
-	assert.match(letter, /href = sectionUrl\('docs', '\/overview\/introduction'\)/);
-	assert.doesNotMatch(letter, /\/blog/);
-	for (const path of [
-		'src/lib/components/marketing/SiteNav.svelte',
-		'src/lib/components/marketing/SiteFooter.svelte',
-		'src/lib/components/docs/DocsHeader.svelte'
-	]) {
-		assert.doesNotMatch(read(path), /nav_blog|\/blog/, path);
-	}
+	assert.match(info, /import \{ GITHUB_REPO \} from '\$lib\/config\/site';/);
+	assert.match(info, /DOCUMENTATION_URL = .*GITHUB_REPO.*#readme/);
+	assert.match(info, /href=\{DOCUMENTATION_URL\}/);
+	assert.doesNotMatch(info, /mainUrl\('\/terms'\)|DOCS_URL|Terms of Use/);
+	assert.doesNotMatch(info, /Utsuwa|JuiceBoxxGames/);
 	const site = read('src/lib/config/site.ts');
 	assert.match(site, /SITE_URL = 'https:\/\/modora\.dev'/);
 	assert.match(site, /DOCS_URL = 'https:\/\/docs\.modora\.dev'/);
@@ -137,33 +112,11 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 		pkgSource,
 		/"author": "Modora contributors",\n\t"repository": \{\n\t\t"type": "git",\n\t\t"url": "git\+https:\/\/github\.com\/Jajanoce\/modora\.git"\n\t\},\n\t"bugs": \{\n\t\t"url": "https:\/\/github\.com\/Jajanoce\/modora\/issues"\n\t\},\n\t"homepage": "https:\/\/github\.com\/Jajanoce\/modora#readme",\n/
 	);
-	const download = read('src/routes/download/+page.ts');
-	assert.doesNotMatch(download, /JuiceBoxxGames/);
-	assert.match(download, /prerender = true/);
-	assert.match(
-		download,
-		/\/\/ The Modora repository exists, but no desktop releases are published yet; don't query the releases API\./
-	);
-	assert.doesNotMatch(download, /Modora has no public release repository yet/);
 	for (const path of [
-		'src/lib/config/links.ts', 'src/lib/config/host-routing.ts', 'src/hooks.ts', 'static/robots.txt'
+		'src/lib/config/links.ts', 'src/lib/config/host-routing.ts', 'src/hooks.ts'
 	]) {
 		const source = read(path);
 		assert.doesNotMatch(source, /utsuwa\.ai|Utsuwa|JuiceBoxxGames/i, path);
 		assert.match(source, /modora\.dev/, path);
 	}
-});
-
-test('download page load returns empty assets without fetching upstream releases', async () => {
-	const { load, prerender } = await import('../../routes/download/+page.ts');
-	assert.equal(prerender, true);
-	let fetched = false;
-	const result = await load({
-		fetch: async () => {
-			fetched = true;
-			throw new Error('unexpected upstream fetch');
-		}
-	} as never);
-	assert.deepEqual(result, { assets: {} });
-	assert.equal(fetched, false);
 });

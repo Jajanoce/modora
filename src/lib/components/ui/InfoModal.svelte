@@ -2,8 +2,7 @@
 	import { Icon } from '$lib/components/ui';
 	import { onMount } from 'svelte';
 	import { Dialog } from 'bits-ui';
-	import { mainUrl } from '$lib/config/links';
-	import { DOCS_URL } from '$lib/config/site';
+	import { GITHUB_REPO } from '$lib/config/site';
 	import { isTauri } from '$lib/services/platform/platform';
 	import { updaterStore } from '$lib/stores/updater.svelte';
 
@@ -14,6 +13,7 @@
 	let { onClose }: Props = $props();
 
 	const version = `v${import.meta.env.VITE_APP_VERSION}`;
+	const DOCUMENTATION_URL = `${GITHUB_REPO}#readme`;
 
 	const updateStatusText = $derived.by(() => {
 		switch (updaterStore.status) {
@@ -58,11 +58,11 @@
 		storageStatus = 'indexedDB' in window ? 'Available' : 'Unavailable';
 	});
 
-	// Always open the docs subdomain; on desktop route it to the system browser.
+	// Open the repository README; on desktop route it to the system browser.
 	function handleDocsClick(e: MouseEvent) {
 		if (isTauri()) {
 			e.preventDefault();
-			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(DOCS_URL));
+			import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(DOCUMENTATION_URL));
 		}
 	}
 </script>
@@ -105,12 +105,8 @@
 
 		<!-- Links -->
 		<nav class="link-list">
-			<a href={mainUrl('/terms')} class="link-row">
-				<span class="row-icon"><Icon name="file-text" size={18} /></span>
-				<span class="row-label">Terms of Use</span>
-			</a>
 			<a
-				href={DOCS_URL}
+				href={DOCUMENTATION_URL}
 				target="_blank"
 				rel="noopener"
 				onclick={handleDocsClick}
