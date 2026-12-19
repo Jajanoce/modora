@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <sub>Desktop builds are not published yet. In the meantime, you can build and run the app from source.</sub>
+  <sub>Download the latest Linux build (<code>.AppImage</code>, <code>.deb</code>, or <code>.rpm</code>) from <a href="https://github.com/Jajanoce/modora/releases">GitHub Releases</a>.</sub>
 </p>
 
 ---
@@ -161,11 +161,32 @@ Voice input is accessed via the microphone button in the chat bar. Selection is 
 
 ### Download the Desktop App
 
-Desktop builds are not published yet. The desktop app can be built and run from source; see [Running the Desktop App (Beta)](#running-the-desktop-app-beta).
+Prebuilt Linux packages are published on [GitHub Releases](https://github.com/Jajanoce/modora/releases). You don't need to build Modora from source to use it; pick the package that fits your distribution:
+
+- **`.AppImage`**: portable build that runs on most Linux distributions. Make it executable and run it:
+
+  ```bash
+  chmod +x Modora_*.AppImage
+  ./Modora_*.AppImage
+  ```
+
+- **`.deb`**: for Debian, Ubuntu, and other Debian-based distributions:
+
+  ```bash
+  sudo apt install ./Modora_*_amd64.deb
+  ```
+
+- **`.rpm`**: for Fedora, RHEL, openSUSE, and other RPM-based distributions:
+
+  ```bash
+  sudo dnf install ./Modora-*.x86_64.rpm
+  ```
+
+If you prefer to build Modora yourself or want to work on its code, see [Build from Source](#build-from-source).
 
 ### Build from Source
 
-If you want to build or run Modora locally:
+This section is for developers. If you want to build or run Modora locally:
 
 #### Prerequisites
 
