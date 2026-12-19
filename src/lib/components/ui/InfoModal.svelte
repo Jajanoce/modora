@@ -81,7 +81,8 @@
 
 		<!-- Hero -->
 		<div class="hero">
-			<span class="app-logo" role="img" aria-label="Modora"></span>
+			<img src="/brand-assets/logo.svg" alt="Modora" class="app-logo logo-day" />
+			<img src="/brand-assets/logo-dark.svg" alt="" aria-hidden="true" class="app-logo logo-night" />
 			<p id="modal-title" class="tagline">Open-source AI companion</p>
 			<div class="hero-meta">
 				<span class="ui-badge">{version}</span>
@@ -167,10 +168,20 @@
 	.app-logo {
 		display: block;
 		height: 30px;
-		aspect-ratio: 1530 / 257;
-		background-color: var(--text-primary);
-		-webkit-mask: url('/brand-assets/logo.svg') no-repeat center / contain;
-		mask: url('/brand-assets/logo.svg') no-repeat center / contain;
+		width: auto;
+	}
+
+	/* Day lockup on light backgrounds, night lockup on dark ones */
+	.app-logo.logo-night {
+		display: none;
+	}
+
+	:global(html.dark) .app-logo.logo-day {
+		display: none;
+	}
+
+	:global(html.dark) .app-logo.logo-night {
+		display: block;
 	}
 
 	.tagline {

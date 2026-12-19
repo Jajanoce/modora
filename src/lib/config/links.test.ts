@@ -99,7 +99,8 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 	assert.doesNotMatch(info, /Utsuwa|JuiceBoxxGames|github\.com\//);
 	const letter = read('src/lib/components/marketing/SiteLetter.svelte');
 	assert.doesNotMatch(letter, /Utsuwa|JuiceBoxx|vessel/i);
-	assert.match(letter, /<span class="mark-glyph" aria-hidden="true">器<\/span>/);
+	assert.doesNotMatch(letter, /器/);
+	assert.match(letter, /tone === 'sky' \? '\/brand-assets\/seal-dark\.svg' : '\/brand-assets\/seal-light\.svg'/);
 	assert.match(letter, /import \{ sectionUrl \} from '\$lib\/config\/links';/);
 	assert.match(letter, /href = sectionUrl\('docs', '\/overview\/introduction'\)/);
 	assert.doesNotMatch(letter, /\/blog/);
