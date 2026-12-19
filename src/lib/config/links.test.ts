@@ -115,15 +115,36 @@ test('brand copy, legal pages, markup, and config use Modora neutrally', () => {
 	assert.match(site, /SITE_URL = 'https:\/\/modora\.dev'/);
 	assert.match(site, /DOCS_URL = 'https:\/\/docs\.modora\.dev'/);
 	assert.match(site, /UPSTREAM_REPO = 'https:\/\/github\.com\/JuiceBoxxGames\/utsuwa'/);
-	assert.match(site, /GITHUB_REPO = UPSTREAM_REPO/);
-	assert.match(site, /GITHUB_RELEASES = `\$\{UPSTREAM_REPO\}\/releases`/);
+	assert.match(site, /GITHUB_REPO = 'https:\/\/github\.com\/Jajanoce\/modora'/);
+	assert.match(site, /GITHUB_RELEASES = `\$\{GITHUB_REPO\}\/releases`/);
+	assert.doesNotMatch(site, /GITHUB_REPO = UPSTREAM_REPO/);
+	assert.doesNotMatch(site, /GITHUB_RELEASES = `\$\{UPSTREAM_REPO\}\/releases`/);
 	assert.match(
 		site,
-		/Modora has no public repository yet; these point to the upstream Utsuwa project for AGPL source\/attribution\. Repoint to the Modora repo once published\./
+		/\/\/ The Modora repository exists at GITHUB_REPO, private for now\. UPSTREAM_REPO is kept for AGPL source\/attribution\./
+	);
+	assert.doesNotMatch(site, /Modora has no public repository yet|Repoint to the Modora repo once published/);
+	const pkgSource = read('package.json');
+	const pkg = JSON.parse(pkgSource) as {
+		repository?: { type?: string; url?: string };
+		bugs?: { url?: string };
+		homepage?: string;
+	};
+	assert.deepEqual(pkg.repository, { type: 'git', url: 'git+https://github.com/Jajanoce/modora.git' });
+	assert.deepEqual(pkg.bugs, { url: 'https://github.com/Jajanoce/modora/issues' });
+	assert.equal(pkg.homepage, 'https://github.com/Jajanoce/modora#readme');
+	assert.match(
+		pkgSource,
+		/"author": "Modora contributors",\n\t"repository": \{\n\t\t"type": "git",\n\t\t"url": "git\+https:\/\/github\.com\/Jajanoce\/modora\.git"\n\t\},\n\t"bugs": \{\n\t\t"url": "https:\/\/github\.com\/Jajanoce\/modora\/issues"\n\t\},\n\t"homepage": "https:\/\/github\.com\/Jajanoce\/modora#readme",\n/
 	);
 	const download = read('src/routes/download/+page.ts');
 	assert.doesNotMatch(download, /JuiceBoxxGames/);
 	assert.match(download, /prerender = true/);
+	assert.match(
+		download,
+		/\/\/ The Modora repository exists, but no desktop releases are published yet; don't query the releases API\./
+	);
+	assert.doesNotMatch(download, /Modora has no public release repository yet/);
 	for (const path of [
 		'src/lib/config/links.ts', 'src/lib/config/host-routing.ts', 'src/hooks.ts', 'vercel.json', 'static/robots.txt'
 	]) {
