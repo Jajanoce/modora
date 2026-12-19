@@ -27,6 +27,8 @@ Aunque se usa Utsuwa como base, el propósito principal de este proyecto es prio
 
 Modora se desarrolla para Linux, con **CachyOS** como plataforma principal y compatibilidad con otras distribuciones de Linux cuando no requiere esfuerzo adicional. Windows, macOS, la versión web y la versión móvil no forman parte de sus objetivos.
 
+**Desarrollo con agentes de IA:** prácticamente todo el desarrollo de Modora lo realizan agentes de IA; el autor del proyecto se encarga de dirigir el rumbo, definir las prioridades y dar las instrucciones.
+
 <p align="center">
   <img alt="La app Modora: una compañera 3D VRM con chat, estado de ánimo y voz" src="static/brand-assets/thumbnail.jpg" width="100%">
 </p>
