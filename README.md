@@ -21,7 +21,9 @@
 
 ---
 
-**En su forma base, Modora funciona esencialmente como Utsuwa: una compañera de IA de código abierto con avatares 3D VRM, voz, memoria y mecánicas opcionales inspiradas en los [simuladores de citas](https://es.wikipedia.org/wiki/Simulador_de_citas) japoneses.** Su propósito principal va un paso más allá: ofrecer un **núcleo y gestor de mods (`Mod Host`)** pensado para que cualquiera pueda crear, desarrollar y gestionar modificaciones de forma sencilla sobre esa base. Todo se ejecuta y se guarda localmente en tu dispositivo.
+**En su forma base, Modora funciona esencialmente como Utsuwa: una compañera de IA de código abierto con avatares 3D VRM, voz, memoria y mecánicas opcionales inspiradas en los [simuladores de citas](https://es.wikipedia.org/wiki/Simulador_de_citas) japoneses.**
+
+Aunque se usa Utsuwa como base, el propósito principal de este proyecto es priorizar el ecosistema de mods: ofrecer un **núcleo y gestor de mods (`Mod Host`)** especializado para que cualquiera pueda crear, desarrollar y administrar modificaciones de forma sencilla sobre esa base. Todo se ejecuta y se guarda localmente en tu dispositivo.
 
 Modora se desarrolla para Linux, con **CachyOS** como plataforma principal y compatibilidad con otras distribuciones de Linux cuando no requiere esfuerzo adicional. Windows, macOS, la versión web y la versión móvil no forman parte de sus objetivos.
 
