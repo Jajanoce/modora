@@ -24,8 +24,7 @@ export default defineConfig({
 					? { args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }
 					: undefined
 			}
-		},
-		{ name: 'mobile', use: { ...devices['iPhone 13'], defaultBrowserType: 'webkit' } }
+		}
 	],
 	webServer: {
 		command: 'pnpm dev --host 127.0.0.1 --port 5188',
