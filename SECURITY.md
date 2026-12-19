@@ -57,4 +57,4 @@ Revisa las políticas de privacidad y los términos de servicio de los proveedor
 
 ## Actualizaciones
 
-Las actualizaciones de seguridad se publicarán según sea necesario. Sigue el repositorio para recibir notificaciones sobre actualizaciones importantes.
+Las actualizaciones de seguridad no siguen un calendario frecuente ni recurrente; se publicarán de forma ocasional según disponibilidad y prioridad del proyecto. Puedes seguir el repositorio para enterarte cuando haya cambios relevantes.
