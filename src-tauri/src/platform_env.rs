@@ -127,6 +127,22 @@ where
     env_nonempty(env, "PIPEWIRE_REMOTE").is_some()
 }
 
+/// NVIDIA proprietary driver presence for the WebKit WebGL workaround gate.
+/// Checks the driver version node or the NVIDIA control device.
+pub fn detect_nvidia<F>(path_exists: F) -> bool
+where
+    F: Fn(&Path) -> bool,
+{
+    path_exists(Path::new("/proc/driver/nvidia/version"))
+        || path_exists(Path::new("/dev/nvidiactl"))
+}
+
+static NVIDIA: OnceLock<bool> = OnceLock::new();
+
+pub fn nvidia_present() -> bool {
+    *NVIDIA.get_or_init(|| detect_nvidia(|path| path.exists()))
+}
+
 fn apply_override(
     detected: PlatformWorkarounds,
     override_value: Option<&str>,
@@ -542,6 +558,16 @@ mod tests {
                 a2dp_compat_eligible: true,
             }
         );
+    }
+
+    #[test]
+    fn nvidia_detection_checks_driver_version_or_nvidiactl() {
+        assert!(detect_nvidia(|path| {
+            path == Path::new("/proc/driver/nvidia/version")
+        }));
+        assert!(detect_nvidia(|path| path == Path::new("/dev/nvidiactl")));
+        assert!(!detect_nvidia(no_paths));
+        assert!(!detect_nvidia(|path| path == Path::new("/dev/dri/card1")));
     }
 
     #[test]

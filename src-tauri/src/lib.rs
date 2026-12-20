@@ -5,6 +5,7 @@ mod gst_env;
 mod linux_a2dp;
 mod mod_host;
 mod platform_env;
+mod webkit_env;
 mod window_policy;
 use mod_host::runtime::{
     clear_conversation_window, mods_dir, AppEvents, ConversationReports, ConversationState,
@@ -88,6 +89,12 @@ pub fn run() {
     // Apply the Bluetooth A2DP compatibility environment before the Tauri
     // builder creates any WebKit process, so the WebProcess inherits it.
     linux_a2dp::configure_startup_environment(environment.workarounds.a2dp_compat_eligible);
+    // Apply the NVIDIA WebKit WebGL GBM workaround before any WebKit process
+    // starts, using the same detected environment gate.
+    webkit_env::configure_startup_environment(
+        environment.workarounds.webkit_compositing,
+        platform_env::nvidia_present(),
+    );
     // The environment is now final. Warm the GStreamer registry on a background
     // thread so the first WebProcess audio pipeline reads a populated cache
     // instead of blocking its UI on a full plugin scan. Failures are ignored.
