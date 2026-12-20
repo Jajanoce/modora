@@ -21,7 +21,7 @@ const ENV_TRACERS: &str = "GST_TRACERS";
 const ENV_PULSE_SINK: &str = "PULSE_SINK";
 const ENV_TRACER_SINK: &str = "MODORA_GST_A2DP_SINK";
 const DETECTION_TIMEOUT: Duration = Duration::from_millis(1200);
-const STARTUP_PROBE_BUDGET: Duration = Duration::from_millis(2400);
+const STARTUP_PROBE_BUDGET: Duration = DETECTION_TIMEOUT.saturating_mul(3);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct A2dpCompatPlan {
@@ -714,11 +714,22 @@ mod tests {
             )
             .is_some();
             assert!(active, "workaround must activate");
+            let (sink, profile) = detect_a2dp_sink(None)
+                .expect("card fallback after two slow probes must succeed");
+            let active_fallback = plan(
+                true,
+                Some(&sink),
+                Some(&profile),
+                Some(Path::new("/opt/modora")),
+                &[],
+            )
+            .is_some();
+            assert!(active_fallback, "fallback workaround must activate");
             let started = Instant::now();
             assert!(detect_a2dp_sink(None).is_none(), "stalled probes");
             let elapsed = started.elapsed();
             assert!(
-                elapsed < Duration::from_millis(2800),
+                elapsed < STARTUP_PROBE_BUDGET + Duration::from_millis(400),
                 "stalled probes exceeded the overall budget: {elapsed:?}"
             );
             return;
@@ -728,7 +739,7 @@ mod tests {
         let log = temp.path().join("pactl.log");
         let script = temp.path().join("pactl");
         let body = format!(
-            "#!/bin/sh\nlog='{}'\nsink='{}'\nprintf '%s\\n' \"$*\" >> \"$log\"\nn=$(wc -l < \"$log\")\nif [ \"$n\" -le 2 ]; then sleep 0.7; fi\nif [ \"$1\" = get-default-sink ]; then\n  printf '%s' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" -le 2 ]; then\n  printf 'Sink #1\\n\\tName: %s\\n\\tProperties:\\n\\t\\tapi.bluez5.profile = \"a2dp-sink\"\\n' \"$sink\"\nelse\n  exec sleep 5\nfi\n",
+            "#!/bin/sh\nlog='{}'\nsink='{}'\nprintf '%s\\n' \"$*\" >> \"$log\"\nn=$(wc -l < \"$log\")\nif [ \"$1\" = get-default-sink ]; then\n  if [ \"$n\" -le 2 ]; then sleep 0.7; elif [ \"$n\" -le 4 ]; then sleep 1; fi\n  printf '%s' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" = 2 ]; then\n  sleep 0.7\n  printf 'Sink #1\\n\\tName: %s\\n\\tProperties:\\n\\t\\tapi.bluez5.profile = \"a2dp-sink\"\\n' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" = 4 ]; then\n  sleep 1\n  exit 0\nfi\nif [ \"$n\" = 5 ]; then\n  sleep 1\n  printf 'Card #1\\n\\tName: bluez_card.00_11_22_33_44_55\\n\\tActive Profile: a2dp-sink\\n'\n  exit 0\nfi\nexec sleep 5\n",
             log.display(),
             PIPEWIRE_SINK
         );
@@ -755,8 +766,17 @@ mod tests {
         assert_single_test_child(&output);
         assert_eq!(
             log_contents.lines().collect::<Vec<_>>(),
-            vec!["get-default-sink", "list sinks", "get-default-sink", "list sinks", "list cards"],
-            "slow probes succeed and both stalled profile probes stay in the overall budget"
+            vec![
+                "get-default-sink",
+                "list sinks",
+                "get-default-sink",
+                "list sinks",
+                "list cards",
+                "get-default-sink",
+                "list sinks",
+                "list cards"
+            ],
+            "slow probes succeed, fallback succeeds, and stalled profile probes stay bounded"
         );
     }
 

@@ -26,8 +26,8 @@ It is still gated, so only the affected A2DP environment is changed:
    `device.profile.name = "a2dp_sink"`, with `pactl list cards` active profile
    as fallback). USB/ALSA, HFP/headset profiles, an unset sink, a missing
    `pactl` or a command failure/timeout leave the environment untouched. Each
-   probe keeps its own 1.2-second timeout capped by a shared 2.4-second
-   startup budget, and stays bounded
+   probe keeps its own 1.2-second timeout capped by a shared 3.6-second
+   startup budget (the sum of the three probe timeouts), and stays bounded
    even if a killed command leaves a descendant holding stdout open, so an
    unresponsive audio server cannot stack timeouts before the first window.
 3. **Plugin present**: the bundled `libgstmodoraa2dp.so` resource must be
