@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Icon } from '$lib/components/ui';
 	import { sttStore } from '$lib/stores/stt.svelte';
+	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { chatDraftStore } from '$lib/stores/chat-draft.svelte';
 	import { chatStore } from '$lib/stores/chat.svelte';
 	import { cancelActiveTurn } from '$lib/services/chat/companion-chat';
@@ -52,10 +53,12 @@
 	// Single send path: text plus any queued images
 	function doSend() {
 		if (disabled) return;
-		// Inside the gesture, before any await: iOS Safari refuses later
-		unlockAudioContext();
 		const { text, images } = chatDraftStore.takeAll();
 		if (!text && images.length === 0) return;
+		// Inside the gesture, before any await: iOS Safari refuses later. Only unlock
+		// when speech is enabled; creating the shared context eagerly blocks
+		// WebKitGTK/PipeWire while GStreamer initializes, even for text-only sends.
+		if (modulesStore.isModuleEnabled('speech')) unlockAudioContext();
 		// Keep focus through the pending reply, including a touch on Send.
 		textareaRef?.focus({ preventScroll: true });
 		onSend(text, images);
@@ -75,18 +78,20 @@
 	}
 
 	function handleMicClick() {
-		unlockAudioContext();
+		if (isTranscribing) return;
+		if (isListening) {
+			sttStore.stopListening();
+			return;
+		}
 		if (!sttStore.isSupported()) {
 			sttStore.showUnsupportedError();
 			return;
 		}
-		if (isListening) {
-			sttStore.stopListening();
-		} else {
-			sttStore.startListening((text) => {
-				onSend(text);
-			});
-		}
+		// STT creates its own AudioContext only once it actually starts listening;
+		// the shared TTS context is irrelevant here and must not be touched.
+		sttStore.startListening((text) => {
+			onSend(text);
+		});
 	}
 </script>
 

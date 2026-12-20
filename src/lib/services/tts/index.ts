@@ -108,7 +108,9 @@ export function getSharedAudioContext(): AudioContext {
 
 // iOS Safari keeps an AudioContext suspended unless resume() runs inside a
 // user gesture; the providers' own resume calls happen after the TTS fetch,
-// which no longer counts. Call this synchronously from send and mic handlers.
+// which no longer counts. Call this synchronously from a gesture only when
+// speech will actually play: creating the shared context outside a real audio
+// action blocks WebKitGTK/PipeWire while GStreamer initializes.
 // Checks !== 'running' rather than === 'suspended' because Safari also reports
 // a nonstandard 'interrupted' state after calls or backgrounding.
 export function unlockAudioContext(): void {
