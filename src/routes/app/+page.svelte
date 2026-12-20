@@ -1,6 +1,9 @@
 <script lang="ts">
 	import WakeLockIndicator from '$lib/components/display/WakeLockIndicator.svelte';
 	import VrmScene from '$lib/components/vrm/VrmScene.svelte';
+	import ZHanko from '$lib/components/visual-identity/ZHanko.svelte';
+	import ZRings from '$lib/components/visual-identity/ZRings.svelte';
+	import ZSegRings from '$lib/components/visual-identity/ZSegRings.svelte';
 	import FloatingStatIndicators from '$lib/components/ui/FloatingStatIndicators.svelte';
 	import { TopRightButtons, TopLeftButtons, InfoModal } from '$lib/components/ui';
 	import Toasts from '$lib/components/ui/Toasts.svelte';
@@ -244,10 +247,23 @@
 
 	<main class="main-content" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}
 		bind:clientHeight={availableHeight}
-		style:--chat-dock-height={availableHeight > 0 && availableHeight < 500 ? '70%' : '50%'}>
+		style:--chat-dock-height={availableHeight > 0 && availableHeight < 500 ? '70%' : '50%'}
+		style:--chat-dock-stage-offset={availableHeight > 0 && availableHeight < 500 ? '70cqh' : '50cqh'}>
 		<div class="character-frame" aria-hidden="true" bind:clientWidth={frameWidth} bind:clientHeight={frameHeight}></div>
 		<!-- VRM Stage (Full Background) -->
-		<div class="stage-container">
+		<div class="stage-container" class:companion-stage={!photomodeStore.active}>
+			{#if !photomodeStore.active}
+				<div class="companion-stage-art" class:custom-backdrop={!!effectiveBackdrop} aria-hidden="true">
+					<ZRings corner="bl" count={4} step={44} alpha={0.22} />
+					<ZRings corner="br" count={2} step={36} alpha={0.16} />
+					<ZSegRings />
+					<div class="companion-stage-hanko"><ZHanko /></div>
+					<div class="companion-avatar-plate"></div>
+				</div>
+				{#if personaStore.activeCard.name?.trim()}
+					<p class="companion-stage-name">{personaStore.activeCard.name}</p>
+				{/if}
+			{/if}
 			{#if vrmStore.isLoading || !vrmGalleryStore.modelUrl}
 				<div class="loading-dots" out:fadeFast={{ duration: 300 }}>
 					<span class="dot"></span>
@@ -388,6 +404,88 @@
 		z-index: 0;
 	}
 
+	/* Match the current camera's uncovered region without resizing the canvas or
+	   changing its hit area. Photo mode keeps the original full-viewport scene. */
+	.companion-stage {
+		container-type: size;
+		--stage-left: 0px;
+		--stage-right: 0px;
+		--stage-bottom: 0px;
+		--stage-width: calc(100cqw - var(--stage-left) - var(--stage-right));
+		--stage-height: calc(100cqh - var(--stage-bottom));
+		/* On narrow stages, reserve a gutter for the mark and its clear area. */
+		--plate-width: min(calc(var(--stage-width) - 108px), max(300px, var(--stage-height) * 0.55));
+		--plate-height: max(0px, min(calc(var(--stage-height) - 40px), var(--stage-height) * 0.84));
+		--plate-offset: max(0px, calc(88px - (var(--stage-width) - var(--plate-width)) / 2));
+		--plate-x: calc((var(--stage-left) - var(--stage-right)) / 2 + var(--plate-offset));
+		--plate-y: calc(-1 * var(--stage-bottom) / 2);
+	}
+
+	.docked-chat .companion-stage { --stage-right: var(--chat-dock-width); }
+	.docked-chat.dock-left .companion-stage { --stage-left: var(--chat-dock-width); --stage-right: 0px; }
+	@media (max-width: 720px) {
+		.docked-chat .companion-stage, .docked-chat.dock-left .companion-stage {
+			--stage-left: 0px;
+			--stage-right: 0px;
+			--stage-bottom: var(--chat-dock-stage-offset);
+		}
+	}
+
+	.companion-stage-art {
+		position: absolute;
+		inset: 0 var(--stage-right) var(--stage-bottom) var(--stage-left);
+		z-index: 1;
+		overflow: hidden;
+		pointer-events: none;
+		--grid-ink: color-mix(in srgb, var(--z-ink) 7%, transparent);
+		background-color: var(--z-stage);
+		background-image: linear-gradient(to right, var(--grid-ink) 1px, transparent 1px),
+			linear-gradient(to bottom, var(--grid-ink) 1px, transparent 1px);
+		background-size: 40px 40px, 40px 40px;
+	}
+
+	.companion-stage-hanko { position: absolute; top: 68px; left: 16px; z-index: 1; }
+	.companion-avatar-plate {
+		position: absolute;
+		inset: 50% auto auto 50%;
+		translate: calc(-50% + var(--plate-offset)) -50%;
+		width: var(--plate-width);
+		height: var(--plate-height);
+		border: 2px solid var(--z-ink);
+		background: var(--z-plate);
+		box-shadow: 4px 4px 0 var(--z-shadow);
+	}
+
+	.custom-backdrop, .custom-backdrop .companion-avatar-plate { background-color: transparent; }
+
+	.companion-stage .vrm-stage {
+		/* A paint-only aperture: unlike clip-path, masking preserves pointer hits. */
+		mask: linear-gradient(#000 0 0)
+			calc(50% + var(--plate-x)) calc(50% + var(--plate-y)) /
+			calc(var(--plate-width) - 12px) calc(var(--plate-height) - 12px) no-repeat;
+	}
+
+	.companion-stage-name {
+		position: absolute;
+		z-index: 2;
+		width: var(--plate-width);
+		left: calc(50% + var(--plate-x));
+		top: calc(50% + var(--plate-y) + var(--plate-height) / 2 + 8px);
+		translate: -50% 0;
+		margin: 0;
+		pointer-events: none;
+		overflow-wrap: anywhere;
+		text-align: center;
+		font: 800 11px/1.25 var(--font-display);
+		color: var(--color-text-muted);
+		background: var(--z-stage);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.companion-stage .vrm-stage { transition: none; }
+		.companion-stage .loading-dots .dot { animation: none; }
+	}
+
 	/* Photo-mode background preview sits behind the transparent GL canvas */
 	.photo-bg-layer {
 		position: absolute;
@@ -476,6 +574,50 @@
 	@media (max-width: 720px) {
 		.docked-chat .character-frame, .docked-chat.dock-left .character-frame {
 			left: 0; right: 0; bottom: var(--chat-dock-height);
+		}
+	}
+
+	@media (max-width: 760px) {
+		.main-content {
+			/* The controls end at 48px; the Hanko starts at 68px and includes
+			   6.5px clear space per side. Reserve its whole band above the portrait. */
+			--portrait-top: 148px;
+			--portrait-footer: 28px;
+		}
+
+		.character-frame:has(+ .companion-stage) {
+			top: var(--portrait-top);
+			bottom: var(--portrait-footer);
+		}
+
+		.companion-stage .vrm-stage {
+			/* Reflow vertically instead of clipping pixels with the desktop mask.
+			   The renderer and the camera's available region retain their widths. */
+			top: var(--portrait-top);
+			height: calc(var(--stage-height) - var(--portrait-top) - var(--portrait-footer));
+			mask: none;
+		}
+
+		.companion-stage-art { z-index: auto; }
+		.companion-avatar-plate {
+			inset: var(--portrait-top) 0 var(--portrait-footer);
+			width: auto;
+			height: auto;
+			translate: none;
+			z-index: 2;
+			background: transparent;
+			box-shadow: inset -4px -4px 0 var(--z-shadow);
+		}
+
+		.companion-stage-name {
+			left: calc(50% + (var(--stage-left) - var(--stage-right)) / 2);
+			top: calc(100% - var(--stage-bottom) - var(--portrait-footer) + 8px);
+		}
+	}
+
+	@media (max-width: 720px) {
+		.docked-chat .character-frame:has(+ .companion-stage) {
+			bottom: calc(var(--chat-dock-height) + var(--portrait-footer));
 		}
 	}
 

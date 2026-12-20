@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ARC_COMPACT_STROKE, ARC_STROKE, ARC_VIEWBOX_SIZE, arcSegments, ringGeometry } from './geometry.ts';
+import {
+	ARC_COMPACT_STROKE, ARC_STROKE, ARC_VIEWBOX_SIZE, arcSegments, ringGeometry,
+	SEG_RING_SIZE, segmentedRings
+} from './geometry.ts';
+
+test('ZSegRings fits three segmented quarter circles with a 35% gap', () => {
+	assert.equal(SEG_RING_SIZE, 230);
+	const rings = segmentedRings();
+	assert.equal(rings.length, 3);
+	for (const [index, [ratio, count, stroke]] of [[0.9, 22, 5], [0.68, 17, 4], [0.46, 12, 3]].entries()) {
+		const ring = rings[index];
+		assert.equal(ring.radius, ratio * 230);
+		assert.equal(ring.stroke, stroke);
+		assert.ok(ring.radius + stroke / 2 < 230);
+		assert.ok(Math.abs((ring.arc + ring.gap) * count - Math.PI * ring.radius / 2) < 1e-9);
+		assert.ok(Math.abs(ring.gap / (ring.arc + ring.gap) - 0.35) < 1e-9);
+	}
+});
 
 test('ZArc draws 28 equal segments clockwise from 135° with a 24% gap', () => {
 	const segments = arcSegments(60, true);

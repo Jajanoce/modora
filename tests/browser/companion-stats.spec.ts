@@ -1,6 +1,57 @@
 import { test, expect } from '@playwright/test';
 import { openApp, snap } from './helpers';
 
+for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844]] as const) {
+	test(`Companion stage is static and decorative at ${size}`, async ({ page }) => {
+		await page.setViewportSize({ width, height });
+		await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+		await openApp(page, { chatDisplayMode: 'sidebar' });
+		const art = page.locator('.companion-stage-art');
+		await expect(art).toHaveAttribute('aria-hidden', 'true');
+		await expect(art).toHaveCSS('pointer-events', 'none');
+		await expect(art.locator('a, button, [tabindex]')).toHaveCount(0);
+		await expect(art.locator('.z-rings circle')).toHaveCount(6);
+		await expect(art.locator('.z-seg-rings circle')).toHaveCount(3);
+		await expect(art.locator('.z-seg-rings')).toHaveCSS('animation-name', 'none');
+		await expect(art).toHaveCSS('background-size', '40px 40px, 40px 40px');
+		const plate = art.locator('.companion-avatar-plate');
+		await expect(plate).toHaveCSS('border-top-width', '2px');
+		await expect(page.locator('.companion-stage-name')).toHaveText('Modora');
+		const markBox = (await art.locator('.companion-stage-hanko').boundingBox())!;
+		const plateBox = (await plate.boundingBox())!;
+		const canvas = page.locator('.stage-container canvas').first();
+		await expect(canvas).toBeVisible();
+		if (size === 'desktop') expect(markBox.x + markBox.width).toBeLessThanOrEqual(plateBox.x);
+		else {
+			const controls = await page.locator('.top-left-buttons button, .top-right-buttons button')
+				.filter({ visible: true }).all();
+			expect(controls.length).toBeGreaterThanOrEqual(6);
+			for (const control of controls) {
+				const box = (await control.boundingBox())!;
+				expect(plateBox.y).toBeGreaterThanOrEqual(box.y + box.height);
+				expect(markBox.y).toBeGreaterThanOrEqual(box.y + box.height);
+			}
+			expect(plateBox.y).toBeGreaterThanOrEqual(markBox.y + markBox.height);
+			// Base Companion uses the full viewport width at this breakpoint.
+			const sceneBox = (await canvas.boundingBox())!;
+			expect(sceneBox.width).toBe(width);
+			expect(plateBox.width).toBe(sceneBox.width);
+			expect(plateBox.y).toBe(sceneBox.y);
+			expect(plateBox.height).toBe(sceneBox.height);
+			await expect(page.locator('.stage-container .vrm-stage')).toHaveCSS('mask-image', 'none');
+		}
+		const captureDir = process.env.MODORA_STAGE_CAPTURES;
+		for (const theme of ['day', 'night'] as const) {
+			await page.evaluate((night) => document.documentElement.classList.toggle('dark', night), theme === 'night');
+			const hanko = art.locator(`img[src$="hanko-${theme}-32.svg"]`);
+			await expect(hanko).toBeVisible();
+			await expect(hanko).toHaveCSS('width', '52px');
+			await expect(art.locator(`img:not([src$="hanko-${theme}-32.svg"])`)).toBeHidden();
+			if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-${size}.png`, animations: 'disabled' });
+		}
+	});
+}
+
 for (const mode of ['bubble', 'sidebar']) {
 	test(`${mode} shares the composer and opens read-only stats above its toolbar`, async ({
 		page
@@ -127,6 +178,19 @@ for (const mode of ['bubble', 'sidebar']) {
 			const path = '/src/lib/stores/photomode.svelte.ts';
 			(await import(/* @vite-ignore */ path)).photomodeStore.enter();
 		});
+		const photo = page.getByRole('region', { name: 'Photo mode' });
+		await expect(photo).toBeVisible();
 		await expect(panel).not.toBeVisible();
+		await expect(page.locator('.companion-stage-art')).toHaveCount(0);
+		await expect(page.locator('.stage-container canvas')).toBeVisible();
+		await photo.getByRole('button', { name: 'Exit photo mode' }).click();
+		await expect(photo).not.toBeVisible();
+		await expect(page.locator('.companion-stage-art')).toBeVisible();
+		await trigger.click();
+		await expect(panel).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(panel).not.toBeVisible();
+		await page.getByRole('button', { name: 'Open photo mode' }).click();
+		await expect(photo).toBeVisible();
 	});
 }

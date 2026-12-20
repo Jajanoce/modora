@@ -25,6 +25,18 @@ export function arcSegments(value: number, active: boolean) {
 	return paths.map((path, i) => ({ path, state: i >= lit ? 'off' : active ? 'lit' : 'muted' }));
 }
 
+export const SEG_RING_SIZE = 230;
+const SEG_RING_GAP = 0.35;
+const stageRings = [[0.9, 22, 5], [0.68, 17, 4], [0.46, 12, 3]].map(([ratio, count, stroke]) => {
+	const radius = ratio * SEG_RING_SIZE;
+	const step = Math.PI * radius / 2 / count;
+	return { radius, stroke, arc: step * (1 - SEG_RING_GAP), gap: step * SEG_RING_GAP };
+});
+
+export function segmentedRings() {
+	return stageRings;
+}
+
 export function ringGeometry(count: number, step: number) {
 	const length = Math.floor(count);
 	const size = length * step + 1; // Include the outer half of the 2px stroke.
