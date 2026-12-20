@@ -48,3 +48,18 @@ Playwright tests can force flags before the first call by setting
 `window.__MODORA_PLATFORM_WORKAROUNDS__` (for example
 `{ webkitCompositing: true }`; omitted flags default to false). The override is
 read only when not running inside Tauri.
+
+### View Transitions (S1 / T1)
+
+`src/routes/app/+layout.svelte` wraps app-side navigations (app <-> Settings)
+in `document.startViewTransition` only when `shouldUseViewTransition()` in
+`src/lib/utils/view-transition.ts` allows it. When `webkitCompositing` is true
+(WebKitGTK on CachyOS or Hyprland) transitions are skipped, because snapshotting
+the WebGL page can crash the WebKitGTK compositor when Settings first opens.
+Other Linux environments and the browser keep transitions. The layout starts
+`getPlatformWorkarounds()` right away and keeps a synchronous value; until it
+resolves, transitions are skipped (a missing crossfade is harmless).
+
+Unit coverage lives in `src/lib/utils/view-transition.test.ts`; the browser
+flow is covered in `tests/browser/app-navigation.spec.ts` using the override
+above to exercise both the skipped and default branches.
