@@ -38,6 +38,24 @@ async function prepareOmniVoice(page: Page) {
 	});
 }
 
+test('settings uses Rubik and can load every branded font weight locally', async ({ page }) => {
+	await page.goto('/app/settings/display');
+	await expect(page.getByRole('heading', { name: 'Display', exact: true })).toHaveCSS(
+		'font-family', /^(?:"Rubik"|Rubik),/
+	);
+	const faces = await page.evaluate(async () => {
+		const weights = [
+			['Rubik', [400, 500, 600, 700]],
+			['JetBrains Mono', [500, 600, 700, 800]]
+		] as const;
+		return Promise.all(weights.flatMap(([family, values]) => values.map(async (weight) => {
+			const faces = await document.fonts.load(`${weight} 16px "${family}"`, '¿Café? TÚ · Łódź');
+			return faces.length > 0 && faces.every((face) => face.status === 'loaded');
+		})));
+	});
+	expect(faces).toEqual(Array(8).fill(true));
+});
+
 for (const theme of ['light', 'dark']) {
 	test(`every settings page fits the viewport in ${theme} mode`, async ({ page }) => {
 		test.setTimeout(90_000);

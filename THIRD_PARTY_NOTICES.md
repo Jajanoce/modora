@@ -27,3 +27,21 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+# Rubik
+
+Copyright 2015 The Rubik Project Authors.
+Source: https://github.com/googlefonts/rubik
+
+The bundled WOFF2 is a Latin and Latin Extended subset of the system
+`ttf-rubik-vf` upright variable font, limited to weights 400–700.
+Licensed under the [SIL Open Font License 1.1](static/fonts/rubik/OFL.txt).
+
+# JetBrains Mono
+
+Copyright 2020 The JetBrains Mono Project Authors.
+Source: https://github.com/JetBrains/JetBrainsMono
+
+The bundled WOFF2 files are Latin and Latin Extended subsets of the system
+`ttf-jetbrains-mono` upright fonts at weights 500, 600, 700, and 800.
+Licensed under the [SIL Open Font License 1.1](static/fonts/jetbrains-mono/OFL.txt).

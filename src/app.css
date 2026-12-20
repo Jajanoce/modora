@@ -2,6 +2,47 @@
 @import './lib/styles/app-theme.css';
 @import './lib/styles/app-controls.css';
 
+/* Bundled Latin and Latin Extended fonts. See THIRD_PARTY_NOTICES.md. */
+@font-face {
+	font-family: Rubik;
+	font-style: normal;
+	font-weight: 400 700;
+	font-display: swap;
+	src: url('/fonts/rubik/rubik-latin.woff2') format('woff2');
+}
+
+@font-face {
+	font-family: "JetBrains Mono";
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url('/fonts/jetbrains-mono/jetbrains-mono-500-latin.woff2') format('woff2');
+}
+
+@font-face {
+	font-family: "JetBrains Mono";
+	font-style: normal;
+	font-weight: 600;
+	font-display: swap;
+	src: url('/fonts/jetbrains-mono/jetbrains-mono-600-latin.woff2') format('woff2');
+}
+
+@font-face {
+	font-family: "JetBrains Mono";
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url('/fonts/jetbrains-mono/jetbrains-mono-700-latin.woff2') format('woff2');
+}
+
+@font-face {
+	font-family: "JetBrains Mono";
+	font-style: normal;
+	font-weight: 800;
+	font-display: swap;
+	src: url('/fonts/jetbrains-mono/jetbrains-mono-800-latin.woff2') format('woff2');
+}
+
 /* App tokens. Palettes live in app-theme.css. */
 :root {
 	--font-sans: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;

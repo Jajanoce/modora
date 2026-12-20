@@ -125,7 +125,10 @@ html:has(.app, .overlay-app) {
 	--color-error-fill: var(--t3-error-fill);
 	--color-error-contrast: var(--t3-error-fill-foreground);
 	--color-warning: var(--t3-warning);
-	--font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+	--font-ui: Rubik, system-ui, "Segoe UI", sans-serif;
+	--font-display: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
+	--font-sans: var(--font-ui);
+	--font-mono: var(--font-display);
 	/* Additive Definitiva recipe tokens. Existing radius/size aliases stay intact. */
 	--z-radius: 0px;
 	--z-stroke-width: 2px;

@@ -53,6 +53,30 @@ function luminance(hex: string) {
 const lightSelector = 'html:has(.app, .overlay-app)';
 const darkSelector = 'html.dark:has(.app, .overlay-app)';
 const day = tokens(theme, lightSelector);
+
+for (const [family, weights] of [['Rubik', ['400 700']], ['JetBrains Mono', ['500', '600', '700', '800']]] as const) {
+	test(`${family}: required normal weights use local font files and swap`, () => {
+		const faces = [...`${global}\n${theme}`.matchAll(/@font-face\s*\{([^{}]*)\}/g)]
+			.map(([, body]) => new Map([...body.matchAll(/([\w-]+):\s*([^;]+);/g)]
+				.map(([, name, value]) => [name, value.trim()])))
+			.filter((face) => face.get('font-family')?.replace(/['"]/g, '') === family);
+		assert.deepEqual(faces.map((face) => face.get('font-weight')).sort(), [...weights]);
+		for (const face of faces) {
+			assert.equal(face.get('font-display'), 'swap');
+			assert.equal(face.get('font-style'), 'normal');
+			const src = face.get('src')?.match(/^url\(['"]?(\/fonts\/[\w./-]+\.(?:woff2|ttf))['"]?\) format\(['"](?:woff2|truetype)['"]\)$/);
+			assert.ok(src, `${family} must use a same-origin font asset`);
+			assert.ok(readFileSync(new URL(`../../../static${src[1]}`, import.meta.url)).length > 0);
+		}
+	});
+}
+
+test('the app theme maps sans and mono to the approved typography stacks', () => {
+	assert.equal(day.get('--font-ui'), 'Rubik, system-ui, "Segoe UI", sans-serif');
+	assert.equal(day.get('--font-display'), '"JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, monospace');
+	assert.equal(day.get('--font-sans'), 'var(--font-ui)');
+	assert.equal(day.get('--font-mono'), 'var(--font-display)');
+});
 for (const [mode, overrides] of [['Día', day], ['Noche', tokens(theme, darkSelector)]] as const) {
 	const active = new Map([...day, ...overrides]);
 	function color(name: string): string {
