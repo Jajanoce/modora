@@ -79,13 +79,18 @@ test('isWebGLAvailable: releases a webgl1 fallback probe and tolerates a failing
 	assert.equal(isWebGLAvailable(), true);
 });
 
-test('isWebGLAvailable: caches an unavailable probe result for the same document', () => {
+test('isWebGLAvailable: re-probes after a failed probe until one succeeds, then caches success', () => {
 	let getContextCalls = 0;
+	let available = false;
 	stubDocument(() => {
 		getContextCalls += 1;
-		return null;
+		return available ? {} : null;
 	});
 	assert.equal(isWebGLAvailable(), false);
-	assert.equal(isWebGLAvailable(), false);
 	assert.equal(getContextCalls, 2);
+	available = true;
+	assert.equal(isWebGLAvailable(), true);
+	assert.equal(getContextCalls, 3);
+	assert.equal(isWebGLAvailable(), true);
+	assert.equal(getContextCalls, 3);
 });

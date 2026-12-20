@@ -5,9 +5,9 @@
  * mount a Canvas so the page shows a fallback instead of crashing with an
  * uncaught WebGLRenderer error.
  *
- * The probe context is released immediately and the result is cached per
- * document, so mounting a fresh scene never leaves another live context or
- * probes availability again in the same session.
+ * The probe context is released immediately and only a successful result is
+ * cached per document, so mounting a fresh scene never leaves another live
+ * context, while a transient failure is retried on the next mount.
  */
 const availabilityByDocument = new WeakMap<object, boolean>();
 
@@ -24,8 +24,7 @@ function releaseProbeContext(gl: unknown): void {
 
 export function isWebGLAvailable(): boolean {
 	if (typeof document === 'undefined') return false;
-	const cached = availabilityByDocument.get(document);
-	if (cached !== undefined) return cached;
+	if (availabilityByDocument.get(document) === true) return true;
 
 	let available = false;
 	try {
@@ -36,6 +35,6 @@ export function isWebGLAvailable(): boolean {
 	} catch {
 		available = false;
 	}
-	availabilityByDocument.set(document, available);
+	if (available) availabilityByDocument.set(document, true);
 	return available;
 }
