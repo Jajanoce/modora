@@ -292,10 +292,10 @@
 		align-items: center;
 		gap: 0.5rem;
 		background: var(--bg-primary);
-		border: 1px solid var(--border-subtle);
+		border: var(--chat-frame-width, 1px) solid var(--chat-frame-color, var(--border-subtle));
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
-		border-radius: var(--radius-lg);
+		border-radius: var(--chat-frame-radius, var(--radius-lg));
 		padding: 0.5rem;
 		/* 44px buttons + 0.5rem padding either side: the pill's original stature */
 		height: 60px;
@@ -319,8 +319,8 @@
 	}
 
 	.stacked .input-wrapper {
-		border-radius: var(--radius-xl);
-		border: 1px solid var(--border-subtle);
+		border-radius: var(--chat-frame-radius, var(--radius-xl));
+		border: var(--chat-frame-width, 1px) solid var(--chat-frame-color, var(--border-subtle));
 		box-shadow: none;
 		height: auto;
 		min-height: 116px;
@@ -351,7 +351,7 @@
 	}
 	.stacked .input-wrapper.recording,
 	.stacked .input-wrapper.transcribing {
-		border-color: var(--accent);
+		border-color: var(--chat-frame-color, var(--accent));
 		box-shadow: 0 0 0 2px var(--accent-muted);
 	}
 

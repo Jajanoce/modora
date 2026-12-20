@@ -160,7 +160,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
-		padding: 16px 20px 18px;
+		padding: 16px var(--chat-gutter, 20px) 18px;
 		background: var(--color-bg);
 		border-inline-start: 2px solid var(--z-ink);
 		z-index: 45;
@@ -363,7 +363,21 @@
 		min-height: 0;
 		overscroll-behavior: contain;
 	}
-	@media (max-width: 720px) {
+	@media (width > 760px) {
+		.chat-window.docked, .chat-window.docked.pin-left { border-inline: 0; }
+		:global(.layout-stacked) :is(.messages, .window-header) { display: none; }
+		:global(.layout-stacked) .chat-window.docked {
+			top: auto;
+			inset-inline: 0;
+			width: 100%;
+			height: var(--chat-dock-height);
+			border-inline: 0;
+			border-top: 2px solid var(--chat-divider-color);
+			padding-inline: max(12px, calc((100% - 42rem) / 4));
+			justify-content: flex-end;
+		}
+	}
+	@media (max-width: 760px) {
 		.chat-window.docked,
 		.chat-window.docked.pin-left {
 			top: auto;
@@ -373,7 +387,7 @@
 			height: var(--chat-dock-height);
 			border-inline: 0;
 			border-top: 2px solid var(--z-ink);
-			padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+			padding: 16px 12px calc(18px + env(safe-area-inset-bottom, 0px));
 		}
 	}
 	@media (pointer: coarse) {

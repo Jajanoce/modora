@@ -13,7 +13,7 @@
 	import PhotoStickerLayer from '$lib/components/photomode/PhotoStickerLayer.svelte';
 	import PhotoFramePreview from '$lib/components/photomode/PhotoFramePreview.svelte';
 	import { photomodeStore, PHOTO_FILTERS } from '$lib/stores/photomode.svelte';
-	import { backgroundToCss, type SceneBackground } from '$lib/services/scene-backgrounds';
+	import { backgroundToCss, MODORA_GRID, type SceneBackground } from '$lib/services/scene-backgrounds';
 
 	// Live preview filter shared with the capture composite
 	const photoFilterCss = $derived(
@@ -122,7 +122,14 @@
 	const hasRealContent = $derived(Boolean(latestResponse || (isTyping && typingDotsVisible)));
 	const suppressBubble = $derived(shouldSuppress(modHostStore.projection, hasRealContent));
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
+	import { m } from '$lib/paraglide/messages';
+
 	const dockedChat = $derived(windowMode && !photomodeStore.active);
+	let chatLayout = $state<1 | 2 | 3>(2);
+
+	function cycleChatLayout() {
+		chatLayout = chatLayout === 3 ? 1 : chatLayout === 1 ? 2 : 3;
+	}
 	let availableHeight = $state(0);
 	let frameWidth = $state(0);
 	let frameHeight = $state(0);
@@ -246,19 +253,21 @@
 	{/if}
 
 	<main class="main-content" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}
+		class:layout-stacked={dockedChat && chatLayout === 1}
+		class:layout-avatar={dockedChat && chatLayout === 3}
 		bind:clientHeight={availableHeight}
-		style:--chat-dock-height={availableHeight > 0 && availableHeight < 500 ? '70%' : '50%'}
-		style:--chat-dock-stage-offset={availableHeight > 0 && availableHeight < 500 ? '70cqh' : '50cqh'}>
+		style:--chat-dock-height={availableHeight > 0 && availableHeight < 500 ? '70%' : '50%'}>
 		<div class="character-frame" aria-hidden="true" bind:clientWidth={frameWidth} bind:clientHeight={frameHeight}></div>
 		<!-- VRM Stage (Full Background) -->
 		<div class="stage-container" class:companion-stage={!photomodeStore.active}>
 			{#if !photomodeStore.active}
-				<div class="companion-stage-art" class:custom-backdrop={!!effectiveBackdrop} aria-hidden="true">
+				<div class="companion-stage-art" class:custom-backdrop={!!effectiveBackdrop}
+					class:grid-backdrop={effectiveBackdrop?.type === 'pattern' && effectiveBackdrop.value === MODORA_GRID}
+					aria-hidden="true">
 					<ZRings corner="bl" count={4} step={44} alpha={0.22} />
 					<ZRings corner="br" count={2} step={36} alpha={0.16} />
 					<ZSegRings />
 					<div class="companion-stage-hanko"><ZHanko /></div>
-					<div class="companion-avatar-plate"></div>
 				</div>
 				{#if personaStore.activeCard.name?.trim()}
 					<p class="companion-stage-name">{personaStore.activeCard.name}</p>
@@ -326,7 +335,17 @@
 			/>
 		{/if}
 
-			<!-- Chat window (hides with the rest of the chat UI in photo mode) -->
+		{#if dockedChat}
+			{#if chatLayout !== 1}<span class="layout-divider" aria-hidden="true"></span>{/if}
+			<button
+				type="button"
+				class="layout-cycle z-btn"
+				aria-label={chatLayout === 1 ? m.chat_layout_stacked() : chatLayout === 2 ? m.chat_layout_balanced() : m.chat_layout_avatar()}
+				onclick={cycleChatLayout}
+			><span aria-hidden="true">↻</span></button>
+		{/if}
+
+		<!-- Chat window (hides with the rest of the chat UI in photo mode) -->
 			<ChatWindow
 				open={windowMode}
 				isTyping={isTyping && typingDotsVisible}
@@ -380,14 +399,28 @@
 
 <style>
 	.app-container {
+		--chat-dock-width: 50vw;
+		--chat-gutter: max(clamp(12px, 2vw, 24px), calc((var(--chat-dock-width) - 42rem) / 4));
+		--chat-frame-color: var(--z-ink);
+		--chat-frame-width: 2px;
+		--chat-frame-radius: 0;
+		--chat-divider-color: var(--z-ink);
 		display: flex;
 		flex-direction: column;
 		height: 100%;
 		overflow: hidden;
 	}
 
+	:global(html.dark) .app-container { --chat-frame-color: var(--color-signal); --chat-divider-color: white; }
+	.app-container:has(.layout-avatar) { --chat-dock-width: 25vw; --chat-gutter: 12px; }
+	@media (width > 760px) {
+		.app-container:has(.docked-chat:not(.layout-stacked)) :global(.top-right-buttons) { right: var(--chat-gutter); }
+		.app-container:has(.docked-chat.dock-left:not(.layout-stacked)) :global(.top-right-buttons) {
+			right: calc(100% - var(--chat-dock-width) + var(--chat-gutter));
+		}
+	}
+
 	.main-content {
-		--chat-dock-width: clamp(320px, 36vw, 440px);
 		--chat-dock-height: 50%;
 		min-height: 0;
 		flex: 1;
@@ -404,36 +437,43 @@
 		z-index: 0;
 	}
 
-	/* Match the current camera's uncovered region without resizing the canvas or
-	   changing its hit area. Photo mode keeps the original full-viewport scene. */
-	.companion-stage {
-		container-type: size;
+	.docked-chat {
+		--stage-left: 0px;
+		--stage-right: var(--chat-dock-width);
+		--stage-bottom: 0px;
+	}
+	.docked-chat.dock-left {
+		--stage-left: var(--chat-dock-width);
+		--stage-right: 0px;
+	}
+	:is(.layout-stacked, .layout-stacked.dock-left) {
 		--stage-left: 0px;
 		--stage-right: 0px;
-		--stage-bottom: 0px;
-		--stage-width: calc(100cqw - var(--stage-left) - var(--stage-right));
-		--stage-height: calc(100cqh - var(--stage-bottom));
-		/* On narrow stages, reserve a gutter for the mark and its clear area. */
-		--plate-width: min(calc(var(--stage-width) - 108px), max(300px, var(--stage-height) * 0.55));
-		--plate-height: max(0px, min(calc(var(--stage-height) - 40px), var(--stage-height) * 0.84));
-		--plate-offset: max(0px, calc(88px - (var(--stage-width) - var(--plate-width)) / 2));
-		--plate-x: calc((var(--stage-left) - var(--stage-right)) / 2 + var(--plate-offset));
-		--plate-y: calc(-1 * var(--stage-bottom) / 2);
+		--stage-bottom: var(--chat-dock-height);
+	}
+	.docked-chat :is(.stage-container, .character-frame) {
+		inset: 0 var(--stage-right) var(--stage-bottom) var(--stage-left);
 	}
 
-	.docked-chat .companion-stage { --stage-right: var(--chat-dock-width); }
-	.docked-chat.dock-left .companion-stage { --stage-left: var(--chat-dock-width); --stage-right: 0px; }
-	@media (max-width: 720px) {
-		.docked-chat .companion-stage, .docked-chat.dock-left .companion-stage {
-			--stage-left: 0px;
-			--stage-right: 0px;
-			--stage-bottom: var(--chat-dock-stage-offset);
-		}
+	.layout-cycle, .layout-divider { position: absolute; z-index: 46; left: calc(100% - var(--chat-dock-width)); }
+	.layout-divider { inset-block: 0; width: 2px; translate: -50% 0; background: var(--chat-divider-color); pointer-events: none; }
+	.layout-cycle {
+		top: 50%;
+		translate: -50% -50%;
+		width: 32px;
+		height: 32px;
+		padding: 0;
+		justify-content: center;
+	}
+	.dock-left :is(.layout-cycle, .layout-divider) { left: var(--chat-dock-width); }
+	:is(.layout-stacked, .layout-stacked.dock-left) .layout-cycle {
+		left: 50%;
+		top: calc(100% - var(--chat-dock-height));
 	}
 
 	.companion-stage-art {
 		position: absolute;
-		inset: 0 var(--stage-right) var(--stage-bottom) var(--stage-left);
+		inset: 0;
 		z-index: 1;
 		overflow: hidden;
 		pointer-events: none;
@@ -445,41 +485,21 @@
 	}
 
 	.companion-stage-hanko { position: absolute; top: 68px; left: 16px; z-index: 1; }
-	.companion-avatar-plate {
-		position: absolute;
-		inset: 50% auto auto 50%;
-		translate: calc(-50% + var(--plate-offset)) -50%;
-		width: var(--plate-width);
-		height: var(--plate-height);
-		border: 2px solid var(--z-ink);
-		background: var(--z-plate);
-		box-shadow: 4px 4px 0 var(--z-shadow);
-	}
-
-	.custom-backdrop, .custom-backdrop .companion-avatar-plate { background-color: transparent; }
-
-	.companion-stage .vrm-stage {
-		z-index: 3;
-		/* A paint-only aperture: unlike clip-path, masking preserves pointer hits. */
-		mask: linear-gradient(#000 0 0)
-			calc(50% + var(--plate-x)) calc(50% + var(--plate-y)) /
-			calc(var(--plate-width) - 12px) calc(var(--plate-height) - 12px) no-repeat;
-	}
+	.custom-backdrop { background-color: transparent; }
+	.grid-backdrop { background-image: none; }
+	@media (width > 760px) { .docked-chat .companion-stage-name { display: none; } }
+	.companion-stage .vrm-stage { z-index: 3; }
 
 	.companion-stage-name {
 		position: absolute;
-		z-index: 2;
-		width: var(--plate-width);
-		left: calc(50% + var(--plate-x));
-		top: calc(50% + var(--plate-y) + var(--plate-height) / 2 + 8px);
-		translate: -50% 0;
+		z-index: 4;
+		inset: auto 16px 8px;
 		margin: 0;
 		pointer-events: none;
 		overflow-wrap: anywhere;
 		text-align: center;
 		font: 800 11px/1.25 var(--font-display);
 		color: var(--color-text-muted);
-		background: var(--z-stage);
 	}
 
 	@media (prefers-reduced-motion: reduce) {
@@ -570,61 +590,26 @@
 		}
 	}
 
-	.docked-chat .character-frame { right: var(--chat-dock-width); }
-	.docked-chat.dock-left .character-frame { left: var(--chat-dock-width); right: 0; }
-	@media (max-width: 720px) {
-		.docked-chat .character-frame, .docked-chat.dock-left .character-frame {
-			left: 0; right: 0; bottom: var(--chat-dock-height);
-		}
-	}
-
 	@media (max-width: 760px) {
 		.main-content {
-			/* The controls end at 48px; the Hanko starts at 68px and includes
-			   6.5px clear space per side. Reserve its whole band above the portrait. */
 			--portrait-top: 148px;
 			--portrait-footer: 28px;
 		}
-
+		.docked-chat, .docked-chat.dock-left {
+			--stage-left: 0px;
+			--stage-right: 0px;
+			--stage-bottom: var(--chat-dock-height);
+		}
+		.layout-cycle, .layout-divider { display: none; }
 		.character-frame:has(+ .companion-stage) {
 			top: var(--portrait-top);
-			bottom: var(--portrait-footer);
+			bottom: calc(var(--stage-bottom, 0px) + var(--portrait-footer));
 		}
-
 		.companion-stage .vrm-stage {
-			/* Above the unstacked art, below the transparent plate's frame. */
-			z-index: 1;
-			/* Reflow vertically instead of clipping pixels with the desktop mask.
-			   The renderer and the camera's available region retain their widths. */
 			top: var(--portrait-top);
-			height: calc(var(--stage-height) - var(--portrait-top) - var(--portrait-footer));
-			mask: none;
+			height: max(0px, calc(100% - var(--portrait-top) - var(--portrait-footer)));
 		}
-
-		.companion-stage-art { z-index: auto; }
-		.companion-avatar-plate {
-			inset: var(--portrait-top) 0 var(--portrait-footer);
-			width: auto;
-			height: auto;
-			translate: none;
-			z-index: 2;
-			background: transparent;
-			box-shadow: inset -4px -4px 0 var(--z-shadow);
-		}
-
-		.companion-stage-name {
-			left: calc(50% + (var(--stage-left) - var(--stage-right)) / 2);
-			top: calc(100% - var(--stage-bottom) - var(--portrait-footer) + 8px);
-		}
-
-		/* The immersive composer occupies the caption's footer on narrow screens. */
 		.main-content:not(.docked-chat) .companion-stage-name { display: none; }
-	}
-
-	@media (max-width: 720px) {
-		.docked-chat .character-frame:has(+ .companion-stage) {
-			bottom: calc(var(--chat-dock-height) + var(--portrait-footer));
-		}
 	}
 
 	.wake-status { position: fixed; top: 68px; left: 1rem; z-index: 46; }

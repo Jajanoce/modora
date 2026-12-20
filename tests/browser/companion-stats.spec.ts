@@ -13,16 +13,16 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 		await expect(art.locator('.z-rings circle')).toHaveCount(6);
 		await expect(art.locator('.z-seg-rings circle')).toHaveCount(3);
 		await expect(art.locator('.z-seg-rings')).toHaveCSS('animation-name', 'none');
-		await expect(art).toHaveCSS('background-size', '40px 40px, 40px 40px');
-		const plate = art.locator('.companion-avatar-plate');
-		await expect(plate).toHaveCSS('border-top-width', '2px');
+		const backdrop = page.locator('.photo-bg-layer');
+		await expect(backdrop).toHaveCSS('background-size', '40px 40px, 40px 40px');
+		await expect(backdrop).toHaveCSS('background-image', /linear-gradient.*linear-gradient/);
+		await expect(art.locator('.companion-avatar-plate')).toHaveCount(0);
 		await expect(page.locator('.companion-stage-name')).toHaveText('Modora');
 		const markBox = (await art.locator('.companion-stage-hanko').boundingBox())!;
 		const wake = page.getByRole('button', { name: /Turn off keep screen awake/ });
 		await expect(wake).toBeVisible();
 		const wakeBox = (await wake.boundingBox())!;
 		expect(markBox.x + markBox.width).toBeLessThanOrEqual(wakeBox.x);
-		const plateBox = (await plate.boundingBox())!;
 		const canvas = page.locator('.stage-container canvas').first();
 		await expect(canvas).toBeVisible();
 		await page.evaluate(async () => {
@@ -42,24 +42,19 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 			const path = '/src/lib/stores/vrm.svelte.ts';
 			(await import(/* @vite-ignore */ path)).vrmStore.setLoading(false);
 		});
-		if (size === 'desktop') expect(markBox.x + markBox.width).toBeLessThanOrEqual(plateBox.x);
-		else {
-			const controls = await page.locator('.top-left-buttons button, .top-right-buttons button')
-				.filter({ visible: true }).all();
-			expect(controls.length).toBeGreaterThanOrEqual(6);
-			for (const control of controls) {
+		const sceneBox = (await canvas.boundingBox())!;
+		const artBox = (await art.boundingBox())!;
+		expect(sceneBox.x).toBe(artBox.x);
+		expect(sceneBox.width).toBe(artBox.width);
+		await expect(stage.locator('.vrm-stage')).toHaveCSS('mask-image', 'none');
+		if (size === 'narrow') {
+			await expect(page.getByRole('button', { name: /^Change layout:/ })).toBeHidden();
+			expect(sceneBox.width).toBe(width);
+			expect(sceneBox.y).toBeGreaterThanOrEqual(markBox.y + markBox.height);
+			for (const control of await page.locator('.top-left-buttons button, .top-right-buttons button').filter({ visible: true }).all()) {
 				const box = (await control.boundingBox())!;
-				expect(plateBox.y).toBeGreaterThanOrEqual(box.y + box.height);
 				expect(markBox.y).toBeGreaterThanOrEqual(box.y + box.height);
 			}
-			expect(plateBox.y).toBeGreaterThanOrEqual(markBox.y + markBox.height);
-			// Base Companion uses the full viewport width at this breakpoint.
-			const sceneBox = (await canvas.boundingBox())!;
-			expect(sceneBox.width).toBe(width);
-			expect(plateBox.width).toBe(sceneBox.width);
-			expect(plateBox.y).toBe(sceneBox.y);
-			expect(plateBox.height).toBe(sceneBox.height);
-			await expect(page.locator('.stage-container .vrm-stage')).toHaveCSS('mask-image', 'none');
 		}
 		const captureDir = process.env.MODORA_STAGE_CAPTURES;
 		for (const theme of ['day', 'night'] as const) {
@@ -72,6 +67,75 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 		}
 	});
 }
+
+
+test('sidebar layout cycles on the divider and keeps stats and photo mode usable', { tag: '@avatar' }, async ({ page }) => {
+	// Three photo-mode round trips with a live software-rendered avatar.
+	test.setTimeout(120_000);
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'sidebar' });
+	const cycle = page.getByRole('button', { name: /^Change layout:/ });
+	const stage = page.locator('.stage-container');
+	const canvas = stage.locator('canvas').first();
+	const panel = page.getByRole('region', { name: 'Chat window' });
+	// Compare a grid line with its adjacent cell in the composited scene, over the live canvas.
+	const pixels = await page.screenshot({ clip: { x: 40, y: 55, width: 4, height: 1 } });
+	const [line, cell] = await page.evaluate(async (base64) => {
+		const image = new Image();
+		image.src = `data:image/png;base64,${base64}`;
+		await image.decode();
+		const context = document.createElement('canvas').getContext('2d')!;
+		context.drawImage(image, 0, 0);
+		const { data } = context.getImageData(0, 0, 4, 1);
+		return [data[0], data[8]];
+	}, pixels.toString('base64'));
+	expect(Math.abs(cell - line)).toBeGreaterThan(5);
+	for (const [mode, fraction] of [['Balanced', 0.5], ['Avatar', 0.75], ['Stacked', 1]] as const) {
+		await expect(cycle).toHaveAccessibleName(`Change layout: ${mode}`);
+		const scene = (await stage.boundingBox())!;
+		const chat = (await panel.boundingBox())!;
+		const button = (await cycle.boundingBox())!;
+		expect(scene.width / 1280).toBeCloseTo(fraction, 2);
+		if (fraction === 1) {
+			expect(chat.width).toBe(1280);
+			expect(chat.y).toBeCloseTo(scene.y + scene.height, 0);
+			expect(button.y + button.height / 2).toBeCloseTo(chat.y, 0);
+		} else {
+			expect(chat.x).toBeCloseTo(scene.x + scene.width, 0);
+			expect(chat.width / 1280).toBeCloseTo(1 - fraction, 2);
+			expect(button.x + button.width / 2).toBeCloseTo(chat.x, 0);
+		}
+		await expect.poll(() => canvas.evaluate((node) => {
+			const el = node as HTMLCanvasElement;
+			return Math.abs(el.width / el.height - el.clientWidth / el.clientHeight);
+		})).toBeLessThan(0.01);
+		expect((await canvas.boundingBox())!.width).toBe(scene.width);
+		const stats = page.getByRole('button', { name: 'Companion stats', exact: true });
+		await stats.click();
+		await expect(page.getByRole('dialog', { name: 'Companion stats' })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await page.getByRole('button', { name: 'Open photo mode' }).click();
+		const photo = page.getByRole('region', { name: 'Photo mode' });
+		await expect(photo).toBeVisible();
+		await expect(cycle).toBeHidden();
+		await photo.getByRole('button', { name: 'Exit photo mode' }).click();
+		await expect(cycle).toHaveAccessibleName(`Change layout: ${mode}`);
+		if (mode === 'Balanced') {
+			await cycle.focus();
+			await page.keyboard.press('Tab');
+			await page.keyboard.press('Shift+Tab');
+			await expect(cycle).toBeFocused();
+			await expect(cycle).toHaveCSS('outline-width', '3px');
+			await page.keyboard.press('Enter');
+			await expect(cycle).toBeFocused();
+		} else await cycle.click();
+	}
+	await expect(cycle).toHaveAccessibleName('Change layout: Balanced');
+	await page.setViewportSize({ width: 760, height: 800 });
+	await expect(cycle).toBeHidden();
+	expect((await panel.boundingBox())!.width).toBe(760);
+});
 
 for (const mode of ['bubble', 'sidebar']) {
 	test(`${mode} shares the composer and opens read-only stats above its toolbar`, async ({
