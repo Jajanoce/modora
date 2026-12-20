@@ -129,12 +129,45 @@ test('shared fields and open dropdowns retain the Definitiva focus ring', () => 
 	for (const token of ['--z-focus-width', '--z-focus-offset']) assert.equal(day.get(token), '3px');
 });
 
-const topLevelControls = controls.replace(/@media[^{}]+\{(?:[^{}]|\{[^{}]*\})*\}/g, '');
-const controlRules = [...topLevelControls.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-	.flatMap(([, head, body]) => head.replace(/\/\*[\s\S]*?\*\//g, '').split(/,\s*\n/).map((selector) => ({
-		selector: selector.trim(),
-		declarations: new Map([...body.matchAll(/([\w-]+):\s*([^;]+);/g)].map(([, key, val]) => [key, val.trim()]))
-	})));
+// Only unconditional, flat rules are relevant to these recipe assertions.
+function readControlRules(css: string) {
+	const flat = css.replace(/\/\*[\s\S]*?\*\//g, '')
+		.replace(/@media[^{}]+\{(?:[^{}]|\{[^{}]*\})*\}/g, '');
+	return [...flat.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, head, body], order) => {
+		// Commas inside functional pseudo-classes or attributes are not list separators.
+		const selectors: string[] = [];
+		let depth = 0;
+		let start = 0;
+		for (const token of head.matchAll(/"[^"]*"|'[^']*'|[()[\],]/g)) {
+			if (token[0] === '(' || token[0] === '[') depth++;
+			if (token[0] === ')' || token[0] === ']') depth--;
+			if (depth === 0 && token[0] === ',') {
+				selectors.push(head.slice(start, token.index));
+				start = token.index + 1;
+			}
+		}
+		selectors.push(head.slice(start));
+		const declarations = new Map([...body.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)]
+			.map(([, key, value]) => [key, value.trim()]));
+		return selectors.map((selector) => ({ selector: selector.trim(), order, declarations }));
+	});
+}
+
+const controlRules = readControlRules(controls);
+
+test('recipe oracle splits inline lists, preserves nested commas and applies later equal-specificity rules', () => {
+	const rules = readControlRules(`
+		.a, .b:not(.c, .d) { color : red; opacity: 1 }
+		/* Ignore .a { color: pink } */
+		@media (pointer: coarse) { .a { color: green } }
+		.a { color: blue }
+	`);
+	assert.deepEqual(rules.map(({ selector }) => selector), ['.a', '.b:not(.c, .d)', '.a']);
+	const declarations = new Map(rules.filter(({ selector }) => selector === '.a')
+		.flatMap(({ declarations }) => [...declarations]));
+	assert.equal(declarations.get('color'), 'blue');
+	assert.equal(declarations.get('opacity'), '1');
+});
 
 function recipe(selector: string, properties: Record<string, string>) {
 	const matching = controlRules.filter((rule) => rule.selector === selector);
@@ -194,18 +227,18 @@ test('the threshold focus ring wins over the legacy range outline reset only ins
 	// Match the competing input selectors; both :has() alternatives contribute one class.
 	const candidates = controlRules.filter(({ selector }) =>
 		/^(?:html:has\(\.app, \.overlay-app\) )?(?:\.z-thr )?input\[type="range"\]:focus-visible$/.test(selector));
-	function winner(inThreshold: boolean) {
+	function winner(inThreshold: boolean, property: string) {
 		return candidates.filter(({ selector, declarations }) =>
-			(inThreshold || !selector.includes('.z-thr')) && declarations.has('outline'))
-			.map(({ selector, declarations }, order) => ({
-				declarations, order,
+			(inThreshold || !selector.includes('.z-thr')) && declarations.has(property))
+			.map(({ selector, declarations, order }) => ({
+				value: declarations.get(property), order,
 				classes: 2 + Number(selector.includes(':has(')) + Number(selector.includes('.z-thr')),
 				types: 1 + Number(selector.startsWith('html'))
-			})).sort((a, b) => b.classes - a.classes || b.types - a.types || b.order - a.order)[0]?.declarations;
+			})).sort((a, b) => b.classes - a.classes || b.types - a.types || b.order - a.order)[0]?.value;
 	}
-	assert.equal(winner(false)?.get('outline'), 'none');
-	assert.equal(winner(true)?.get('outline'), 'var(--z-focus-width) solid var(--color-focus)');
-	assert.equal(winner(true)?.get('outline-offset'), 'var(--z-focus-offset)');
+	assert.equal(winner(false, 'outline'), 'none');
+	assert.equal(winner(true, 'outline'), 'var(--z-focus-width) solid var(--color-focus)');
+	assert.equal(winner(true, 'outline-offset'), 'var(--z-focus-offset)');
 });
 
 test('the coarse-pointer chip target overrides the 24px base target', () => {
@@ -213,6 +246,11 @@ test('the coarse-pointer chip target overrides the 24px base target', () => {
 	const base = /(?:^|\n)\.z-chip\s*\{[^{}]*min-height:\s*24px;/.exec(controls);
 	const coarse = /@media \(pointer: coarse\)\s*\{\s*[^{}]*\.z-chip\b[^{}]*\{[^{}]*min-height:\s*44px;/.exec(controls);
 	assert.ok(base && coarse && coarse.index > base.index, 'Coarse chip rule must follow the compact base recipe');
+});
+
+test('base quarters use the approved fill and ring opacities', () => {
+	recipe('.z-quarter__fill', { fill: 'var(--color-text)', 'fill-opacity': '0.07' });
+	recipe('.z-quarter__ring', { stroke: 'var(--color-text)', 'stroke-opacity': '0.30' });
 });
 
 test('hot quarter paint stays behind card content regardless of markup order', () => {
@@ -235,7 +273,8 @@ for (const [part, geometry] of [
 	['Quarter', [/radius = 92/, /class:z-quarter--hot=\{hot\}/,
 		/class="z-quarter__fill" cx="0" cy="0" r=\{radius\}/,
 		/class="z-quarter__ring" cx="0" cy="0" r=\{innerRadius \?\? radius \* 0\.67\}/]],
-	['Rings', [/length: count/, /cx="0" cy="0" r=\{\(i \+ 1\) \* step\}/, /alpha = 0\.22/, /stroke-opacity=\{alpha\}/]]
+	['Rings', [/ringGeometry\(count, step\)/, /geometry\.radii as radius/, /cx="0" cy="0" r=\{radius\}/, /alpha = 0\.22/, /stroke-opacity=\{alpha\}/,
+		/width=\{geometry\.size\}/, /height=\{geometry\.size\}/, /viewBox="0 0 \{geometry\.size\} \{geometry\.size\}"/]]
 ] as const) {
 	test(`Z${part}: corner-origin geometry is hidden from assistive technology and pointer hit tests`, () => {
 		const markup = readFileSync(new URL(`../components/visual-identity/Z${part}.svelte`, import.meta.url), 'utf8');

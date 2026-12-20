@@ -22,11 +22,32 @@
 	const stateKey = $derived(process.state === 'running' && process.mic === 'paused' ? 'paused' : process.state);
 </script>
 
-<section class="process-section" aria-label="Process">
-	<h4>Process</h4>
-	<div class="process-status">
-		<span class="ui-badge process-badge process-state" data-state={stateKey} aria-live="polite">{processLabel(process)}</span>
-		<span class="ui-badge process-badge">Microphone: {micLabel(process.mic)}</span>
+<section class="z-card process-section" aria-label="Process">
+	<div class="z-runtime">
+		<span class="z-num z-runtime__number" aria-hidden="true">R01</span>
+		<div class="z-runtime__readout">
+			<h4 class="z-runtime__label">Process</h4>
+			<div class="z-runtime__status" data-state={stateKey} aria-live="polite">
+				<span class="z-runtime__dot" aria-hidden="true"></span>
+				{processLabel(process)}
+			</div>
+		</div>
+		<div class="z-runtime__actions">
+			<button type="button" class="z-btn z-btn--small" disabled={locked || !active || !actions.start} onclick={start}>Start process</button>
+			<button type="button" class="z-btn z-btn--small" disabled={locked || !actions.stop} onclick={stop}>Stop process</button>
+		</div>
+	</div>
+	<div class="z-rule--dashed" aria-hidden="true"></div>
+	<div class="z-runtime">
+		<span class="z-num z-runtime__number" aria-hidden="true">R02</span>
+		<div class="z-runtime__status" data-state={process.mic}>
+			<span class="z-runtime__dot" aria-hidden="true"></span>
+			<span class="z-runtime__label">Microphone:</span> {micLabel(process.mic)}
+		</div>
+		<div class="z-runtime__actions">
+			<button type="button" class="z-btn z-btn--small" disabled={locked || !actions.pause} onclick={pause}>Pause microphone</button>
+			<button type="button" class="z-btn z-btn--small" disabled={locked || !actions.resume} onclick={resume}>Resume microphone</button>
+		</div>
 	</div>
 	{#if process.failures > 0}<p class="process-detail">Consecutive failures: {process.failures}</p>{/if}
 	{#if lastErrorMessage}<p class="process-detail">Last error: {lastErrorMessage}</p>{/if}
@@ -35,24 +56,11 @@
 	{/if}
 	{#if !active}<p class="hint">Activate this mod to start its process.</p>{/if}
 	{#if error}<p role="alert">{error}</p>{/if}
-	<div class="process-actions">
-		<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !active || !actions.start} onclick={start}>Start process</button>
-		<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !actions.stop} onclick={stop}>Stop process</button>
-		<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !actions.pause} onclick={pause}>Pause microphone</button>
-		<button type="button" class="btn btn-sm btn-secondary" disabled={locked || !actions.resume} onclick={resume}>Resume microphone</button>
-	</div>
 </section>
 
 <style>
-	.process-section { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-secondary); }
-	.process-section h4 { margin: 0; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
-	.process-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-	.process-section .process-badge { min-height: 20px; padding: 0 8px; border-radius: var(--radius-full); }
-	.process-section .process-state[data-state='running'] { background: color-mix(in srgb, var(--color-success) 14%, transparent); color: var(--color-success); }
-	.process-section .process-state[data-state='crashed'] { background: var(--color-error-bg); color: var(--color-error-text); }
-	.process-section .process-state:is([data-state='paused'], [data-state='disabled']) { background: color-mix(in srgb, var(--color-warning) 16%, transparent); color: var(--text-primary); }
+	.process-section { display: flex; flex-direction: column; gap: 10px; }
 	.process-detail { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
 	.hint { margin: 0; color: var(--text-secondary); }
 	p[role='alert'] { margin: 0; font-size: 13px; color: var(--color-error); }
-	.process-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>
