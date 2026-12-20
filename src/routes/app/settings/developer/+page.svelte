@@ -421,12 +421,48 @@
 	}
 
 	.viewport {
+		position: relative;
 		flex: 1;
 		min-height: 400px;
 		background: var(--bg-secondary);
 		border-radius: var(--radius-lg);
-		overflow: hidden;
 		box-shadow: var(--shadow-sm);
+	}
+
+	/* Paint the rounded corners over the canvas instead of clipping the canvas
+	   ancestor: an overflow-clipped rounded layer forced WebKitGTK to mask every
+	   frame of the preview. The masks match the page behind the frame. */
+	.viewport::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		pointer-events: none;
+		background:
+			radial-gradient(
+					circle var(--radius-lg) at 100% 100%,
+					transparent calc(100% - 0.5px),
+					var(--bg-page) 100%
+				)
+				top left / var(--radius-lg) var(--radius-lg) no-repeat,
+			radial-gradient(
+					circle var(--radius-lg) at 0% 100%,
+					transparent calc(100% - 0.5px),
+					var(--bg-page) 100%
+				)
+				top right / var(--radius-lg) var(--radius-lg) no-repeat,
+			radial-gradient(
+					circle var(--radius-lg) at 100% 0%,
+					transparent calc(100% - 0.5px),
+					var(--bg-page) 100%
+				)
+				bottom left / var(--radius-lg) var(--radius-lg) no-repeat,
+			radial-gradient(
+					circle var(--radius-lg) at 0% 0%,
+					transparent calc(100% - 0.5px),
+					var(--bg-page) 100%
+				)
+				bottom right / var(--radius-lg) var(--radius-lg) no-repeat;
 	}
 
 	.viewport-controls {

@@ -22,15 +22,19 @@
 	let { centered = false, locked = false, overlay = false, framing }: Props = $props();
 	let mounted = $state(false);
 	let webglError = $state(false);
+	let sceneRenderer: WebGLRenderer | null = null;
+	let contextDisposed = false;
 
 	// Custom renderer factory for screenshot support
 	function createRenderer(canvas: HTMLCanvasElement) {
 		// Handle GPU context loss (driver crash, sleep, etc.)
 		canvas.addEventListener('webglcontextlost', (e) => {
+			if (contextDisposed) return;
 			e.preventDefault();
 			console.warn('WebGL context lost — will restore automatically');
 		});
 		canvas.addEventListener('webglcontextrestored', () => {
+			if (contextDisposed) return;
 			console.warn('WebGL context restored');
 		});
 
@@ -51,6 +55,7 @@
 
 			renderer.outputColorSpace = SRGBColorSpace;
 			renderer.toneMapping = NoToneMapping;
+			sceneRenderer = renderer;
 
 			return renderer;
 		} catch (err) {
@@ -84,16 +89,36 @@
 
 		// Pre-generate thumbnails for models without previews. Wait for storage
 		// init first, otherwise saved previews look missing and get regenerated.
+		// The shared run dedupes overlapping mounts and stops if this one unmounts.
+		let cancelled = false;
 		vrmGalleryStore.whenReady().then(() => {
+			if (cancelled) return;
 			const modelsNeedingThumbnails = vrmGalleryStore.models.filter((m) => !m.previewUrl);
 			if (modelsNeedingThumbnails.length > 0) {
-				preGenerateThumbnails(modelsNeedingThumbnails, (modelId, dataUrl) => {
-					vrmGalleryStore.setModelPreview(modelId, dataUrl);
-				});
+				preGenerateThumbnails(
+					modelsNeedingThumbnails,
+					(modelId, dataUrl) => {
+						if (!cancelled) vrmGalleryStore.setModelPreview(modelId, dataUrl);
+					},
+					{ isCancelled: () => cancelled }
+				);
 			}
 		});
 
-		return () => cancelGate?.();
+		return () => {
+			cancelled = true;
+			cancelGate?.();
+			const renderer = sceneRenderer;
+			sceneRenderer = null;
+			if (renderer) {
+				// Threlte disposes the renderer but never forces the context loss;
+				// WebKitGTK keeps the old context alive and the next Canvas adds another.
+				contextDisposed = true;
+				renderer.setAnimationLoop(null);
+				renderer.dispose();
+				renderer.forceContextLoss();
+			}
+		};
 	});
 </script>
 
