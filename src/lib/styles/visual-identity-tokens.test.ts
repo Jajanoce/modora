@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const theme = readFileSync(new URL('./app-theme.css', import.meta.url), 'utf8');
+const controls = readFileSync(new URL('./app-controls.css', import.meta.url), 'utf8');
 const global = readFileSync(new URL('../../app.css', import.meta.url), 'utf8').replace(/^@import[^;]+;/gm, '');
 const palette = [
 	['--color-bg', '#F4F2ED', '#131312'],
@@ -120,7 +121,6 @@ for (const [mode, overrides] of [['Día', day], ['Noche', tokens(theme, darkSele
 }
 
 test('shared fields and open dropdowns retain the Definitiva focus ring', () => {
-	const controls = readFileSync(new URL('./app-controls.css', import.meta.url), 'utf8');
 	const rule = controls.match(/[^{}]*\.ui-select-trigger[^{}]*\.settings-field[^{}]*:focus-visible[^{}]*\{([^{}]*)\}/);
 	assert.ok(rule, 'Missing shared field focus rule');
 	assert.match(rule[1], /outline:\s*var\(--z-focus-width\) solid var\(--color-focus\);/);
@@ -128,6 +128,125 @@ test('shared fields and open dropdowns retain the Definitiva focus ring', () => 
 	assert.match(rule[0], /\.ui-select-trigger[^{}]*\[data-state='open'\]/);
 	for (const token of ['--z-focus-width', '--z-focus-offset']) assert.equal(day.get(token), '3px');
 });
+
+const topLevelControls = controls.replace(/@media[^{}]+\{(?:[^{}]|\{[^{}]*\})*\}/g, '');
+const controlRules = [...topLevelControls.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+	.flatMap(([, head, body]) => head.replace(/\/\*[\s\S]*?\*\//g, '').split(/,\s*\n/).map((selector) => ({
+		selector: selector.trim(),
+		declarations: new Map([...body.matchAll(/([\w-]+):\s*([^;]+);/g)].map(([, key, val]) => [key, val.trim()]))
+	})));
+
+function recipe(selector: string, properties: Record<string, string>) {
+	const matching = controlRules.filter((rule) => rule.selector === selector);
+	assert.ok(matching.length, `Missing recipe: ${selector}`);
+	const declarations = new Map(matching.flatMap((rule) => [...rule.declarations]));
+	for (const [key, value] of Object.entries(properties)) assert.equal(declarations.get(key), value, `${selector} ${key}`);
+}
+
+test('ZBtn has three tones, two sizes, and enabled-only hover and press', () => {
+	recipe('.z-btn', { background: 'var(--z-paper)', color: 'var(--color-text)', padding: '9px 18px',
+		'font-size': '14px', 'font-weight': '700', 'box-shadow': 'var(--z-shadow-raised)',
+		transition: 'transform 80ms ease-out, box-shadow 80ms ease-out' });
+	recipe('.z-btn--signal', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
+	recipe('.z-btn--ink', { background: 'var(--color-action)', color: 'var(--color-on-action)' });
+	recipe('.z-btn--small', { padding: '4px 12px', 'font-size': '13px' });
+	recipe('.z-btn:hover:not(:disabled)', { 'text-decoration': 'underline' });
+	recipe('.z-btn:disabled', { cursor: 'not-allowed' });
+	recipe('.z-btn:active:not(:disabled)', { 'box-shadow': '1px 1px 0 var(--z-shadow)', transform: 'translate(2px, 2px)' });
+	assert.match(controls, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.z-btn\s*\{\s*transition: none;/);
+});
+
+test('fields, numbers, chips and numbered cards have their own square ink frames', () => {
+	for (const selector of ['.z-btn', '.z-field__input', '.z-num', '.z-chip', '.z-card']) {
+		recipe(selector, { border: 'var(--z-stroke-width) solid var(--z-ink)', 'border-radius': 'var(--z-radius)' });
+	}
+	recipe('.z-field__label', { font: '700 11px/1.3 var(--font-display)', color: 'var(--color-text-muted)' });
+	recipe('.z-field__input', { font: '500 13px/1.3 var(--font-display)', padding: '8px 10px', background: 'var(--z-hi)' });
+	recipe('.z-num', { 'min-width': '30px', font: '800 12px/1.3 var(--font-display)', background: 'var(--z-hi)' });
+	recipe('.z-num--active', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
+	recipe('.z-chip', { font: '800 11px/1.3 var(--font-display)', padding: '4px 10px', background: 'var(--z-hi)', 'box-shadow': '2px 2px 0 var(--z-shadow)' });
+	recipe('.z-chip__indicator', { width: '9px', height: '9px', border: '1px solid currentColor' });
+	recipe('.z-chip[aria-pressed="true"]', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
+	recipe('.z-chip[aria-pressed="true"] .z-chip__indicator', { background: 'currentColor' });
+	recipe('.z-card', { background: 'var(--z-paper)', padding: '14px 16px 16px', 'box-shadow': 'var(--z-shadow-raised)', position: 'relative' });
+	recipe('.z-card__heading', { font: '800 12px/1.3 var(--font-display)', 'text-transform': 'uppercase' });
+});
+
+test('the status switch keeps focus outside both bevel layers and styles consumer-owned state', () => {
+	recipe('.z-stamp', { '--z-stamp-cut': '0.4em', font: '700 26px/1.1 var(--font-ui)', background: 'transparent' });
+	recipe('.z-stamp__frame', { padding: '2px', background: 'var(--z-ink)', '--z-cut': 'var(--z-stamp-cut)' });
+	recipe('.z-stamp__face', { '--z-cut': 'calc(var(--z-stamp-cut) - 2px)', background: 'var(--z-hi)' });
+	recipe('.z-stamp__frame', { 'clip-path': 'polygon(0 0, calc(100% - var(--z-cut)) 0, 100% var(--z-cut), 100% 100%, 0 100%)' });
+	recipe('.z-stamp__shadow', { filter: 'drop-shadow(var(--z-shadow-raised))' });
+	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__face', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
+	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__dot', { background: 'currentColor' });
+});
+
+test('native threshold range and new buttons use the shared keyboard ring', () => {
+	recipe('.z-thr input[type="range"]', { 'accent-color': 'var(--color-signal)' });
+	recipe('.z-thr__value', { font: '800 15px/1.3 var(--font-display)' });
+	for (const selector of ['.z-btn', '.z-field__input', '.z-chip', '.z-stamp']) {
+		recipe(`${selector}:focus-visible`, { outline: 'var(--z-focus-width) solid var(--color-focus)', 'outline-offset': 'var(--z-focus-offset)' });
+	}
+});
+
+test('the threshold focus ring wins over the legacy range outline reset only inside .z-thr', () => {
+	// Match the competing input selectors; both :has() alternatives contribute one class.
+	const candidates = controlRules.filter(({ selector }) =>
+		/^(?:html:has\(\.app, \.overlay-app\) )?(?:\.z-thr )?input\[type="range"\]:focus-visible$/.test(selector));
+	function winner(inThreshold: boolean) {
+		return candidates.filter(({ selector, declarations }) =>
+			(inThreshold || !selector.includes('.z-thr')) && declarations.has('outline'))
+			.map(({ selector, declarations }, order) => ({
+				declarations, order,
+				classes: 2 + Number(selector.includes(':has(')) + Number(selector.includes('.z-thr')),
+				types: 1 + Number(selector.startsWith('html'))
+			})).sort((a, b) => b.classes - a.classes || b.types - a.types || b.order - a.order)[0]?.declarations;
+	}
+	assert.equal(winner(false)?.get('outline'), 'none');
+	assert.equal(winner(true)?.get('outline'), 'var(--z-focus-width) solid var(--color-focus)');
+	assert.equal(winner(true)?.get('outline-offset'), 'var(--z-focus-offset)');
+});
+
+test('the coarse-pointer chip target overrides the 24px base target', () => {
+	recipe('.z-chip', { 'min-height': '24px' });
+	const base = /(?:^|\n)\.z-chip\s*\{[^{}]*min-height:\s*24px;/.exec(controls);
+	const coarse = /@media \(pointer: coarse\)\s*\{\s*[^{}]*\.z-chip\b[^{}]*\{[^{}]*min-height:\s*44px;/.exec(controls);
+	assert.ok(base && coarse && coarse.index > base.index, 'Coarse chip rule must follow the compact base recipe');
+});
+
+test('hot quarter paint stays behind card content regardless of markup order', () => {
+	recipe('.z-card', { isolation: 'isolate' });
+	recipe('.z-quarter--hot .z-quarter__fill', { fill: 'var(--color-signal)', 'fill-opacity': '1' });
+	recipe('.z-quarter--hot .z-quarter__ring', { stroke: 'var(--z-ink)', 'stroke-opacity': '1' });
+	recipe('.z-card .z-deco', { 'z-index': '0' });
+	for (const selector of ['.z-card__heading', '.z-card__body']) {
+		recipe(selector, { position: 'relative', 'z-index': '1' });
+	}
+});
+
+test('rules have a solid 2px divider and a 6px/4px dashed row variant', () => {
+	recipe('.z-rule', { width: 'var(--z-stroke-width)', background: 'var(--z-ink)' });
+	recipe('.z-rule--dashed', { height: 'var(--z-stroke-width)',
+		background: 'repeating-linear-gradient(to right, color-mix(in srgb, var(--color-text) 35%, transparent) 0 6px, transparent 6px 10px)' });
+});
+
+for (const [part, geometry] of [
+	['Quarter', [/radius = 92/, /class:z-quarter--hot=\{hot\}/,
+		/class="z-quarter__fill" cx="0" cy="0" r=\{radius\}/,
+		/class="z-quarter__ring" cx="0" cy="0" r=\{innerRadius \?\? radius \* 0\.67\}/]],
+	['Rings', [/length: count/, /cx="0" cy="0" r=\{\(i \+ 1\) \* step\}/, /alpha = 0\.22/, /stroke-opacity=\{alpha\}/]]
+] as const) {
+	test(`Z${part}: corner-origin geometry is hidden from assistive technology and pointer hit tests`, () => {
+		const markup = readFileSync(new URL(`../components/visual-identity/Z${part}.svelte`, import.meta.url), 'utf8');
+		for (const pattern of [/aria-hidden="true"/, /focusable="false"/, /cx="0" cy="0"/, ...geometry]) assert.match(markup, pattern);
+		recipe('.z-deco', { 'pointer-events': 'none', position: 'absolute' });
+		const transforms = { tl: 'none', tr: 'scaleX(-1)', bl: 'scaleY(-1)', br: 'scale(-1)' };
+		for (const corner of ['tl', 'tr', 'bl', 'br'] as const) {
+			recipe(`.z-deco--${corner}`, { transform: transforms[corner] });
+		}
+	});
+}
 
 function componentStyle(path: string) {
 	const source = readFileSync(new URL(path, import.meta.url), 'utf8');

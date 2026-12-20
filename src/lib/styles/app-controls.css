@@ -331,3 +331,172 @@ html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:disabled { o
 	html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle,
 	html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle::before { transition: none; }
 }
+
+/* Modora base recipes are opt-in. Use native elements, not these classes on .btn or .settings-field.
+   Consumers provide accessible names, localized labels, values, and all event wiring. */
+.z-btn,
+.z-field__input,
+.z-num,
+.z-chip,
+.z-card {
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	color: var(--color-text);
+}
+
+.z-btn,
+.z-chip,
+.z-num {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+.z-btn {
+	min-height: 24px;
+	padding: 9px 18px;
+	background: var(--z-paper);
+	color: var(--color-text);
+	font-family: var(--font-ui);
+	font-size: 14px;
+	font-weight: 700;
+	box-shadow: var(--z-shadow-raised);
+	transition: transform 80ms ease-out, box-shadow 80ms ease-out;
+}
+.z-btn--small { padding: 4px 12px; font-size: 13px; }
+.z-btn--signal { background: var(--color-signal); color: var(--color-on-signal); }
+.z-btn--ink { background: var(--color-action); color: var(--color-on-action); }
+.z-btn:hover:not(:disabled) { text-decoration: underline; }
+.z-btn:active:not(:disabled) { box-shadow: 1px 1px 0 var(--z-shadow); transform: translate(2px, 2px); }
+.z-btn,
+.z-chip,
+.z-stamp { cursor: pointer; }
+.z-btn:disabled,
+.z-chip:disabled,
+.z-stamp:disabled,
+.z-field__input:disabled,
+.z-thr input[type="range"]:disabled { opacity: 0.64; cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) {
+	.z-btn { transition: none; }
+}
+/* The app-scoped range selector must beat the legacy range outline reset. */
+.z-btn:focus-visible,
+.z-field__input:focus-visible,
+.z-chip:focus-visible,
+.z-stamp:focus-visible,
+html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
+}
+
+/* Wrap an associated label and native input in .z-field. */
+.z-field { display: grid; gap: 4px; }
+.z-field__label { font: 700 11px/1.3 var(--font-display); color: var(--color-text-muted); }
+.z-field__input {
+	min-width: 0;
+	padding: 8px 10px;
+	background: var(--z-hi);
+	font: 500 13px/1.3 var(--font-display);
+}
+.z-num {
+	min-width: 30px;
+	padding: 2px 4px;
+	background: var(--z-hi);
+	font: 800 12px/1.3 var(--font-display);
+}
+.z-num--active { background: var(--color-signal); color: var(--color-on-signal); }
+
+/* Native button with aria-pressed and an aria-hidden .z-chip__indicator before its label. */
+.z-chip {
+	gap: 8px;
+	min-height: 24px;
+	padding: 4px 10px;
+	background: var(--z-hi);
+	font: 800 11px/1.3 var(--font-display);
+	box-shadow: 2px 2px 0 var(--z-shadow);
+}
+.z-chip__indicator { width: 9px; height: 9px; flex: none; border: 1px solid currentColor; }
+.z-chip[aria-pressed="true"] { background: var(--color-signal); color: var(--color-on-signal); }
+.z-chip[aria-pressed="true"] .z-chip__indicator { background: currentColor; }
+
+/* Heading pairs .z-num with a label; place optional ZQuarter behind .z-card__body. */
+.z-card {
+	position: relative;
+	isolation: isolate;
+	padding: 14px 16px 16px;
+	background: var(--z-paper);
+	box-shadow: var(--z-shadow-raised);
+}
+.z-card__heading {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font: 800 12px/1.3 var(--font-display);
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+.z-card__heading,
+.z-card__body { position: relative; z-index: 1; }
+.z-card .z-deco { z-index: 0; }
+
+/* Draw from (0,0), then mirror the viewport into the requested corner. */
+.z-deco { position: absolute; display: block; max-width: none; pointer-events: none; overflow: hidden; }
+.z-deco--tl { top: 0; left: 0; transform: none; }
+.z-deco--tr { top: 0; right: 0; transform: scaleX(-1); }
+.z-deco--bl { bottom: 0; left: 0; transform: scaleY(-1); }
+.z-deco--br { bottom: 0; right: 0; transform: scale(-1); }
+.z-quarter__fill { fill: var(--color-text); fill-opacity: 0.07; }
+.z-quarter__ring,
+.z-rings { fill: none; stroke: var(--color-text); stroke-width: var(--z-stroke-width); }
+.z-quarter__ring { stroke-opacity: 0.30; }
+.z-quarter--hot .z-quarter__fill { fill: var(--color-signal); fill-opacity: 1; }
+.z-quarter--hot .z-quarter__ring { stroke: var(--z-ink); stroke-opacity: 1; }
+
+.z-rule { display: block; align-self: stretch; width: var(--z-stroke-width); background: var(--z-ink); }
+.z-rule--dashed {
+	width: 100%;
+	height: var(--z-stroke-width);
+	background: repeating-linear-gradient(to right, color-mix(in srgb, var(--color-text) 35%, transparent) 0 6px, transparent 6px 10px);
+}
+
+/* button.z-stamp[role=switch][aria-checked] > .z-stamp__shadow > .z-stamp__frame > .z-stamp__face.
+   The face contains a localized state word and an aria-hidden .z-stamp__dot. The button itself is never clipped. */
+.z-stamp {
+	--z-stamp-cut: 0.4em;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	font: 700 26px/1.1 var(--font-ui);
+	letter-spacing: -0.03em;
+}
+.z-stamp__shadow { display: block; filter: drop-shadow(var(--z-shadow-raised)); }
+.z-stamp__frame {
+	--z-cut: var(--z-stamp-cut);
+	display: block;
+	padding: 2px;
+	background: var(--z-ink);
+}
+.z-stamp__face {
+	--z-cut: calc(var(--z-stamp-cut) - 2px);
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 14px;
+	background: var(--z-hi);
+	color: var(--color-text);
+}
+.z-stamp__frame,
+.z-stamp__face { clip-path: polygon(0 0, calc(100% - var(--z-cut)) 0, 100% var(--z-cut), 100% 100%, 0 100%); }
+.z-stamp__dot { width: 0.36em; height: 0.36em; flex: none; border: 2px solid currentColor; border-radius: 50%; }
+.z-stamp[role="switch"][aria-checked="true"] .z-stamp__face { background: var(--color-signal); color: var(--color-on-signal); }
+.z-stamp[role="switch"][aria-checked="true"] .z-stamp__dot { background: currentColor; }
+
+/* Compose .z-thr from existing controls: two .z-btn--small buttons (if already supported),
+   a labeled native range, and .z-thr__value. Consumers keep their own bounds and step;
+   the §4 reference uses min=0 max=100 step=5. */
+.z-thr { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.z-thr input[type="range"] { flex: 1 1 96px; min-width: 0; accent-color: var(--color-signal); }
+.z-thr__value { color: var(--color-text); font: 800 15px/1.3 var(--font-display); font-variant-numeric: tabular-nums; }
+
+@media (pointer: coarse) {
+	.z-btn, .z-chip, .z-stamp, .z-thr input[type="range"] { min-height: 44px; }
+}
