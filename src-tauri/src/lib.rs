@@ -2,6 +2,7 @@ use std::{ffi::OsString, sync::Arc};
 use tauri::Manager;
 
 mod mod_host;
+mod platform_env;
 mod window_policy;
 use mod_host::runtime::{
     clear_conversation_window, mods_dir, AppEvents, ConversationReports, ConversationState,
@@ -45,6 +46,12 @@ fn toggle_overlay(app: tauri::AppHandle) -> Result<bool, String> {
     }
 }
 
+/// Returns the cached environment-gated workaround flags for the frontend.
+#[tauri::command]
+fn platform_workarounds() -> platform_env::PlatformWorkarounds {
+    platform_env::environment().workarounds
+}
+
 /// Ends the application from the UI (main window button or overlay rail). Runs Tauri's normal
 /// exit sequence, which closes every window and their WebKit processes.
 #[tauri::command]
@@ -69,6 +76,10 @@ fn dismiss_overlay(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Compute and log the Linux environment gates once before any window or
+    // workaround path runs; later tasks read the same cached detection.
+    platform_env::environment();
+
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
@@ -150,6 +161,7 @@ pub fn run() {
             show_overlay,
             toggle_overlay,
             quit_app,
+            platform_workarounds,
             mod_host::runtime::mod_host_get_snapshot,
             mod_host::runtime::mod_host_list,
             mod_host::runtime::mod_host_projection,
