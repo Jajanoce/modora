@@ -56,6 +56,91 @@ test('settings uses Rubik and can load every branded font weight locally', async
 	expect(faces).toEqual(Array(8).fill(true));
 });
 
+test('settings rail keeps its numbering, focus, and companion link', async ({ page }) => {
+	await page.route('**/api/mcp/tools', (route) => route.fulfill({ json: { tools: [], errors: [] } }));
+	await openApp(page);
+	await page.goto('/app/settings/display');
+	await waitForHydration(page);
+	const rail = page.getByRole('navigation', { name: 'Settings' });
+	const links = rail.getByRole('link');
+	const numbers = rail.locator('.z-num');
+	const display = rail.getByRole('link', { name: 'Display', exact: true });
+	const search = page.getByRole('textbox', { name: 'Search settings' });
+	const back = page.getByRole('link', { name: 'Back', exact: true });
+	await expect(links).toHaveCount(10);
+	await expect(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10']);
+	await expect(rail.getByRole('link', { name: 'Mods', exact: true })).toHaveCount(0);
+	await page.keyboard.press('/');
+	await expect(search).toBeFocused();
+	await search.fill('voice');
+	await expect(numbers).toHaveText(['05']);
+	await search.press('Escape');
+	await expect(page).toHaveURL(/\/settings\/display$/);
+	await expect(display).toHaveAttribute('aria-current', 'page');
+
+	const themes = page.getByRole('group', { name: 'Color theme' });
+	for (const [label, mode, side, ink, shadow, onSignal, focus] of [
+		['Light', 'day', '234, 231, 224', '22, 22, 21', '22, 22, 21', '22, 22, 21', '22, 22, 21'],
+		['Dark', 'night', '29, 29, 27', '207, 203, 194', '5, 5, 5', '19, 19, 18', '255, 110, 56']
+	]) {
+		await themes.getByRole('button', { name: label, exact: true }).click();
+		const sidebar = page.locator('.sidebar');
+		await expect(sidebar).toHaveCSS('width', '208px');
+		await expect(sidebar).toHaveCSS('background-color', `rgb(${side})`);
+		await expect(sidebar).toHaveCSS('border-right-width', '2px');
+		await expect(sidebar.locator('.z-quarter')).toHaveAttribute('width', '150');
+		await expect(sidebar.locator('.z-quarter__ring')).toHaveAttribute('r', '104');
+		await expect(display).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+		await expect(display).toHaveCSS('color', `rgb(${onSignal})`);
+		await expect(display).toHaveCSS('border-top', `2px solid rgb(${ink})`);
+		await expect(display).toHaveCSS('box-shadow', `rgb(${shadow}) 3px 3px 0px 0px`);
+		await expect(display).toHaveCSS('font-weight', '700');
+		await expect(display).toHaveCSS('white-space', 'nowrap');
+		await expect(page.getByRole('heading', { name: 'Display', exact: true })).toHaveCSS('font-size', '34px');
+		await expect(page.getByText('Choose your appearance and how conversations appear on screen.')).toBeVisible();
+		await expect(back).toHaveClass(/z-btn--small/);
+		if (process.env.MODORA_SETTINGS_CAPTURES) {
+			await page.screenshot({ animations: 'disabled', path: `${process.env.MODORA_SETTINGS_CAPTURES}/settings-display-${mode}.png` });
+		}
+		await page.keyboard.press('/');
+		await page.keyboard.press('Tab');
+		await page.keyboard.press('Tab');
+		await expect(display).toBeFocused();
+		await expect(display).toHaveCSS('outline', `rgb(${focus}) solid 3px`);
+		await expect(display).toHaveCSS('outline-offset', '3px');
+	}
+
+	await rail.getByRole('link', { name: 'Developer', exact: true }).click();
+	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
+	const mods = rail.getByRole('link', { name: 'Mods', exact: true });
+	await expect(mods.locator('.z-num')).toHaveText('10');
+	await expect(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11']);
+	await mods.click();
+	await expect(mods).toHaveAttribute('aria-current', 'page');
+	await expect(page.getByRole('heading', { name: 'Mods', exact: true })).toHaveCSS('font-size', '34px');
+	await expect(page.getByText('Manage local mod packages and inspect their provenance.')).toBeVisible();
+	const captureDir = process.env.MODORA_SETTINGS_CAPTURES;
+	if (captureDir) {
+		await page.screenshot({ animations: 'disabled', path: `${captureDir}/settings-mods-night.png` });
+		await display.click();
+		await themes.getByRole('button', { name: 'Light', exact: true }).click();
+		await mods.click();
+		await expect(mods).toHaveAttribute('aria-current', 'page');
+		await page.screenshot({ animations: 'disabled', path: `${captureDir}/settings-mods-day.png` });
+		await display.click();
+		await themes.getByRole('button', { name: 'Dark', exact: true }).click();
+		await mods.click();
+		await expect(mods).toHaveAttribute('aria-current', 'page');
+	}
+	await page.keyboard.press('/');
+	for (let i = 0; i <= 11; i++) await page.keyboard.press('Tab');
+	await expect(back).toBeFocused();
+	await expect(back).toHaveCSS('outline', 'rgb(255, 110, 56) solid 3px');
+	await expect(back).toHaveCSS('outline-offset', '3px');
+	await back.press('Enter');
+	await expect(page).toHaveURL(/\/app$/);
+});
+
 for (const theme of ['light', 'dark']) {
 	test(`every settings page fits the viewport in ${theme} mode`, async ({ page }) => {
 		test.setTimeout(90_000);

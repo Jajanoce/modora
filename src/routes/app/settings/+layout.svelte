@@ -4,6 +4,7 @@
 	import './settings-page.css';
 	import { page } from '$app/stores';
 	import { Icon } from '$lib/components/ui';
+	import ZQuarter from '$lib/components/visual-identity/ZQuarter.svelte';
 	import { localPath } from '$lib/config/links';
 	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
 	import { mcpStore } from '$lib/stores/mcp.svelte';
@@ -44,6 +45,7 @@
 
 <div class="settings-layout">
 	<aside class="sidebar">
+		<ZQuarter corner="bl" radius={150} innerRadius={104} />
 		<a class="sidebar-brand" href={localPath('app')} aria-label="Modora home">
 			<Icon name="chevron-left" size={16} />
 			<span>Modora</span>
@@ -54,68 +56,109 @@
 				onkeydown={(event) => { if (event.key === 'Escape') { event.preventDefault(); query = ''; searchInput.blur(); } }} />
 			<kbd>/</kbd>
 		</div>
+		<div class="rail-heading" aria-hidden="true">Settings</div>
 		<nav class="nav" aria-label="Settings">
 			{#each filteredItems as item}
 				<a href={item.href} aria-label={item.label} title={item.label}
 					aria-current={$page.url.pathname === item.href ? 'page' : undefined}
 					class="nav-item" class:active={$page.url.pathname === item.href}>
-					<Icon name={item.icon} size={16} /><span class="nav-label">{item.label}</span>
+					<span class="z-num" class:z-num--active={$page.url.pathname === item.href} aria-hidden="true">
+						{String(navItems.indexOf(item) + 1).padStart(2, '0')}
+					</span>
+					<span>{item.label}</span>
 				</a>
 			{:else}
 				<p class="search-empty" role="status">No matching settings</p>
 			{/each}
 		</nav>
-		<div class="sidebar-footer">
-			<a href={localPath('app')} class="back-button" aria-label="Back"><Icon name="chevron-left" size={16} /><span>Back to companion</span><kbd>esc</kbd></a>
-		</div>
 	</aside>
 	<main class="content">
 		<header class="settings-topbar" aria-label="Settings breadcrumb">
-			<span>Settings</span><span class="separator">/</span><span class="current-page">{currentPage}</span>
+			<span class="settings-location">Settings / <strong>{currentPage}</strong></span>
+			<a href={localPath('app')} class="back-button z-btn z-btn--small" aria-label="Back">
+				<span aria-hidden="true">←</span><span>Back to companion</span><kbd>esc</kbd>
+			</a>
 		</header>
 		<div class="settings-content">{@render children()}</div>
 	</main>
 </div>
 
 <style>
-	.settings-layout { display: flex; height: 100%; min-height: 0; overflow: hidden; background: var(--bg-page); }
-	.sidebar { width: 232px; flex-shrink: 0; display: flex; flex-direction: column; padding: 0 8px 8px; background: var(--t3-sidebar); border-right: 1px solid var(--t3-sidebar-border); }
-	.sidebar-brand { height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 12px; color: var(--t3-sidebar-foreground); font-weight: 600; text-decoration: none; font-size: 14px; }
-	.settings-search { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 0 10px; min-height: 32px; border-radius: var(--control-radius); color: var(--t3-sidebar-muted-foreground); }
-	.settings-search input { min-width: 0; width: 100%; border: 0; background: transparent; font: inherit; color: var(--text-primary); font-size: 14px; outline: none; }
+	.settings-layout { display: flex; height: 100%; min-height: 0; overflow: hidden; background: var(--color-bg); }
+	.sidebar {
+		position: relative;
+		isolation: isolate;
+		width: 208px;
+		flex: none;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 16px 12px;
+		background: var(--z-side);
+		border-right: var(--z-stroke-width) solid var(--z-ink);
+	}
+	.sidebar :global(.z-quarter) { z-index: -1; }
+	.sidebar-brand {
+		display: flex; align-items: center; gap: 8px; align-self: flex-start;
+		padding: 4px; color: var(--color-text); font-size: 14px; font-weight: 600; text-decoration: none;
+	}
+	.rail-heading {
+		padding-inline: 6px;
+		color: var(--color-text-muted);
+		font: 800 11px/1.3 var(--font-display);
+		text-transform: uppercase;
+	}
+	.settings-search {
+		display: flex; align-items: center; gap: 8px;
+		padding: 4px 8px; min-height: 32px;
+		border: var(--z-stroke-width) solid var(--z-ink);
+		background: var(--z-hi); color: var(--color-text-muted);
+	}
+	.settings-search input { min-width: 0; width: 100%; border: 0; background: transparent; font: 500 13px/1.3 var(--font-display); color: var(--color-text); outline: none; }
 	.settings-search:focus-within {
-		background: var(--control-bg);
 		outline: var(--z-focus-width) solid var(--color-focus);
 		outline-offset: var(--z-focus-offset);
 	}
-	.settings-search input::placeholder { color: var(--t3-sidebar-muted-foreground); }
-	kbd { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
-	.nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
-	.nav-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 7px 10px; border-radius: var(--control-radius); color: var(--t3-sidebar-muted-foreground); text-decoration: none; font-size: 14px; font-weight: 400; transition: background 150ms, color 150ms; }
-	.nav-item:hover { background: var(--t3-sidebar-row-hover); color: var(--t3-sidebar-foreground); }
-	.nav-item.active { background: var(--t3-sidebar-row-selected); color: var(--t3-sidebar-foreground); font-weight: 500; }
-	.nav-label { flex: 1; }
-	.sidebar-footer { margin-top: auto; padding-top: 16px; }
-	.back-button { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 6px 10px; border-radius: var(--control-radius); color: var(--t3-sidebar-muted-foreground); font-size: 13px; text-decoration: none; }
-	.back-button:hover { background: var(--t3-sidebar-row-hover); color: var(--text-primary); }
-	.back-button kbd { margin-left: auto; }
-	.search-empty { font-size: 13px; color: var(--text-secondary); padding: 8px 10px; }
-	.content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg-page); }
-	.settings-topbar { min-height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 24px; color: var(--text-secondary); font-size: 14px; flex-shrink: 0; }
-	.separator { opacity: 0.5; }
-	.current-page { color: var(--text-primary); font-weight: 500; }
-	.settings-content { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; padding: 24px 32px 32px; }
-	@media (max-width: 1023px) and (min-width: 768px) { .sidebar { width: 200px; } .settings-content { padding: 20px; } }
+	.settings-search input::placeholder { color: var(--color-text-muted); }
+	kbd { font: 600 11px/1.3 var(--font-display); color: var(--color-text-muted); }
+	/* Inset the scroller so keyboard rings and raised shadows aren't clipped. */
+	.nav { display: flex; flex-direction: column; gap: 8px; overflow: auto; margin: -6px; padding: 6px; }
+	.nav-item {
+		flex: none; display: flex; align-items: center; gap: 8px;
+		padding: 3px 6px; border: var(--z-stroke-width) solid transparent;
+		color: var(--color-text); font: 500 14px/1.3 var(--font-ui);
+		white-space: nowrap; text-decoration: none;
+	}
+	.nav-item:not(.active):hover { background: var(--z-hi); }
+	.nav-item.active {
+		background: var(--color-signal);
+		border-color: var(--z-ink);
+		box-shadow: var(--z-shadow-raised);
+		color: var(--color-on-signal);
+		font-weight: 700;
+	}
+	.search-empty { font-size: 13px; color: var(--color-text-muted); padding: 8px 6px; }
+	.content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+	.settings-topbar {
+		flex: none; display: flex; align-items: center; justify-content: space-between;
+		gap: 12px; padding: 12px 22px 0;
+	}
+	.settings-location { color: var(--color-text-muted); font-size: 13px; }
+	.back-button { gap: 8px; text-decoration: none; white-space: nowrap; }
+	.settings-content {
+		flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
+		padding: 20px 22px 36px;
+	}
 	@media (max-width: 767px) {
 		.settings-layout { flex-direction: column; }
-		.sidebar { width: 100%; padding: 0 8px 6px; border-right: 0; border-bottom: 1px solid var(--t3-sidebar-border); }
-		.sidebar-brand { height: 44px; width: max-content; }
-		.settings-search { position: absolute; top: 6px; right: 12px; width: min(210px, 58vw); margin: 0; }
-		.nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; }
-		.nav-item { flex-shrink: 0; white-space: nowrap; min-height: 44px; }
-		.sidebar-footer { display: none; }
-		.settings-topbar { min-height: 44px; padding: 0 16px; font-size: 13px; }
-		.settings-content { padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
+		.sidebar { width: 100%; padding: 8px 12px; border-right: 0; border-bottom: var(--z-stroke-width) solid var(--z-ink); overflow: hidden; }
+		.sidebar-brand { min-height: 32px; }
+		.settings-search { position: absolute; top: 8px; right: 12px; width: min(210px, 58vw); }
 		.settings-search input { font-size: 16px; }
+		.nav { flex-direction: row; scrollbar-width: none; }
+		.nav-item { min-height: 44px; }
+		.back-button { display: none; }
+		.settings-topbar { padding-inline: 16px; }
+		.settings-content { padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
 	}
 </style>
