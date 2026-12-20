@@ -9,7 +9,7 @@
  *
  *   1. the tracer was explicitly enabled with GST_TRACERS=modoraa2dp;
  *   2. MODORA_GST_A2DP_COMPAT=1 is set;
- *   3. PULSE_SINK names a bluez A2DP output.
+ *   3. MODORA_GST_A2DP_SINK, or else PULSE_SINK, names a bluez A2DP output.
  *
  * Only elements created by the pulsesink factory are touched. No global
  * configuration, plugin installation, audio playback or Core change is made.
@@ -26,6 +26,7 @@
 #include <gst/audio/gstaudiobasesink.h>
 
 #define MODORA_A2DP_OPT_IN_ENV "MODORA_GST_A2DP_COMPAT"
+#define MODORA_A2DP_SINK_ENV "MODORA_GST_A2DP_SINK"
 #define MODORA_A2DP_TRACER_NAME "modoraa2dp"
 #define MODORA_A2DP_TARGET_FACTORY "pulsesink"
 #define MODORA_A2DP_TARGET_PROPERTY "slave-method"
@@ -149,9 +150,11 @@ gst_modora_a2dp_compat_class_init (GstModoraA2dpCompatClass * klass)
 static void
 gst_modora_a2dp_compat_init (GstModoraA2dpCompat * self)
 {
-  const gchar *pulse_sink = g_getenv ("PULSE_SINK");
+  const gchar *pulse_sink = g_getenv (MODORA_A2DP_SINK_ENV);
   gboolean enabled = opt_in_is_enabled ();
 
+  if (pulse_sink == NULL || pulse_sink[0] == '\0')
+    pulse_sink = g_getenv ("PULSE_SINK");
   self->active = enabled && pulse_sink_matches_bluez_name (pulse_sink);
 
   if (!self->active) {

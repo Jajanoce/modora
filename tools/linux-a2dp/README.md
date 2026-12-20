@@ -18,9 +18,10 @@ It is still gated, so only the affected A2DP environment is changed:
    PipeWire (`$XDG_RUNTIME_DIR/pipewire-0` or `PIPEWIRE_REMOTE`).
    `MODORA_ENV_WORKAROUNDS=0|1` is the diagnostic A/B override for the flags;
    `0` disables the workaround.
-2. **Default output gate**: `pactl get-default-sink` reports a Bluetooth A2DP
-   sink name (`bluez_output.*`, or `bluez_sink.*.a2dp_sink`) and its active
-   profile is verified as A2DP (for example PipeWire
+2. **Selected output gate**: the effective sink is an explicit `PULSE_SINK`
+   when set, otherwise `pactl get-default-sink`. It must report a Bluetooth
+   A2DP sink name (`bluez_output.*`, or `bluez_sink.*.a2dp_sink`) and its
+   active profile is verified as A2DP (for example PipeWire
    `api.bluez5.profile = "a2dp-sink"` or PulseAudio
    `device.profile.name = "a2dp_sink"`, with `pactl list cards` active profile
    as fallback). USB/ALSA, HFP/headset profiles, an unset sink, a missing
@@ -32,15 +33,18 @@ It is still gated, so only the affected A2DP environment is changed:
 When all gates pass, `src-tauri/src/linux_a2dp.rs` sets, before the Tauri
 builder creates any WebKit process:
 
-- `GST_PLUGIN_PATH_1_0=<plugin dir>[:<existing value>]`
+- `GST_PLUGIN_PATH_1_0=<plugin dir>[:<existing value>]` (existing
+  `GST_PLUGIN_PATH_1_0`, or else `GST_PLUGIN_PATH`, is appended)
 - `GST_TRACERS=<existing [;…]>;modoraa2dp` (existing tracers preserved, no
   duplicate entry)
 - `MODORA_GST_A2DP_COMPAT=1`
-- `PULSE_SINK=<detected Bluetooth A2DP sink>`
+- `MODORA_GST_A2DP_SINK=<detected Bluetooth A2DP sink>` only when `PULSE_SINK`
+  was unset; an explicit `PULSE_SINK` is left untouched and never pinned.
 
 Existing `GST_*` variables are preserved (the plugin directory is prepended and
-the tracer is appended). On every other environment no environment variable is
-set; the process environment stays byte-for-byte unchanged. One info line
+the tracer is appended); an explicit `PULSE_SINK` is never modified. On every
+other environment no environment variable is set; the process environment
+stays byte-for-byte unchanged. One info line
 (`[linux_a2dp] INFO a2dpCompat=...`) records the decision at startup.
 
 **Caveat:** detection and the environment are applied once at startup. If you
@@ -57,8 +61,9 @@ gates above):
 1. `GST_TRACERS` contains `modoraa2dp`.
 2. `MODORA_GST_A2DP_COMPAT=1`. Any other value (including `0`, `true`, or
    unset) leaves the stock behavior.
-3. `PULSE_SINK` matches one of these Bluetooth sink name patterns,
-   case-insensitively after trimming:
+3. `MODORA_GST_A2DP_SINK`, or else `PULSE_SINK` when the former is unset,
+   matches one of these Bluetooth sink name patterns, case-insensitively
+   after trimming:
    - `bluez_output.*` — PipeWire's bluez output naming, e.g.
      `bluez_output.00_11_22_33_44_55.1`
    - `bluez_sink.*.a2dp_sink` — PulseAudio's A2DP sink naming, e.g.
@@ -66,7 +71,7 @@ gates above):
 
 USB/ALSA, numeric indexes, `@DEFAULT_SINK@`, and non-A2DP `bluez_sink.*`
 names do not match. `bluez_output.*` alone does not prove the active profile;
-the app verifies the profile through `pactl` before setting this environment.
+the app verifies the profile through `pactl` before enabling the tracer.
 
 When those gates pass, the tracer registers one GStreamer `element-new` hook.
 For each created element it checks the element factory name first and returns
@@ -103,7 +108,7 @@ and is not offered as a root-cause fix.
   and prints its `slave-method` enum. If an explicit plugin file is supplied,
   it verifies that the factory came from that file.
 - `run-selftest.sh` — builds both in a fresh temp directory outside the
-  worktree, runs the 7-case gating matrix and removes its temp directory. CI
+  worktree, runs the 8-case gating matrix and removes its temp directory. CI
   and the release workflow run it after installing the GStreamer development
   packages.
 
@@ -154,12 +159,13 @@ preflight: factory=pulsesink slave-method=skew(1)
 INFO: stock pulsesink baseline (no tracer, opt-in BT env): skew(1)
 PASS: control_gate_off                 skew(1)
 PASS: target_opt_in_bt                 none(2)
+PASS: target_opt_in_tracer_sink        none(2)
 PASS: baseline_opt_in_usb              skew(1)
 PASS: baseline_opt_in_no_pulse_sink    skew(1)
 PASS: target_opt_in_pulse_naming       none(2)
 PASS: baseline_hfp_not_matched         skew(1)
 PASS: baseline_opt_in_not_exactly_1    skew(1)
-RESULT: PASS (7 gating cases; no playback, no state change)
+RESULT: PASS (8 gating cases; no playback, no state change)
 ```
 
 The RED run before the hook was implemented failed exactly at the target case
@@ -180,7 +186,7 @@ GST_PLUGIN_PATH_1_0=/path/to \
 GST_TRACERS=modoraa2dp \
 GST_DEBUG=modora-a2dp-compat:4 \
 MODORA_GST_A2DP_COMPAT=1 \
-PULSE_SINK=bluez_output.00_11_22_33_44_55.1 \
+MODORA_GST_A2DP_SINK=bluez_output.00_11_22_33_44_55.1 \
   ./target
 ```
 
@@ -227,5 +233,5 @@ Verified against GStreamer 1.28.9 headers and runtime behavior:
 - No audible/transducer verification is performed here. Physical playback
   verification of Bluetooth and USB remains manual (T7).
 - The hook is registered once at tracer initialization; changing
-  `MODORA_GST_A2DP_COMPAT`, `GST_TRACERS` or `PULSE_SINK` after `gst_init()`
-  has no effect.
+  `MODORA_GST_A2DP_COMPAT`, `GST_TRACERS`, `MODORA_GST_A2DP_SINK` or
+  `PULSE_SINK` after `gst_init()` has no effect.

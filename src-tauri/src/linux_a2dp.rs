@@ -19,6 +19,7 @@ const ENV_COMPAT: &str = "MODORA_GST_A2DP_COMPAT";
 const ENV_PLUGIN_PATH: &str = "GST_PLUGIN_PATH_1_0";
 const ENV_TRACERS: &str = "GST_TRACERS";
 const ENV_PULSE_SINK: &str = "PULSE_SINK";
+const ENV_TRACER_SINK: &str = "MODORA_GST_A2DP_SINK";
 const DETECTION_TIMEOUT: Duration = Duration::from_millis(1200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,9 +57,11 @@ fn tracer_list_contains(existing: &str, tracer: &str) -> bool {
 /// Pure decision function for the startup workaround.
 ///
 /// Returns the environment variables to set only when the environment gate is
-/// eligible, the default sink name has a Bluetooth A2DP shape, the verified
-/// active profile is A2DP, and the bundled plugin was found. Existing
-/// `GST_PLUGIN_PATH_1_0` and `GST_TRACERS` values are preserved.
+/// eligible, the selected sink (explicit `PULSE_SINK` or detected default)
+/// has a Bluetooth A2DP shape, the verified active profile is A2DP, and the
+/// bundled plugin was found. Existing `GST_PLUGIN_PATH_1_0`,
+/// `GST_PLUGIN_PATH` and `GST_TRACERS` values are preserved; an explicit
+/// `PULSE_SINK` is never changed.
 pub fn plan_a2dp_compat(
     eligible: bool,
     sink: Option<&str>,
@@ -70,7 +73,8 @@ pub fn plan_a2dp_compat(
         return None;
     }
     let plugin_dir = plugin_dir?;
-    let sink = sink?.trim();
+    let explicit_sink = env_nonempty(existing_env, ENV_PULSE_SINK);
+    let sink = explicit_sink.or(sink)?.trim();
     if sink.is_empty() || !sink_name_is_bluez_a2dp_candidate(sink) {
         return None;
     }
@@ -79,7 +83,9 @@ pub fn plan_a2dp_compat(
     }
 
     let plugin_dir_string = plugin_dir.to_string_lossy().into_owned();
-    let plugin_path = match env_nonempty(existing_env, ENV_PLUGIN_PATH) {
+    let plugin_path = match env_nonempty(existing_env, ENV_PLUGIN_PATH)
+        .or_else(|| env_nonempty(existing_env, "GST_PLUGIN_PATH"))
+    {
         Some(existing) => format!("{plugin_dir_string}:{existing}"),
         None => plugin_dir_string,
     };
@@ -93,7 +99,9 @@ pub fn plan_a2dp_compat(
     env.insert(ENV_PLUGIN_PATH.to_string(), plugin_path);
     env.insert(ENV_TRACERS.to_string(), tracers);
     env.insert(ENV_COMPAT.to_string(), "1".to_string());
-    env.insert(ENV_PULSE_SINK.to_string(), sink.to_string());
+    if explicit_sink.is_none() {
+        env.insert(ENV_TRACER_SINK.to_string(), sink.to_string());
+    }
 
     Some(A2dpCompatPlan {
         plugin_dir: plugin_dir.to_path_buf(),
@@ -241,6 +249,8 @@ fn resolve_plugin_dir() -> Option<PathBuf> {
 fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -279,21 +289,23 @@ fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> 
     }
 }
 
-fn detect_a2dp_default_sink() -> Option<(String, String)> {
-    let sink_output = run_command_with_timeout("pactl", &["get-default-sink"], DETECTION_TIMEOUT)?;
-    let sink = sink_output.trim();
-    if sink.is_empty() || !sink_name_is_bluez_a2dp_candidate(sink) {
+fn detect_a2dp_sink(explicit_sink: Option<&str>) -> Option<(String, String)> {
+    let sink = match explicit_sink {
+        Some(sink) => sink.trim().to_string(),
+        None => run_command_with_timeout("pactl", &["get-default-sink"], DETECTION_TIMEOUT)?,
+    };
+    if sink.is_empty() || !sink_name_is_bluez_a2dp_candidate(&sink) {
         return None;
     }
 
     let profile = run_command_with_timeout("pactl", &["list", "sinks"], DETECTION_TIMEOUT)
-        .and_then(|output| parse_sink_profile(&output, sink))
+        .and_then(|output| parse_sink_profile(&output, &sink))
         .or_else(|| {
-            let card = card_name_for_sink(sink)?;
+            let card = card_name_for_sink(&sink)?;
             let cards = run_command_with_timeout("pactl", &["list", "cards"], DETECTION_TIMEOUT)?;
             parse_card_profile(&cards, &card)
         })?;
-    Some((sink.to_string(), profile))
+    Some((sink, profile))
 }
 
 /// Computes and applies the A2DP compatibility environment at startup, before
@@ -302,12 +314,13 @@ fn detect_a2dp_default_sink() -> Option<(String, String)> {
 /// process environment untouched.
 pub fn configure_startup_environment(eligible: bool) {
     let plugin_dir = if eligible { resolve_plugin_dir() } else { None };
+    let existing_env: HashMap<String, String> = std::env::vars().collect();
+    let explicit_sink = env_nonempty(&existing_env, ENV_PULSE_SINK);
     let detected = if eligible && plugin_dir.is_some() {
-        detect_a2dp_default_sink()
+        detect_a2dp_sink(explicit_sink)
     } else {
         None
     };
-    let existing_env: HashMap<String, String> = std::env::vars().collect();
     let (sink, profile) = match detected.as_ref() {
         Some((sink, profile)) => (Some(sink.as_str()), Some(profile.as_str())),
         None => (None, None),
@@ -396,8 +409,9 @@ mod tests {
             result.env.get("MODORA_GST_A2DP_COMPAT").map(String::as_str),
             Some("1")
         );
+        assert!(!result.env.contains_key("PULSE_SINK"));
         assert_eq!(
-            result.env.get("PULSE_SINK").map(String::as_str),
+            result.env.get("MODORA_GST_A2DP_SINK").map(String::as_str),
             Some(PIPEWIRE_SINK)
         );
         assert_eq!(result.env.len(), 4);
@@ -414,8 +428,9 @@ mod tests {
         )
         .expect("PulseAudio a2dp_sink should produce a plan");
 
+        assert!(!result.env.contains_key("PULSE_SINK"));
         assert_eq!(
-            result.env.get("PULSE_SINK").map(String::as_str),
+            result.env.get("MODORA_GST_A2DP_SINK").map(String::as_str),
             Some(PULSE_SINK)
         );
         assert_eq!(
@@ -465,6 +480,59 @@ mod tests {
             result.env.get("GST_TRACERS").map(String::as_str),
             Some("leaks;modoraa2dp")
         );
+    }
+
+    #[test]
+    fn explicit_a2dp_pulse_sink_is_preserved() {
+        let result = plan(
+            true,
+            Some(USB_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[("PULSE_SINK", PIPEWIRE_SINK)],
+        )
+        .expect("explicit A2DP PULSE_SINK should enable the workaround");
+        assert_eq!(result.sink, PIPEWIRE_SINK);
+        assert!(!result.env.contains_key("PULSE_SINK"));
+        assert!(!result.env.contains_key("MODORA_GST_A2DP_SINK"));
+    }
+
+    #[test]
+    fn explicit_usb_pulse_sink_disables_workaround_even_when_default_is_a2dp() {
+        assert!(plan(
+            true,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[("PULSE_SINK", USB_SINK)],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn gst_plugin_path_falls_back_when_versioned_unset() {
+        let result = plan(
+            true,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[("GST_PLUGIN_PATH", "/legacy/gst")],
+        )
+        .expect("plan");
+        assert_eq!(
+            result.env.get("GST_PLUGIN_PATH_1_0").map(String::as_str),
+            Some("/opt/modora:/legacy/gst")
+        );
+    }
+
+    #[test]
+    fn probe_commands_force_c_locale() {
+        let out = run_command_with_timeout(
+            "sh",
+            &["-c", "printf %s:%s \"$LC_ALL\" \"$LANG\""],
+            DETECTION_TIMEOUT,
+        );
+        assert_eq!(out.as_deref(), Some("C:C"));
     }
 
     #[test]
