@@ -1,4 +1,6 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+type Box = { x: number; y: number; width: number; height: number };
 import { openApp, snap } from './helpers';
 
 for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844]] as const) {
@@ -48,7 +50,7 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 		expect(sceneBox.width).toBe(artBox.width);
 		await expect(stage.locator('.vrm-stage')).toHaveCSS('mask-image', 'none');
 		if (size === 'narrow') {
-			await expect(page.getByRole('button', { name: /^Change layout:/ })).toBeHidden();
+			await expect(page.getByRole('group', { name: 'Chat layout' })).toBeHidden();
 			expect(sceneBox.width).toBe(width);
 			expect(sceneBox.y).toBeGreaterThanOrEqual(markBox.y + markBox.height);
 			for (const control of await page.locator('.top-left-buttons button, .top-right-buttons button').filter({ visible: true }).all()) {
@@ -69,73 +71,189 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 }
 
 
-test('sidebar layout cycles on the divider and keeps stats and photo mode usable', { tag: '@avatar' }, async ({ page }) => {
-	// Three photo-mode round trips with a live software-rendered avatar.
-	test.setTimeout(120_000);
-	await page.setViewportSize({ width: 1280, height: 800 });
+// Directional layout buttons are named for the layout each one switches to.
+const LAYOUT_BUTTON = { full: 'Switch to full screen', balanced: 'Switch to 50/50 split', avatar: 'Switch to 70/30 split' } as const;
+// The moves offered from each layout, in on-screen order.
+const LAYOUT_MOVES = { full: ['balanced'], balanced: ['full', 'avatar'], avatar: ['balanced'] } as const;
+// Share of the window width the avatar stage takes in each layout.
+const STAGE_SHARE = { balanced: 0.5, avatar: 0.7, full: 1 } as const;
+type Layout = keyof typeof LAYOUT_MOVES;
+const VIEWPORT = { width: 1280, height: 800 } as const;
+// A 4px strip across one stage grid line (40px cells), under the top controls.
+const GRID_PROBE = { x: 40, y: 55, width: 4, height: 1 } as const;
+const GRID_LINE_RED = 0; // red byte of the first probed pixel, on the line
+const GRID_CELL_RED = 8; // red byte of the third probed pixel, inside the cell
+const MIN_GRID_LINE_DELTA = 5;
+
+async function expectLayoutButtons(page: Page, layout: Layout) {
+	const buttons = page.getByRole('group', { name: 'Chat layout' }).getByRole('button');
+	await expect(buttons).toHaveCount(LAYOUT_MOVES[layout].length);
+	for (const [i, target] of LAYOUT_MOVES[layout].entries()) await expect(buttons.nth(i)).toHaveAccessibleName(LAYOUT_BUTTON[target]);
+	return buttons;
+}
+
+async function openLayout(page: Page, layout: Layout) {
+	await page.setViewportSize(VIEWPORT);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await openApp(page, { chatDisplayMode: 'sidebar' });
-	const cycle = page.getByRole('button', { name: /^Change layout:/ });
-	const stage = page.locator('.stage-container');
-	const canvas = stage.locator('canvas').first();
-	const panel = page.getByRole('region', { name: 'Chat window' });
-	// Compare a grid line with its adjacent cell in the composited scene, over the live canvas.
-	const pixels = await page.screenshot({ clip: { x: 40, y: 55, width: 4, height: 1 } });
-	const [line, cell] = await page.evaluate(async (base64) => {
+	if (layout !== 'balanced') await page.getByRole('button', { name: LAYOUT_BUTTON[layout], exact: true }).click();
+	return expectLayoutButtons(page, layout);
+}
+
+const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+function contrast(fore: string, back: string) {
+	const lum = (rgb: string) => rgb.match(/\d+(\.\d+)?/g)!.slice(0, 3).map(Number).map((v) => v / 255)
+		.map((s) => (s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4))
+		.reduce((sum, s, i) => sum + s * [0.2126, 0.7152, 0.0722][i], 0);
+	const [hi, lo] = [lum(fore), lum(back)].sort((a, b) => b - a);
+	return (hi + 0.05) / (lo + 0.05);
+}
+
+test('the stage grid shows through the live avatar canvas', { tag: '@avatar' }, async ({ page }) => {
+	await openLayout(page, 'balanced');
+	const pixels = await page.screenshot({ clip: GRID_PROBE });
+	const [line, cell] = await page.evaluate(async ([base64, probe, bytes]) => {
 		const image = new Image();
 		image.src = `data:image/png;base64,${base64}`;
 		await image.decode();
 		const context = document.createElement('canvas').getContext('2d')!;
 		context.drawImage(image, 0, 0);
-		const { data } = context.getImageData(0, 0, 4, 1);
-		return [data[0], data[8]];
-	}, pixels.toString('base64'));
-	expect(Math.abs(cell - line)).toBeGreaterThan(5);
-	for (const [mode, fraction] of [['Balanced', 0.5], ['Avatar', 0.75], ['Stacked', 1]] as const) {
-		await expect(cycle).toHaveAccessibleName(`Change layout: ${mode}`);
+		const { data } = context.getImageData(0, 0, probe.width, probe.height);
+		return bytes.map((byte) => data[byte]);
+	}, [pixels.toString('base64'), GRID_PROBE, [GRID_LINE_RED, GRID_CELL_RED]] as const);
+	expect(Math.abs(cell - line)).toBeGreaterThan(MIN_GRID_LINE_DELTA);
+});
+
+for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][]) {
+	test(`${layout} layout sizes the stage and keeps stats and photo mode usable`, { tag: '@avatar' }, async ({ page }) => {
+		test.setTimeout(75_000);
+		const buttons = await openLayout(page, layout);
+		const stage = page.locator('.stage-container');
+		const canvas = stage.locator('canvas').first();
+		const panel = page.getByRole('region', { name: 'Chat window' });
 		const scene = (await stage.boundingBox())!;
 		const chat = (await panel.boundingBox())!;
-		const button = (await cycle.boundingBox())!;
-		expect(scene.width / 1280).toBeCloseTo(fraction, 2);
-		if (fraction === 1) {
-			expect(chat.width).toBe(1280);
-			expect(chat.y).toBeCloseTo(scene.y + scene.height, 0);
-			expect(button.y + button.height / 2).toBeCloseTo(chat.y, 0);
+		expect(scene.width / VIEWPORT.width).toBeCloseTo(share, 2);
+		if (layout === 'full') {
+			await expect(page.locator('.layout-divider')).toHaveCount(0);
+			await expect(panel).toHaveCSS('border-top-width', '0px');
+			await expect(panel.locator('.messages')).toBeHidden();
+			expect(scene.width * scene.height).toBeGreaterThanOrEqual(0.9 * VIEWPORT.width * VIEWPORT.height);
+			const busy = ['.chat-window .input-wrapper', '.top-left-buttons', '.top-right-buttons'];
+			for (const button of await buttons.all())
+				for (const selector of busy) expect(overlaps((await button.boundingBox())!, (await page.locator(selector).boundingBox())!), selector).toBe(false);
 		} else {
 			expect(chat.x).toBeCloseTo(scene.x + scene.width, 0);
-			expect(chat.width / 1280).toBeCloseTo(1 - fraction, 2);
-			expect(button.x + button.width / 2).toBeCloseTo(chat.x, 0);
+			expect(chat.width / VIEWPORT.width).toBeCloseTo(1 - share, 2);
+			for (const button of await buttons.all()) {
+				const box = (await button.boundingBox())!;
+				expect(box.x + box.width / 2).toBeCloseTo(chat.x, 0);
+			}
 		}
 		await expect.poll(() => canvas.evaluate((node) => {
 			const el = node as HTMLCanvasElement;
 			return Math.abs(el.width / el.height - el.clientWidth / el.clientHeight);
 		})).toBeLessThan(0.01);
 		expect((await canvas.boundingBox())!.width).toBe(scene.width);
-		const stats = page.getByRole('button', { name: 'Companion stats', exact: true });
-		await stats.click();
+		await page.getByRole('button', { name: 'Companion stats', exact: true }).click();
 		await expect(page.getByRole('dialog', { name: 'Companion stats' })).toBeVisible();
 		await page.keyboard.press('Escape');
 		await page.getByRole('button', { name: 'Open photo mode' }).click();
 		const photo = page.getByRole('region', { name: 'Photo mode' });
 		await expect(photo).toBeVisible();
-		await expect(cycle).toBeHidden();
+		await expect(page.getByRole('group', { name: 'Chat layout' })).toBeHidden();
 		await photo.getByRole('button', { name: 'Exit photo mode' }).click();
-		await expect(cycle).toHaveAccessibleName(`Change layout: ${mode}`);
-		if (mode === 'Balanced') {
-			await cycle.focus();
-			await page.keyboard.press('Tab');
-			await page.keyboard.press('Shift+Tab');
-			await expect(cycle).toBeFocused();
-			await expect(cycle).toHaveCSS('outline-width', '3px');
-			await page.keyboard.press('Enter');
-			await expect(cycle).toBeFocused();
-		} else await cycle.click();
-	}
-	await expect(cycle).toHaveAccessibleName('Change layout: Balanced');
+		await expectLayoutButtons(page, layout);
+	});
+}
+
+test('directional layout buttons switch layouts by keyboard and keep focus', async ({ page }) => {
+	await openLayout(page, 'balanced');
+	const group = page.getByRole('group', { name: 'Chat layout' });
+	const button = (target: Layout) => group.getByRole('button', { name: LAYOUT_BUTTON[target], exact: true });
+	await button('full').focus();
+	await page.keyboard.press('Tab');
+	await expect(button('avatar')).toBeFocused();
+	await expect(button('avatar')).toHaveCSS('outline-width', '3px');
+	await page.keyboard.press('Enter');
+	await expectLayoutButtons(page, 'avatar');
+	await expect(button('balanced')).toBeFocused();
+	await page.keyboard.press('Space');
+	await expectLayoutButtons(page, 'balanced');
+	await expect(button('avatar')).toBeFocused();
+	await page.keyboard.press('Shift+Tab');
+	await page.keyboard.press('Enter');
+	await expectLayoutButtons(page, 'full');
+	await expect(button('balanced')).toBeFocused();
+	await expect(button('balanced')).toHaveCSS('outline-width', '3px');
+	await page.keyboard.press('Enter');
+	await expectLayoutButtons(page, 'balanced');
+	await expect(button('full')).toBeFocused();
 	await page.setViewportSize({ width: 760, height: 800 });
-	await expect(cycle).toBeHidden();
-	expect((await panel.boundingBox())!.width).toBe(760);
+	await expect(group).toBeHidden();
+	await expect.poll(async () => (await page.getByRole('region', { name: 'Chat window' }).boundingBox())!.width).toBe(760);
 });
+
+for (const layout of Object.keys(STAGE_SHARE) as Layout[]) {
+	test(`${layout}: the chat column is symmetric, decorated from its top-left and separates the fold`, async ({ page }) => {
+		await openLayout(page, layout);
+		await page.evaluate(async () => {
+			const path = '/src/lib/stores/chat.svelte.ts';
+			const { chatStore } = await import(/* @vite-ignore */ path);
+			chatStore.addMessage('assistant', 'Hello. Coffee?');
+			chatStore.addMessage('user', 'Yes, please.');
+		});
+		const panel = page.getByRole('region', { name: 'Chat window' });
+		const box = (await panel.boundingBox())!;
+		const gaps = async (selector: string) => {
+			const part = (await panel.locator(selector).first().boundingBox())!;
+			return [part.x - box.x, box.x + box.width - part.x - part.width];
+		};
+		const parts = layout === 'full' ? ['.input-wrapper'] : ['.window-header', '.input-wrapper'];
+		for (const selector of parts) {
+			const [left, right] = await gaps(selector);
+			expect.soft(Math.abs(left - right), selector).toBeLessThanOrEqual(1);
+		}
+		if (layout === 'full') return;
+		const [modoraLeft] = await gaps('.message.assistant .bubble');
+		const [, userRight] = await gaps('.message.user .bubble');
+		expect.soft(Math.abs(modoraLeft - userRight), 'message bubbles').toBeLessThanOrEqual(1);
+		expect(box.y).toBe(0);
+		const corner = (await panel.locator('.z-rings.z-deco--tl').boundingBox())!;
+		expect([corner.x, corner.y]).toEqual([box.x, box.y]);
+		const label = (await panel.locator('.window-header').getByText('Chat · Modora').boundingBox())!;
+		expect(label.x - box.x).toBeLessThanOrEqual(corner.width);
+		expect(label.y + label.height - box.y).toBeLessThanOrEqual(corner.height);
+		for (const scheme of ['light', 'dark'] as const) {
+			await page.emulateMedia({ colorScheme: scheme });
+			await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+			await expect(async () => {
+				const colors = await panel.evaluate((node) => {
+					const token = (name: string) => {
+						const probe = node.appendChild(document.createElement('i'));
+						probe.style.background = `var(${name})`;
+						const value = getComputedStyle(probe).backgroundColor;
+						probe.remove();
+						return value;
+					};
+					const style = (selector: string) => getComputedStyle(node.querySelector(selector)!);
+					return {
+						panel: getComputedStyle(node).backgroundColor, canvas: token('--color-bg'), fold: token('--z-flap'),
+						paper: style('.z-chat-bubble--modora').backgroundColor, cut: style('.z-flap').backgroundImage,
+						label: style('.window-header span').color, text: style('.z-chat-bubble--modora').color
+					};
+				});
+				expect(colors.panel).not.toBe(colors.fold);
+				expect(colors.panel).not.toBe(colors.paper);
+				expect(colors.cut.startsWith(`linear-gradient(225deg, ${colors.panel}`)).toBe(true);
+				const shift = contrast(colors.panel, 'rgb(0, 0, 0)') - contrast(colors.canvas, 'rgb(0, 0, 0)');
+				expect(scheme === 'light' ? shift < 0 : shift > 0, `${scheme} panel tone`).toBe(true);
+				for (const ink of [colors.label, colors.text]) expect(contrast(ink, colors.panel)).toBeGreaterThanOrEqual(4.5);
+			}).toPass(); // theme colors settle after a short transition
+		}
+	});
+}
 
 for (const mode of ['bubble', 'sidebar']) {
 	test(`${mode} shares the composer and opens read-only stats above its toolbar`, async ({

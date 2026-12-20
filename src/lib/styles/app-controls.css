@@ -475,7 +475,8 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 	width: 26px;
 	height: 26px;
 	pointer-events: none;
-	background: linear-gradient(225deg, var(--color-bg) 46%, var(--z-ink) 47% 54%, var(--z-flap) 55%);
+	/* The cut corner shows whatever surface the bubble sits on. */
+	background: linear-gradient(225deg, var(--z-flap-cut, var(--color-bg)) 46%, var(--z-ink) 47% 54%, var(--z-flap) 55%);
 	border-bottom: 2px solid var(--z-ink);
 	border-left: 2px solid var(--z-ink);
 }

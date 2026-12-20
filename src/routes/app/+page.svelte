@@ -5,7 +5,7 @@
 	import ZRings from '$lib/components/visual-identity/ZRings.svelte';
 	import ZSegRings from '$lib/components/visual-identity/ZSegRings.svelte';
 	import FloatingStatIndicators from '$lib/components/ui/FloatingStatIndicators.svelte';
-	import { TopRightButtons, TopLeftButtons, InfoModal } from '$lib/components/ui';
+	import { TopRightButtons, TopLeftButtons, InfoModal, Icon } from '$lib/components/ui';
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
@@ -53,7 +53,7 @@
 	import { getLLMProvider } from '$lib/services/providers/registry';
 	import { isLocalLLMProvider } from '$lib/services/providers/local-endpoints';
 	import { settingsStore } from '$lib/stores/settings.svelte';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import {
 		companionConversationFlags,
 		connectCompanionConversation,
@@ -125,10 +125,23 @@
 	import { m } from '$lib/paraglide/messages';
 
 	const dockedChat = $derived(windowMode && !photomodeStore.active);
-	let chatLayout = $state<1 | 2 | 3>(2);
+	// Page-local layout (S19): the share of the window the avatar takes. Each entry
+	// names the button that leads to it and lists the moves offered from it.
+	type ChatLayout = 'full' | 'balanced' | 'avatar';
+	const CHAT_LAYOUTS: Record<ChatLayout, { label: () => string; icon: string; moves: ChatLayout[] }> = {
+		full: { label: m.chat_layout_to_full, icon: 'arrow-right', moves: ['balanced'] },
+		balanced: { label: m.chat_layout_to_balanced, icon: 'chevron-left', moves: ['full', 'avatar'] },
+		avatar: { label: m.chat_layout_to_avatar, icon: 'chevron-right', moves: ['balanced'] }
+	};
+	let chatLayout = $state<ChatLayout>('balanced');
+	let layoutControls = $state<HTMLElement>();
 
-	function cycleChatLayout() {
-		chatLayout = chatLayout === 3 ? 1 : chatLayout === 1 ? 2 : 3;
+	// The pressed button leaves with its layout; focus the one that leads back.
+	async function setChatLayout(next: ChatLayout) {
+		const previous = chatLayout;
+		chatLayout = next;
+		await tick();
+		layoutControls?.querySelector<HTMLElement>(`[data-layout="${previous}"]`)?.focus();
 	}
 	let availableHeight = $state(0);
 	let frameWidth = $state(0);
@@ -252,9 +265,7 @@
 		<Photoboard onClose={() => showBoard = false} />
 	{/if}
 
-	<main class="main-content" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}
-		class:layout-stacked={dockedChat && chatLayout === 1}
-		class:layout-avatar={dockedChat && chatLayout === 3}
+	<main class="main-content {dockedChat ? `layout-${chatLayout}` : ''}" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}
 		bind:clientHeight={availableHeight}
 		style:--chat-dock-height={availableHeight > 0 && availableHeight < 500 ? '70%' : '50%'}>
 		<div class="character-frame" aria-hidden="true" bind:clientWidth={frameWidth} bind:clientHeight={frameHeight}></div>
@@ -262,7 +273,7 @@
 		<div class="stage-container" class:companion-stage={!photomodeStore.active}>
 			{#if !photomodeStore.active}
 				<div class="companion-stage-art" class:custom-backdrop={!!effectiveBackdrop}
-					class:grid-backdrop={effectiveBackdrop?.type === 'pattern' && effectiveBackdrop.value === MODORA_GRID}
+					class:suppress-art-grid={effectiveBackdrop?.type === 'pattern' && effectiveBackdrop.value === MODORA_GRID}
 					aria-hidden="true">
 					<ZRings corner="bl" count={4} step={44} alpha={0.22} />
 					<ZRings corner="br" count={2} step={36} alpha={0.16} />
@@ -336,13 +347,14 @@
 		{/if}
 
 		{#if dockedChat}
-			{#if chatLayout !== 1}<span class="layout-divider" aria-hidden="true"></span>{/if}
-			<button
-				type="button"
-				class="layout-cycle z-btn"
-				aria-label={chatLayout === 1 ? m.chat_layout_stacked() : chatLayout === 2 ? m.chat_layout_balanced() : m.chat_layout_avatar()}
-				onclick={cycleChatLayout}
-			><span aria-hidden="true">↻</span></button>
+			{#if chatLayout !== 'full'}<span class="layout-divider" aria-hidden="true"></span>{/if}
+			<div class="layout-controls" role="group" aria-label={m.chat_layout_group()} bind:this={layoutControls}>
+				{#each CHAT_LAYOUTS[chatLayout].moves as target (target)}
+					<button type="button" class="layout-move z-btn" data-layout={target} aria-label={CHAT_LAYOUTS[target].label()}
+						title={CHAT_LAYOUTS[target].label()} onclick={() => setChatLayout(target)}
+					><Icon name={CHAT_LAYOUTS[target].icon} size={16} /></button>
+				{/each}
+			</div>
 		{/if}
 
 		<!-- Chat window (hides with the rest of the chat UI in photo mode) -->
@@ -399,8 +411,12 @@
 
 <style>
 	.app-container {
+		/* The chat column keeps a reading measure; a share of any spare width
+		   becomes each side's gutter. */
+		--chat-measure: 42rem;
+		--chat-gutter-share: 4;
 		--chat-dock-width: 50vw;
-		--chat-gutter: max(clamp(12px, 2vw, 24px), calc((var(--chat-dock-width) - 42rem) / 4));
+		--chat-gutter: max(clamp(12px, 2vw, 24px), calc((var(--chat-dock-width) - var(--chat-measure)) / var(--chat-gutter-share)));
 		--chat-frame-color: var(--z-ink);
 		--chat-frame-width: 2px;
 		--chat-frame-radius: 0;
@@ -412,10 +428,11 @@
 	}
 
 	:global(html.dark) .app-container { --chat-frame-color: var(--color-signal); --chat-divider-color: white; }
-	.app-container:has(.layout-avatar) { --chat-dock-width: 25vw; --chat-gutter: 12px; }
+	.app-container:has(.layout-avatar) { --chat-dock-width: 30vw; }
+	.app-container:has(.layout-full) { --chat-dock-width: 100vw; }
 	@media (width > 760px) {
-		.app-container:has(.docked-chat:not(.layout-stacked)) :global(.top-right-buttons) { right: var(--chat-gutter); }
-		.app-container:has(.docked-chat.dock-left:not(.layout-stacked)) :global(.top-right-buttons) {
+		.app-container:has(.docked-chat:not(.layout-full)) :global(.top-right-buttons) { right: var(--chat-gutter); }
+		.app-container:has(.docked-chat.dock-left:not(.layout-full)) :global(.top-right-buttons) {
 			right: calc(100% - var(--chat-dock-width) + var(--chat-gutter));
 		}
 	}
@@ -446,30 +463,23 @@
 		--stage-left: var(--chat-dock-width);
 		--stage-right: 0px;
 	}
-	:is(.layout-stacked, .layout-stacked.dock-left) {
-		--stage-left: 0px;
-		--stage-right: 0px;
-		--stage-bottom: var(--chat-dock-height);
+	@media (width > 760px) {
+		:is(.layout-full, .layout-full.dock-left) { --stage-left: 0px; --stage-right: 0px; }
 	}
 	.docked-chat :is(.stage-container, .character-frame) {
 		inset: 0 var(--stage-right) var(--stage-bottom) var(--stage-left);
 	}
 
-	.layout-cycle, .layout-divider { position: absolute; z-index: 46; left: calc(100% - var(--chat-dock-width)); }
+	.layout-controls, .layout-divider { position: absolute; z-index: 46; left: calc(100% - var(--chat-dock-width)); }
 	.layout-divider { inset-block: 0; width: 2px; translate: -50% 0; background: var(--chat-divider-color); pointer-events: none; }
-	.layout-cycle {
-		top: 50%;
-		translate: -50% -50%;
-		width: 32px;
-		height: 32px;
-		padding: 0;
-		justify-content: center;
-	}
-	.dock-left :is(.layout-cycle, .layout-divider) { left: var(--chat-dock-width); }
-	:is(.layout-stacked, .layout-stacked.dock-left) .layout-cycle {
-		left: 50%;
-		top: calc(100% - var(--chat-dock-height));
-	}
+	.layout-controls { top: 50%; translate: -50% -50%; display: flex; flex-direction: column; gap: 12px; }
+	.layout-move { width: 32px; height: 32px; padding: 0; justify-content: center; }
+	.dock-left :is(.layout-controls, .layout-divider) { left: var(--chat-dock-width); }
+	/* Arrows point toward the chat side. */
+	.dock-left .layout-move :global(svg) { scale: -1 1; }
+	/* Full screen has no divider: the way back waits at the edge the chat returns to. */
+	.layout-full .layout-controls { left: auto; right: 16px; translate: 0 -50%; }
+	.layout-full.dock-left .layout-controls { left: 16px; right: auto; }
 
 	.companion-stage-art {
 		position: absolute;
@@ -486,7 +496,8 @@
 
 	.companion-stage-hanko { position: absolute; top: 68px; left: 16px; z-index: 1; }
 	.custom-backdrop { background-color: transparent; }
-	.grid-backdrop { background-image: none; }
+	/* The Modora grid backdrop already draws the grid; drop the art's own copy. */
+	.suppress-art-grid { background-image: none; }
 	@media (width > 760px) { .docked-chat .companion-stage-name { display: none; } }
 	.companion-stage .vrm-stage { z-index: 3; }
 
@@ -600,7 +611,7 @@
 			--stage-right: 0px;
 			--stage-bottom: var(--chat-dock-height);
 		}
-		.layout-cycle, .layout-divider { display: none; }
+		.layout-controls, .layout-divider { display: none; }
 		.character-frame:has(+ .companion-stage) {
 			top: var(--portrait-top);
 			bottom: calc(var(--stage-bottom, 0px) + var(--portrait-footer));

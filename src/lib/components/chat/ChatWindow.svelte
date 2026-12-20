@@ -161,7 +161,8 @@
 		flex-direction: column;
 		gap: 12px;
 		padding: 16px var(--chat-gutter, 20px) 18px;
-		background: var(--color-bg);
+		--z-flap-cut: var(--z-chat-panel);
+		background: var(--z-chat-panel);
 		border-inline-start: 2px solid var(--z-ink);
 		z-index: 45;
 		pointer-events: none;
@@ -224,7 +225,9 @@
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		padding: 0 5px 5px 0;
+		/* Room for bubble shadows on both sides, without shifting the bubbles. */
+		margin-inline: -5px;
+		padding: 0 5px 5px;
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
@@ -346,7 +349,7 @@
 
 	.chat-window.docked {
 		position: absolute;
-		top: 68px;
+		top: 0;
 		right: 0;
 		bottom: 0;
 		width: var(--chat-dock-width);
@@ -365,16 +368,16 @@
 	}
 	@media (width > 760px) {
 		.chat-window.docked, .chat-window.docked.pin-left { border-inline: 0; }
-		:global(.layout-stacked) :is(.messages, .window-header) { display: none; }
-		:global(.layout-stacked) .chat-window.docked {
+		/* The title shares the top row with the window toolbar on the right. */
+		.window-header { justify-content: flex-start; gap: 8px; }
+		.chat-window.docked.pin-left { padding-top: 84px; }
+		:global(.layout-full) :is(.messages, .window-header) { display: none; }
+		:global(.layout-full) .chat-window > :global(.z-rings) { display: none; }
+		:global(.layout-full) .chat-window.docked {
 			top: auto;
 			inset-inline: 0;
 			width: 100%;
-			height: var(--chat-dock-height);
-			border-inline: 0;
-			border-top: 2px solid var(--chat-divider-color);
-			padding-inline: max(12px, calc((100% - 42rem) / 4));
-			justify-content: flex-end;
+			background: transparent;
 		}
 	}
 	@media (max-width: 760px) {

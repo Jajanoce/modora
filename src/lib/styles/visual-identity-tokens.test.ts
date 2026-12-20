@@ -109,7 +109,7 @@ for (const [mode, overrides] of [['Día', day], ['Noche', tokens(theme, darkSele
 		contrast(color('--color-on-action'), color('--color-action'));
 		contrast(color('--color-error-text'), color('--color-error-bg'));
 		contrast(color('--color-error-contrast'), color('--color-error-fill'));
-		for (const surface of ['--color-bg', '--color-surface', '--color-screen', '--z-side']) {
+		for (const surface of ['--color-bg', '--color-surface', '--color-screen', '--z-side', '--z-chat-panel']) {
 			for (const text of ['--color-text-muted', '--color-signal-text', '--color-error-text']) {
 				contrast(color(text), color(surface));
 			}

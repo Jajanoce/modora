@@ -66,15 +66,14 @@ test('user messages remain selectable and long text fits the window', async ({
 	}
 });
 
-for (const [mode, layout] of [['sidebar', 'Balanced'], ['sidebar', 'Avatar'], ['sidebar', 'Stacked'], ['bubble', '']] as const)
+const LAYOUT_BUTTON = { avatar: 'Switch to 70/30 split', full: 'Switch to full screen' } as const;
+for (const [mode, layout] of [['sidebar', 'balanced'], ['sidebar', 'avatar'], ['sidebar', 'full'], ['bubble', '']] as const)
 test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and uses Modora styling`, { tag: '@avatar' }, async ({ page }) => {
 	test.setTimeout(75_000);
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await openApp(page, { chatDisplayMode: mode });
-	const cycle = page.getByRole('button', { name: /^Change layout:/ });
-	if (layout === 'Avatar' || layout === 'Stacked') await cycle.click();
-	if (layout === 'Stacked') await cycle.click();
-	if (layout) await expect(cycle).toHaveAccessibleName(`Change layout: ${layout}`);
+	const layoutControls = page.getByRole('group', { name: 'Chat layout' });
+	if (layout === 'avatar' || layout === 'full') await page.getByRole('button', { name: LAYOUT_BUTTON[layout], exact: true }).click();
 	let finishReply!: () => void;
 	const replyReady = new Promise<void>((resolve) => {
 		finishReply = resolve;
@@ -126,7 +125,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		const panel = page.getByRole('region', { name: 'Chat window' });
 		const header = panel.locator('.window-header');
 		await expect(page.locator('.companion-stage-name')).toBeHidden();
-		if (layout === 'Stacked') {
+		if (layout === 'full') {
 			await expect.soft(header).toBeHidden();
 			await expect.soft(panel.locator('.messages')).toBeHidden();
 			await expect(input).toBeVisible();
@@ -137,7 +136,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			const composer = (await panel.locator('.input-wrapper').boundingBox())!;
 			expect.soft(Math.abs(toolbar.x + toolbar.width - composer.x - composer.width)).toBeLessThanOrEqual(1);
 		}
-		await expect.soft(panel).toHaveCSS('padding-inline-start', `${layout === 'Balanced' ? 24 : layout === 'Avatar' ? 12 : 152}px`);
+		await expect.soft(panel).toHaveCSS('padding-inline-start', `${layout === 'full' ? 152 : 24}px`);
 		await expect(panel.locator('.z-rings.z-deco--br circle')).toHaveCount(3);
 		await expect(panel.locator('.z-rings.z-deco--tl circle')).toHaveCount(2);
 		const user = panel.locator('.message.user');
@@ -151,18 +150,19 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		await expect(page.locator('.bottom-chat-bar')).toBeVisible();
 		await expect.soft(caption).toBeHidden();
 		await expect(page.locator('.companion-avatar-plate')).toHaveCount(0);
-		await expect(cycle).toBeHidden();
+		await expect(layoutControls).toBeHidden();
 		await expect.poll(async () => {
 			const box = (await reply.boundingBox())!;
 			return box.x >= 0 && box.x + box.width + 3 <= 390;
 		}).toBe(true);
 	}
-	const captureDir = process.env.MODORA_T5C_CAPTURES;
+	// Opt-in review captures, e.g. MODORA_LAYOUT_CAPTURES=/tmp/modora-captures-T6a
+	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
 	{
 		const composer = page.locator(mode === 'sidebar' ? '.chat-window .input-wrapper' : '.bottom-chat-bar .input-wrapper');
-		for (const [size, width, height] of [
-			[layout.toLowerCase(), 1280, 800],
-			...(captureDir && layout === 'Balanced' ? [['narrow', 390, 844] as const] : [])
+		for (const [shot, width, height] of [
+			[layout, 1280, 800],
+			...(captureDir && layout ? [[`${layout}-narrow`, 390, 844] as const] : [])
 		] as const) {
 			await page.setViewportSize({ width, height });
 			await input.blur();
@@ -172,12 +172,12 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 				await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
 				await expect.soft(composer).toHaveCSS('border-top', `2px solid ${scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 90, 31)'}`);
 				await expect.soft(composer).toHaveCSS('border-radius', '0px');
-				if (layout && layout !== 'Stacked' && size !== 'narrow') {
+				if (layout && layout !== 'full' && shot === layout) {
 					const divider = page.locator('.layout-divider');
 					await expect.soft(divider).toHaveCSS('background-color', scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 255, 255)');
 					await expect.soft(divider).toHaveCSS('height', `${height}px`);
 				}
-				if (captureDir && layout) await page.screenshot({ path: `${captureDir}/companion-${theme}-${size}.png`, animations: 'disabled' });
+				if (captureDir && layout) await page.screenshot({ path: `${captureDir}/companion-${theme}-${shot}.png`, animations: 'disabled' });
 			}
 		}
 	}
