@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { arcSegments, ringGeometry } from './geometry.ts';
+import { ARC_COMPACT_STROKE, ARC_STROKE, ARC_VIEWBOX_SIZE, arcSegments, ringGeometry } from './geometry.ts';
 
 test('ZArc draws 28 equal segments clockwise from 135° with a 24% gap', () => {
 	const segments = arcSegments(60, true);
@@ -32,8 +32,8 @@ test('ZArc rounds and clamps the fill, preserving the same geometry when muted',
 
 test('ZArc is a static decorative viewport with two stroke widths and three paint states', () => {
 	const markup = readFileSync(new URL('./ZArc.svelte', import.meta.url), 'utf8');
-	for (const binding of ['viewBox="0 0 200 200"', 'width="200"', 'height="200"',
-		'aria-hidden="true"', 'focusable="false"', 'stroke-width={compact ? 14 : 16}',
+	for (const binding of ['viewBox="0 0 {ARC_VIEWBOX_SIZE} {ARC_VIEWBOX_SIZE}"', 'width={ARC_VIEWBOX_SIZE}', 'height={ARC_VIEWBOX_SIZE}',
+		'aria-hidden="true"', 'focusable="false"', 'stroke-width={compact ? ARC_COMPACT_STROKE : ARC_STROKE}',
 		'arcSegments(value, active)', 'd={path}', 'data-state={state}']) assert.ok(markup.includes(binding), binding);
 	assert.match(markup, /stroke:\s*var\(--color-signal\)/);
 	assert.match(markup, /\[data-state="muted"\][^{}]*\{[^{}]*stroke-opacity:\s*0\.40/);
@@ -52,4 +52,12 @@ test('ZRings uses an empty, valid viewport for nonpositive or nonfinite geometry
 		assert.deepEqual(ringGeometry(4, value), { size: 1, radii: [] });
 	}
 	assert.deepEqual(ringGeometry(2, Number.MAX_VALUE), { size: 1, radii: [] });
+});
+
+test('ZArc radius and the largest half stroke fit the shared viewport', () => {
+	assert.equal(ARC_VIEWBOX_SIZE, 200);
+	assert.equal(ARC_STROKE, 16);
+	assert.equal(ARC_COMPACT_STROKE, 14);
+	const radius = Number(arcSegments(0, false)[0].path.split(' A ')[1].split(' ')[0]);
+	assert.ok(radius + Math.max(ARC_STROKE, ARC_COMPACT_STROKE) / 2 <= ARC_VIEWBOX_SIZE / 2);
 });

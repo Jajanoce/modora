@@ -323,3 +323,11 @@ for (const [path, focus] of [
 		}
 	});
 }
+
+test('live runtime states use readable signal text and a filled dot; crashed uses error text', () => {
+	recipe('.z-runtime__status', { color: 'var(--color-text)' });
+	const live = ".z-runtime__status:is([data-state='running'], [data-state='listening'], [data-state='capturing'])";
+	recipe(live, { color: 'var(--color-signal-text)' });
+	recipe(`${live} .z-runtime__dot`, { background: 'currentColor' });
+	recipe(".z-runtime__status[data-state='crashed']", { color: 'var(--color-error-text)' });
+});

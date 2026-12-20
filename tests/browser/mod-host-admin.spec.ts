@@ -84,6 +84,8 @@ test('Mods navigation and direct administration stay off until the developer opt
 	await expect(page.getByRole('link', { name: 'Display', exact: true })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'Mods', exact: true })).toHaveCount(0);
 	await expect(page.getByText('Enable Mods administration in Developer settings.')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Import package', exact: true })).toHaveCount(0);
+	await expect(page.getByRole('region', { name: 'Import local package', exact: true })).toHaveCount(0);
 	expect(await adminCalls(page)).toEqual([]);
 	await goToSettings(page, 'developer');
 	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
@@ -102,21 +104,30 @@ test('main window lists provenance and changes activation only after a successfu
 	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
 	await page.getByRole('link', { name: 'Mods', exact: true }).click();
 	const mod = page.getByRole('region', { name: 'local.example-mod', exact: true });
+	const activation = mod.getByRole('switch', { name: 'Mod activation', exact: true });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).focus();
+	await page.keyboard.press('Tab');
+	await expect(activation).toBeFocused();
+	await expect(activation).toHaveCSS('outline-style', 'solid');
+	await expect(activation).toHaveCSS('outline-width', '3px');
+	await expect(activation).toHaveCSS('outline-offset', '3px');
+	await expect(activation).not.toBeChecked();
 	await expect(mod.getByText('Inactive', { exact: true })).toBeVisible();
 	await expect(mod.getByText('local-import', { exact: true })).toBeVisible();
 	await expect(mod.getByText('a'.repeat(64), { exact: true })).not.toBeVisible();
 	await mod.getByText('Integrity of the exact bytes you approved', { exact: true }).click();
 	await expect(mod.getByText('a'.repeat(64), { exact: true })).toBeVisible();
-	await mod.getByRole('button', { name: 'Activate', exact: true }).click();
+	await mod.getByRole('switch', { name: 'Mod activation', exact: true }).click();
 	await expect(page.getByText('Active', { exact: true })).toHaveCount(2);
-	await mod.getByRole('button', { name: 'Deactivate', exact: true }).click();
+	await expect(activation).toBeChecked();
+	await mod.getByRole('switch', { name: 'Mod activation', exact: true }).click();
 	await expect(mod.getByText('Inactive', { exact: true })).toBeVisible();
 	await setError(page, 'E_CONFLICT');
-	await mod.getByRole('button', { name: 'Activate', exact: true }).click();
+	await mod.getByRole('switch', { name: 'Mod activation', exact: true }).click();
 	await expect(page.getByRole('alert')).toContainText('conflicts with the current mod state');
 	await expect(mod.getByText('Inactive', { exact: true })).toBeVisible();
 	await setError(page, 'E_UNAUTHORIZED');
-	await mod.getByRole('button', { name: 'Activate', exact: true }).click();
+	await mod.getByRole('switch', { name: 'Mod activation', exact: true }).click();
 	await expect(page.getByRole('alert')).toContainText('not authorized');
 	await expect(mod.getByText('Inactive', { exact: true })).toBeVisible();
 });
@@ -138,6 +149,30 @@ async function openMods(page: Page) {
 	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
 	await page.getByRole('link', { name: 'Mods', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'local.example-mod', exact: true })).toBeVisible();
+}
+
+const captureDir = process.env.MODORA_SETTINGS_CAPTURES;
+if (captureDir) {
+	test('capture Mods administration in both themes and widths', async ({ page }) => {
+		await openMods(page);
+		for (const [theme, mode] of [['Light', 'day'], ['Dark', 'night']]) {
+			await page.setViewportSize({ width: 1440, height: 1500 });
+			await page.getByRole('link', { name: 'Display', exact: true }).click();
+			await page.getByRole('group', { name: 'Color theme' }).getByRole('button', { name: theme, exact: true }).click();
+			await page.getByRole('link', { name: 'Mods', exact: true }).click();
+			const mod = page.getByRole('region', { name: 'local.example-mod', exact: true });
+			await expect(mod.getByRole('switch', { name: 'Mod activation', exact: true })).toBeVisible();
+			await mod.getByText('Settings', { exact: true }).click();
+			await page.getByRole('button', { name: 'Import package', exact: true }).click();
+			await page.evaluate(() => document.fonts.ready.then(() => undefined));
+			await page.locator('main .page').evaluate((panel) => { panel.scrollTop = 0; });
+			await page.screenshot({ animations: 'disabled', path: `${captureDir}/settings-mods-${mode}-desktop.png` });
+			await page.setViewportSize({ width: 740, height: 1700 });
+			await expect(mod.getByRole('switch', { name: 'Mod activation', exact: true })).toBeVisible();
+			await page.locator('main .page').evaluate((panel) => { panel.scrollTop = 0; });
+			await page.screenshot({ animations: 'disabled', path: `${captureDir}/settings-mods-${mode}-narrow.png` });
+		}
+	});
 }
 
 const requests = (page: Page) => page.evaluate(() => (window as unknown as { adminStub: AdminStub }).adminStub.requests);
@@ -166,7 +201,7 @@ test('typed paths require exact-byte approval and widened-capability consent', a
 		['mod_host_approve_import', { path, expectedDigest, expectedRevision: 4 }],
 		['mod_host_install', { path, expectedDigest, expectedRevision: 5 }],
 	]);
-	await mod.getByRole('button', { name: 'Activate', exact: true }).click();
+	await mod.getByRole('switch', { name: 'Mod activation', exact: true }).click();
 	await expect(mod.getByText('Active', { exact: true })).toBeVisible();
 	const updatePath = '/tmp/update.json';
 	await inspectPath(page, updatePath);

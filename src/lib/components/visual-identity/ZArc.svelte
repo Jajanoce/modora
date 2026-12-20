@@ -1,12 +1,12 @@
 <script lang="ts">
-	import { arcSegments } from './geometry.ts';
+	import { ARC_COMPACT_STROKE, ARC_STROKE, ARC_VIEWBOX_SIZE, arcSegments } from './geometry.ts';
 
 	let { value, active, compact = false }: { value: number; active: boolean; compact?: boolean } = $props();
 	const segments = $derived(arcSegments(value, active));
 </script>
 
-<svg width="200" height="200" viewBox="0 0 200 200" aria-hidden="true" focusable="false"
-	fill="none" stroke-width={compact ? 14 : 16}>
+<svg width={ARC_VIEWBOX_SIZE} height={ARC_VIEWBOX_SIZE} viewBox="0 0 {ARC_VIEWBOX_SIZE} {ARC_VIEWBOX_SIZE}" aria-hidden="true" focusable="false"
+	fill="none" stroke-width={compact ? ARC_COMPACT_STROKE : ARC_STROKE}>
 	{#each segments as { path, state } (path)}
 		<path d={path} data-state={state} />
 	{/each}

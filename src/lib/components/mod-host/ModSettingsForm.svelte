@@ -49,15 +49,15 @@
 						<input type="checkbox" class="settings-toggle" {name} checked={value === true} {disabled} />
 					</label>
 				{:else}
-					<label class="ai-field">
-						<span class="settings-label">{name}</span>
+					<label class="z-field">
+						<span class="z-field__label">{name}</span>
 						{#if field.type === 'integer'}
-							<input type="number" class="settings-field" {name} value={Number(value)} min={field.min} max={field.max} step="1" required {disabled} />
+							<input type="number" class="z-field__input" {name} value={Number(value)} min={field.min} max={field.max} step="1" required {disabled} />
 						{:else if field.type === 'string'}
-							<input type="text" class="settings-field" {name} value={String(value)} maxlength={field.maxLength} {disabled} />
+							<input type="text" class="z-field__input" {name} value={String(value)} maxlength={field.maxLength} {disabled} />
 						{:else}
 							<span class="settings-select">
-								<select class="settings-field" {name} value={String(value)} {disabled}>
+								<select class="z-field__input" {name} value={String(value)} {disabled}>
 									{#each field.values as choice (choice)}<option value={choice}>{choice}</option>{/each}
 								</select>
 							</span>
@@ -68,18 +68,20 @@
 		</div>
 		{#if error}<p role="alert">{error}</p>{/if}
 		<div class="form-actions">
-			<button type="submit" class="btn btn-sm btn-secondary" {disabled}>Save settings</button>
+			<button type="submit" class="z-btn z-btn--small" {disabled}>Save settings</button>
 		</div>
 	</form>
 </details>
 
 <style>
 	.mod-settings { margin: 0; }
-	.mod-settings > summary { cursor: pointer; font-size: 14px; font-weight: 500; color: var(--text-secondary); }
+	.mod-settings > summary { cursor: pointer; font: 700 13px/1.4 var(--font-display); color: var(--color-text-muted); }
+	.mod-settings > summary:focus-visible { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
 	.mod-settings[open] > summary { margin-bottom: 12px; color: var(--text-primary); }
-	.mod-settings-form { display: flex; flex-direction: column; gap: 16px; }
+	.mod-settings-form { display: flex; flex-direction: column; gap: 16px; background-color: var(--z-paper); }
 	.mod-settings-fields { display: flex; flex-direction: column; gap: 14px; }
 	.mod-settings-fields :global(.setting-row.mod-setting-row) { padding: 0; }
+	.settings-select > select { appearance: none; width: 100%; padding-inline-end: 32px; cursor: pointer; }
 	.form-actions { display: flex; justify-content: flex-end; }
-	p[role='alert'] { margin: 0; font-size: 13px; color: var(--color-error); }
+	p[role='alert'] { margin: 0; font-size: 13px; color: var(--color-error-text); }
 </style>

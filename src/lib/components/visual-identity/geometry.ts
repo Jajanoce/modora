@@ -1,15 +1,22 @@
+export const ARC_VIEWBOX_SIZE = 200;
+export const ARC_STROKE = 16;
+export const ARC_COMPACT_STROKE = 14;
+const ARC_CENTER = ARC_VIEWBOX_SIZE / 2;
+const ARC_START_DEGREES = 135;
+const ARC_SWEEP_DEGREES = 270;
+const ARC_GAP_RATIO = 0.24;
 const SEGMENTS = 28;
-const STEP = 270 / SEGMENTS;
-const RADIUS = 86;
+const STEP = ARC_SWEEP_DEGREES / SEGMENTS;
+const RADIUS = Math.min(86, ARC_CENTER - ARC_STROKE / 2);
 
 function point(degrees: number) {
 	const radians = degrees * Math.PI / 180;
-	return [100 + RADIUS * Math.cos(radians), 100 + RADIUS * Math.sin(radians)].join(' ');
+	return [ARC_CENTER + RADIUS * Math.cos(radians), ARC_CENTER + RADIUS * Math.sin(radians)].join(' ');
 }
 
 const paths = Array.from({ length: SEGMENTS }, (_, i) => {
-	const start = 135 + i * STEP;
-	return `M ${point(start)} A ${RADIUS} ${RADIUS} 0 0 1 ${point(start + STEP * 0.76)}`;
+	const start = ARC_START_DEGREES + i * STEP;
+	return `M ${point(start)} A ${RADIUS} ${RADIUS} 0 0 1 ${point(start + STEP * (1 - ARC_GAP_RATIO))}`;
 });
 
 export function arcSegments(value: number, active: boolean) {
