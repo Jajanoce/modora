@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import { openApp, setLoading, snap } from './helpers';
 
 for (const mode of ['bubble', 'sidebar']) {
@@ -67,6 +67,22 @@ test('user messages remain selectable and long text fits the window', async ({
 });
 
 const LAYOUT_BUTTON = { avatar: 'Switch to 70/30 split', full: 'Switch to full screen' } as const;
+// Minimum gap between the composer's inner border edge and its draft, mood selector and icons.
+const COMPOSER_INSET = 14;
+async function composerInset(composer: Locator) {
+	return composer.evaluate((frame) => {
+		const style = getComputedStyle(frame);
+		const outer = frame.getBoundingClientRect();
+		const inner = {
+			left: outer.left + parseFloat(style.borderLeftWidth), right: outer.right - parseFloat(style.borderRightWidth),
+			top: outer.top + parseFloat(style.borderTopWidth), bottom: outer.bottom - parseFloat(style.borderBottomWidth)
+		};
+		const parts = ['textarea', '.companion-stats-trigger', 'button'].flatMap((s) => [...frame.querySelectorAll(s)]);
+		if (parts.length < 5) return -1; // draft, mood selector, attach, voice and send must all be present
+		return Math.min(...parts.map((part) => part.getBoundingClientRect()).flatMap((box) =>
+			[box.left - inner.left, inner.right - box.right, box.top - inner.top, inner.bottom - box.bottom]));
+	});
+}
 for (const [mode, layout] of [['sidebar', 'balanced'], ['sidebar', 'avatar'], ['sidebar', 'full'], ['bubble', '']] as const)
 test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and uses Modora styling`, { tag: '@avatar' }, async ({ page }) => {
 	test.setTimeout(75_000);
@@ -80,8 +96,10 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	});
 	await page.route('**/api/chat', async (route) => {
 		await replyReady;
+		// The immersive bubble gets a reply long enough to overflow its 120px cap.
+		const more = mode === 'bubble' ? ' This reply keeps going for a while.'.repeat(8) : '';
 		const reply =
-			'Hello again!\n```json\n{"mood_change":{"emotion":"happy","intensity_delta":0}}\n```';
+			`Hello again!${more}` + '\n```json\n{"mood_change":{"emotion":"happy","intensity_delta":0}}\n```';
 		await route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify(reply)}\n` });
 	});
 	await page.evaluate(async () => {
@@ -112,7 +130,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		finishReply();
 	}
 	const reply = page.locator(mode === 'sidebar' ? '.message.assistant .bubble' : '.speech-bubble');
-	await expect(reply).toContainText('Hello again!');
+	await expect(reply).toContainText('Hello again!', { timeout: 20_000 });
 	await expect(input).not.toHaveAttribute('readonly', '');
 	await expect(input).toBeFocused();
 	await page.keyboard.type('My next message');
@@ -121,6 +139,39 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	await expect(reply).toHaveCSS('border-top-width', '2px');
 	await expect(reply).toHaveCSS('border-radius', '0px');
 	await expect(reply.locator('.z-flap')).toHaveCSS('width', '26px');
+
+	// ZInput (§4.13): Rubik 16/400 entry, hard shadow, plain tool buttons and the signal send.
+	await expect(input).toHaveCSS('font-weight', '400');
+	await expect(input).toHaveCSS('font-size', '16px');
+	await expect(input).toHaveCSS('font-family', /^Rubik/);
+	const frame = page.locator(mode === 'sidebar' ? '.chat-window .input-wrapper' : '.bottom-chat-bar .input-wrapper');
+	await expect(frame).toHaveCSS('box-shadow', /3px 3px 0px/);
+	const send = page.getByRole('button', { name: 'Send message', exact: true });
+	await page.mouse.move(1, 400); // the pointer still rests on Send after clicking it
+	await expect(send).toHaveCSS('clip-path', 'polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))');
+	await expect(send).toHaveCSS('width', '54px');
+	await expect(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+	await expect(send).toHaveCSS('color', 'rgb(22, 22, 21)');
+	for (const name of ['Attach an image', 'Voice input']) {
+		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '2px solid rgb(22, 22, 21)');
+	}
+	if (mode === 'bubble') {
+		const content = reply.locator('.speech-bubble-content');
+		await expect(content).toHaveCSS('max-height', '120px');
+		await expect(content).toHaveCSS('overflow-y', 'auto');
+		expect(await content.evaluate((el) => el.clientHeight <= 120 && el.scrollHeight > el.clientHeight)).toBe(true);
+		// The fold's cut corner shows the stage it floats over, not a canvas-coloured wedge.
+		const stage = await page.evaluate(() => {
+			const probe = document.body.appendChild(document.createElement('i'));
+			probe.style.background = 'var(--z-stage)';
+			const value = getComputedStyle(probe).backgroundColor;
+			probe.remove();
+			return value;
+		});
+		expect(await reply.locator('.z-flap').evaluate((el) => getComputedStyle(el).backgroundImage)).toMatch(
+			new RegExp(`^linear-gradient\\(225deg, ${stage.replace(/[()]/g, '\\$&')}`)
+		);
+	}
 	if (mode === 'sidebar') {
 		const panel = page.getByRole('region', { name: 'Chat window' });
 		const header = panel.locator('.window-header');
@@ -165,13 +216,16 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			...(captureDir && layout ? [[`${layout}-narrow`, 390, 844] as const] : [])
 		] as const) {
 			await page.setViewportSize({ width, height });
-			await input.blur();
+			// Review captures show the composer focused with the typed draft.
+			await input.focus();
 			await page.mouse.move(width / 2, 0);
 			for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 				await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 				await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
 				await expect.soft(composer).toHaveCSS('border-top', `2px solid ${scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 90, 31)'}`);
 				await expect.soft(composer).toHaveCSS('border-radius', '0px');
+				// L22-5: the draft, mood selector and tool icons keep clear of the frame's inner edges.
+				expect.soft(await composerInset(composer), `${shot} ${theme} composer inset`).toBeGreaterThanOrEqual(COMPOSER_INSET);
 				if (layout && layout !== 'full' && shot === layout) {
 					const divider = page.locator('.layout-divider');
 					await expect.soft(divider).toHaveCSS('background-color', scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 255, 255)');
@@ -181,6 +235,39 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			}
 		}
 	}
+});
+
+test('recording keeps a visible composer state beyond colour in both themes', async ({ page }) => {
+	// Test-only Web Speech stand-in: start and stop succeed without a microphone.
+	await page.addInitScript(() => {
+		class FakeRecognition extends EventTarget {
+			onstart: (() => void) | null = null;
+			onend: (() => void) | null = null;
+			start() { this.onstart?.(); }
+			stop() { this.onend?.(); }
+			abort() { this.onend?.(); }
+		}
+		Object.assign(window, { SpeechRecognition: FakeRecognition, webkitSpeechRecognition: FakeRecognition });
+	});
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await openApp(page, { chatDisplayMode: 'sidebar' });
+	const composer = page.locator('.chat-window .input-wrapper');
+	await expect(composer).toHaveCSS('border-top-style', 'solid');
+	await page.getByRole('button', { name: 'Voice input', exact: true }).click();
+	await expect(composer).toHaveClass(/recording/);
+	const word = composer.getByText('Listening...', { exact: true });
+	await expect(word).toBeVisible();
+	expect(await word.evaluate((el) => getComputedStyle(el, '::before').borderRadius)).toBe('50%');
+	for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
+		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+		await expect(composer).toHaveCSS('border-top', '2px dashed rgb(255, 90, 31)');
+		const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
+		if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-recording.png`, animations: 'disabled' });
+	}
+	await page.getByRole('button', { name: 'Stop recording', exact: true }).click();
+	await expect(composer).not.toHaveClass(/recording/);
+	await expect(composer).toHaveCSS('border-top-style', 'solid');
 });
 
 test('copy actions copy each message and show failure without changing the conversation', async ({

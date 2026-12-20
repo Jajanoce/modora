@@ -318,15 +318,18 @@
 			var(--shadow-md);
 	}
 
+	/* ZInput (§4.13): field surface, hard shadow and a roomy inset so the draft,
+	   mood selector and tool icons stay clear of the square frame's inner edges. */
 	.stacked .input-wrapper {
 		border-radius: var(--chat-frame-radius, var(--radius-xl));
 		border: var(--chat-frame-width, 1px) solid var(--chat-frame-color, var(--border-subtle));
-		box-shadow: none;
+		background: var(--z-hi);
+		box-shadow: 3px 3px 0 var(--z-shadow);
 		height: auto;
 		min-height: 116px;
 		min-width: 0;
-		gap: 0.25rem;
-		padding: 0.5rem;
+		gap: 0.25rem 0.5rem;
+		padding: 14px;
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 	}
@@ -349,10 +352,23 @@
 	.stacked .send-btn {
 		grid-area: send;
 	}
+	/* Voice states own the frame: a dashed signal border reads in both themes,
+	   even where the idle frame is already signal. */
 	.stacked .input-wrapper.recording,
 	.stacked .input-wrapper.transcribing {
-		border-color: var(--chat-frame-color, var(--accent));
-		box-shadow: 0 0 0 2px var(--accent-muted);
+		border-color: var(--color-signal);
+		border-style: dashed;
+	}
+	/* State = word + dot: the existing Listening/Transcribing words get the dot. */
+	.stacked .transcribing-label::before,
+	.stacked .input-wrapper.recording :global(.transcript)::before {
+		content: '';
+		display: inline-block;
+		width: 8px;
+		height: 8px;
+		margin-inline-end: 6px;
+		border-radius: 50%;
+		background: var(--color-signal-text);
 	}
 
 	.stacked .pending-row {
@@ -394,7 +410,7 @@
 	.stacked textarea {
 		grid-area: message;
 		width: 100%;
-		font-size: 1rem;
+		font: 400 16px/1.5 var(--font-ui);
 		padding: 0.375rem 0.5rem;
 		height: 64px;
 		white-space: pre-wrap;
@@ -435,6 +451,24 @@
 	.stacked .mic-btn {
 		width: 34px;
 		height: 34px;
+		border-radius: 0;
+	}
+	/* Attach and voice take the plain ZBtn tone; send is the signal key. */
+	.stacked :is(.attach-btn, .voice-btn) {
+		border: 2px solid var(--z-ink);
+		background: var(--z-paper);
+		color: var(--color-text);
+		box-shadow: 2px 2px 0 var(--z-shadow);
+	}
+	.stacked :is(.attach-btn, .voice-btn):active:not(:disabled) {
+		box-shadow: 1px 1px 0 var(--z-shadow);
+		transform: translate(1px, 1px);
+	}
+	.stacked .mic-btn.send-btn {
+		width: 54px;
+		background: var(--color-signal);
+		color: var(--color-on-signal);
+		clip-path: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
 	}
 
 	.stacked .pending-chip {
@@ -506,6 +540,9 @@
 		.stacked .mic-btn {
 			width: 44px;
 			height: 44px;
+		}
+		.stacked .mic-btn.send-btn {
+			width: 54px;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

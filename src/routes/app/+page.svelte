@@ -411,12 +411,12 @@
 
 <style>
 	.app-container {
-		/* The chat column keeps a reading measure; a share of any spare width
-		   becomes each side's gutter. */
+		/* The chat column keeps a reading measure; spare width is divided by
+		   --chat-gutter-divisor, so each side's gutter takes one quarter of it. */
 		--chat-measure: 42rem;
-		--chat-gutter-share: 4;
+		--chat-gutter-divisor: 4;
 		--chat-dock-width: 50vw;
-		--chat-gutter: max(clamp(12px, 2vw, 24px), calc((var(--chat-dock-width) - var(--chat-measure)) / var(--chat-gutter-share)));
+		--chat-gutter: max(clamp(12px, 2vw, 24px), calc((var(--chat-dock-width) - var(--chat-measure)) / var(--chat-gutter-divisor)));
 		--chat-frame-color: var(--z-ink);
 		--chat-frame-width: 2px;
 		--chat-frame-radius: 0;

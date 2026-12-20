@@ -132,6 +132,8 @@
 	}
 	.docked .speech-bubble:hover { box-shadow: var(--shadow-lg); }
 
+	/* Immersive replies float over the stage: the fold's cut corner shows it. */
+	.speech-bubble-container:not(.docked) { --z-flap-cut: var(--z-stage); }
 	/* Keep the original scroll area; the shared recipe sets the insets. */
 	.z-chat-bubble { max-height: none; padding: 0; }
 	.z-chat-bubble .speech-bubble-content { padding: 10px 36px 12px 14px; }

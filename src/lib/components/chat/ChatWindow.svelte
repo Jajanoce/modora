@@ -116,7 +116,8 @@
 						{#if msg.role === 'user' || msg.role === 'assistant'}
 							<ZChatLabel kind={msg.role} />
 						{/if}
-						<div class="bubble z-chat-bubble" class:z-chat-bubble--modora={msg.role === 'assistant'}>
+						<div class="bubble z-chat-bubble" class:z-chat-bubble--user={msg.role === 'user'}
+							class:z-chat-bubble--modora={msg.role === 'assistant'}>
 							{#if msg.role === 'assistant'}<span class="z-flap" aria-hidden="true"></span>{/if}
 							{#if isLastAssistant && revealCadenceMs > 0 && msg.content}
 								<p style="--reveal-cadence: {revealCadenceMs}ms">
@@ -370,7 +371,9 @@
 		.chat-window.docked, .chat-window.docked.pin-left { border-inline: 0; }
 		/* The title shares the top row with the window toolbar on the right. */
 		.window-header { justify-content: flex-start; gap: 8px; }
-		.chat-window.docked.pin-left { padding-top: 84px; }
+		/* Pinned left, the column sits under the top-left toolbar: its 1rem inset and
+		   32px buttons, plus a 36px gap before the title (84px in all). */
+		.chat-window.docked.pin-left { --chat-toolbar-clearance: calc(1rem + 32px + 36px); padding-top: var(--chat-toolbar-clearance); }
 		:global(.layout-full) :is(.messages, .window-header) { display: none; }
 		:global(.layout-full) .chat-window > :global(.z-rings) { display: none; }
 		:global(.layout-full) .chat-window.docked {

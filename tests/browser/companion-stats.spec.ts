@@ -56,6 +56,8 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 			for (const control of await page.locator('.top-left-buttons button, .top-right-buttons button').filter({ visible: true }).all()) {
 				const box = (await control.boundingBox())!;
 				expect(markBox.y).toBeGreaterThanOrEqual(box.y + box.height);
+				// The wake indicator also clears every top control.
+				expect(overlaps(wakeBox, box)).toBe(false);
 			}
 		}
 		const captureDir = process.env.MODORA_STAGE_CAPTURES;

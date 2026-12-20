@@ -51,3 +51,31 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 	expect(await overlay.locator('body').evaluate(el => el.style.background)).toBe('');
 	await overlay.close();
 });
+
+test('the overlay reply stays a docked bubble without the Companion chat recipes', async ({ page }) => {
+	await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort());
+	await page.route('**/api/chat', (route) =>
+		route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify('Hello from the overlay.')}\n` })
+	);
+	await page.goto('/overlay');
+	await waitForHydration(page);
+	await page.evaluate(async () => {
+		const modulesPath = '/src/lib/stores/modules.svelte.ts';
+		const settingsPath = '/src/lib/stores/settings.svelte.ts';
+		const { modulesStore } = await import(/* @vite-ignore */ modulesPath);
+		const { settingsStore } = await import(/* @vite-ignore */ settingsPath);
+		settingsStore.setProviderConfig('openai', { apiKey: 'browser-test-only' });
+		await modulesStore.setModuleSettings('consciousness', { activeProvider: 'openai', activeModel: 'gpt-4o-mini' });
+		await modulesStore.setModuleEnabled('consciousness', true);
+	});
+	await page.getByRole('button', { name: 'Open chat', exact: true }).click();
+	const input = page.getByRole('textbox', { name: 'Message', exact: true });
+	await input.fill('Hi');
+	await input.press('Enter');
+	const docked = page.locator('.speech-bubble-container.docked');
+	await expect(docked).toContainText('Hello from the overlay.');
+	await expect(docked.locator('.z-chat-bubble, .z-flap')).toHaveCount(0);
+	// No speaker label: the bubble is the container's only child.
+	await expect(docked.locator(':scope > :not(.speech-bubble)')).toHaveCount(0);
+	await expect(docked.locator('.bubble-tail-down')).toBeAttached();
+});

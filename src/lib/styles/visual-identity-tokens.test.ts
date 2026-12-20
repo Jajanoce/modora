@@ -189,6 +189,13 @@ test('ZBtn has three tones, two sizes, and enabled-only hover and press', () => 
 	assert.match(controls, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.z-btn\s*\{\s*transition: none;/);
 });
 
+test('chat bubbles share a neutral paper frame; only the user modifier paints signal', () => {
+	recipe('.z-chat-bubble', { border: '2px solid var(--z-ink)', 'border-radius': '0', background: 'var(--z-paper)',
+		color: 'var(--color-text)', 'box-shadow': '3px 3px 0 var(--z-shadow)', font: '500 16px/1.5 var(--font-ui)' });
+	recipe('.z-chat-bubble--user', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
+	recipe('.z-chat-bubble--modora', { 'padding-right': '36px' });
+});
+
 test('fields, numbers, chips and numbered cards have their own square ink frames', () => {
 	for (const selector of ['.z-btn', '.z-field__input', '.z-num', '.z-chip', '.z-card']) {
 		recipe(selector, { border: 'var(--z-stroke-width) solid var(--z-ink)', 'border-radius': 'var(--z-radius)' });
