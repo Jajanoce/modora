@@ -4,12 +4,17 @@
 Modora Linux/CachyOS releases. It launches the **real WebKitGTK app** (the
 compiled binary or an extracted AppImage `AppRun`), not Chromium or a browser
 dev server, and verifies the six user-visible regressions fixed in this worktree
-before publishing:
+before publishing. By default it uses an invisible Xvfb display; `--wayland`
+(`SMOKE_WAYLAND=1`) opts into an invisible headless sway compositor so the real
+Wayland/GBM/EGL path (including NVIDIA) is exercised, and case 2 explicitly
+checks that the overlay canvas has a live WebGL context instead of showing
+the WebGL-unavailable fallback:
 
 1. Settings opens and goes back N times on a clean profile without closing or
    crashing (S1).
-2. The transparent overlay composited output does not leave a ghost trail when
-   the avatar moves (S2).
+2. The transparent overlay mounts with a real WebGL canvas/context (no
+   WebGL-unavailable fallback) and its composited output does not leave a ghost
+   trail when the avatar moves (S2/S10).
 3. The Bluetooth A2DP startup decision and GStreamer tracer are correct, and
    the A2DP plugin self-test passes (S3).
 4. Developer Tools preview FPS is comparable to the main stage (S4).
@@ -28,8 +33,12 @@ Any `FAIL` makes the process exit non-zero; `SKIP` does not.
   (1280x800) and never opens a window on the user's real screens. It unsets
   `WAYLAND_DISPLAY`/`DBUS_SESSION_BUS_ADDRESS` for the app, forces X11
   (`GDK_BACKEND=x11`), and keeps the host desktop/Host-os-release detection
-  variables intact so the S8 workaround gates behave like the host. The only
-  opt-in to a real session is `SMOKE_USE_REAL_DISPLAY=1` (see below).
+  variables intact so the S8 workaround gates behave like the host.
+  `--wayland` / `SMOKE_WAYLAND=1` instead starts an invisible headless `sway`
+  compositor (`WLR_BACKENDS=headless`, `WLR_RENDERER=gles2`, its own private
+  runtime directory) and runs the app with `GDK_BACKEND=wayland` against that
+  socket; this exercises the real GBM/EGL/WebGL path X11 Xvfb does not. The
+  only opt-in to a real session is `SMOKE_USE_REAL_DISPLAY=1` (see below).
 - **Isolated profile.** Every launch gets fresh temporary `HOME`,
   `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME` and
   `XDG_RUNTIME_DIR` directories under `$TMPDIR` (or `/tmp`). The user's real
@@ -72,15 +81,19 @@ Any `FAIL` makes the process exit non-zero; `SKIP` does not.
   modal (the "Set up later" path for cases 1/4/5/2, or selecting the local mock
   LLM/TTS through the real provider dropdowns for case 6), because that is what
   a fresh user does before the first Settings visit or first message.
-- **Overlay move by camera pan.** On Xvfb there is no window manager, so Tauri's
-  `startDragging()` window drag is not available. The overlay case uses the
-  overlay's own Camera → Horizontal pan control, which moves the avatar through
-  the same canvas/renderer update path, and compares composited screen frames
-  against a clean-background frame captured with the avatar off-screen. This
-  isolates canvas/compositor ghost retention without depending on a WM.
-  `SMOKE_USE_REAL_DISPLAY=1` on Hyprland uses `grim` (+ ImageMagick) instead of
-  `import`/`ffmpeg`; that path is documented but was not exercised in the
-  validation environment.
+- **Overlay move by camera pan.** On Xvfb/headless sway there is no window
+  manager interaction, so Tauri's `startDragging()` window drag is not
+  available. The overlay case uses the overlay's own Camera → Horizontal pan
+  control, which moves the avatar through the same canvas/renderer update path,
+  and compares composited screen frames against a clean-background frame
+  captured with the avatar off-screen. This isolates canvas/compositor ghost
+  retention without depending on a WM. Before ghosting, the case asserts that
+  the overlay `.scene-container canvas[data-engine]` exists with a live WebGL
+  context and fails explicitly if `.vrm-scene-fallback` or the WebGL-unavailable
+  text appears. Headless sway places the floating companion at 0,0 (400x600)
+  and captures with `grim` + ImageMagick; `SMOKE_USE_REAL_DISPLAY=1` on
+  Hyprland also uses `grim` (+ ImageMagick), but that opt-in path was not
+  exercised in the validation environment.
 - **Page-wide rAF measurement.** FPS and stalls are measured with
   `requestAnimationFrame` in the real WebKitGTK page, which captures main-thread
   jank as well as renderer slowdown. It is not a GPU frame-time profiler, but
@@ -96,6 +109,8 @@ installs packages**. Missing required prerequisites exit with status 2.
 |---|---|---|---|
 | Node.js >= 22 (built-in WebSocket) | `sudo pacman -S nodejs` | distro/NodeSource Node 22+ | driver, mock server |
 | Xvfb | `sudo pacman -S xorg-server-xvfb` | `sudo apt-get install xvfb` | invisible display (default) |
+| `sway` (for `--wayland`) | `sudo pacman -S sway` | `sudo apt-get install sway` | invisible headless Wayland compositor |
+| `grim` + ImageMagick (for `--wayland`) | `sudo pacman -S grim imagemagick` | `sudo apt-get install grim imagemagick` | overlay capture on headless Wayland |
 | ImageMagick (`import`) **or** FFmpeg | `sudo pacman -S imagemagick` / `ffmpeg` | `sudo apt-get install imagemagick` / `ffmpeg` | case 2 screen capture (otherwise SKIP) |
 | `pactl` (libpulse / pipewire-pulse) | `sudo pacman -S libpulse` (usually present) | `sudo apt-get install pulseaudio-utils` | case 3 default-sink detection (otherwise SKIP) |
 | `cc`, `pkg-config`, GStreamer dev | `sudo pacman -S gcc pkgconf gstreamer gst-plugins-base gst-plugins-good` | `sudo apt-get install build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good` | `tools/linux-a2dp/run-selftest.sh` (case 3) |
@@ -103,9 +118,10 @@ installs packages**. Missing required prerequisites exit with status 2.
 | `xdotool` (optional) | `sudo pacman -S xdotool` | `sudo apt-get install xdotool` | only printed as available; not required |
 | `grim` + ImageMagick (optional) | `sudo pacman -S grim imagemagick` | install matching packages | only for `SMOKE_USE_REAL_DISPLAY=1` |
 
-For `--build` the script also requires `pnpm`, `cargo`, `rustc` and the
-GStreamer development packages (the Rust build compiles the A2DP tracer plugin
-in `src-tauri/build.rs`).
+`--wayland` does not require Xvfb; it requires `sway`, `grim` and ImageMagick
+instead. For `--build` the script also requires `pnpm`, `cargo`, `rustc` and
+the GStreamer development packages (the Rust build compiles the A2DP tracer
+plugin in `src-tauri/build.rs`).
 
 The A2DP self-test is always run. If its prerequisites are missing, the script
 reports the missing packages and case 3 records the self-test failure.
@@ -126,6 +142,10 @@ tools/linux-smoke/run.sh src-tauri/target/release/modora
 
 # Or against an extracted AppImage (path to AppRun):
 tools/linux-smoke/run.sh /path/to/squashfs-root/AppRun
+
+# Opt-in: run on an invisible headless sway compositor (real Wayland/GBM/EGL)
+tools/linux-smoke/run.sh --wayland /path/to/squashfs-root/AppRun
+# equivalent: SMOKE_WAYLAND=1 tools/linux-smoke/run.sh ...
 
 # Via the package.json alias:
 pnpm smoke:linux -- src-tauri/target/release/modora
@@ -160,6 +180,8 @@ Flags override the environment variables, which override the defaults:
 | — | `MODORA_ENV_WORKAROUNDS=0\|1` | unset | Diagnostic A/B override passed through to the app |
 | — | `SMOKE_NO_HOST_AUDIO=1` | unset | Do not connect the app to the host PulseAudio/PipeWire socket |
 | — | `SMOKE_ALLOW_NETWORK=1` | unset | Do not block external network with the dead proxy |
+| `--wayland` | `SMOKE_WAYLAND=1` | unset | Opt-in: invisible headless sway compositor (Wayland/GBM EGL path) instead of Xvfb |
+| — | `SMOKE_WAYLAND_RENDERER` | `gles2` | Renderer passed to headless sway (`gles2`, etc.) |
 | — | `SMOKE_USE_REAL_DISPLAY=1` | unset | Opt-in: run on the current session and capture with `grim` instead of Xvfb |
 
 Invalid threshold values in the environment fall back to the default with a
@@ -188,17 +210,20 @@ Temporary profile state is removed unless `--keep-state` is used.
    gate and Settings survives repeated navigation. Does not prove every WebKit
    or GPU-driver crash class (for example unrelated EGL crashes), long
    sessions, or navigation paths other than app ↔ Settings.
-2. **Overlay ghosting — `PASS`/`FAIL`/`SKIP`.** Opens the real overlay window,
-   captures the composited X11 output on Xvfb (`import` or `ffmpeg x11grab`) or
-   on an opted-in Hyprland session (`grim`), captures a clean background frame
-   with the avatar panned off-screen, brings it back, moves it away again and
-   counts old avatar pixels that failed to return to background. SKIPs with a
-   reason when no capture tool is available. Proves the app clears old avatar
-   pixels in the composited overlay frame on the tested display path. Does not
-   prove Hyprland/Wayland compositor surface retention on real Hyprland unless
-   run there with `SMOKE_USE_REAL_DISPLAY=1`, nor OS-level pointer dragging
-   (Xvfb has no window manager; the test uses the overlay Camera pan control),
-   nor other backdrop/window-manager combinations.
+2. **Overlay WebGL + ghosting — `PASS`/`FAIL`/`SKIP`.** Opens the real overlay
+   window, verifies its VRM canvas has a live WebGL context and no
+   WebGL-unavailable fallback (fails explicitly if the fallback is shown), then
+   captures the composited output on Xvfb (`import` or `ffmpeg x11grab`) or on
+   headless sway / an opted-in Hyprland session (`grim`), captures a clean
+   background frame with the avatar panned off-screen, brings it back, moves it
+   away again and counts old avatar pixels that failed to return to background.
+   SKIPs with a reason when no capture tool is available. Proves the overlay
+   creates a working WebGL context and clears old avatar pixels in the
+   composited overlay frame on the tested display path. Under `--wayland` the
+   real Wayland/GBM/EGL path is exercised; it does not prove Hyprland-specific
+   compositor surface retention unless run on real Hyprland with
+   `SMOKE_USE_REAL_DISPLAY=1`, nor OS-level pointer dragging (the test uses the
+   overlay Camera pan control), nor other backdrop/window-manager combinations.
 3. **Bluetooth A2DP — `PASS`/`FAIL`/`SKIP`.** Always runs
    `tools/linux-a2dp/run-selftest.sh` (the 8-case GStreamer gating matrix
    without playback). If the default sink is not a Bluetooth A2DP output the
@@ -266,8 +291,9 @@ Run the smoke test after building the release artifact and before publishing:
   capture tools.
 - On a headless Linux runner ensure `xvfb`, Node 22+, ImageMagick/ffmpeg,
   `pactl`, and GStreamer dev/plugin packages are installed (see the table
-  above); the script only detects and reports missing tools, it never installs
-  them.
+  above); for optional `--wayland` runs also install `sway`, `grim` and
+  ImageMagick. The script only detects and reports missing tools, it never
+  installs them.
 - On a real Hyprland test machine, `SMOKE_USE_REAL_DISPLAY=1` uses `grim` for
   case 2. The default remains the invisible Xvfb display so automated runs do
   not touch user screens.

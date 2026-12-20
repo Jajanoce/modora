@@ -72,8 +72,10 @@ for (let i = 0; i < args.length; i += 1) {
 		jsonPath = arg.slice('--json='.length);
 	} else if (arg === '--keep-state') {
 		keepState = true;
+	} else if (arg === '--wayland') {
+		process.env.SMOKE_WAYLAND = '1';
 	} else if (arg === '--help' || arg === '-h') {
-		console.log('Usage: tools/linux-smoke/smoke.mjs --app <binary-or-AppRun> [--json <path>] [--keep-state]');
+		console.log('Usage: tools/linux-smoke/smoke.mjs --app <binary-or-AppRun> [--json <path>] [--keep-state] [--wayland]');
 		process.exit(0);
 	} else {
 		console.error(`[linux-smoke] unknown argument: ${arg}`);
@@ -93,6 +95,8 @@ const artifacts = {};
 const sessions = [];
 let xvfbProcess = null;
 let xvfbDisplay = null;
+let swayProcess = null;
+const extraTempDirs = [];
 let mockServer = null;
 let fatalError = null;
 let displayInfo = null;
@@ -241,13 +245,108 @@ async function evaluate(session, expression, options = {}) {
 }
 
 function findCaptureTool() {
-	if (process.env.SMOKE_USE_REAL_DISPLAY === '1') {
+	if (process.env.SMOKE_WAYLAND === '1' || process.env.SMOKE_USE_REAL_DISPLAY === '1') {
 		if (pathExists('grim') && (pathExists('magick') || pathExists('convert'))) return 'grim';
 		return null;
 	}
 	if (pathExists('import')) return 'import';
 	if (pathExists('ffmpeg')) return 'ffmpeg';
 	return null;
+}
+
+function createShortWaylandRuntimeDir() {
+	const local = path.join(scratch, 'sway-runtime');
+	// sway creates both wayland-1 and sway-ipc.<uid>.<pid>.sock; both must fit
+	// in sockaddr_un.sun_path (108 bytes), so use a short /tmp dir if the
+	// scratch path is long.
+	const longestIpc = path.join(local, 'sway-ipc.1000.2147483647.sock');
+	if (longestIpc.length < 100) {
+		fs.mkdirSync(local, { recursive: true });
+		fs.chmodSync(local, 0o700);
+		return { dir: local, temp: false };
+	}
+	const dir = fs.mkdtempSync('/tmp/modora-sway-');
+	fs.chmodSync(dir, 0o700);
+	extraTempDirs.push(dir);
+	return { dir, temp: true };
+}
+
+async function startHeadlessSway() {
+	const sway = pathExists('sway');
+	if (!sway) throw new Error('sway is not installed (needed for SMOKE_WAYLAND=1)');
+	const runtime = createShortWaylandRuntimeDir();
+	const swayHome = path.join(scratch, 'sway-home');
+	const configHome = path.join(swayHome, 'config');
+	fs.mkdirSync(configHome, { recursive: true });
+	const configPath = path.join(scratch, 'sway.conf');
+	fs.writeFileSync(
+		configPath,
+		[
+			`output HEADLESS-1 mode ${DISPLAY_WIDTH}x${DISPLAY_HEIGHT}`,
+			'xwayland disable',
+			'for_window [title="Modora Companion"] floating enable',
+			'for_window [title="Modora Companion"] resize set 400 600',
+			'for_window [title="Modora Companion"] move position 0 0',
+			''
+		].join('\n')
+	);
+	const renderer = process.env.SMOKE_WAYLAND_RENDERER || 'gles2';
+	const logPath = path.join(scratch, 'sway.log');
+	const logFd = fs.openSync(logPath, 'a');
+	const env = { ...process.env };
+	delete env.WAYLAND_DISPLAY;
+	delete env.DISPLAY;
+	delete env.DBUS_SESSION_BUS_ADDRESS;
+	delete env.NOTIFY_SOCKET;
+	env.HOME = swayHome;
+	env.XDG_CONFIG_HOME = configHome;
+	env.XDG_RUNTIME_DIR = runtime.dir;
+	env.WLR_BACKENDS = 'headless';
+	env.WLR_HEADLESS_OUTPUTS = '1';
+	env.WLR_RENDERER = renderer;
+	env.WLR_LIBINPUT_NO_DEVICES = '1';
+	swayProcess = spawn(sway, ['-c', configPath, '-d'], {
+		env,
+		stdio: ['ignore', logFd, logFd]
+	});
+	fs.closeSync(logFd);
+	swayProcess.on('error', () => {});
+	let socketName = null;
+	for (let i = 0; i < 60; i += 1) {
+		if (swayProcess.exitCode !== null) {
+			throw new Error(`sway exited early: ${readFileSafe(logPath).trim()}`);
+		}
+		try {
+			const found = fs
+				.readdirSync(runtime.dir)
+				.find((name) => name.startsWith('wayland-') && !name.endsWith('.lock'));
+			if (found) {
+				socketName = found;
+				break;
+			}
+		} catch {
+			// runtime directory may not be ready yet
+		}
+		await sleep(100);
+	}
+	if (!socketName) {
+		throw new Error(`sway did not create a Wayland socket: ${readFileSafe(logPath).trim()}`);
+	}
+	await sleep(300);
+	if (swayProcess.exitCode !== null) {
+		throw new Error(`sway exited during startup: ${readFileSafe(logPath).trim()}`);
+	}
+	const waylandDisplay = path.join(runtime.dir, socketName);
+	return {
+		mode: 'sway-headless',
+		display: null,
+		waylandDisplay,
+		runtimeDir: runtime.dir,
+		renderer,
+		width: DISPLAY_WIDTH,
+		height: DISPLAY_HEIGHT,
+		description: `headless sway (${renderer}) ${DISPLAY_WIDTH}x${DISPLAY_HEIGHT} (${waylandDisplay}, invisible)`
+	};
 }
 
 async function startXvfb() {
@@ -308,12 +407,18 @@ function pngDimensions(buffer) {
 }
 
 function captureScreen(info, frameName = 'frame') {
-	if (info.mode === 'current') {
+	if (info.mode === 'current' || info.mode === 'sway-headless') {
 		const grim = pathExists('grim');
 		const convert = pathExists('magick') || pathExists('convert');
 		if (!grim || !convert) return null;
 		const pngFile = path.join(scratch, `${frameName}.png`);
-		const grimResult = runCmd(grim, [pngFile], { env: process.env, timeoutMs: 10000 });
+		const captureEnv = { ...process.env };
+		if (info.mode === 'sway-headless') {
+			captureEnv.WAYLAND_DISPLAY = info.waylandDisplay;
+			captureEnv.XDG_RUNTIME_DIR = info.runtimeDir;
+			delete captureEnv.DISPLAY;
+		}
+		const grimResult = runCmd(grim, [pngFile], { env: captureEnv, timeoutMs: 10000 });
 		if (!grimResult.ok) return null;
 		const png = fs.readFileSync(pngFile);
 		const dims = pngDimensions(png);
@@ -441,7 +546,12 @@ function buildAppEnv(dirs, inspectorPort) {
 	delete env.WAYLAND_DISPLAY;
 	delete env.DBUS_SESSION_BUS_ADDRESS;
 	delete env.PULSE_SERVER;
-	if (displayInfo.mode === 'xvfb') {
+	if (displayInfo.mode === 'sway-headless') {
+		delete env.DISPLAY;
+		env.WAYLAND_DISPLAY = displayInfo.waylandDisplay;
+		env.GDK_BACKEND = 'wayland';
+		env.XDG_SESSION_TYPE = 'wayland';
+	} else if (displayInfo.mode === 'xvfb') {
 		env.DISPLAY = displayInfo.display;
 		env.GDK_BACKEND = 'x11';
 		env.WINIT_UNIX_BACKEND = 'x11';
@@ -1197,7 +1307,7 @@ async function runCase2Overlay(session) {
 	if (!captureTool) {
 		recordCase(2, {
 			status: 'SKIP',
-			reason: 'no compositor/X11 capture tool available (need ImageMagick import or ffmpeg on Xvfb, grim + convert on Hyprland)',
+			reason: 'no compositor/X11 capture tool available (need ImageMagick import or ffmpeg on Xvfb, grim + ImageMagick convert on headless Wayland/Hyprland)',
 			metrics
 		});
 		return;
@@ -1223,19 +1333,77 @@ async function runCase2Overlay(session) {
 		});
 		session.connections.push(overlayConn);
 		const overlay = { ...session, main: overlayConn };
-		await pollUntil(
-			async () =>
-				(await evaluate(
-					overlay,
-					`document.visibilityState === 'visible' && Boolean(document.querySelector('.scene-container canvas[data-engine]'))`
-				)) === true,
-			{ description: 'overlay canvas visible', timeoutMs: 15000, session }
+		const overlayStateExpr = `JSON.stringify({
+			visible: document.visibilityState === 'visible',
+			canvas: Boolean(document.querySelector('.scene-container canvas[data-engine]')),
+			fallback: Boolean(document.querySelector('.vrm-scene-fallback')) ||
+				(document.body?.textContent || '').includes('WebGL is unavailable'),
+			webglStatus: (document.body?.textContent || '').includes('WebGL is unavailable')
+				? 'WebGL is unavailable on this device or browser'
+				: null
+		})`;
+		const overlayState = await pollUntil(
+			async () => {
+				const state = JSON.parse(await evaluate(overlay, overlayStateExpr));
+				return state.visible && (state.canvas || state.fallback) ? state : false;
+			},
+			{ description: 'overlay WebGL canvas or fallback', timeoutMs: 15000, session }
 		);
+		if (overlayState.fallback || !overlayState.canvas) {
+			recordCase(2, {
+				status: 'FAIL',
+				summary: 'overlay WebGL is unavailable',
+				reason: overlayState.webglStatus || 'overlay mounted the WebGL fallback instead of the VRM canvas',
+				metrics: { ...metrics, overlayWebgl: overlayState }
+			});
+			return;
+		}
+		const webglState = JSON.parse(
+			await evaluate(
+				overlay,
+				`(() => {
+					const canvas = document.querySelector('.scene-container canvas[data-engine]');
+					let hasContext = false;
+					let contextLost = null;
+					if (canvas) {
+						try {
+							const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+							hasContext = Boolean(gl);
+							contextLost = gl ? gl.isContextLost() : null;
+						} catch {
+							hasContext = false;
+						}
+					}
+					return JSON.stringify({
+						hasCanvas: Boolean(canvas),
+						hasContext,
+						contextLost,
+						fallback: Boolean(document.querySelector('.vrm-scene-fallback')) ||
+							(document.body?.textContent || '').includes('WebGL is unavailable')
+					});
+				})()`
+			)
+		);
+		if (!webglState.hasCanvas || !webglState.hasContext || webglState.contextLost || webglState.fallback) {
+			recordCase(2, {
+				status: 'FAIL',
+				summary: 'overlay WebGL canvas does not have a live context',
+				reason: JSON.stringify(webglState),
+				metrics: { ...metrics, overlayWebgl: webglState }
+			});
+			return;
+		}
+		metrics.overlayWebgl = webglState;
 		const rectRaw = await evaluate(
 			overlay,
 			`JSON.stringify({ x: screenX, y: screenY, width: innerWidth, height: innerHeight })`
 		);
 		const overlayRect = JSON.parse(rectRaw);
+		if (displayInfo.mode === 'sway-headless') {
+			// The sway config anchors the floating companion window at 0,0.
+			overlayRect.x = 0;
+			overlayRect.y = 0;
+		}
 		const captureWidth = displayInfo.width || overlayRect.width;
 		const captureHeight = displayInfo.height || overlayRect.height;
 		const rect = {
@@ -1758,19 +1926,28 @@ async function cleanup() {
 			// ignore
 		}
 	}
-	if (xvfbProcess && xvfbProcess.exitCode === null) {
-		try {
-			xvfbProcess.kill('SIGTERM');
-		} catch {
-			// ignore
-		}
-		for (let i = 0; i < 20 && xvfbProcess.exitCode === null; i += 1) await sleep(50);
-		if (xvfbProcess.exitCode === null) {
+	for (const processRef of [xvfbProcess, swayProcess]) {
+		if (processRef && processRef.exitCode === null) {
 			try {
-				xvfbProcess.kill('SIGKILL');
+				processRef.kill('SIGTERM');
 			} catch {
 				// ignore
 			}
+			for (let i = 0; i < 20 && processRef.exitCode === null; i += 1) await sleep(50);
+			if (processRef.exitCode === null) {
+				try {
+					processRef.kill('SIGKILL');
+				} catch {
+					// ignore
+				}
+			}
+		}
+	}
+	for (const dir of extraTempDirs) {
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// ignore
 		}
 	}
 }
@@ -1791,7 +1968,13 @@ async function main() {
 		fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
 		captureTool = findCaptureTool();
 		mockServer = await startMockServer();
-		displayInfo = process.env.SMOKE_USE_REAL_DISPLAY === '1' ? currentDisplayInfo() : await startXvfb();
+		if (process.env.SMOKE_WAYLAND === '1') {
+			displayInfo = await startHeadlessSway();
+		} else if (process.env.SMOKE_USE_REAL_DISPLAY === '1') {
+			displayInfo = currentDisplayInfo();
+		} else {
+			displayInfo = await startXvfb();
+		}
 
 		let sessionA = null;
 		try {

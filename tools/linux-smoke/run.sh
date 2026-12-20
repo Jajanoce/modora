@@ -39,6 +39,7 @@ Options:
   --overlay-ghost-max-fraction F  Max residual old-avatar pixel fraction (default 0.05)
   --startup-timeout-ms N          App/inspector startup timeout (default 45000)
   --keep-state                    Keep the temporary profile/log directory
+  --wayland                       Opt-in: run on an invisible headless sway (Wayland/GBM EGL path)
   --verbose                       Print captured command output on failures
   -h, --help                      Show this help
 
@@ -46,7 +47,9 @@ Environment equivalents: SMOKE_ROUNDTRIPS, SMOKE_MIC_STALL_MS,
 SMOKE_FIRST_MESSAGE_STALL_MS, SMOKE_DEVELOPER_FPS_RATIO,
 SMOKE_DEVELOPER_FPS_FLOOR, SMOKE_FPS_SAMPLE_MS, SMOKE_JSON,
 SMOKE_OVERLAY_GHOST_MAX_FRACTION, SMOKE_STARTUP_TIMEOUT_MS,
+SMOKE_WAYLAND=1 (opt-in invisible headless sway compositor; same as --wayland),
 SMOKE_USE_REAL_DISPLAY=1 (opt-in real Hyprland/grim capture),
+SMOKE_WAYLAND_RENDERER=gles2 (sway renderer, default gles2),
 SMOKE_NO_HOST_AUDIO=1 (do not use the host PulseAudio/PipeWire socket),
 SMOKE_ALLOW_NETWORK=1 (do not block external network), MODORA_ENV_WORKAROUNDS=0|1.
 
@@ -54,7 +57,9 @@ Exit status: 0 when no case FAILs (SKIP is allowed), 1 when any case FAILs,
 2 when a required prerequisite or argument is missing.
 
 The script never installs packages and never opens the app on the user's real
-screens unless SMOKE_USE_REAL_DISPLAY=1 is explicitly set.
+screens. It uses Xvfb by default, or an invisible headless sway compositor with
+--wayland / SMOKE_WAYLAND=1; SMOKE_USE_REAL_DISPLAY=1 is the only opt-in to the
+current real session.
 EOF
 }
 
@@ -80,6 +85,7 @@ BUILD=0
 JSON_PATH="${SMOKE_JSON:-}"
 KEEP_STATE="${SMOKE_KEEP_STATE:-0}"
 VERBOSE="${SMOKE_VERBOSE:-0}"
+WAYLAND="${SMOKE_WAYLAND:-0}"
 
 set_env_flag() {
 	local name=$1
@@ -166,6 +172,10 @@ while [ $# -gt 0 ]; do
 			KEEP_STATE=1
 			shift
 			;;
+		--wayland)
+			WAYLAND=1
+			shift
+			;;
 		--verbose)
 			VERBOSE=1
 			shift
@@ -196,6 +206,11 @@ if [ "$BUILD" = 1 ] && [ -n "$APP" ]; then
 	die "--build cannot be combined with an explicit app path"
 fi
 
+if [ "$WAYLAND" = "1" ] && [ "${SMOKE_USE_REAL_DISPLAY:-0}" = "1" ]; then
+	die "--wayland / SMOKE_WAYLAND=1 cannot be combined with SMOKE_USE_REAL_DISPLAY=1"
+fi
+export SMOKE_WAYLAND="$WAYLAND"
+
 # ---------------------------------------------------------------------------
 # Prerequisite checks: report clearly, never install anything.
 # ---------------------------------------------------------------------------
@@ -207,7 +222,13 @@ else
 		MISSING_REQUIRED+=("Node.js >= 22 with global WebSocket (found $(node -v))")
 	fi
 fi
-if [ "${SMOKE_USE_REAL_DISPLAY:-0}" != "1" ] && ! have Xvfb; then
+if [ "$WAYLAND" = "1" ]; then
+	have sway || MISSING_REQUIRED+=("sway (headless Wayland compositor for --wayland; CachyOS/Arch: sudo pacman -S sway; Ubuntu: sudo apt-get install sway)")
+	have grim || MISSING_REQUIRED+=("grim (Wayland screen capture for --wayland; CachyOS/Arch: sudo pacman -S grim; Ubuntu: sudo apt-get install grim)")
+	if ! have magick && ! have convert; then
+		MISSING_REQUIRED+=("ImageMagick (magick/convert to decode grim PNG captures for --wayland; CachyOS/Arch: sudo pacman -S imagemagick; Ubuntu: sudo apt-get install imagemagick)")
+	fi
+elif [ "${SMOKE_USE_REAL_DISPLAY:-0}" != "1" ] && ! have Xvfb; then
 	MISSING_REQUIRED+=("Xvfb (CachyOS/Arch: sudo pacman -S xorg-server-xvfb; Ubuntu: sudo apt-get install xvfb)")
 fi
 if [ "$BUILD" = 1 ]; then
@@ -239,12 +260,20 @@ echo "[linux-smoke] prerequisites:"
 if have node; then
 	echo "  node: $(node -v)"
 fi
-if [ "${SMOKE_USE_REAL_DISPLAY:-0}" = "1" ]; then
+if [ "$WAYLAND" = "1" ]; then
+	echo "  display: headless sway (SMOKE_WAYLAND=1, renderer ${SMOKE_WAYLAND_RENDERER:-gles2}), capture: $(have grim && echo grim || echo missing-grim)"
+elif [ "${SMOKE_USE_REAL_DISPLAY:-0}" = "1" ]; then
 	echo "  display: current session opt-in (SMOKE_USE_REAL_DISPLAY=1), capture: $(have grim && echo grim || echo missing-grim)"
 else
 	echo "  display: Xvfb ($(command -v Xvfb))"
 fi
-if have import; then
+if [ "$WAYLAND" = "1" ]; then
+	if have grim && (have magick || have convert); then
+		echo "  capture: grim + ImageMagick"
+	else
+		echo "  capture: missing (case 2 will SKIP; install grim and imagemagick)"
+	fi
+elif have import; then
 	echo "  capture: ImageMagick import"
 elif have ffmpeg; then
 	echo "  capture: ffmpeg x11grab"
@@ -269,7 +298,10 @@ else
 	warn "A2DP self-test prerequisites missing (need cc, pkg-config and GStreamer development packages); case 3 will FAIL"
 fi
 have xdotool && echo "  xdotool: $(command -v xdotool)" || true
-if [ "${SMOKE_USE_REAL_DISPLAY:-0}" = "1" ]; then
+if [ "$WAYLAND" = "1" ]; then
+	have grim || warn "grim not found; overlay capture will SKIP in headless Wayland mode (install grim)"
+	have magick || have convert || warn "ImageMagick convert not found; grim PNG decoding will fail and case 2 will SKIP"
+elif [ "${SMOKE_USE_REAL_DISPLAY:-0}" = "1" ]; then
 	have grim || warn "grim not found; overlay capture will SKIP in real-display mode (install grim)"
 	have magick || have convert || warn "ImageMagick convert not found; grim PNG decoding will fail and case 2 will SKIP"
 fi
@@ -302,6 +334,9 @@ export SMOKE_APP="$APP"
 
 if [ "${SMOKE_USE_REAL_DISPLAY:-0}" = "1" ]; then
 	echo "[linux-smoke] WARNING: running against the current real display because SMOKE_USE_REAL_DISPLAY=1" >&2
+fi
+if [ "$WAYLAND" = "1" ]; then
+	echo "[linux-smoke] display: invisible headless sway (SMOKE_WAYLAND=1)" >&2
 fi
 
 echo "[linux-smoke] app: $APP"
