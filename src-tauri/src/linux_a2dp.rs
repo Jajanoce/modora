@@ -247,6 +247,9 @@ fn resolve_plugin_dir() -> Option<PathBuf> {
 }
 
 fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    if timeout.is_zero() {
+        return None;
+    }
     let mut child = Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
@@ -257,10 +260,14 @@ fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> 
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // Do not join this reader: a descendant of a killed command can keep the
+    // stdout pipe open indefinitely. Waiting with the deadline below bounds
+    // the probe even when the reader never finishes.
+    std::thread::spawn(move || {
         let mut buffer = Vec::new();
         let _ = stdout.read_to_end(&mut buffer);
-        String::from_utf8_lossy(&buffer).into_owned()
+        let _ = sender.send(String::from_utf8_lossy(&buffer).into_owned());
     });
 
     let deadline = Instant::now() + timeout;
@@ -282,30 +289,73 @@ fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> 
             }
         }
     };
-    let output = reader.join().ok();
-    match status {
-        Some(status) if status.success() => output,
-        _ => None,
+    let status = status?;
+    if !status.success() {
+        return None;
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    receiver.recv_timeout(remaining).ok()
+}
+
+fn remaining_budget(deadline: Instant) -> Option<Duration> {
+    let now = Instant::now();
+    if now >= deadline {
+        None
+    } else {
+        Some(deadline.saturating_duration_since(now))
     }
 }
 
 fn detect_a2dp_sink(explicit_sink: Option<&str>) -> Option<(String, String)> {
+    // One shared budget bounds the default-sink lookup and both profile
+    // fallbacks so a stalled audio server cannot stack timeouts at startup.
+    let deadline = Instant::now() + DETECTION_TIMEOUT;
     let sink = match explicit_sink {
         Some(sink) => sink.trim().to_string(),
-        None => run_command_with_timeout("pactl", &["get-default-sink"], DETECTION_TIMEOUT)?,
+        None => {
+            let budget = remaining_budget(deadline)?;
+            run_command_with_timeout("pactl", &["get-default-sink"], budget)?
+        }
     };
     if sink.is_empty() || !sink_name_is_bluez_a2dp_candidate(&sink) {
         return None;
     }
 
-    let profile = run_command_with_timeout("pactl", &["list", "sinks"], DETECTION_TIMEOUT)
+    let profile = remaining_budget(deadline)
+        .and_then(|budget| run_command_with_timeout("pactl", &["list", "sinks"], budget))
         .and_then(|output| parse_sink_profile(&output, &sink))
         .or_else(|| {
             let card = card_name_for_sink(&sink)?;
-            let cards = run_command_with_timeout("pactl", &["list", "cards"], DETECTION_TIMEOUT)?;
+            let budget = remaining_budget(deadline)?;
+            let cards = run_command_with_timeout("pactl", &["list", "cards"], budget)?;
             parse_card_profile(&cards, &card)
         })?;
     Some((sink, profile))
+}
+
+/// Reads only the environment variables the startup plan consumes or sets.
+/// Unrelated values are never decoded, so a non-Unicode value elsewhere in
+/// the environment cannot crash startup. If a relevant variable itself has a
+/// non-Unicode value, the workaround is skipped and the environment is left
+/// untouched.
+fn collect_plan_environment() -> Option<HashMap<String, String>> {
+    let mut relevant = HashMap::new();
+    for (key, value) in std::env::vars_os() {
+        let Some(key) = key.to_str() else {
+            continue;
+        };
+        let is_relevant = key == ENV_PULSE_SINK
+            || key == ENV_PLUGIN_PATH
+            || key == "GST_PLUGIN_PATH"
+            || key == ENV_TRACERS
+            || key.starts_with("MODORA_");
+        if !is_relevant {
+            continue;
+        }
+        let value = value.into_string().ok()?;
+        relevant.insert(key.to_owned(), value);
+    }
+    Some(relevant)
 }
 
 /// Computes and applies the A2DP compatibility environment at startup, before
@@ -314,7 +364,20 @@ fn detect_a2dp_sink(explicit_sink: Option<&str>) -> Option<(String, String)> {
 /// process environment untouched.
 pub fn configure_startup_environment(eligible: bool) {
     let plugin_dir = if eligible { resolve_plugin_dir() } else { None };
-    let existing_env: HashMap<String, String> = std::env::vars().collect();
+    let existing_env = if eligible {
+        collect_plan_environment()
+    } else {
+        Some(HashMap::new())
+    };
+    let existing_env = match existing_env {
+        Some(existing_env) => existing_env,
+        None => {
+            eprintln!(
+                "[linux_a2dp] INFO a2dpCompat=disabled reason=non-unicode-environment"
+            );
+            return;
+        }
+    };
     let explicit_sink = env_nonempty(&existing_env, ENV_PULSE_SINK);
     let detected = if eligible && plugin_dir.is_some() {
         detect_a2dp_sink(explicit_sink)
@@ -364,11 +427,36 @@ mod tests {
     use super::*;
     use crate::platform_env;
     use std::collections::HashMap;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     const PIPEWIRE_SINK: &str = "bluez_output.00_11_22_33_44_55.1";
     const PULSE_SINK: &str = "bluez_sink.00_11_22_33_44_55.a2dp_sink";
     const USB_SINK: &str = "alsa_output.usb-Generic_USB_Audio-00.analog-stereo";
+
+    fn exact_test_filter(name: &str) -> String {
+        let module = module_path!();
+        let prefix = format!("{}::", env!("CARGO_CRATE_NAME"));
+        let module = module.strip_prefix(&prefix).unwrap_or(module);
+        format!("{module}::{name}")
+    }
+
+    fn assert_single_test_child(output: &std::process::Output) {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child did not run exactly one test:\nstdout={stdout}\nstderr={stderr}"
+        );
+    }
 
     fn plan(
         eligible: bool,
@@ -533,6 +621,134 @@ mod tests {
             DETECTION_TIMEOUT,
         );
         assert_eq!(out.as_deref(), Some("C:C"));
+    }
+
+    #[test]
+    fn probe_timeout_does_not_wait_for_descendant_holding_stdout() {
+        let started = Instant::now();
+        let output = run_command_with_timeout(
+            "sh",
+            &["-c", "sleep 3 & echo x"],
+            Duration::from_millis(200),
+        );
+        let elapsed = started.elapsed();
+        assert!(output.is_none(), "timed out probe must yield no output");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "probe waited for a descendant holding stdout: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn non_unicode_environment_does_not_panic_at_startup() {
+        const CHILD_MARKER: &str = "MODORA_A2DP_TEST_NON_UNICODE_CHILD";
+        const UNRELATED_VAR: &str = "NON_UNICODE_UNRELATED_VALUE";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            configure_startup_environment(false);
+            configure_startup_environment(true);
+            assert!(std::env::var_os(ENV_COMPAT).is_none());
+            assert_eq!(
+                std::env::var_os(UNRELATED_VAR).as_deref(),
+                Some(OsStr::from_bytes(b"\xff"))
+            );
+            return;
+        }
+
+        let output = Command::new(std::env::current_exe().expect("current_exe"))
+            .arg("--exact")
+            .arg(exact_test_filter(
+                "non_unicode_environment_does_not_panic_at_startup",
+            ))
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env(ENV_PULSE_SINK, USB_SINK)
+            .env(UNRELATED_VAR, OsStr::from_bytes(b"\xff"))
+            .output()
+            .expect("spawn child test");
+        assert_single_test_child(&output);
+    }
+
+    #[test]
+    fn non_unicode_relevant_environment_leaves_workaround_disabled() {
+        const CHILD_MARKER: &str = "MODORA_A2DP_TEST_NON_UNICODE_RELEVANT_CHILD";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            configure_startup_environment(true);
+            assert!(std::env::var_os(ENV_COMPAT).is_none());
+            assert_eq!(
+                std::env::var_os(ENV_TRACERS).as_deref(),
+                Some(OsStr::from_bytes(b"leaks;\xff"))
+            );
+            assert!(std::env::var_os(ENV_PLUGIN_PATH).is_none());
+            assert!(std::env::var_os(ENV_TRACER_SINK).is_none());
+            return;
+        }
+
+        let output = Command::new(std::env::current_exe().expect("current_exe"))
+            .arg("--exact")
+            .arg(exact_test_filter(
+                "non_unicode_relevant_environment_leaves_workaround_disabled",
+            ))
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env(ENV_PULSE_SINK, PIPEWIRE_SINK)
+            .env("GST_TRACERS", OsStr::from_bytes(b"leaks;\xff"))
+            .output()
+            .expect("spawn child test");
+        assert_single_test_child(&output);
+    }
+
+    #[test]
+    fn detection_probes_share_one_startup_budget() {
+        const CHILD_MARKER: &str = "MODORA_A2DP_TEST_SHARED_BUDGET_CHILD";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let started = Instant::now();
+            let detected = detect_a2dp_sink(None);
+            let elapsed = started.elapsed();
+            assert!(
+                detected.is_none(),
+                "stalled probes must not detect a profile"
+            );
+            assert!(
+                elapsed < Duration::from_millis(1800),
+                "startup probes exceeded the shared budget: {elapsed:?}"
+            );
+            return;
+        }
+
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let log = temp.path().join("pactl.log");
+        let script = temp.path().join("pactl");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = get-default-sink ]; then\n  printf '%s\\n' '{}'\nelse\n  exec sleep 5\nfi\n",
+            log.display(),
+            PIPEWIRE_SINK
+        );
+        std::fs::write(&script, body).expect("write fake pactl");
+        let mut permissions = std::fs::metadata(&script)
+            .expect("stat fake pactl")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod fake pactl");
+        let path = format!(
+            "{}:{}",
+            temp.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = Command::new(std::env::current_exe().expect("current_exe"))
+            .arg("--exact")
+            .arg(exact_test_filter("detection_probes_share_one_startup_budget"))
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env("PATH", path)
+            .output()
+            .expect("spawn child test");
+        let log_contents = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_single_test_child(&output);
+        assert_eq!(
+            log_contents.lines().collect::<Vec<_>>(),
+            vec!["get-default-sink", "list sinks"],
+            "profile fallback must not start after the shared budget is spent"
+        );
     }
 
     #[test]

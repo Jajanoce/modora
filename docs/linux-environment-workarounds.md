@@ -17,6 +17,11 @@ Raw detection (`isCachyos`, `hyprland`, `pipewire`) is kept alongside the flags
 for diagnostics, and one info line with the detection and resulting flags is
 logged at startup.
 
+Only the five detection variables are decoded (`HYPRLAND_INSTANCE_SIGNATURE`,
+`XDG_CURRENT_DESKTOP`, `XDG_RUNTIME_DIR`, `PIPEWIRE_REMOTE`,
+`MODORA_ENV_WORKAROUNDS`); unrelated non-Unicode environment values are ignored,
+and a non-Unicode value of one of those variables is treated as unset.
+
 ## Flags
 
 | Flag | Gate | Consumed by |

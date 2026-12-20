@@ -171,9 +171,32 @@ where
 
 static ENVIRONMENT: OnceLock<PlatformEnvironment> = OnceLock::new();
 
+const DETECTION_ENV_KEYS: [&str; 5] = [
+    "HYPRLAND_INSTANCE_SIGNATURE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_RUNTIME_DIR",
+    "PIPEWIRE_REMOTE",
+    "MODORA_ENV_WORKAROUNDS",
+];
+
+/// Reads only the environment variables the detection gates consume.
+/// Unrelated values are never decoded, and a non-Unicode value of a relevant
+/// variable is treated as unset.
+fn detection_environment() -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    for key in DETECTION_ENV_KEYS {
+        if let Some(value) = std::env::var_os(key) {
+            if let Ok(value) = value.into_string() {
+                env.insert(key.to_string(), value);
+            }
+        }
+    }
+    env
+}
+
 pub fn detect() -> PlatformEnvironment {
     let os_release = std::fs::read_to_string("/etc/os-release").ok();
-    let env: HashMap<String, String> = std::env::vars().collect();
+    let env = detection_environment();
     detect_environment(os_release.as_deref(), &env, |path| path.exists())
 }
 
@@ -195,7 +218,10 @@ pub fn environment() -> &'static PlatformEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+    use std::process::Command;
 
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
@@ -206,6 +232,93 @@ mod tests {
 
     fn no_paths(_: &Path) -> bool {
         false
+    }
+
+    fn exact_test_filter(name: &str) -> String {
+        let module = module_path!();
+        let prefix = format!("{}::", env!("CARGO_CRATE_NAME"));
+        let module = module.strip_prefix(&prefix).unwrap_or(module);
+        format!("{module}::{name}")
+    }
+
+    fn assert_single_test_child(output: &std::process::Output) {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child did not run exactly one test:\nstdout={stdout}\nstderr={stderr}"
+        );
+    }
+
+    #[test]
+    fn real_detection_ignores_non_unicode_unrelated_environment() {
+        const CHILD_MARKER: &str = "MODORA_PLATFORM_ENV_TEST_NON_UNICODE_CHILD";
+        const UNRELATED_VAR: &str = "NON_UNICODE_UNRELATED_VALUE";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let detected = environment();
+            assert_eq!(
+                std::env::var_os(UNRELATED_VAR).as_deref(),
+                Some(OsStr::from_bytes(b"\xff"))
+            );
+            assert_eq!(detected, &detect());
+            return;
+        }
+
+        let output = Command::new(std::env::current_exe().expect("current_exe"))
+            .arg("--exact")
+            .arg(exact_test_filter(
+                "real_detection_ignores_non_unicode_unrelated_environment",
+            ))
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env(UNRELATED_VAR, OsStr::from_bytes(b"\xff"))
+            .output()
+            .expect("spawn child test");
+        assert_single_test_child(&output);
+    }
+
+    #[test]
+    fn non_unicode_relevant_environment_values_are_treated_as_unset() {
+        const CHILD_MARKER: &str = "MODORA_PLATFORM_ENV_TEST_NON_UNICODE_RELEVANT_CHILD";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let detected = detect();
+            assert!(!detected.hyprland);
+            assert!(!detected.pipewire);
+            assert_eq!(
+                detected.workarounds,
+                PlatformWorkarounds {
+                    webkit_compositing: detected.is_cachyos,
+                    a2dp_compat_eligible: detected.is_cachyos,
+                }
+            );
+            return;
+        }
+
+        let output = Command::new(std::env::current_exe().expect("current_exe"))
+            .arg("--exact")
+            .arg(exact_test_filter(
+                "non_unicode_relevant_environment_values_are_treated_as_unset",
+            ))
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .env_remove("XDG_CURRENT_DESKTOP")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("PIPEWIRE_REMOTE")
+            .env_remove("MODORA_ENV_WORKAROUNDS")
+            .env("HYPRLAND_INSTANCE_SIGNATURE", OsStr::from_bytes(b"\xff"))
+            .env("XDG_CURRENT_DESKTOP", OsStr::from_bytes(b"\xff"))
+            .env("XDG_RUNTIME_DIR", OsStr::from_bytes(b"\xff"))
+            .env("PIPEWIRE_REMOTE", OsStr::from_bytes(b"\xff"))
+            .env("MODORA_ENV_WORKAROUNDS", OsStr::from_bytes(b"\xff"))
+            .output()
+            .expect("spawn child test");
+        assert_single_test_child(&output);
     }
 
     fn cachyos_content() -> &'static str {

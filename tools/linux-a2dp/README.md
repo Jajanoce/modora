@@ -25,7 +25,11 @@ It is still gated, so only the affected A2DP environment is changed:
    `api.bluez5.profile = "a2dp-sink"` or PulseAudio
    `device.profile.name = "a2dp_sink"`, with `pactl list cards` active profile
    as fallback). USB/ALSA, HFP/headset profiles, an unset sink, a missing
-   `pactl` or a command failure/timeout leave the environment untouched.
+   `pactl` or a command failure/timeout leave the environment untouched. All
+   `pactl` probes in one startup decision share a single 1.2-second budget
+   (default sink plus both profile fallbacks), and each probe stays bounded
+   even if a killed command leaves a descendant holding stdout open, so an
+   unresponsive audio server cannot stack timeouts before the first window.
 3. **Plugin present**: the bundled `libgstmodoraa2dp.so` resource must be
    found next to the executable (cargo target layout), in
    `$APPDIR/usr/lib/<product>` (AppImage) or `/usr/lib/<product>` (deb/rpm).
@@ -44,8 +48,13 @@ builder creates any WebKit process:
 Existing `GST_*` variables are preserved (the plugin directory is prepended and
 the tracer is appended); an explicit `PULSE_SINK` is never modified. On every
 other environment no environment variable is set; the process environment
-stays byte-for-byte unchanged. One info line
-(`[linux_a2dp] INFO a2dpCompat=...`) records the decision at startup.
+stays byte-for-byte unchanged. Only the variables the planner reads
+(`PULSE_SINK`, `GST_PLUGIN_PATH_1_0`, `GST_PLUGIN_PATH`, `GST_TRACERS`,
+`MODORA_*`) are decoded, so unrelated non-Unicode values cannot crash startup;
+if one of those relevant variables has a non-Unicode value, the workaround is
+skipped (`reason=non-unicode-environment`) and the environment stays untouched.
+One info line (`[linux_a2dp] INFO a2dpCompat=...`) records the decision at
+startup.
 
 **Caveat:** detection and the environment are applied once at startup. If you
 switch the system default output to Bluetooth A2DP in the middle of a session,
