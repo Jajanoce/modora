@@ -1,6 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { coverCrop, sanitizeSceneBackground } from './scene-backgrounds.ts';
+import { BACKGROUND_PRESETS, backgroundToCss, coverCrop, drawSceneBackground, sanitizeSceneBackground } from './scene-backgrounds.ts';
+
+const grid = { type: 'pattern', value: 'grid' } as const;
+
+test('Modora grid is a selectable, theme-aware pattern and the default only when unset', () => {
+	const preset = BACKGROUND_PRESETS.find(({ id }) => id === grid.value);
+	assert.equal(preset?.label, 'Modora grid');
+	assert.deepEqual(preset?.bg, grid);
+	assert.match(backgroundToCss(grid) ?? '', /--z-ink.*40px 40px.*--z-stage/);
+	for (const [raw, expected] of [[undefined, grid], [grid, grid], [{ type: 'default' }, { type: 'default' }], [{ type: 'pattern', value: 'unknown' }, { type: 'default' }]]) {
+		assert.deepEqual(sanitizeSceneBackground(raw), expected);
+	}
+});
+
+test('Modora grid draws the background and scales both sets of lines for a photo', () => {
+	const fills: number[][] = [];
+	const ctx = { globalAlpha: 1, save() {}, restore() {}, fillRect: (...rect: number[]) => fills.push(rect) };
+	drawSceneBackground(ctx as unknown as CanvasRenderingContext2D, 100, 90, grid, 2);
+	assert.deepEqual(fills, [[0, 0, 100, 90], [0, 0, 2, 90], [80, 0, 2, 90], [0, 0, 100, 2], [0, 80, 100, 2]]);
+});
 
 test('coverCrop returns the full source when aspects match', () => {
 	assert.deepEqual(coverCrop(1600, 900, 800, 450), { sx: 0, sy: 0, sw: 1600, sh: 900 });

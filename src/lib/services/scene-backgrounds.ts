@@ -25,6 +25,26 @@ export interface BackgroundPreset {
 type TilePainter = (ctx: CanvasRenderingContext2D, size: number) => void;
 
 const TILE_SIZE = 96;
+export const MODORA_GRID = 'grid';
+const GRID_CELL = 40;
+const GRID_ALPHA = 0.07;
+const gridInk = `color-mix(in srgb, var(--z-ink) ${GRID_ALPHA * 100}%, transparent)`;
+const gridCss = `linear-gradient(to right, ${gridInk} 1px, transparent 1px) 0 0 / ${GRID_CELL}px ${GRID_CELL}px, linear-gradient(to bottom, ${gridInk} 1px, transparent 1px) 0 0 / ${GRID_CELL}px ${GRID_CELL}px var(--z-stage)`;
+
+function paintModoraGrid(ctx: CanvasRenderingContext2D, width: number, height: number, scale: number) {
+	const theme = typeof document === 'undefined' ? undefined : getComputedStyle(document.documentElement);
+	ctx.save();
+	ctx.fillStyle = theme?.getPropertyValue('--z-stage').trim() || theme?.getPropertyValue('--color-surface').trim() || '#FAF9F6';
+	ctx.fillRect(0, 0, width, height);
+	ctx.fillStyle = theme?.getPropertyValue('--z-ink').trim() || '#161615';
+	ctx.globalAlpha *= GRID_ALPHA;
+	const step = GRID_CELL * scale;
+	if (step > 0) {
+		for (let x = 0; x < width; x += step) ctx.fillRect(x, 0, scale, height);
+		for (let y = 0; y < height; y += step) ctx.fillRect(0, y, width, scale);
+	}
+	ctx.restore();
+}
 
 function paintDots(ctx: CanvasRenderingContext2D, s: number) {
 	ctx.fillStyle = '#ffd9e8';
@@ -142,6 +162,7 @@ function getPatternTile(id: string): HTMLCanvasElement | null {
 
 export const BACKGROUND_PRESETS: BackgroundPreset[] = [
 	{ id: 'default', label: 'Default', bg: { type: 'default' }, swatch: 'var(--bg-tertiary)' },
+	{ id: MODORA_GRID, label: 'Modora grid', bg: { type: 'pattern', value: MODORA_GRID }, swatch: gridCss },
 	{
 		id: 'transparent',
 		label: 'Clear',
@@ -223,6 +244,7 @@ export function backgroundToCss(bg: SceneBackground, imageUrl?: string | null): 
 	if (bg.type === 'solid' && bg.value) return bg.value;
 	if (bg.type === 'gradient' && bg.value) return `linear-gradient(180deg, ${bg.value})`;
 	if (bg.type === 'pattern' && bg.value) {
+		if (bg.value === MODORA_GRID) return gridCss;
 		const tile = getPatternTile(bg.value);
 		if (tile) return `url(${tile.toDataURL()}) repeat 0 0 / ${TILE_SIZE}px ${TILE_SIZE}px`;
 	}
@@ -257,6 +279,10 @@ export function drawSceneBackground(
 		ctx.fillStyle = gradient;
 		ctx.fillRect(0, 0, width, height);
 	} else if (bg.type === 'pattern' && bg.value) {
+		if (bg.value === MODORA_GRID) {
+			paintModoraGrid(ctx, width, height, pixelScale);
+			return;
+		}
 		const tile = getPatternTile(bg.value);
 		if (!tile) return;
 		const pattern = ctx.createPattern(tile, 'repeat');
@@ -271,12 +297,13 @@ export function drawSceneBackground(
 }
 
 export function sanitizeSceneBackground(raw: unknown): SceneBackground {
+	if (raw === undefined) return { type: 'pattern', value: MODORA_GRID };
 	if (raw && typeof raw === 'object') {
 		const bg = raw as SceneBackground;
 		if (bg.type === 'solid' && typeof bg.value === 'string') return { type: 'solid', value: bg.value };
 		if (bg.type === 'gradient' && typeof bg.value === 'string')
 			return { type: 'gradient', value: bg.value };
-		if (bg.type === 'pattern' && typeof bg.value === 'string' && TILE_PAINTERS[bg.value])
+		if (bg.type === 'pattern' && typeof bg.value === 'string' && (bg.value === MODORA_GRID || Object.hasOwn(TILE_PAINTERS, bg.value)))
 			return { type: 'pattern', value: bg.value };
 		if (bg.type === 'image' && typeof bg.value === 'string' && bg.value)
 			return { type: 'image', value: bg.value };
