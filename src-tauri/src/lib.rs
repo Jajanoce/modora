@@ -88,6 +88,10 @@ pub fn run() {
     // Apply the Bluetooth A2DP compatibility environment before the Tauri
     // builder creates any WebKit process, so the WebProcess inherits it.
     linux_a2dp::configure_startup_environment(environment.workarounds.a2dp_compat_eligible);
+    // The environment is now final. Warm the GStreamer registry on a background
+    // thread so the first WebProcess audio pipeline reads a populated cache
+    // instead of blocking its UI on a full plugin scan. Failures are ignored.
+    gst_env::start_registry_warmup();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())

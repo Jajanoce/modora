@@ -21,9 +21,13 @@ fn build_plugin(manifest_dir: &Path) {
     let mut definitions: Vec<(String, Option<String>)> = Vec::new();
 
     for package in ["gstreamer-1.0", "gstreamer-audio-1.0"] {
+        // `gst_env.rs` calls gst_init_check through FFI to warm the registry
+        // in the UI process, so Cargo must link libgstreamer-1.0 for that probe.
+        // The C tracer plugin itself is still compiled/linked explicitly below.
+        let emit_cargo_metadata = package == "gstreamer-1.0";
         let library = pkg_config::Config::new()
             .atleast_version("1.0")
-            .cargo_metadata(false)
+            .cargo_metadata(emit_cargo_metadata)
             .env_metadata(false)
             .print_system_libs(false)
             .print_system_cflags(false)

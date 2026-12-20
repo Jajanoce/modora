@@ -75,7 +75,28 @@ it points that variable at the bundled scanner that exists (for example
 layout). It only touches those two scanner variables, leaves an existing
 scanner path untouched and does nothing outside an AppImage, so the
 `GST_PLUGIN_PATH_1_0` and `GST_TRACERS` environment set here is preserved and
-the tracer stays discoverable.
+the tracer stays discoverable. Scanner and registry paths are handled as
+`OsString`/`PathBuf` end-to-end, so a non-UTF-8 `APPDIR` or `XDG_CACHE_HOME` is
+preserved byte-for-byte.
+
+**AppImage registry cache and background warmup (S11).** In an AppImage
+(`APPDIR` set) and when neither `GST_REGISTRY_1_0` nor `GST_REGISTRY` has a
+user value, startup sets `GST_REGISTRY_1_0` to a stable app-specific cache:
+`$XDG_CACHE_HOME/com.modora.app/gstreamer-1.0/registry.<arch>.bin` (falling
+back to `$HOME/.cache` when `XDG_CACHE_HOME` is unset, empty or relative). The
+cache directory is created before use. Other `GST_REGISTRY_*` flags do not
+disable this (the AppImage hook itself sets
+`GST_REGISTRY_REUSE_PLUGIN_SCANNER=no`). This keeps the bundled plugin set in
+its own cache instead of the shared default registry that system GStreamer apps
+rewrite, and a user `GST_REGISTRY*` file override is always preserved. After
+the complete startup environment (scanner, A2DP, registry) is final,
+`gst_env::start_registry_warmup` spawns a background thread of the UI process
+that calls `gst_init_check` (linked through the `gstreamer-1.0` pkg-config
+probe in `src-tauri/build.rs`) so the registry cache is written before the
+first WebProcess audio pipeline needs it. The warmup runs on every Linux
+launch, never blocks startup, and logs and ignores failures
+(`[gst_env] INFO registryWarm=completed ...` or
+`WARN registryWarm=failed ...`).
 
 ## Tracer-internal gates
 
