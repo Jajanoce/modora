@@ -15,7 +15,14 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 	await camera.focus();
 	await expect(camera).toHaveCSS('opacity', '1');
 	await camera.press('Enter');
-	await expect(overlay.locator('.camera-panel')).toBeVisible();
+	const panel = overlay.locator('.camera-panel');
+	await expect(panel).toBeVisible();
+	expect(await panel.evaluate(el => {
+		const style = getComputedStyle(el);
+		return ['--t3-surface-overlay', '--accent', '--accent-contrast'].map(name =>
+			style.getPropertyValue(name).trim().toLowerCase()
+		);
+	})).toEqual(['#232321', '#ff5a1f', '#131312']);
 	await overlay.keyboard.press('Escape');
 	await expect(overlay.locator('.camera-panel')).toHaveCount(0);
 	await expect(camera).toBeFocused();

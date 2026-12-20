@@ -8,7 +8,8 @@
 	--font-mono: ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
 	--ease-brand: cubic-bezier(0.16, 1, 0.3, 1);
 
-	--color-success: #22c55e;
+	/* Success is semantic text, not the decorative chart green. */
+	--color-success: #166534;
 	--color-error: #ef4444;
 	--color-warning: #ffae00;
 	--color-info: #00b2ff;
@@ -35,7 +36,7 @@
 	--mood-content: var(--color-success);
 	--mood-frustrated: var(--color-error);
 	--mood-curious: #06b6d4;
-	--mood-affectionate: var(--accent);
+	--mood-affectionate: var(--color-info);
 	--mood-playful: #14b8a6;
 	--mood-melancholy: var(--text-tertiary);
 	--mood-neutral: var(--text-secondary);

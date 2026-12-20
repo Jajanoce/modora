@@ -31,8 +31,10 @@ html:has(.app, .overlay-app) :is(.ui-select-trigger, .dropdown-trigger, .model-d
 }
 .ui-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html:has(.app, .overlay-app) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger):hover:not(:disabled) { background: var(--control-hover); }
-html:has(.app, .overlay-app) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger, .settings-field, .api-key-input, .ob-input, .ob-textarea):focus-visible {
-	outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+html:has(.app, .overlay-app) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger, .settings-field, .api-key-input, .ob-input, .ob-textarea):focus-visible,
+html:has(.app, .overlay-app) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger)[data-state='open'] {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
 }
 html:has(.app, .overlay-app) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger)[data-state='open'] { background: var(--control-hover); box-shadow: none; border-color: transparent; }
 html:has(.app, .overlay-app) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger, .settings-field, .api-key-input, .ob-input, .ob-textarea):disabled { opacity: 0.64; cursor: not-allowed; box-shadow: none; }

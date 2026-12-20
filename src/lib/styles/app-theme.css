@@ -2,31 +2,61 @@
    Root scoping also themes dialogs and menus portaled to body. */
 html:has(.app, .overlay-app) {
 	color-scheme: light;
-	--t3-canvas: #fcfcfc;
-	--t3-surface: #f3f3f5;
-	--t3-surface-overlay: #ffffff;
-	--t3-text: #27272a;
-	--t3-text-muted: #63636d;
+	/* C · Señal: the Definitiva surfaces take precedence over the kit palette. */
+	--color-bg: #F4F2ED;
+	--color-surface: #FAF9F6;
+	--color-screen: #FAF9F6;
+	--color-text: #161615;
+	--color-text-muted: #55534E;
+	--color-line: #DAD8D1;
+	--color-signal: #FF5A1F;
+	--color-on-signal: #161615;
+	--color-signal-text: #A82D04;
+	--color-key-signal-edge: #A82D04;
+	--color-action: var(--color-text);
+	--color-on-action: var(--color-surface);
+	--color-focus: #161615;
+	--z-paper: var(--color-surface);
+	--z-stage: var(--z-paper);
+	--z-hi: var(--color-bg);
+	--z-side: #EAE7E0;
+	--z-plate: var(--z-side);
+	--z-flap: var(--color-line);
+	--z-ink: #161615;
+	--z-shadow: var(--z-ink);
+	--seal-field: #161615;
+	--seal-ink: #161615;
+	--seal-paper: #F3F2EE;
+	--seal-cup: #FF5A1F;
+	--seal-plate: #161615;
+	--seal-katakana: #A82D04;
+
+	/* Compatibility names for existing controls; geometry migrates separately. */
+	--t3-canvas: var(--color-bg);
+	--t3-surface: var(--z-paper);
+	--t3-surface-overlay: var(--z-paper);
+	--t3-text: var(--color-text);
+	--t3-text-muted: var(--color-text-muted);
 	--t3-border: transparent;
-	--t3-input: #d4d4da;
-	--control-bg: #e7e7eb;
-	--control-hover: #dcdce2;
-	--control-selected: #cdcdd5;
-	--selection-bg: #ffffff;
-	--t3-focus: var(--t3-accent);
-	--t3-accent: #04b2fd;
-	--t3-accent-foreground: #0a0a0a;
-	--t3-accent-text: #006ba1;
-	--t3-accent-surface: #eaeaec;
+	--t3-input: var(--color-line);
+	--control-bg: var(--z-side);
+	--control-hover: var(--z-flap);
+	--control-selected: color-mix(in srgb, var(--z-flap), var(--z-ink) 7%);
+	--selection-bg: var(--z-hi);
+	--t3-focus: var(--color-focus);
+	--t3-accent: var(--color-signal);
+	--t3-accent-foreground: var(--color-on-signal);
+	--t3-accent-text: var(--color-signal-text);
+	--t3-accent-surface: var(--z-side);
 	--t3-message-surface: var(--control-selected);
-	--t3-message-foreground: #27272a;
-	--t3-message-action-hover: color-mix(in srgb, var(--t3-accent) 90%, black);
-	--t3-sidebar: #f1f1f3;
-	--t3-sidebar-foreground: #27272a;
-	--t3-sidebar-muted-foreground: #63636d;
-	--t3-sidebar-control-surface: #f4f4f5;
-	--t3-sidebar-row-hover: #fcfcfc;
-	--t3-sidebar-row-selected: #ffffff;
+	--t3-message-foreground: var(--color-text);
+	--t3-message-action-hover: color-mix(in srgb, var(--color-signal) 90%, black);
+	--t3-sidebar: var(--z-side);
+	--t3-sidebar-foreground: var(--color-text);
+	--t3-sidebar-muted-foreground: var(--color-text-muted);
+	--t3-sidebar-control-surface: var(--z-hi);
+	--t3-sidebar-row-hover: var(--color-bg);
+	--t3-sidebar-row-selected: var(--z-paper);
 	--t3-sidebar-border: transparent;
 	--t3-error: #fb2c36;
 	--t3-error-foreground: #c10007;
@@ -40,27 +70,31 @@ html:has(.app, .overlay-app) {
 
 html.dark:has(.app, .overlay-app) {
 	color-scheme: dark;
-	--t3-canvas: #0a0a0a;
-	--t3-surface: #171717;
-	--t3-surface-overlay: #232323;
-	--t3-text: #f5f5f5;
-	--t3-text-muted: #909090;
-	--t3-border: transparent;
-	--t3-input: #363636;
-	--control-bg: #292929;
-	--control-hover: #343434;
-	--control-selected: #424242;
-	--selection-bg: #3a3a3a;
-	--t3-accent-surface: #222222;
-	--t3-accent-text: var(--t3-accent);
-	--t3-message-foreground: #f5f5f5;
-	--t3-sidebar: #000000;
-	--t3-sidebar-foreground: #f1f3f7;
-	--t3-sidebar-muted-foreground: #a3a3a3;
-	--t3-sidebar-control-surface: #0a0a0a;
-	--t3-sidebar-row-hover: #131313;
-	--t3-sidebar-row-selected: #222222;
-	--t3-sidebar-border: transparent;
+	--color-success: #4ade80;
+	--color-bg: #131312;
+	--color-surface: #1D1D1B;
+	--color-screen: #232321;
+	--color-text: #ECEAE4;
+	--color-text-muted: #9A9891;
+	--color-line: #2C2C29;
+	--color-on-signal: #131312;
+	--color-signal-text: #FF6E38;
+	--color-on-action: var(--color-bg);
+	--color-focus: #FF6E38;
+	--z-hi: var(--color-screen);
+	--z-side: var(--z-paper);
+	--z-ink: #CFCBC2;
+	--z-shadow: #050505;
+	--seal-field: #FF5A1F;
+	--seal-cup: #FFFFFF;
+	--seal-plate: #ECEAE4;
+	--seal-katakana: #FF6E38;
+
+	--t3-surface-overlay: var(--color-screen);
+	--control-bg: var(--z-hi);
+	--selection-bg: var(--control-selected);
+	--t3-accent-surface: var(--z-hi);
+	--t3-sidebar-row-selected: var(--z-hi);
 	--t3-error: #fb414a;
 	--t3-error-foreground: #ff6467;
 	--t3-error-surface: #301214;
@@ -91,10 +125,13 @@ html:has(.app, .overlay-app) {
 	--color-error-fill: var(--t3-error-fill);
 	--color-error-contrast: var(--t3-error-fill-foreground);
 	--color-warning: var(--t3-warning);
-	--color-info: var(--accent);
-	--stat-energy: var(--accent);
-	--tier-acquaintance: var(--accent);
 	--font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+	/* Additive Definitiva recipe tokens. Existing radius/size aliases stay intact. */
+	--z-radius: 0px;
+	--z-stroke-width: 2px;
+	--z-shadow-raised: 3px 3px 0 var(--z-shadow);
+	--z-focus-width: 3px;
+	--z-focus-offset: 3px;
 	--radius-badge: 4px;
 	--radius-control: 8px;
 	--radius-panel: 12px;
@@ -178,7 +215,7 @@ html:has(.app, .overlay-app) .btn:active:not(:disabled) { transform: scale(0.97)
 
 /* Composite inputs show focus on their container, not the inner text field. */
 html:has(.app, .overlay-app) :where(button, a, input, select, textarea):not(:where(.chat-input textarea, .settings-search input)):focus-visible {
-	outline: 2px solid var(--t3-focus);
-	outline-offset: 2px;
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
 }
 html:has(.app, .overlay-app) :where(input, textarea, select) { accent-color: var(--accent); }

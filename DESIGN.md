@@ -1,109 +1,45 @@
-# Modora app UI
+# Modora · Definitiva · C · Señal
 
-The app uses layered neutral fills, compact controls, and a single blue accent. Shape and hierarchy come from background color, spacing, and rounded corners. Resting controls and panels do not need visible strokes.
+Modora is a companion, not a control panel. Keep her close, keep the conversation readable, and use orange to mark what is live. The approved Definitiva design takes precedence over the kit’s base palette where they differ.
 
-These rules cover the main app, settings, desktop overlay, and their portaled menus and dialogs.
+## Día / Noche
 
-## Shared styles
+| Role | Token | Día | Noche |
+| --- | --- | --- | --- |
+| Window canvas | `--color-bg` | `#F4F2ED` | `#131312` |
+| Paper / card | `--color-surface`, `--z-paper` | `#FAF9F6` | `#1D1D1B` |
+| Screen | `--color-screen` | `#FAF9F6` | `#232321` |
+| Companion stage | `--z-stage` | `#FAF9F6` | `#1D1D1B` |
+| Highlight / field | `--z-hi` | `#F4F2ED` | `#232321` |
+| Side rail / avatar plate | `--z-side`, `--z-plate` | `#EAE7E0` | `#1D1D1B` |
+| Flap / subtle line | `--z-flap`, `--color-line` | `#DAD8D1` | `#2C2C29` |
+| Body text | `--color-text` | `#161615` | `#ECEAE4` |
+| Secondary text | `--color-text-muted` | `#55534E` | `#9A9891` |
+| Structural ink / hard shadow | `--z-ink` / `--z-shadow` | `#161615` / `#161615` | `#CFCBC2` / `#050505` |
+| Signal fill / text on signal | `--color-signal` / `--color-on-signal` | `#FF5A1F` / `#161615` | `#FF5A1F` / `#131312` |
+| Signal as text | `--color-signal-text` | `#A82D04` | `#FF6E38` |
+| Signal key edge | `--color-key-signal-edge` | `#A82D04` | `#A82D04` |
+| Ink action / text on action | `--color-action` / `--color-on-action` | `#161615` / `#FAF9F6` | `#ECEAE4` / `#131312` |
+| Focus | `--color-focus` | `#161615` | `#FF6E38` |
 
-- `src/app.css` holds the Tailwind import (preflight and `sr-only`), global resets, selection, the reduced-motion clamp, the scrollbar, and the app tokens: status, stat, tier, and mood colors, fonts, and `--ease-brand`.
-- `src/lib/styles/app-theme.css` owns the app palette, typography, radius scale, the `.btn` family, and focus defaults.
-- `src/lib/styles/app-controls.css` owns fields and their layout helpers, selects, dropdowns, sliders, native checkboxes and radios, badges, floating panels, and dialogs.
-- `src/routes/app/settings/settings-page.css` owns the settings column, page header, section panel, and the one `setting-row` family.
-- The `html:has(.app, .overlay-app)` scope includes content portaled to the document body and stops applying outside the app.
-- Components consume tokens. Do not add per-component hex colors or duplicate shared control styling. Keep semantic status colors, graph categories, and authored media separate from interface colors.
+Use signal as a fill, never as Día text or under white text. Use at most one strong orange focal point per area. An indicator that conveys state needs a word and a mark (● active / ○ inactive), not color alone. Orange against light paper needs an ink outline or a separate readable indicator when it conveys information. Text must meet at least 4.5:1 contrast and meaningful graphics at least 3:1. Error, success, chart categories and authored media are separate from the brand palette. Derive decorative translucent ink from `--color-text`; use ordinary CSS fills and borders, not the canvas viewer’s gradient workaround.
 
-## Palette
+`app-theme.css` defines the palette on `html:has(.app, .overlay-app)` and switches it through the existing `html.dark` selector. It includes portaled menus in both windows. Keep Light, Dark and System selection, persistence, live system changes and cross-window synchronization intact. Overlay remains transparent.
 
-| Purpose | Light | Dark |
-| --- | --- | --- |
-| Canvas, `--bg-page` | `#FCFCFC` | `#0A0A0A` |
-| Panel, `--bg-primary` | `#F3F3F5` | `#171717` |
-| Nested panel, `--bg-secondary` | `#EAEAEC` | `#222222` |
-| Strong neutral, `--bg-tertiary` | `#D4D4DA` | `#363636` |
-| Control, `--control-bg` | `#E7E7EB` | `#292929` |
-| Hover, `--control-hover` | `#DCDCE2` | `#343434` |
-| Pressed control, `--control-selected` | `#CDCDD5` | `#424242` |
-| Selected tab, `--selection-bg` | `#FFFFFF` | `#3A3A3A` |
-| Elevated menu or dialog | `#FFFFFF` | `#232323` |
-| Primary text, `--text-primary` | `#27272A` | `#F5F5F5` |
-| Secondary text, `--text-secondary` | `#63636D` | `#909090` |
-| Primary blue, `--accent` | `#04B2FD` | `#04B2FD` |
-| Text and icons on blue, `--accent-contrast` | `#0A0A0A` | `#0A0A0A` |
-| Blue text on neutral fills, `--accent-text` | `#006BA1` | `#04B2FD` |
-| Error surface, `--color-error-bg` | `#FCEBEC` | `#301214` |
-| Error text on that surface, `--color-error-text` | `#C10007` | `#FF6467` |
-| Filled error badge, `--color-error-fill` | `#E7000B` | `#E7000B` |
-| Text on the error fill, `--color-error-contrast` | `#FFFFFF` | `#FFFFFF` |
+Components consume semantic tokens, not per-component hex. Existing `--t3-*`, `--bg-*`, `--text-*` and `--accent*` names remain compatibility aliases. In particular, `--accent` is a fill, `--accent-text` is foreground on neutral surfaces and `--accent-contrast` is foreground on signal.
 
-`--text-tertiary` is an alias of `--text-secondary`; there is no third text strength. Secondary text passes 4.5:1 on the canvas, panel, sidebar, nested panel, and control fills in both themes.
+## Shape and type
 
-Use the same blue in both themes. White reaches only 2.39:1 on it, short of both the 4.5:1 text and 3:1 graphics minimums, so everything drawn on the blue uses `--accent-contrast`: primary button text and icons, the thumb of an active switch, checkbox marks, and radio dots. Use `--accent` for fills, rings, sliders, and switches and `--accent-text` for blue text and links. Derive hover colors and muted focus washes from the accent. Error messages sit on `--color-error-bg` with `--color-error-text`; filled badges and destructive buttons use `--color-error-fill` with white.
+- Use square corners, a 2 px ink stroke and hard shadows, not soft glows. Typical raised surfaces use a 3 px offset; chips use 2 px and a window 6 px. Cut corners diagonally where called for. Save circles for artwork, rings and state dots.
+- New buttons use paper, signal or ink tones. Pressing a raised button moves it 2 px down and right and reduces the shadow to 1 px in 80 ms. The kit’s rounded raised key style applies only to the three numbered brand keys if used.
+- Use a visible 3 px solid keyboard focus ring in `--color-focus`, offset by 3 px. Composite inputs keep a single focus treatment on their container. Preserve native keyboard interactions, touch targets and reduced motion.
+- Use Rubik 400–700 for reading, conversation, buttons and settings. Screen titles use Rubik 34/700. Use JetBrains Mono 600–800 for display headings, short labels, values, IDs and timestamps, never for paragraphs. Use local OFL fonts, not a CDN. Existing font stacks stay in place until the separate font delivery.
+- Spacing scale: 4, 8, 12, 16, 24, 32, 48, 64 px. Definitiva recipe tokens are additive: existing menu geometry, component recipes and layouts migrate separately from the palette foundation.
 
-Support light, dark, and system preferences. Theme changes must apply to open menus and synchronize between the main and overlay windows.
+## Screens and assets
 
-## Shape, spacing, and typography
+Companion pairs the live VRM scene and ink-framed stage with a dedicated chat panel. Use a paper bubble for Modora and signal with dark text for the user. Keep real chat, microphone and mood behavior, including draft, IME and focus handling. Settings → Mods uses numbered cards, a segmented arc and a cut-corner state stamp where existing data and controls support them. Keep real values, controls, ordering, validations and confirmation flows. Use existing translated labels or the existing translation API for new copy.
 
-Use the system sans serif font. Control labels are normally 14px with a 20px line height. Descriptions are 13px; group headings are 14px and muted; page headings are 20px. Use normal case and avoid decorative letter spacing.
+Use the kit’s unmodified Día seal on light backgrounds and Noche on dark. Keep clear space of one eighth of the seal height; use a favicon below 64 px. Horizontal lockups need 32 px height (48 px with katakana), and stacked lockups 96 px width. The wordmark is an SVG, not typed text. Never recolor, distort, round or shadow the seal.
 
-Corners come from one scale: `--radius-badge` 4px, `--radius-control` 8px, `--radius-panel` 12px, and `--radius-dialog` 18px. The older `--radius-xs`, `--radius-md`, `--radius-lg`, and `--radius-xl` names alias those steps; `--radius-sm` (6px) is off the scale and kept only for its remaining consumers. Reserve circular shapes for switch tracks, radio controls, status dots, and artwork that requires them.
-
-Desktop controls are 32px high, with 28px compact and 36px large variants. Touch controls have at least 44px targets. Settings groups use 16px padding, reduced to 12px on narrow screens. Separate groups by 24 to 28px.
-
-Panels use neutral fills. Resting border tokens are transparent. Use shadows to separate floating menus and dialogs from the content beneath them. Avoid glossy gradients, inset highlights, and decorative glows on ordinary controls.
-
-## Buttons and selection
-
-Use `Button.svelte` or the shared `.btn` classes:
-
-- Primary actions use the blue fill with dark text and icons.
-- Secondary actions use a neutral fill, with distinct hover and pressed fills.
-- Ghost actions start transparent and gain a neutral fill on hover.
-- Destructive actions use the error fill with white text and require the existing confirmation behavior.
-- Icon actions use the shared icon-button size and an accessible name.
-
-Use `Switch.svelte` for booleans, `SegmentedControl.svelte` for short exclusive choices, and `Tabs.svelte` to switch panels. Selected tabs use a distinct fill. Expose selection with `aria-pressed`, `aria-selected`, or the component's native semantics. Expandable controls expose `aria-expanded`.
-
-## Inputs and focus
-
-Text fields and secondary controls use the control fill. Use `settings-field` for settings inputs and textareas, and the shared `Select.svelte` for single-choice dropdowns. Provider and model menus use the same popup and item states.
-
-Every keyboard-operable control needs a visible focus indicator. A composite input shows one indicator around its full container. The chat textarea and settings-search input must not draw an additional square outline inside that container. Ordinary fields retain their rounded focus treatment. Keep error indicators visible.
-
-Keep native range-input keyboard behavior. Use `rangeProgress` so the filled track follows typing, arrow keys, and resets. Do not replace existing persistence or validation handlers when changing presentation.
-
-## Settings
-
-Use one readable column with a maximum width of 960px. The desktop sidebar provides category navigation and search; narrow layouts use a horizontal category row. Keep page titles, descriptions, and section headings consistent.
-
-`SettingsSection.svelte` places a heading and optional actions above a filled group. Put labels and descriptions on the left and controls on the right. Separate related rows with spacing. Nested sections use a distinct neutral fill. Let controls wrap beneath their labels on narrow screens.
-
-Character settings has Profile and State & activity views. Reuse `CompanionStateSummary.svelte` in the character page, mood popup, and overlay so labels, values, and mode-specific visibility stay consistent.
-
-## Chat and overlay
-
-Chat window messages have rounded, filled neutral bubbles. Assistant replies use the control fill; user messages use the stronger selected fill. Keep message text selectable, long content wrapped, and copy actions accessible. The typing indicator uses the assistant bubble treatment.
-
-The composer uses a neutral fill and one outer focus treatment. Preserve drafts and text-input focus during replies, layout changes, and overlay collapse. Support keyboard composition without sending prematurely.
-
-Overlay controls share the main app's palette and components. Keep controls discoverable for touch and keyboard users. Escape closes the current control panel before its parent. Return focus to the opening control. Main-window navigation must preserve the overlay when a handoff fails and show an actionable error.
-
-## Onboarding
-
-Preserve the welcome artwork, modal layout, spacing, avatar cards, and mode cards. Improve the sequence without replacing that visual treatment.
-
-Present one small decision per step: welcome, avatar, name, mode, chat, voice, and completion. Keep advanced fields behind disclosures. Chat and voice are optional. Back preserves edits, and the final action persists completion before leaving setup.
-
-## Menus, dialogs, and accessibility
-
-Use the existing Bits UI components for modal dialogs, dropdowns, tabs, and popovers. Floating layers use nearly opaque neutral fills with restrained blur and shadows. Keep them within the viewport and allow long content to scroll.
-
-Dialogs need accessible titles, contained keyboard focus, Escape dismissal, and focus restoration. Closing a nested photo returns to its photoboard. Dropdowns support keyboard selection and return focus to their trigger.
-
-Honor reduced motion. Preserve status announcements, disabled states, touch targets, and error feedback. Use Lucide through `Icon.svelte` for interface icons; retain brand marks and authored art where appropriate.
-
-## Review
-
-Check both themes at desktop and mobile widths. Include focused fields, disabled controls, active switches, selected tabs, dropdown search, long messages, empty states, dialogs, and overlay controls. Inspect screenshots as well as interaction tests.
-
-Implementation notes and review coverage are in [docs/design/ui-review.md](docs/design/ui-review.md). Third-party license notices are maintained separately in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Changes to this identity are strictly presentational. Do not introduce state, handlers, navigation, timers, data, IPC or backend behavior to match a mockup. Verify both themes, including open menus, keyboard focus and the transparent overlay.

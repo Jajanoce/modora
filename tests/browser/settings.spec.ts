@@ -326,9 +326,9 @@ test('appearance persists and app tokens follow the selected theme', async ({ pa
 	await page.goto('/app/settings/display');
 	await waitForHydration(page);
 	const themes = page.getByRole('group', { name: 'Color theme' });
-	for (const [label, canvas, accent] of [
-		['Light', '#fcfcfc', '#04b2fd'],
-		['Dark', '#0a0a0a', '#04b2fd']
+	for (const [label, canvas, signalText, focus] of [
+		['Light', '#f4f2ed', '#a82d04', '#161615'],
+		['Dark', '#131312', '#ff6e38', '#ff6e38']
 	]) {
 		await themes.getByRole('button', { name: label, exact: true }).click();
 		await page.reload();
@@ -336,9 +336,11 @@ test('appearance persists and app tokens follow the selected theme', async ({ pa
 		await expect(themes.getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true');
 		const colors = await page.evaluate(() => {
 			const style = getComputedStyle(document.documentElement);
-			return ['--bg-page', '--accent'].map(name => style.getPropertyValue(name).trim());
+			return ['--bg-page', '--accent', '--accent-text', '--color-focus'].map(name =>
+				style.getPropertyValue(name).trim().toLowerCase()
+			);
 		});
-		expect(colors).toEqual([canvas, accent]);
+		expect(colors).toEqual([canvas, '#ff5a1f', signalText, focus]);
 	}
 	await page.emulateMedia({ colorScheme: 'light' });
 	await themes.getByRole('button', { name: 'System', exact: true }).click();
@@ -348,7 +350,7 @@ test('appearance persists and app tokens follow the selected theme', async ({ pa
 });
 
 
-test('dropdowns share T3 surfaces and keep keyboard selection and dismissal', async ({ page }) => {
+test('open dropdown repaints on a live theme change and keeps keyboard selection and dismissal', async ({ page }) => {
 	await prepareOmniVoice(page);
 	await page.goto('/app/settings/tts');
 	await waitForHydration(page);
@@ -373,10 +375,26 @@ test('dropdowns share T3 surfaces and keep keyboard selection and dismissal', as
 		await expect
 			.poll(() => popup.evaluate(el => getComputedStyle(el).backdropFilter))
 			.toContain(theme === 'dark' ? '16px' : '12px');
+		const assertFocusRing = async () => {
+			await expect(language).toHaveCSS('outline-style', 'solid');
+			await expect(language).toHaveCSS('outline-width', '3px');
+			await expect(language).toHaveCSS('outline-offset', '3px');
+			await expect(language).toHaveCSS('outline-color', theme === 'dark' ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)');
+		};
+		await assertFocusRing();
+		// Check the painted 96% surface, then change OS theme without reopening the menu.
+		const darkSurface = 'color(srgb 0.137255 0.137255 0.129412 / 0.96)';
+		await expect(popup).toHaveCSS('background-color', theme === 'dark' ? darkSurface : 'color(srgb 0.980392 0.976471 0.964706 / 0.96)');
 		await snap(page, `language-dropdown-${theme}.png`);
+		if (theme === 'light') {
+			await page.emulateMedia({ colorScheme: 'dark' });
+			await expect(popup).toHaveCSS('background-color', darkSurface);
+			await page.emulateMedia({ colorScheme: 'light' });
+		}
 		await page.keyboard.press('Escape');
 		await expect(popup).toHaveCount(0);
 		await expect(language).toBeFocused();
+		await assertFocusRing();
 		await expect(page).toHaveURL(/settings\/tts$/);
 	}
 	await language.press('ArrowDown');
