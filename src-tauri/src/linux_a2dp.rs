@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const PLUGIN_FILE_NAME: &str = "libgstmodoraa2dp.so";
@@ -21,7 +21,13 @@ const ENV_TRACERS: &str = "GST_TRACERS";
 const ENV_PULSE_SINK: &str = "PULSE_SINK";
 const ENV_TRACER_SINK: &str = "MODORA_GST_A2DP_SINK";
 const DETECTION_TIMEOUT: Duration = Duration::from_millis(1200);
-const STARTUP_PROBE_BUDGET: Duration = DETECTION_TIMEOUT.saturating_mul(3);
+const REAP_GRACE: Duration = Duration::from_millis(100);
+// Three probes can each take up to DETECTION_TIMEOUT; the margin absorbs
+// spawn/poll overhead so the third probe keeps its full timeout window.
+const STARTUP_PROBE_MARGIN: Duration = Duration::from_millis(300);
+const STARTUP_PROBE_BUDGET: Duration = DETECTION_TIMEOUT
+    .saturating_mul(3)
+    .saturating_add(STARTUP_PROBE_MARGIN);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct A2dpCompatPlan {
@@ -100,9 +106,7 @@ pub fn plan_a2dp_compat(
     env.insert(ENV_PLUGIN_PATH.to_string(), plugin_path);
     env.insert(ENV_TRACERS.to_string(), tracers);
     env.insert(ENV_COMPAT.to_string(), "1".to_string());
-    if explicit_sink.is_none() {
-        env.insert(ENV_TRACER_SINK.to_string(), sink.to_string());
-    }
+    env.insert(ENV_TRACER_SINK.to_string(), sink.to_string());
 
     Some(A2dpCompatPlan {
         plugin_dir: plugin_dir.to_path_buf(),
@@ -137,7 +141,7 @@ fn parse_named_block_profile(output: &str, header_prefix: &str, target_name: &st
         let is_target = block.iter().any(|line| {
             line.trim()
                 .strip_prefix("Name:")
-                .is_some_and(|name| name.trim() == target_name)
+                .is_some_and(|name| name.trim() == target_name.trim())
         });
         if !is_target {
             continue;
@@ -247,10 +251,44 @@ fn resolve_plugin_dir() -> Option<PathBuf> {
     resolve_plugin_dir_with(&executable, appdir.as_deref(), |path| path.is_file())
 }
 
+fn reap_within<F>(mut try_wait: F, bound: Duration)
+where
+    F: FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+{
+    let deadline = Instant::now() + bound;
+    loop {
+        match try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) if Instant::now() >= deadline => return,
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+fn terminate_and_reap(child: &mut Child) {
+    let _ = child.kill();
+    reap_within(|| child.try_wait(), REAP_GRACE);
+}
+
 fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    run_command_with_timeout_using(program, args, timeout, |reader| {
+        std::thread::Builder::new().spawn(reader).map(|_| ())
+    })
+}
+
+fn run_command_with_timeout_using<F>(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    spawn_reader: F,
+) -> Option<String>
+where
+    F: FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+{
     if timeout.is_zero() {
         return None;
     }
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new(program)
         .args(args)
         .env("LC_ALL", "C")
@@ -265,27 +303,28 @@ fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> 
     // Do not join this reader: a descendant of a killed command can keep the
     // stdout pipe open indefinitely. Waiting with the deadline below bounds
     // the probe even when the reader never finishes.
-    std::thread::spawn(move || {
+    let reader = move || {
         let mut buffer = Vec::new();
         let _ = stdout.read_to_end(&mut buffer);
         let _ = sender.send(String::from_utf8_lossy(&buffer).into_owned());
-    });
+    };
+    if spawn_reader(Box::new(reader)).is_err() {
+        terminate_and_reap(&mut child);
+        return None;
+    }
 
-    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_and_reap(&mut child);
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_and_reap(&mut child);
                 break None;
             }
         }
@@ -317,6 +356,8 @@ fn detect_a2dp_sink(explicit_sink: Option<&str>) -> Option<(String, String)> {
         None => {
             let budget = remaining_budget(deadline)?;
             run_command_with_timeout("pactl", &["get-default-sink"], budget)?
+                .trim()
+                .to_string()
         }
     };
     if sink.is_empty() || !sink_name_is_bluez_a2dp_candidate(&sink) {
@@ -335,7 +376,7 @@ fn detect_a2dp_sink(explicit_sink: Option<&str>) -> Option<(String, String)> {
     Some((sink, profile))
 }
 
-/// Reads only the environment variables the startup plan consumes or sets.
+/// Reads only the exact environment variables the startup plan consumes.
 /// Unrelated values are never decoded, so a non-Unicode value elsewhere in
 /// the environment cannot crash startup. If a relevant variable itself has a
 /// non-Unicode value, the workaround is skipped and the environment is left
@@ -349,8 +390,7 @@ fn collect_plan_environment() -> Option<HashMap<String, String>> {
         let is_relevant = key == ENV_PULSE_SINK
             || key == ENV_PLUGIN_PATH
             || key == "GST_PLUGIN_PATH"
-            || key == ENV_TRACERS
-            || key.starts_with("MODORA_");
+            || key == ENV_TRACERS;
         if !is_relevant {
             continue;
         }
@@ -579,12 +619,15 @@ mod tests {
             Some(USB_SINK),
             Some("a2dp-sink"),
             Some(Path::new("/opt/modora")),
-            &[("PULSE_SINK", PIPEWIRE_SINK)],
+            &[("PULSE_SINK", PIPEWIRE_SINK), ("MODORA_GST_A2DP_SINK", USB_SINK)],
         )
         .expect("explicit A2DP PULSE_SINK should enable the workaround");
         assert_eq!(result.sink, PIPEWIRE_SINK);
         assert!(!result.env.contains_key("PULSE_SINK"));
-        assert!(!result.env.contains_key("MODORA_GST_A2DP_SINK"));
+        assert_eq!(
+            result.env.get("MODORA_GST_A2DP_SINK").map(String::as_str),
+            Some(PIPEWIRE_SINK)
+        );
     }
 
     #[test]
@@ -594,7 +637,7 @@ mod tests {
             Some(PIPEWIRE_SINK),
             Some("a2dp-sink"),
             Some(Path::new("/opt/modora")),
-            &[("PULSE_SINK", USB_SINK)],
+            &[("PULSE_SINK", USB_SINK), ("MODORA_GST_A2DP_SINK", PIPEWIRE_SINK)],
         )
         .is_none());
     }
@@ -646,9 +689,24 @@ mod tests {
         const CHILD_MARKER: &str = "MODORA_A2DP_TEST_NON_UNICODE_CHILD";
         const UNRELATED_VAR: &str = "NON_UNICODE_UNRELATED_VALUE";
         if std::env::var_os(CHILD_MARKER).is_some() {
+            let env = collect_plan_environment().expect("only planner keys are decoded");
+            assert!(!env.contains_key("MODORA_UNRELATED_VALUE"));
+            assert_eq!(
+                env.get(ENV_PULSE_SINK).map(String::as_str),
+                Some(PIPEWIRE_SINK)
+            );
+            assert!(plan_a2dp_compat(
+                true,
+                Some(PIPEWIRE_SINK),
+                Some("a2dp-sink"),
+                Some(Path::new("/opt/modora")),
+                &env,
+            )
+            .is_some());
             configure_startup_environment(false);
             configure_startup_environment(true);
             assert!(std::env::var_os(ENV_COMPAT).is_none());
+            assert_eq!(std::env::var(ENV_TRACER_SINK).as_deref(), Ok(USB_SINK));
             assert_eq!(
                 std::env::var_os(UNRELATED_VAR).as_deref(),
                 Some(OsStr::from_bytes(b"\xff"))
@@ -663,8 +721,10 @@ mod tests {
             ))
             .arg("--nocapture")
             .env(CHILD_MARKER, "1")
-            .env(ENV_PULSE_SINK, USB_SINK)
+            .env(ENV_PULSE_SINK, PIPEWIRE_SINK)
+            .env(ENV_TRACER_SINK, USB_SINK)
             .env(UNRELATED_VAR, OsStr::from_bytes(b"\xff"))
+            .env("MODORA_UNRELATED_VALUE", OsStr::from_bytes(b"\xff"))
             .output()
             .expect("spawn child test");
         assert_single_test_child(&output);
@@ -697,6 +757,48 @@ mod tests {
             .output()
             .expect("spawn child test");
         assert_single_test_child(&output);
+    }
+
+    #[test]
+    fn reader_spawn_failure_is_probe_failure_and_reaps_child() {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let pid_file = temp.path().join("pid");
+        let pid_arg = pid_file.to_str().expect("pid path");
+        let spawn_error = |_: Box<dyn FnOnce() + Send>| -> std::io::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !pid_file.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "reader spawn failed"))
+        };
+        let started = Instant::now();
+        let output = run_command_with_timeout_using(
+            "sh",
+            &["-c", "echo $$ > \"$1\"; exec sleep 5", "sh", pid_arg],
+            Duration::from_secs(2),
+            spawn_error,
+        );
+        let elapsed = started.elapsed();
+        assert!(output.is_none());
+        assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+        let pid = std::fs::read_to_string(&pid_file).expect("pid").trim().to_string();
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[test]
+    fn reap_within_gives_up_past_a_short_bound() {
+        let mut child = Command::new("sh").args(["-c", "sleep 0.5"]).spawn().expect("spawn");
+        let started = Instant::now();
+        reap_within(|| child.try_wait(), Duration::from_millis(60));
+        let elapsed = started.elapsed();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!((Duration::from_millis(50)..Duration::from_millis(300)).contains(&elapsed), "{elapsed:?}");
+    }
+
+    #[test]
+    fn startup_budget_includes_probe_overhead_margin() {
+        assert!(STARTUP_PROBE_BUDGET > DETECTION_TIMEOUT * 3);
     }
 
     #[test]
@@ -739,7 +841,7 @@ mod tests {
         let log = temp.path().join("pactl.log");
         let script = temp.path().join("pactl");
         let body = format!(
-            "#!/bin/sh\nlog='{}'\nsink='{}'\nprintf '%s\\n' \"$*\" >> \"$log\"\nn=$(wc -l < \"$log\")\nif [ \"$1\" = get-default-sink ]; then\n  if [ \"$n\" -le 2 ]; then sleep 0.7; elif [ \"$n\" -le 4 ]; then sleep 1; fi\n  printf '%s' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" = 2 ]; then\n  sleep 0.7\n  printf 'Sink #1\\n\\tName: %s\\n\\tProperties:\\n\\t\\tapi.bluez5.profile = \"a2dp-sink\"\\n' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" = 4 ]; then\n  sleep 1\n  exit 0\nfi\nif [ \"$n\" = 5 ]; then\n  sleep 1\n  printf 'Card #1\\n\\tName: bluez_card.00_11_22_33_44_55\\n\\tActive Profile: a2dp-sink\\n'\n  exit 0\nfi\nexec sleep 5\n",
+            "#!/bin/sh\nlog='{}'\nsink='{}'\nprintf '%s\\n' \"$*\" >> \"$log\"\nn=$(wc -l < \"$log\")\nif [ \"$1\" = get-default-sink ]; then\n  if [ \"$n\" -le 2 ]; then sleep 1.1; elif [ \"$n\" -le 4 ]; then sleep 1.1; fi\n  printf '%s\\n' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" = 2 ]; then\n  sleep 1.1\n  printf 'Sink #1\\n\\tName: %s\\n\\tProperties:\\n\\t\\tapi.bluez5.profile = \"a2dp-sink\"\\n' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" = 4 ]; then\n  sleep 1.1\n  exit 0\nfi\nif [ \"$n\" = 5 ]; then\n  sleep 1.1\n  printf 'Card #1\\n\\tName: bluez_card.00_11_22_33_44_55\\n\\tActive Profile: a2dp-sink\\n'\n  exit 0\nfi\nexec sleep 5\n",
             log.display(),
             PIPEWIRE_SINK
         );
@@ -924,6 +1026,10 @@ Sink #0
         assert_eq!(
             parse_sink_profile(pulse, PULSE_SINK).as_deref(),
             Some("a2dp_sink")
+        );
+        assert_eq!(
+            parse_sink_profile(pipewire, " bluez_output.24_B2_31_E5_B0_CC.1 \n").as_deref(),
+            Some("a2dp-sink")
         );
 
         let hfp = "\

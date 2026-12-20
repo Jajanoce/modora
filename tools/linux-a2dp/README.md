@@ -24,12 +24,14 @@ It is still gated, so only the affected A2DP environment is changed:
    active profile is verified as A2DP (for example PipeWire
    `api.bluez5.profile = "a2dp-sink"` or PulseAudio
    `device.profile.name = "a2dp_sink"`, with `pactl list cards` active profile
-   as fallback). USB/ALSA, HFP/headset profiles, an unset sink, a missing
-   `pactl` or a command failure/timeout leave the environment untouched. Each
-   probe keeps its own 1.2-second timeout capped by a shared 3.6-second
-   startup budget (the sum of the three probe timeouts), and stays bounded
-   even if a killed command leaves a descendant holding stdout open, so an
-   unresponsive audio server cannot stack timeouts before the first window.
+   as fallback). The default-sink probe output is trimmed before matching.
+   USB/ALSA, HFP/headset profiles, an unset sink, a missing `pactl` or a
+   command failure/timeout leave the environment untouched. Each probe keeps
+   its own 1.2-second timeout capped by a shared 3.9-second startup budget
+   (the three probe timeouts plus a 0.3-second margin for spawn/poll
+   overhead), and stays bounded even if a killed command leaves a descendant
+   holding stdout open, so an unresponsive audio server cannot stack
+   timeouts before the first window.
 3. **Plugin present**: the bundled `libgstmodoraa2dp.so` resource must be
    found next to the executable (cargo target layout), in
    `$APPDIR/usr/lib/<product>` (AppImage) or `/usr/lib/<product>` (deb/rpm).
@@ -42,15 +44,17 @@ builder creates any WebKit process:
 - `GST_TRACERS=<existing [;…]>;modoraa2dp` (existing tracers preserved, no
   duplicate entry)
 - `MODORA_GST_A2DP_COMPAT=1`
-- `MODORA_GST_A2DP_SINK=<detected Bluetooth A2DP sink>` only when `PULSE_SINK`
-  was unset; an explicit `PULSE_SINK` is left untouched and never pinned.
+- `MODORA_GST_A2DP_SINK=<effective verified Bluetooth A2DP sink>` (the
+  detected default sink or the explicit `PULSE_SINK`, overriding any inherited
+  value so tracer and app agree); `PULSE_SINK` itself is left untouched and
+  never pinned.
 
 Existing `GST_*` variables are preserved (the plugin directory is prepended and
 the tracer is appended); an explicit `PULSE_SINK` is never modified. On every
 other environment no environment variable is set; the process environment
 stays byte-for-byte unchanged. Only the variables the planner reads
-(`PULSE_SINK`, `GST_PLUGIN_PATH_1_0`, `GST_PLUGIN_PATH`, `GST_TRACERS`,
-`MODORA_*`) are decoded, so unrelated non-Unicode values cannot crash startup;
+(`PULSE_SINK`, `GST_PLUGIN_PATH_1_0`, `GST_PLUGIN_PATH`, `GST_TRACERS`) are
+decoded, so unrelated non-Unicode values cannot crash startup;
 if one of those relevant variables has a non-Unicode value, the workaround is
 skipped (`reason=non-unicode-environment`) and the environment stays untouched.
 One info line (`[linux_a2dp] INFO a2dpCompat=...`) records the decision at
@@ -235,7 +239,11 @@ Verified against GStreamer 1.28.9 headers and runtime behavior:
 - The workaround applies to every `pulsesink` created in that process,
   including a `pulsesink` explicitly pointed at another device.
 - The startup decision is made once per process and requires an app restart
-  after switching the default output to or from Bluetooth A2DP.
+  after switching the default output to or from Bluetooth A2DP; mid-session
+  route switches are not detected.
+- The `pactl list cards` profile fallback matches the card name derived from
+  the sink and does not separately re-check that the sink is present in
+  `pactl list sinks`.
 - The bluez name match is a static heuristic, combined with the runtime
   `pactl` profile check. `bluez_output.*` alone does not encode the profile;
   the app's profile verification gates automatic activation.
