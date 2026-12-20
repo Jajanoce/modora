@@ -126,6 +126,14 @@ export function prewarmAudioContext(): void {
 	resumeSharedAudioContext(getSharedAudioContext());
 }
 
+// Only the companion screen sends messages, so only it prewarms the shared
+// AudioContext. Settings (where speech is toggled) and the hidden overlay
+// WebView must not initialize GStreamer/PipeWire: on WebKitGTK that resume()
+// blocks the main thread for seconds and froze the TTS switch.
+export function shouldPrewarmAudioContext(pathname: string): boolean {
+	return (pathname.replace(/\/+$/, '') || '/') === '/app';
+}
+
 // Defer the prewarm to a following task so the current render can commit
 // first (for example the loading screen before the pipeline initializes).
 // Returns a cancel function for effect cleanup when speech is switched off.

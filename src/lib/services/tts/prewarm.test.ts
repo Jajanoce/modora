@@ -29,6 +29,7 @@ type PrewarmModule = {
 	scheduleAudioContextPrewarm?: () => () => void;
 	getSharedAudioContext?: () => AudioContext;
 	unlockAudioContext?: () => void;
+	shouldPrewarmAudioContext?: (pathname: string) => boolean;
 };
 
 async function load() {
@@ -91,6 +92,19 @@ test('a rejected prewarm resume is swallowed and gesture unlock still retries', 
 	audio.unlockAudioContext!();
 	assert.equal(MockAudioContext.resumes, 4);
 	assert.equal(ctx.state, 'running');
+});
+
+test('only the companion route prewarms the shared AudioContext', async () => {
+	const audio = await load();
+	assert.equal(typeof audio.shouldPrewarmAudioContext, 'function');
+	const should = audio.shouldPrewarmAudioContext!;
+	assert.equal(should('/app'), true);
+	assert.equal(should('/app/'), true);
+	assert.equal(should('/app/settings/tts'), false, 'Settings must not prewarm on the TTS toggle');
+	assert.equal(should('/app/settings/persona'), false);
+	assert.equal(should('/overlay'), false, 'the hidden overlay WebView must not prewarm');
+	assert.equal(should('/'), false);
+	assert.equal(should(''), false);
 });
 
 test('prewarm and schedule are safe without AudioContext (SSR)', async () => {

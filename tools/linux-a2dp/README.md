@@ -65,6 +65,18 @@ switch the system default output to Bluetooth A2DP in the middle of a session,
 restart Modora for the tracer to activate. Switching away from Bluetooth during
 a session also keeps the startup environment until the next restart.
 
+**AppImage scanner repair (S11).** Before the A2DP environment is applied,
+`src-tauri/src/gst_env.rs` runs at startup and repairs a broken AppImage
+GStreamer plugin scanner pointer: when `APPDIR` is set and
+`GST_PLUGIN_SCANNER_1_0` or `GST_PLUGIN_SCANNER` points to a non-existent file,
+it points that variable at the bundled scanner that exists (for example
+`$APPDIR/usr/lib/gstreamer-1.0/gst-plugin-scanner` in an Arch-built AppImage or
+`$APPDIR/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner` in the Debian
+layout). It only touches those two scanner variables, leaves an existing
+scanner path untouched and does nothing outside an AppImage, so the
+`GST_PLUGIN_PATH_1_0` and `GST_TRACERS` environment set here is preserved and
+the tracer stays discoverable.
+
 ## Tracer-internal gates
 
 The tracer itself remains inert unless **all** of these are true before the
