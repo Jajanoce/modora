@@ -3,6 +3,9 @@ export interface RendererOptionsInput {
 	webkitCompositing: boolean;
 }
 
+/** Maximum time the overlay waits for the platform flag before using legacy options. */
+export const OVERLAY_WORKAROUNDS_TIMEOUT_MS = 1500;
+
 export interface VrmRendererOptions {
 	antialias: true;
 	alpha: true;
@@ -34,4 +37,27 @@ export function getRendererOptions(input: RendererOptionsInput): VrmRendererOpti
 		preserveDrawingBuffer: false,
 		premultipliedAlpha: true
 	};
+}
+
+/**
+ * Resolves with `promise`, or with `fallback` when the promise rejects or
+ * `timeoutMs` elapses first. Any late result or rejection is ignored.
+ */
+export function resolveWithin<T>(
+	promise: Promise<T>,
+	timeoutMs: number,
+	fallback: T
+): Promise<T> {
+	return new Promise<T>((resolve) => {
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const finish = (value: T) => {
+			if (settled) return;
+			settled = true;
+			if (timer !== undefined) clearTimeout(timer);
+			resolve(value);
+		};
+		timer = setTimeout(() => finish(fallback), timeoutMs);
+		promise.then(finish, () => finish(fallback));
+	});
 }

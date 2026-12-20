@@ -11,6 +11,28 @@ async function setWorkarounds(page: Page, flags: { webkitCompositing: boolean })
 	}, flags);
 }
 
+// Simulates a Tauri IPC lookup that never settles: only platform_workarounds is
+// left pending, while the minimal event/window stubs keep overlay startup alive.
+async function setPendingPlatformLookup(page: Page) {
+	await page.addInitScript(() => {
+		const never = new Promise<never>(() => {});
+		let nextCallback = 1;
+		(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+			metadata: { currentWindow: { label: 'overlay' } },
+			invoke: (command: string) => {
+				if (command === 'platform_workarounds') return never;
+				if (command === 'plugin:event|listen') return Promise.resolve(1);
+				return Promise.resolve(null);
+			},
+			transformCallback: () => nextCallback++,
+			unregisterCallback: () => {},
+			convertFileSrc: (path: string) => path
+		};
+		(window as Window & { __TAURI_EVENT_PLUGIN_INTERNALS__?: unknown }).__TAURI_EVENT_PLUGIN_INTERNALS__ =
+			{ unregisterListener: () => {} };
+	});
+}
+
 async function waitForRenderer(canvas: Locator) {
 	await expect
 		.poll(() => canvas.evaluate((el) => el.getAttribute('data-engine')))
@@ -159,6 +181,23 @@ test('overlay keeps preserveDrawingBuffer when webkitCompositing is not flagged'
 }) => {
 	await openApp(page);
 	const canvas = await openOverlay(page);
+	const attrs = await contextAttributes(canvas);
+	expect(attrs).not.toBeNull();
+	expect(attrs!.preserveDrawingBuffer).toBe(true);
+	expect(attrs!.alpha).toBe(true);
+});
+
+test('overlay mounts with the legacy renderer when the workaround lookup never settles', async ({
+	page
+}) => {
+	await setPendingPlatformLookup(page);
+	await page.goto('/overlay');
+	await waitForHydration(page);
+	const canvas = page.locator('.scene-container canvas').first();
+	// The bounded lookup wait is 1.5 s; allow startup/rendering headroom while
+	// still failing if mounting is left tied to the pending lookup.
+	await expect(canvas).toBeVisible({ timeout: 6_000 });
+	await waitForRenderer(canvas);
 	const attrs = await contextAttributes(canvas);
 	expect(attrs).not.toBeNull();
 	expect(attrs!.preserveDrawingBuffer).toBe(true);

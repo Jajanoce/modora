@@ -12,7 +12,12 @@
 	import { browserReadyEnv, isLinuxDesktop, whenStableVisible } from '$lib/utils/overlay-ready';
 	import { presizeCanvas } from '$lib/utils/canvas-presize';
 	import { getPlatformWorkarounds } from '$lib/services/platform';
-	import { getRendererOptions, usesOverlayCompositingWorkaround } from './renderer-options';
+	import {
+		getRendererOptions,
+		OVERLAY_WORKAROUNDS_TIMEOUT_MS,
+		resolveWithin,
+		usesOverlayCompositingWorkaround
+	} from './renderer-options';
 
 	interface Props {
 		centered?: boolean;
@@ -99,22 +104,20 @@
 
 		// The renderer options are fixed when the WebGL context is created, so the
 		// overlay resolves the cached environment flag before <Canvas> mounts.
+		// The wait is bounded: a pending or failed lookup falls back to the legacy
+		// renderer options and any late result for this mount is ignored.
 		// Other scenes keep their renderer unchanged and mount immediately.
 		if (overlay) {
-			void getPlatformWorkarounds()
-				.then(
-					(workarounds) => {
-						if (!cancelled) webkitCompositing = workarounds.webkitCompositing;
-					},
-					() => {
-						if (!cancelled) webkitCompositing = false;
-					}
-				)
-				.finally(() => {
-					if (cancelled) return;
-					workaroundReady = true;
-					mountWhenReady();
-				});
+			void resolveWithin(
+				getPlatformWorkarounds().then((workarounds) => workarounds.webkitCompositing),
+				OVERLAY_WORKAROUNDS_TIMEOUT_MS,
+				false
+			).then((enabled) => {
+				if (cancelled) return;
+				webkitCompositing = enabled;
+				workaroundReady = true;
+				mountWhenReady();
+			});
 		}
 
 		// Linux floating avatar only: WebKitGTK + NVIDIA crashed (SIGFPE in libnvidia-eglcore)
