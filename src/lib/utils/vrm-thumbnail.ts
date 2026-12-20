@@ -190,10 +190,11 @@ export interface PreGenerateOptions {
 interface ThumbnailSubscriber {
 	onThumbnailGenerated: (modelId: string, dataUrl: string) => void;
 	isCancelled: () => boolean;
+	models: ThumbnailModel[];
 }
 
 interface ThumbnailRun {
-	queue: Map<string, ThumbnailModel>;
+	queue: Set<string>;
 	subscribers: Set<ThumbnailSubscriber>;
 	promise: Promise<void>;
 }
@@ -209,11 +210,16 @@ export function createThumbnailPreGenerator(generate: ThumbnailGenerator) {
 		const isCancelled = options.isCancelled ?? (() => false);
 		if (isCancelled()) return Promise.resolve();
 
-		const subscriber: ThumbnailSubscriber = { onThumbnailGenerated, isCancelled };
+		const subscriber: ThumbnailSubscriber = {
+			onThumbnailGenerated,
+			isCancelled,
+			models: []
+		};
 		const enqueue = (run: ThumbnailRun) => {
 			for (const model of models) {
 				if (model.previewUrl) continue;
-				if (!run.queue.has(model.url)) run.queue.set(model.url, model);
+				subscriber.models.push(model);
+				run.queue.add(model.url);
 			}
 			run.subscribers.add(subscriber);
 		};
@@ -225,7 +231,7 @@ export function createThumbnailPreGenerator(generate: ThumbnailGenerator) {
 		if (!models.some((model) => !model.previewUrl)) return Promise.resolve();
 
 		const run: ThumbnailRun = {
-			queue: new Map(),
+			queue: new Set(),
 			subscribers: new Set(),
 			promise: Promise.resolve()
 		};
@@ -239,7 +245,7 @@ export function createThumbnailPreGenerator(generate: ThumbnailGenerator) {
 					}
 					if (run.subscribers.size === 0) break;
 
-					const [url, model] = run.queue.entries().next().value!;
+					const url = run.queue.values().next().value!;
 					let dataUrl: string | null = null;
 					try {
 						dataUrl = await generate(url);
@@ -254,7 +260,9 @@ export function createThumbnailPreGenerator(generate: ThumbnailGenerator) {
 							run.subscribers.delete(current);
 							continue;
 						}
-						current.onThumbnailGenerated(model.id, dataUrl);
+						for (const model of current.models) {
+							if (model.url === url) current.onThumbnailGenerated(model.id, dataUrl);
+						}
 					}
 				}
 			} finally {

@@ -55,6 +55,27 @@ test('preGenerateThumbnails skips all work when the mount is already cancelled',
 	assert.deepEqual(seen, []);
 });
 
+test('preGenerateThumbnails notifies every model id sharing a URL with one load', async () => {
+	const calls: string[] = [];
+	const run = createThumbnailPreGenerator(async (url) => {
+		calls.push(url);
+		return `thumb:${url}`;
+	});
+	const seen: string[] = [];
+
+	await run(
+		[
+			{ id: 'a', url: '/shared.vrm' },
+			{ id: 'b', url: '/shared.vrm' },
+			{ id: 'c', url: '/other.vrm' }
+		],
+		(id, dataUrl) => seen.push(`${id}=${dataUrl}`)
+	);
+
+	assert.deepEqual(calls, ['/shared.vrm', '/other.vrm']);
+	assert.deepEqual(seen, ['a=thumb:/shared.vrm', 'b=thumb:/shared.vrm', 'c=thumb:/other.vrm']);
+});
+
 test('preGenerateThumbnails stops after unmount and a new mount continues without duplicating the in-flight model', async () => {
 	const calls: string[] = [];
 	const pending: ReturnType<typeof deferred<string | null>>[] = [];
