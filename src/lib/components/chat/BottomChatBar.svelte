@@ -237,7 +237,7 @@
 		border-radius: var(--control-radius);
 		background: var(--accent-subtle);
 		border: 2px dashed var(--accent);
-		color: var(--accent);
+		color: var(--color-signal-text);
 		font-size: 0.95rem;
 		font-weight: 600;
 		box-shadow: var(--shadow-sm);

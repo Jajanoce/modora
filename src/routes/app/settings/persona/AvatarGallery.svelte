@@ -108,7 +108,7 @@
 
 	.model-card.active .model-preview {
 		background: var(--control-bg);
-		color: var(--accent);
+		color: var(--color-signal-text);
 	}
 
 	.model-preview {

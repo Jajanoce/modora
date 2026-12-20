@@ -104,3 +104,40 @@ test('shared fields and open dropdowns retain the Definitiva focus ring', () => 
 	assert.match(rule[0], /\.ui-select-trigger[^{}]*\[data-state='open'\]/);
 	for (const token of ['--z-focus-width', '--z-focus-offset']) assert.equal(day.get(token), '3px');
 });
+
+function componentStyle(path: string) {
+	const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+	const style = source.match(/<style>([\s\S]*?)<\/style>/);
+	assert.ok(style, `Missing style block: ${path}`);
+	return style[1];
+}
+
+for (const path of [
+	'../components/chat/BottomChatBar.svelte',
+	'../components/display/WakeLockIndicator.svelte',
+	'../../routes/overlay/+page.svelte',
+	'../../routes/app/settings/persona/AvatarGallery.svelte',
+	'../components/onboarding/steps/AvatarStep.svelte'
+]) {
+	test(`${path}: signal foreground uses the readable role, not the fill`, () => {
+		const style = componentStyle(path);
+		assert.doesNotMatch(style, /[;{]\s*(?:color|fill|stroke):[^;}]*var\(\s*--accent\s*[,)]/);
+		assert.match(style, /[;{]\s*(?:color|fill|stroke):\s*var\(--color-signal-text\);/);
+	});
+}
+
+for (const [path, focus] of [
+	['../../routes/app/settings/+layout.svelte', /\.settings-search:focus-within/],
+	['../components/chat/ChatInput.svelte', /\.input-wrapper:focus-within/]
+] as const) {
+	test(`${path}: focus uses the Definitiva ring instead of an accent wash`, () => {
+		const rules = [...componentStyle(path).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+			.filter(([, selectors]) => focus.test(selectors));
+		assert.ok(rules.length, 'Missing focus rule');
+		for (const [, , body] of rules) {
+			assert.match(body, /outline:\s*var\(--z-focus-width\) solid var\(--color-focus\);/);
+			assert.match(body, /outline-offset:\s*var\(--z-focus-offset\);/);
+			assert.doesNotMatch(body, /var\(--accent(?:-muted)?\)/);
+		}
+	});
+}

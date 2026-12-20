@@ -208,7 +208,7 @@
 	}
 
 	.upload-card:hover .upload-icon {
-		color: var(--accent);
+		color: var(--color-signal-text);
 	}
 
 	.upload-text {

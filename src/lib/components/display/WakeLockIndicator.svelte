@@ -26,5 +26,5 @@
 {/if}
 
 <style>
-	.wake-indicator.active { color: var(--accent); }
+	.wake-indicator.active { color: var(--color-signal-text); }
 </style>

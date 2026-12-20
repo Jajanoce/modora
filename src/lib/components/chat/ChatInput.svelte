@@ -304,7 +304,8 @@
 	}
 
 	.input-wrapper:focus-within {
-		box-shadow: 0 0 0 3px var(--accent-muted);
+		outline: var(--z-focus-width) solid var(--color-focus);
+		outline-offset: var(--z-focus-offset);
 	}
 
 	.input-wrapper.recording {
@@ -348,7 +349,6 @@
 	.stacked .send-btn {
 		grid-area: send;
 	}
-	.stacked .input-wrapper:focus-within,
 	.stacked .input-wrapper.recording,
 	.stacked .input-wrapper.transcribing {
 		border-color: var(--accent);

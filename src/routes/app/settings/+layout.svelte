@@ -83,7 +83,11 @@
 	.sidebar-brand { height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 12px; color: var(--t3-sidebar-foreground); font-weight: 600; text-decoration: none; font-size: 14px; }
 	.settings-search { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 0 10px; min-height: 32px; border-radius: var(--control-radius); color: var(--t3-sidebar-muted-foreground); }
 	.settings-search input { min-width: 0; width: 100%; border: 0; background: transparent; font: inherit; color: var(--text-primary); font-size: 14px; outline: none; }
-	.settings-search:focus-within { background: var(--control-bg); box-shadow: 0 0 0 2px var(--accent-muted); }
+	.settings-search:focus-within {
+		background: var(--control-bg);
+		outline: var(--z-focus-width) solid var(--color-focus);
+		outline-offset: var(--z-focus-offset);
+	}
 	.settings-search input::placeholder { color: var(--t3-sidebar-muted-foreground); }
 	kbd { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
 	.nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }

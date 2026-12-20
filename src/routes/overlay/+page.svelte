@@ -532,7 +532,7 @@
 	.overlay-container:hover .rail-btn-active {
 		opacity: 1;
 		pointer-events: auto;
-		color: var(--accent);
+		color: var(--color-signal-text);
 	}
 
 	.overlay-camera-anchor {
