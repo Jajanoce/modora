@@ -425,6 +425,66 @@ test('settings search finds categories and Escape clears it without leaving sett
 	await expect(page.getByRole('link', { name: 'Display', exact: true })).toHaveAttribute('aria-current', 'page');
 });
 
+test('T6c: top controls keep keyboard order and repaint while open', async ({ page }) => {
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await openApp(page);
+	const toolbar = page.locator('.top-right-buttons');
+	const bell = toolbar.getByRole('button', { name: 'Open reminders' });
+	const info = toolbar.getByRole('button', { name: 'App info' });
+	const controls = toolbar.getByRole('button', { name: 'Controls', exact: true });
+	await bell.focus();
+	await page.keyboard.press('Enter');
+	await expect(toolbar.getByText('Open tasks', { exact: true })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(toolbar.getByText('Open tasks', { exact: true })).toBeHidden();
+	await expect(bell).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(info).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(controls).toBeFocused();
+	await page.keyboard.press('Enter');
+	await page.keyboard.press('Tab');
+	const settings = toolbar.getByRole('button', { name: 'Settings', exact: true });
+	await expect(settings).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(toolbar.getByRole('button', { name: 'Camera settings' })).toBeFocused();
+	await page.keyboard.press('Tab');
+	const theme = toolbar.getByRole('button', { name: /^Theme:/ });
+	await expect(theme).toBeFocused();
+	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
+	for (const [label, scheme, paper, ink, ring] of [
+		['System', 'light', 'rgb(250, 249, 246)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
+		['Light', 'light', 'rgb(250, 249, 246)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
+		['Dark', 'dark', 'rgb(29, 29, 27)', 'rgb(207, 203, 194)', 'rgb(255, 110, 56)']
+	]) {
+		await expect(theme).toHaveAccessibleName(`Theme: ${label}`);
+		await expect(theme).toBeFocused();
+		await expect(controls).toHaveAttribute('aria-expanded', 'true');
+		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+		for (const control of [bell, info, controls, theme, settings]) {
+			await expect.soft.poll(() => control.evaluate(el => {
+				const css = getComputedStyle(el);
+				return [css.backgroundColor, css.borderTop, css.borderRadius, css.boxShadow];
+			})).toEqual([paper, `2px solid ${ink}`, '0px', expect.stringMatching(/3px 3px 0px/)]);
+		}
+		await expect.soft(theme).toHaveCSS('outline', `${ring} solid 3px`);
+		await expect.soft(theme).toHaveCSS('outline-offset', '3px');
+		if (captureDir && label !== 'System')
+			await page.screenshot({ path: `${captureDir}/companion-${label === 'Light' ? 'day' : 'night'}-theme-open.png`, animations: 'disabled' });
+		await page.keyboard.press('Enter');
+	}
+	await expect(theme).toHaveAccessibleName('Theme: System');
+	await page.keyboard.press('Escape');
+	await expect(theme).toBeHidden();
+	await expect(controls).toBeFocused();
+	await expect(controls).toHaveAttribute('aria-expanded', 'false');
+	await page.keyboard.press('Enter');
+	await page.keyboard.press('Tab');
+	await expect(settings).toBeFocused();
+	await page.keyboard.press('Enter');
+	await expect(page).toHaveURL(/\/app\/settings(?:\/[^?]*)?$/);
+});
+
 test('appearance persists and app tokens follow the selected theme', async ({ page }) => {
 	await page.goto('/app/settings/display');
 	await waitForHydration(page);

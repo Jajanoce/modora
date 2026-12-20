@@ -134,7 +134,7 @@
 	<div class="button-row">
 		<div class="reminder-wrapper">
 			<button
-				class="btn btn-secondary btn-icon reminder-trigger"
+				class="z-btn toolbar-icon reminder-trigger"
 				aria-expanded={remindersOpen}
 				onclick={() => (remindersOpen = !remindersOpen)}
 				aria-label={upcomingReminders.length > 0 ? `Open reminders, ${upcomingReminders.length} open` : 'Open reminders'}
@@ -146,7 +146,7 @@
 				{/if}
 			</button>
 			{#if remindersOpen}
-				<div class="reminder-dropdown">
+				<div class="reminder-dropdown z-card">
 					<div class="reminder-header">Open tasks</div>
 					{#if upcomingReminders.length === 0}
 						<div class="reminder-empty">No open tasks or timers</div>
@@ -159,7 +159,7 @@
 										<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
 									</div>
 									<button
-										class="reminder-delete"
+										class="reminder-delete z-btn"
 										onclick={() => deleteReminder(reminder.id)}
 										aria-label="Delete reminder"
 										title="Delete reminder"
@@ -181,7 +181,7 @@
 										<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
 									</div>
 									<button
-										class="reminder-delete"
+										class="reminder-delete z-btn"
 										onclick={() => dismissRecentFired(reminder.id)}
 										aria-label="Dismiss reminder"
 										title="Dismiss reminder"
@@ -196,15 +196,15 @@
 			{/if}
 		</div>
 		{#if showOverlayBtn}
-			<button class="btn btn-primary btn-icon" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
+			<button class="z-btn z-btn--signal toolbar-icon" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
 				<Icon name="monitor" size={16} />
 			</button>
 		{/if}
-		<button class="btn btn-secondary btn-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
+		<button class="z-btn toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
 			<Icon name="info" size={16} />
 		</button>
 		<button
-			class="btn btn-secondary btn-icon cluster-trigger"
+			class="z-btn toolbar-icon cluster-trigger"
 			onclick={toggleCluster}
 			aria-label="Controls"
 			aria-expanded={clusterOpen}
@@ -217,7 +217,7 @@
 	{#if clusterOpen}
 		<div class="cluster">
 			<button
-				class="btn btn-secondary btn-icon cluster-item"
+				class="z-btn toolbar-icon cluster-item"
 				style="--i: 0"
 				onclick={() => goto(localPath('app', '/settings'))}
 				aria-label="Settings"
@@ -226,7 +226,7 @@
 				<Icon name="settings" size={16} />
 			</button>
 			<button
-				class="btn btn-secondary btn-icon cluster-item"
+				class="z-btn toolbar-icon cluster-item"
 				aria-expanded={showCamera}
 				style="--i: 1"
 				onclick={() => (showCamera = !showCamera)}
@@ -236,7 +236,7 @@
 				<Icon name="video" size={16} />
 			</button>
 			<button
-				class="btn btn-secondary btn-icon cluster-item"
+				class="z-btn toolbar-icon cluster-item"
 				style="--i: 2"
 				onclick={() => (colorMode = cycleColorMode())}
 				aria-label={themeLabel}
@@ -245,7 +245,7 @@
 				<Icon name={themeIcon} size={16} />
 			</button>
 			<button
-				class="btn btn-secondary btn-icon cluster-item"
+				class="z-btn toolbar-icon cluster-item"
 				aria-pressed={arStore.active}
 				style="--i: 3"
 				onclick={handleArClick}
@@ -256,7 +256,7 @@
 			</button>
 			{#if isTauri()}
 				<button
-					class="btn btn-secondary btn-icon cluster-item"
+					class="z-btn toolbar-icon cluster-item"
 					style="--i: 4"
 					onclick={handleQuit}
 					aria-label="Quit Modora"
@@ -295,6 +295,10 @@
 		gap: 0.5rem;
 	}
 
+	.toolbar-icon { width: 32px; height: 32px; padding: 0; }
+	.toolbar-icon:not(.z-btn--signal):hover { background: var(--z-hi); }
+	@media (pointer: coarse) { .toolbar-icon { width: 44px; height: 44px; } }
+
 	/* Expanded column hangs below the trigger */
 	.cluster {
 		display: flex;
@@ -307,6 +311,8 @@
 		animation: clusterIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
 		animation-delay: calc(var(--i) * 45ms);
 	}
+
+	@media (prefers-reduced-motion: reduce) { .cluster-item { animation: none; } }
 
 	@keyframes clusterIn {
 		from {
@@ -341,7 +347,8 @@
 		color: var(--color-error-contrast);
 		font-size: 10px;
 		font-weight: 700;
-		border-radius: 9px;
+		border-radius: 0;
+		font-family: var(--font-display);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -359,7 +366,7 @@
 		z-index: 60;
 	}
 
-	.reminder-header { font-size: 12px; font-weight: 500; color: var(--text-secondary); margin-bottom: 8px; padding: 0 4px; }
+	.reminder-header { font: 800 11px/1.3 var(--font-display); color: var(--text-secondary); margin-bottom: 8px; padding: 0 4px; }
 
 	.reminder-header--fired {
 		margin-top: 0.75rem;
@@ -389,7 +396,7 @@
 		gap: 0.5rem;
 		padding: 0.5rem;
 		background: var(--bg-secondary);
-		border-radius: var(--radius-md);
+		border-radius: 0;
 		transition: background 0.15s ease;
 	}
 
@@ -425,12 +432,6 @@
 		width: 28px;
 		height: 28px;
 		padding: 0;
-		background: transparent;
-		border: 1px solid var(--border-light);
-		border-radius: var(--control-radius);
-		color: var(--text-secondary);
-		cursor: pointer;
-		transition: color 0.15s ease, background 0.15s ease;
 		flex-shrink: 0;
 	}
 

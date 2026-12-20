@@ -121,6 +121,7 @@
 {#if chatHintStore.showPrivacy}
 	<div
 		class="privacy-notice"
+		class:z-card={!overlay}
 		out:pop={{ base: 'translateX(-50%)', y: -10, duration: 200 }}
 		role="dialog"
 		aria-label="Photo privacy"
@@ -134,7 +135,7 @@
 				device; delete them anytime from the board.
 			{/if}
 		</span>
-		<button type="button" class="privacy-ack" onclick={() => chatHintStore.ackPrivacy()}
+		<button type="button" class="privacy-ack" class:z-btn={!overlay} class:z-btn--small={!overlay} class:z-btn--signal={!overlay} onclick={() => chatHintStore.ackPrivacy()}
 			>Got it</button
 		>
 	</div>
@@ -189,15 +190,17 @@
 		gap: 0.6rem;
 		padding: 0.7rem 0.75rem 0.7rem 1rem;
 		max-width: min(460px, 92vw);
-		background: var(--bg-primary);
 		color: var(--text-primary);
-		border-radius: var(--radius-lg);
 		font-size: 0.8rem;
 		font-weight: 500;
 		line-height: 1.35;
 		z-index: 60;
-		box-shadow: var(--shadow-lg);
 		animation: hintDrop 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+	}
+	.privacy-notice:not(.z-card) {
+		background: var(--bg-primary);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-lg);
 	}
 	.privacy-notice :global(svg) {
 		flex-shrink: 0;
@@ -208,8 +211,8 @@
 			animation: none;
 		}
 	}
-	.privacy-ack {
-		flex-shrink: 0;
+	.privacy-ack { flex-shrink: 0; }
+	.privacy-ack:not(.z-btn) {
 		border: none;
 		border-radius: var(--control-radius);
 		padding: 0.35rem 0.85rem;
@@ -220,7 +223,7 @@
 		cursor: pointer;
 		transition: background 0.15s ease;
 	}
-	.privacy-ack:hover {
+	.privacy-ack:not(.z-btn):hover {
 		background: var(--accent-hover);
 	}
 	.drop-zone {
@@ -245,6 +248,13 @@
 		pointer-events: none;
 		overflow: hidden;
 		animation: dropPop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+	}
+	.bottom-chat-bar:not(.overlay) .drop-zone {
+		border: 2px dashed var(--z-ink);
+		border-radius: 0;
+		background: var(--z-hi);
+		box-shadow: var(--z-shadow-raised);
+		font: 800 11px/1.3 var(--font-display);
 	}
 	.drop-zone :global(svg) {
 		animation: dropIcon 0.9s ease-in-out infinite;

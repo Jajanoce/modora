@@ -258,7 +258,7 @@ for (const layout of Object.keys(STAGE_SHARE) as Layout[]) {
 }
 
 for (const mode of ['bubble', 'sidebar']) {
-	test(`${mode} shares the composer and opens read-only stats above its toolbar`, async ({
+	test(`${mode} shares the composer and opens read-only stats above its toolbar`, { tag: '@t6c' }, async ({
 		page
 	}) => {
 		await openApp(page, { chatDisplayMode: mode });
@@ -325,6 +325,27 @@ for (const mode of ['bubble', 'sidebar']) {
 		expect(box.x).toBeGreaterThanOrEqual(0);
 		expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
 		expect(box.y + box.height).toBeLessThanOrEqual(button.y);
+		if (mode === 'bubble') {
+			const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
+			for (const [theme, scheme, unlit] of [['day', 'light', 'rgb(244, 242, 237)'], ['night', 'dark', 'rgb(35, 35, 33)']] as const) {
+				await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+				await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+				for (const [label, lit] of [['Energy', 4], ['Affection', 3], ['Trust', 2]] as const) {
+					const row = panel.locator('.metric').filter({ has: page.getByText(label, { exact: true }) });
+					const cells = row.locator('.z-meter-cell');
+					await expect.soft(cells).toHaveCount(5);
+					if (await cells.count() !== 5) continue;
+					await expect(row.locator('dt')).toHaveCSS('font', /800 10px.*JetBrains Mono/);
+					for (const [i, cell] of (await cells.all()).entries()) {
+						await expect(cell).toHaveCSS('width', '18px');
+						await expect(cell).toHaveCSS('height', '10px');
+						await expect(cell).toHaveCSS('border-top-width', '1px');
+						await expect(cell).toHaveCSS('background-color', i < lit ? 'rgb(255, 90, 31)' : unlit);
+					}
+				}
+				if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-stats-open.png`, animations: 'disabled' });
+			}
+		}
 		await snap(page, `${mode}-stats.png`, { animations: 'disabled' });
 		await page.keyboard.press('Escape');
 		await expect(panel).not.toBeVisible();
@@ -341,6 +362,18 @@ for (const mode of ['bubble', 'sidebar']) {
 		await input.click();
 		await expect(input).toBeFocused();
 		expect(await snapshot()).toBe(before);
+		if (mode === 'sidebar') {
+			await trigger.click();
+			await panel.getByRole('link', { name: 'Character settings' }).click();
+			await expect(page).toHaveURL(/persona\?view=state$/);
+			const energy = page.getByRole('region', { name: 'Character stats' }).locator('.metric')
+				.filter({ has: page.getByText('Energy', { exact: true }) });
+			await expect(energy.locator('dd')).toHaveText('72%');
+			await expect(energy.locator('.track')).toBeVisible();
+			await expect(energy.locator('.track')).toHaveCSS('height', '4px');
+			await expect(energy.locator('.track span')).toHaveAttribute('style', /width:\s*72%/);
+			await expect(energy.locator('.z-meter-cell:visible')).toHaveCount(0);
+		}
 	});
 
 	test(`${mode} stats fit above a keyboard and respect companion mode`, async ({ page }) => {

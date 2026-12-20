@@ -466,9 +466,22 @@
 	}
 	.stacked .mic-btn.send-btn {
 		width: 54px;
-		background: var(--color-signal);
+		background: transparent;
 		color: var(--color-on-signal);
+		isolation: isolate;
+	}
+	.stacked .send-btn::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		background: var(--send-paint, var(--color-signal));
+		/* Clip the paint, not the focusable button or its external outline. */
 		clip-path: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+	}
+	.stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
+		background: transparent;
+		--send-paint: var(--accent-hover);
 	}
 
 	.stacked .pending-chip {

@@ -148,9 +148,12 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	await expect(frame).toHaveCSS('box-shadow', /3px 3px 0px/);
 	const send = page.getByRole('button', { name: 'Send message', exact: true });
 	await page.mouse.move(1, 400); // the pointer still rests on Send after clicking it
-	await expect(send).toHaveCSS('clip-path', 'polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))');
 	await expect(send).toHaveCSS('width', '54px');
-	await expect(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+	const paint = await send.evaluate(el => {
+		const css = getComputedStyle(el, '::before');
+		return [css.clipPath, css.backgroundColor];
+	});
+	expect(paint).toEqual(['polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))', 'rgb(255, 90, 31)']);
 	await expect(send).toHaveCSS('color', 'rgb(22, 22, 21)');
 	for (const name of ['Attach an image', 'Voice input']) {
 		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '2px solid rgb(22, 22, 21)');
@@ -235,6 +238,52 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			}
 		}
 	}
+});
+
+test('T6c: keyboard focus clears the send chamfer and immersive privacy uses the button recipe', async ({ page }) => {
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'bubble' });
+	const bar = page.locator('.bottom-chat-bar');
+	const input = bar.getByRole('textbox', { name: 'Message' });
+	await input.fill('Keyboard draft');
+	await bar.getByRole('button', { name: 'Voice input' }).focus();
+	await page.keyboard.press('Tab');
+	const send = bar.getByRole('button', { name: 'Send message' });
+	await expect(send).toBeFocused();
+	await expect(send).toHaveCSS('outline', 'rgb(22, 22, 21) solid 3px');
+	await expect(send).toHaveCSS('outline-offset', '3px');
+	await expect.soft(send).toHaveCSS('clip-path', 'none');
+	expect.soft(await send.evaluate(el => getComputedStyle(el, '::before').clipPath)).toMatch(/^polygon\(/);
+	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
+	if (captureDir) for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
+		await page.emulateMedia({ colorScheme: scheme });
+		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+		await page.screenshot({ path: `${captureDir}/companion-${theme}-immersive.png`, animations: 'disabled' });
+	}
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/chat-hint.svelte.ts';
+		(await import(/* @vite-ignore */ path)).chatHintStore.requestPrivacyNotice();
+	});
+	const notice = page.getByRole('dialog', { name: 'Photo privacy' });
+	const ack = notice.getByRole('button', { name: 'Got it' });
+	await expect.soft(ack).toHaveCSS('border-radius', '0px');
+	await expect.soft(ack).toHaveCSS('border-top-width', '2px');
+	await expect.soft(ack).toHaveCSS('box-shadow', /3px 3px 0px/);
+	await expect.soft(ack).toHaveCSS('font-family', /Rubik/);
+	await ack.press('Enter');
+	await expect(notice).toBeHidden();
+	await expect(input).toHaveValue('Keyboard draft');
+});
+
+test('T6c: send hover keeps the chamfer in the paint layer', async ({ page }) => {
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'bubble' });
+	const bar = page.locator('.bottom-chat-bar');
+	await bar.getByRole('textbox', { name: 'Message' }).fill('Hover draft');
+	const send = bar.getByRole('button', { name: 'Send message' });
+	await send.hover();
+	await expect(send).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+	expect(await send.evaluate(el => getComputedStyle(el, '::before').clipPath)).toMatch(/^polygon\(/);
 });
 
 test('recording keeps a visible composer state beyond colour in both themes', async ({ page }) => {

@@ -236,7 +236,7 @@ html:has(.app, .overlay-app) :is(.ui-dialog, .modal-container, .ar-modal, .uploa
 html.dark:has(.app, .overlay-app) :is(.ui-dialog, .modal-container, .ar-modal, .upload-content, .confirm-content) {
 	box-shadow: 0 24px 72px -20px rgb(0 0 0 / 90%);
 }
-html:has(.app, .overlay-app) :is(.camera-panel, .photo-panel, .reminder-dropdown, .companion-stats-popover) {
+html:has(.app, .overlay-app) :is(.camera-panel, .photo-panel, .reminder-dropdown):not(.z-card) {
 	background: color-mix(in srgb, var(--t3-surface-overlay) 96%, transparent);
 	border: 1px solid transparent; border-radius: var(--radius-control);
 	backdrop-filter: blur(var(--popup-blur)) saturate(var(--popup-saturation));
