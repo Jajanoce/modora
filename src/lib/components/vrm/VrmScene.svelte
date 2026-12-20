@@ -11,6 +11,8 @@
 	import { isWebGLAvailable } from '$lib/utils/webgl';
 	import { browserReadyEnv, isLinuxDesktop, whenStableVisible } from '$lib/utils/overlay-ready';
 	import { presizeCanvas } from '$lib/utils/canvas-presize';
+	import { getPlatformWorkarounds } from '$lib/services/platform';
+	import { getRendererOptions, usesOverlayCompositingWorkaround } from './renderer-options';
 
 	interface Props {
 		centered?: boolean;
@@ -22,6 +24,7 @@
 	let { centered = false, locked = false, overlay = false, framing }: Props = $props();
 	let mounted = $state(false);
 	let webglError = $state(false);
+	let webkitCompositing = $state(false);
 	let sceneRenderer: WebGLRenderer | null = null;
 	let contextDisposed = false;
 
@@ -48,10 +51,20 @@
 		try {
 			const renderer = new WebGLRenderer({
 				canvas,
-				antialias: true,
-				alpha: true,
-				preserveDrawingBuffer: true
+				...getRendererOptions({ overlay, webkitCompositing })
 			});
+
+			// Gated overlay workaround (S2): clear color/depth/stencil to transparent
+			// from the very first frame and let the drawing buffer be discarded after
+			// compositing. Threlte's render task calls renderer.render(), whose
+			// autoClear handling clears all three buffers before drawing each frame.
+			if (usesOverlayCompositingWorkaround({ overlay, webkitCompositing })) {
+				renderer.autoClear = true;
+				renderer.autoClearColor = true;
+				renderer.autoClearDepth = true;
+				renderer.autoClearStencil = true;
+				renderer.setClearColor(0x000000, 0);
+			}
 
 			renderer.outputColorSpace = SRGBColorSpace;
 			renderer.toneMapping = NoToneMapping;
@@ -75,22 +88,51 @@
 			return;
 		}
 
+		let cancelled = false;
+		let stableVisible = false;
+		let workaroundReady = !overlay;
+		let cancelGate: (() => void) | undefined;
+
+		const mountWhenReady = () => {
+			if (!cancelled && stableVisible && workaroundReady) mounted = true;
+		};
+
+		// The renderer options are fixed when the WebGL context is created, so the
+		// overlay resolves the cached environment flag before <Canvas> mounts.
+		// Other scenes keep their renderer unchanged and mount immediately.
+		if (overlay) {
+			void getPlatformWorkarounds()
+				.then(
+					(workarounds) => {
+						if (!cancelled) webkitCompositing = workarounds.webkitCompositing;
+					},
+					() => {
+						if (!cancelled) webkitCompositing = false;
+					}
+				)
+				.finally(() => {
+					if (cancelled) return;
+					workaroundReady = true;
+					mountWhenReady();
+				});
+		}
+
 		// Linux floating avatar only: WebKitGTK + NVIDIA crashed (SIGFPE in libnvidia-eglcore)
 		// right after the hidden overlay became visible. Create the renderer once the window is
 		// visible and its size has been valid and stable for a few frames.
-		let cancelGate: (() => void) | undefined;
 		if (overlay && isLinuxDesktop()) {
 			cancelGate = whenStableVisible(browserReadyEnv(), () => {
-				mounted = true;
+				stableVisible = true;
+				mountWhenReady();
 			});
 		} else {
-			mounted = true;
+			stableVisible = true;
+			mountWhenReady();
 		}
 
 		// Pre-generate thumbnails for models without previews. Wait for storage
 		// init first, otherwise saved previews look missing and get regenerated.
 		// The shared run dedupes overlapping mounts and stops if this one unmounts.
-		let cancelled = false;
 		vrmGalleryStore.whenReady().then(() => {
 			if (cancelled) return;
 			const modelsNeedingThumbnails = vrmGalleryStore.models.filter((m) => !m.previewUrl);

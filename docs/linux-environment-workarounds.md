@@ -63,3 +63,26 @@ resolves, transitions are skipped (a missing crossfade is harmless).
 Unit coverage lives in `src/lib/utils/view-transition.test.ts`; the browser
 flow is covered in `tests/browser/app-navigation.spec.ts` using the override
 above to exercise both the skipped and default branches.
+
+### Overlay renderer (S2 / T4)
+
+`src/lib/components/vrm/VrmScene.svelte` waits for `getPlatformWorkarounds()`
+before mounting the overlay `<Canvas>`, because the renderer options are fixed
+when the WebGL context is created. Only when `overlay` is true and
+`webkitCompositing` is set, the renderer is created with
+`preserveDrawingBuffer: false`, `premultipliedAlpha: true`, a transparent
+`(0, 0, 0, 0)` clear color and `autoClear = true` (color, depth and stencil)
+before the first frame, so WebKitGTK stops retaining the previous avatar
+position as a ghost trail. Threlte's render task calls `renderer.render()` on
+each frame, which with `autoClear` clears color, depth and stencil before
+drawing; no separate frame-clear task is needed. The main stage, Developer
+preview and non-flagged environments keep `preserveDrawingBuffer: true`.
+
+Photo capture in `src/lib/components/vrm/Scene.svelte` still works without
+`preserveDrawingBuffer`: it re-renders the scene and calls `ctx.drawImage` on
+the GL canvas synchronously in the same task, before any await.
+
+The pure option selector lives in `src/lib/components/vrm/renderer-options.ts`
+with unit coverage in `renderer-options.test.ts`. The browser flow is covered
+in `tests/browser/overlay-ghosting.spec.ts` using the override above to assert
+the context attributes and transparent pixel clearing/capture.
