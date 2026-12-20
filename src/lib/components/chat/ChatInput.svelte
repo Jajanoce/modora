@@ -56,8 +56,9 @@
 		const { text, images } = chatDraftStore.takeAll();
 		if (!text && images.length === 0) return;
 		// Inside the gesture, before any await: iOS Safari refuses later. Only unlock
-		// when speech is enabled; creating the shared context eagerly blocks
-		// WebKitGTK/PipeWire while GStreamer initializes, even for text-only sends.
+		// when speech is enabled; the startup prewarm already paid the first
+		// WebKitGTK/PipeWire resume cost when speech is on, so this is a cheap
+		// check unless a browser's autoplay policy left the context suspended.
 		if (modulesStore.isModuleEnabled('speech')) unlockAudioContext();
 		// Keep focus through the pending reply, including a touch on Send.
 		textareaRef?.focus({ preventScroll: true });

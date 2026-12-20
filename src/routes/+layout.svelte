@@ -10,6 +10,7 @@
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { moduleRegistry } from '$lib/services/modules';
 	import { migrateLegacyElevenLabsVoice } from '$lib/services/tts/legacy-voice-migration';
+	import { scheduleAudioContextPrewarm } from '$lib/services/tts';
 
 	let { children } = $props();
 
@@ -19,6 +20,14 @@
 
 	$effect(() => {
 		if (browser) syncTheme();
+	});
+
+	// With speech enabled, build and resume the shared TTS AudioContext during
+	// startup so the first resume() does not initialize GStreamer/PipeWire inside
+	// the first Send click. Disabled speech never touches Web Audio.
+	$effect(() => {
+		if (!browser || !modulesStore.isModuleEnabled('speech')) return;
+		return scheduleAudioContextPrewarm();
 	});
 
 	if (browser) {
