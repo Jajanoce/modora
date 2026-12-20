@@ -1,0 +1,688 @@
+//! Linux Bluetooth A2DP compatibility startup integration (S3, S8).
+//!
+//! The GStreamer tracer plugin compiled from `tools/linux-a2dp/gstmodoraa2dp.c`
+//! is bundled with the app and wired into the process environment at startup
+//! only when the environment gate is eligible and the current default output
+//! is a verified Bluetooth A2DP sink. Every other environment is left
+//! untouched: no environment variable is set.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const PLUGIN_FILE_NAME: &str = "libgstmodoraa2dp.so";
+pub const TRACER_NAME: &str = "modoraa2dp";
+
+const ENV_COMPAT: &str = "MODORA_GST_A2DP_COMPAT";
+const ENV_PLUGIN_PATH: &str = "GST_PLUGIN_PATH_1_0";
+const ENV_TRACERS: &str = "GST_TRACERS";
+const ENV_PULSE_SINK: &str = "PULSE_SINK";
+const DETECTION_TIMEOUT: Duration = Duration::from_millis(1200);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct A2dpCompatPlan {
+    pub plugin_dir: PathBuf,
+    pub sink: String,
+    pub env: BTreeMap<String, String>,
+}
+
+fn env_nonempty<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    env.get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+}
+
+pub fn sink_name_is_bluez_a2dp_candidate(sink: &str) -> bool {
+    let normalized = sink.trim().to_ascii_lowercase();
+    normalized.starts_with("bluez_output.")
+        || (normalized.starts_with("bluez_sink.") && normalized.ends_with(".a2dp_sink"))
+}
+
+pub fn profile_is_a2dp(profile: &str) -> bool {
+    let normalized = profile.trim().to_ascii_lowercase();
+    normalized.starts_with("a2dp-sink")
+        || normalized.starts_with("a2dp_sink")
+        || normalized == "api.bluez5.a2dp.sink"
+}
+
+fn tracer_list_contains(existing: &str, tracer: &str) -> bool {
+    existing
+        .split(';')
+        .any(|item| item.trim() == tracer)
+}
+
+/// Pure decision function for the startup workaround.
+///
+/// Returns the environment variables to set only when the environment gate is
+/// eligible, the default sink name has a Bluetooth A2DP shape, the verified
+/// active profile is A2DP, and the bundled plugin was found. Existing
+/// `GST_PLUGIN_PATH_1_0` and `GST_TRACERS` values are preserved.
+pub fn plan_a2dp_compat(
+    eligible: bool,
+    sink: Option<&str>,
+    profile: Option<&str>,
+    plugin_dir: Option<&Path>,
+    existing_env: &HashMap<String, String>,
+) -> Option<A2dpCompatPlan> {
+    if !eligible {
+        return None;
+    }
+    let plugin_dir = plugin_dir?;
+    let sink = sink?.trim();
+    if sink.is_empty() || !sink_name_is_bluez_a2dp_candidate(sink) {
+        return None;
+    }
+    if !profile.is_some_and(profile_is_a2dp) {
+        return None;
+    }
+
+    let plugin_dir_string = plugin_dir.to_string_lossy().into_owned();
+    let plugin_path = match env_nonempty(existing_env, ENV_PLUGIN_PATH) {
+        Some(existing) => format!("{plugin_dir_string}:{existing}"),
+        None => plugin_dir_string,
+    };
+    let tracers = match env_nonempty(existing_env, ENV_TRACERS) {
+        Some(existing) if tracer_list_contains(existing, TRACER_NAME) => existing.to_string(),
+        Some(existing) => format!("{existing};{TRACER_NAME}"),
+        None => TRACER_NAME.to_string(),
+    };
+
+    let mut env = BTreeMap::new();
+    env.insert(ENV_PLUGIN_PATH.to_string(), plugin_path);
+    env.insert(ENV_TRACERS.to_string(), tracers);
+    env.insert(ENV_COMPAT.to_string(), "1".to_string());
+    env.insert(ENV_PULSE_SINK.to_string(), sink.to_string());
+
+    Some(A2dpCompatPlan {
+        plugin_dir: plugin_dir.to_path_buf(),
+        sink: sink.to_string(),
+        env,
+    })
+}
+
+fn unquote_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(trimmed);
+    inner.trim().to_string()
+}
+
+fn parse_named_block_profile(output: &str, header_prefix: &str, target_name: &str) -> Option<String> {
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in output.lines() {
+        if line.starts_with(header_prefix) && !current.is_empty() {
+            blocks.push(std::mem::take(&mut current));
+        }
+        current.push(line);
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
+
+    for block in blocks {
+        let is_target = block.iter().any(|line| {
+            line.trim()
+                .strip_prefix("Name:")
+                .is_some_and(|name| name.trim() == target_name)
+        });
+        if !is_target {
+            continue;
+        }
+        let mut api_profile: Option<String> = None;
+        let mut device_profile: Option<String> = None;
+        let mut active_profile: Option<String> = None;
+        let mut factory_name: Option<String> = None;
+        for line in &block {
+            let trimmed = line.trim();
+            if let Some(value) = trimmed.strip_prefix("Active Profile:") {
+                active_profile = Some(value.trim().to_string());
+                continue;
+            }
+            if let Some((key, value)) = trimmed.split_once('=') {
+                match key.trim() {
+                    "api.bluez5.profile" => api_profile = Some(unquote_value(value)),
+                    "device.profile.name" => device_profile = Some(unquote_value(value)),
+                    "factory.name" => factory_name = Some(unquote_value(value)),
+                    _ => {}
+                }
+            }
+        }
+        let profile = api_profile
+            .or(device_profile)
+            .or(active_profile)
+            .or_else(|| {
+                factory_name.map(|factory| {
+                    if factory == "api.bluez5.a2dp.sink" {
+                        "a2dp-sink".to_string()
+                    } else {
+                        factory
+                    }
+                })
+            });
+        return profile;
+    }
+    None
+}
+
+pub fn parse_sink_profile(list_sinks: &str, sink_name: &str) -> Option<String> {
+    parse_named_block_profile(list_sinks, "Sink #", sink_name)
+}
+
+pub fn parse_card_profile(list_cards: &str, card_name: &str) -> Option<String> {
+    parse_named_block_profile(list_cards, "Card #", card_name)
+}
+
+pub fn card_name_for_sink(sink: &str) -> Option<String> {
+    let normalized = sink.trim();
+    let rest = normalized
+        .strip_prefix("bluez_output.")
+        .or_else(|| normalized.strip_prefix("bluez_sink."))?;
+    let mac = rest.split('.').next()?.trim();
+    if mac.is_empty() {
+        return None;
+    }
+    Some(format!("bluez_card.{mac}"))
+}
+
+/// Candidate plugin paths for the three Linux bundle layouts plus the cargo
+/// target directory. Tauri places bundled resources in `$RESOURCE`, which on
+/// Linux is `/usr/lib/<productName>` (deb/rpm/AppImage) or the executable
+/// directory when running from the cargo output directory.
+pub fn plugin_candidate_paths(executable: &Path, appdir: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(exe_dir) = executable.parent() {
+        candidates.push(exe_dir.join(PLUGIN_FILE_NAME));
+        if let Some(prefix) = exe_dir.parent() {
+            candidates.push(prefix.join("lib/Modora").join(PLUGIN_FILE_NAME));
+            candidates.push(prefix.join("lib/modora").join(PLUGIN_FILE_NAME));
+        }
+    }
+    if let Some(appdir) = appdir.filter(|path| !path.as_os_str().is_empty()) {
+        candidates.push(appdir.join("usr/lib/Modora").join(PLUGIN_FILE_NAME));
+        candidates.push(appdir.join("usr/lib/modora").join(PLUGIN_FILE_NAME));
+    }
+    candidates.push(PathBuf::from("/usr/lib/Modora").join(PLUGIN_FILE_NAME));
+    candidates.push(PathBuf::from("/usr/lib/modora").join(PLUGIN_FILE_NAME));
+
+    let mut unique = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if !unique.contains(&candidate) {
+            unique.push(candidate);
+        }
+    }
+    unique
+}
+
+pub fn resolve_plugin_dir_with<F>(
+    executable: &Path,
+    appdir: Option<&Path>,
+    exists: F,
+) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> bool,
+{
+    plugin_candidate_paths(executable, appdir)
+        .into_iter()
+        .find(|path| exists(path))
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+}
+
+fn resolve_plugin_dir() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    resolve_plugin_dir_with(&executable, appdir.as_deref(), |path| path.is_file())
+}
+
+fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stdout.read_to_end(&mut buffer);
+        String::from_utf8_lossy(&buffer).into_owned()
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let output = reader.join().ok();
+    match status {
+        Some(status) if status.success() => output,
+        _ => None,
+    }
+}
+
+fn detect_a2dp_default_sink() -> Option<(String, String)> {
+    let sink_output = run_command_with_timeout("pactl", &["get-default-sink"], DETECTION_TIMEOUT)?;
+    let sink = sink_output.trim();
+    if sink.is_empty() || !sink_name_is_bluez_a2dp_candidate(sink) {
+        return None;
+    }
+
+    let profile = run_command_with_timeout("pactl", &["list", "sinks"], DETECTION_TIMEOUT)
+        .and_then(|output| parse_sink_profile(&output, sink))
+        .or_else(|| {
+            let card = card_name_for_sink(sink)?;
+            let cards = run_command_with_timeout("pactl", &["list", "cards"], DETECTION_TIMEOUT)?;
+            parse_card_profile(&cards, &card)
+        })?;
+    Some((sink.to_string(), profile))
+}
+
+/// Computes and applies the A2DP compatibility environment at startup, before
+/// the Tauri builder and WebKit processes are created. Logs one info line with
+/// the decision. A missing or failing `pactl`, plugin or profile leaves the
+/// process environment untouched.
+pub fn configure_startup_environment(eligible: bool) {
+    let plugin_dir = if eligible { resolve_plugin_dir() } else { None };
+    let detected = if eligible && plugin_dir.is_some() {
+        detect_a2dp_default_sink()
+    } else {
+        None
+    };
+    let existing_env: HashMap<String, String> = std::env::vars().collect();
+    let (sink, profile) = match detected.as_ref() {
+        Some((sink, profile)) => (Some(sink.as_str()), Some(profile.as_str())),
+        None => (None, None),
+    };
+
+    match plan_a2dp_compat(
+        eligible,
+        sink,
+        profile,
+        plugin_dir.as_deref(),
+        &existing_env,
+    ) {
+        Some(plan) => {
+            for (key, value) in &plan.env {
+                std::env::set_var(key, value);
+            }
+            eprintln!(
+                "[linux_a2dp] INFO a2dpCompat=enabled tracer={} sink={} pluginDir={}",
+                TRACER_NAME,
+                plan.sink,
+                plan.plugin_dir.display()
+            );
+        }
+        None => {
+            let reason = if !eligible {
+                "not-eligible"
+            } else if plugin_dir.is_none() {
+                "plugin-missing"
+            } else if detected.is_none() {
+                "default-sink-not-bluetooth-a2dp"
+            } else {
+                "profile-not-a2dp"
+            };
+            eprintln!("[linux_a2dp] INFO a2dpCompat=disabled reason={reason}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform_env;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    const PIPEWIRE_SINK: &str = "bluez_output.00_11_22_33_44_55.1";
+    const PULSE_SINK: &str = "bluez_sink.00_11_22_33_44_55.a2dp_sink";
+    const USB_SINK: &str = "alsa_output.usb-Generic_USB_Audio-00.analog-stereo";
+
+    fn plan(
+        eligible: bool,
+        sink: Option<&str>,
+        profile: Option<&str>,
+        plugin_dir: Option<&Path>,
+        env_pairs: &[(&str, &str)],
+    ) -> Option<A2dpCompatPlan> {
+        let existing: HashMap<String, String> = env_pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        plan_a2dp_compat(eligible, sink, profile, plugin_dir, &existing)
+    }
+
+    #[test]
+    fn eligible_pipewire_bt_a2dp_sink_sets_all_variables() {
+        let result = plan(
+            true,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .expect("eligible A2DP sink should produce a plan");
+
+        assert_eq!(result.plugin_dir, Path::new("/opt/modora"));
+        assert_eq!(result.sink, PIPEWIRE_SINK);
+        assert_eq!(
+            result.env.get("GST_PLUGIN_PATH_1_0").map(String::as_str),
+            Some("/opt/modora")
+        );
+        assert_eq!(
+            result.env.get("GST_TRACERS").map(String::as_str),
+            Some("modoraa2dp")
+        );
+        assert_eq!(
+            result.env.get("MODORA_GST_A2DP_COMPAT").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            result.env.get("PULSE_SINK").map(String::as_str),
+            Some(PIPEWIRE_SINK)
+        );
+        assert_eq!(result.env.len(), 4);
+    }
+
+    #[test]
+    fn eligible_pulseaudio_a2dp_sink_sets_all_variables() {
+        let result = plan(
+            true,
+            Some(PULSE_SINK),
+            Some("a2dp_sink"),
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .expect("PulseAudio a2dp_sink should produce a plan");
+
+        assert_eq!(
+            result.env.get("PULSE_SINK").map(String::as_str),
+            Some(PULSE_SINK)
+        );
+        assert_eq!(
+            result.env.get("MODORA_GST_A2DP_COMPAT").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn existing_gst_variables_are_preserved() {
+        let result = plan(
+            true,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[
+                ("GST_PLUGIN_PATH_1_0", "/existing/gst"),
+                ("GST_TRACERS", "leaks;stats"),
+                ("GST_PLUGIN_PATH", "/legacy/gst"),
+            ],
+        )
+        .expect("eligible A2DP sink should produce a plan");
+
+        assert_eq!(
+            result.env.get("GST_PLUGIN_PATH_1_0").map(String::as_str),
+            Some("/opt/modora:/existing/gst")
+        );
+        assert_eq!(
+            result.env.get("GST_TRACERS").map(String::as_str),
+            Some("leaks;stats;modoraa2dp")
+        );
+        assert!(!result.env.contains_key("GST_PLUGIN_PATH"));
+    }
+
+    #[test]
+    fn existing_tracer_entry_is_not_duplicated() {
+        let result = plan(
+            true,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[("GST_TRACERS", "leaks;modoraa2dp")],
+        )
+        .expect("eligible A2DP sink should produce a plan");
+
+        assert_eq!(
+            result.env.get("GST_TRACERS").map(String::as_str),
+            Some("leaks;modoraa2dp")
+        );
+    }
+
+    #[test]
+    fn usb_or_non_bluetooth_sink_does_nothing() {
+        assert!(plan(
+            true,
+            Some(USB_SINK),
+            Some("analog-stereo"),
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .is_none());
+        assert!(plan(
+            true,
+            Some(USB_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn hfp_or_headset_profile_on_bluez_sink_does_nothing() {
+        for profile in [
+            "headset-head-unit",
+            "headset-head-unit-cvsd",
+            "off",
+            "a2dp-source",
+            "",
+        ] {
+            assert!(
+                plan(
+                    true,
+                    Some(PIPEWIRE_SINK),
+                    Some(profile),
+                    Some(Path::new("/opt/modora")),
+                    &[],
+                )
+                .is_none(),
+                "{profile:?}"
+            );
+        }
+        assert!(plan(
+            true,
+            Some(PIPEWIRE_SINK),
+            None,
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn unset_or_blank_sink_does_nothing() {
+        assert!(plan(
+            true,
+            None,
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .is_none());
+        assert!(plan(
+            true,
+            Some("  "),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn not_eligible_does_nothing() {
+        assert!(plan(
+            false,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &[],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn override_zero_keeps_the_plan_disabled() {
+        let env: HashMap<String, String> = [(
+            "MODORA_ENV_WORKAROUNDS".to_string(),
+            "0".to_string(),
+        )]
+        .into_iter()
+        .collect();
+        let detected = platform_env::detect_environment(Some("ID=cachyos\n"), &env, |_| false);
+        assert!(!detected.workarounds.a2dp_compat_eligible);
+        assert!(plan_a2dp_compat(
+            detected.workarounds.a2dp_compat_eligible,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            Some(Path::new("/opt/modora")),
+            &env,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn missing_plugin_does_nothing() {
+        assert!(plan(
+            true,
+            Some(PIPEWIRE_SINK),
+            Some("a2dp-sink"),
+            None,
+            &[],
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn sink_profile_parser_reads_pipewire_and_pulseaudio_sections() {
+        let pipewire = "\
+Sink #53
+\tState: SUSPENDED
+\tName: alsa_output.pci-0000_01_00.1.pro-output-3
+\tProperties:
+\t\tdevice.profile.name = \"pro-audio\"
+Sink #12497
+\tState: SUSPENDED
+\tName: bluez_output.24_B2_31_E5_B0_CC.1
+\tProperties:
+\t\tapi.bluez5.profile = \"a2dp-sink\"
+\t\tapi.bluez5.codec = \"aac\"
+";
+        assert_eq!(
+            parse_sink_profile(pipewire, "bluez_output.24_B2_31_E5_B0_CC.1").as_deref(),
+            Some("a2dp-sink")
+        );
+
+        let pulse = "\
+Sink #0
+\tName: bluez_sink.00_11_22_33_44_55.a2dp_sink
+\tProperties:
+\t\tdevice.profile.name = \"a2dp_sink\"
+";
+        assert_eq!(
+            parse_sink_profile(pulse, PULSE_SINK).as_deref(),
+            Some("a2dp_sink")
+        );
+
+        let hfp = "\
+Sink #1
+\tName: bluez_output.24_B2_31_E5_B0_CC.1
+\tProperties:
+\t\tapi.bluez5.profile = \"headset-head-unit\"
+";
+        assert_eq!(
+            parse_sink_profile(hfp, "bluez_output.24_B2_31_E5_B0_CC.1").as_deref(),
+            Some("headset-head-unit")
+        );
+        assert_eq!(parse_sink_profile(pulse, USB_SINK), None);
+    }
+
+    #[test]
+    fn card_profile_fallback_reads_active_profile() {
+        let cards = "\
+Card #44
+\tName: alsa_card.pci-0000_01_00.1
+\tActive Profile: pro-audio
+Card #173
+\tName: bluez_card.24_B2_31_E5_B0_CC
+\tProfiles:
+\t\ta2dp-sink: High Fidelity Playback (A2DP Sink, codec AAC)
+\t\theadset-head-unit: Headset Head Unit (HSP/HFP)
+\tActive Profile: a2dp-sink
+";
+        assert_eq!(
+            card_name_for_sink("bluez_output.24_B2_31_E5_B0_CC.1").as_deref(),
+            Some("bluez_card.24_B2_31_E5_B0_CC")
+        );
+        assert_eq!(
+            card_name_for_sink(PULSE_SINK).as_deref(),
+            Some("bluez_card.00_11_22_33_44_55")
+        );
+        assert_eq!(
+            parse_card_profile(cards, "bluez_card.24_B2_31_E5_B0_CC").as_deref(),
+            Some("a2dp-sink")
+        );
+        assert_eq!(parse_card_profile(cards, "bluez_card.missing"), None);
+    }
+
+    #[test]
+    fn plugin_resolution_covers_cargo_target_and_bundled_layouts() {
+        let dev_exe = Path::new("/repo/src-tauri/target/debug/modora");
+        let dev_plugin = Path::new("/repo/src-tauri/target/debug/libgstmodoraa2dp.so");
+        assert_eq!(
+            resolve_plugin_dir_with(dev_exe, None, |path| path == dev_plugin),
+            Some(PathBuf::from("/repo/src-tauri/target/debug"))
+        );
+
+        let installed_exe = Path::new("/usr/bin/modora");
+        let installed_plugin = Path::new("/usr/lib/Modora/libgstmodoraa2dp.so");
+        assert_eq!(
+            resolve_plugin_dir_with(installed_exe, None, |path| path == installed_plugin),
+            Some(PathBuf::from("/usr/lib/Modora"))
+        );
+
+        let appdir = Path::new("/tmp/.mount_ModoraABC");
+        let appimage_plugin = Path::new("/tmp/.mount_ModoraABC/usr/lib/Modora/libgstmodoraa2dp.so");
+        assert_eq!(
+            resolve_plugin_dir_with(installed_exe, Some(appdir), |path| path == appimage_plugin),
+            Some(PathBuf::from("/tmp/.mount_ModoraABC/usr/lib/Modora"))
+        );
+
+        let appimage_exe = Path::new("/tmp/.mount_ModoraABC/usr/bin/modora");
+        assert_eq!(
+            resolve_plugin_dir_with(appimage_exe, Some(appdir), |path| path == appimage_plugin),
+            Some(PathBuf::from("/tmp/.mount_ModoraABC/usr/lib/Modora"))
+        );
+
+        assert!(resolve_plugin_dir_with(installed_exe, None, |_| false).is_none());
+    }
+}

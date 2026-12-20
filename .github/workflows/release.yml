@@ -55,8 +55,14 @@ jobs:
             libxdo-dev \
             libssl-dev \
             build-essential \
+            pkg-config \
             gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good
+            gstreamer1.0-plugins-good \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev
+
+      - name: A2DP tracer self-test
+        run: tools/linux-a2dp/run-selftest.sh
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile

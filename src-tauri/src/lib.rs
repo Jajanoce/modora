@@ -1,6 +1,7 @@
 use std::{ffi::OsString, sync::Arc};
 use tauri::Manager;
 
+mod linux_a2dp;
 mod mod_host;
 mod platform_env;
 mod window_policy;
@@ -78,7 +79,10 @@ fn dismiss_overlay(app: &tauri::AppHandle) {
 pub fn run() {
     // Compute and log the Linux environment gates once before any window or
     // workaround path runs; later tasks read the same cached detection.
-    platform_env::environment();
+    let environment = platform_env::environment();
+    // Apply the Bluetooth A2DP compatibility environment before the Tauri
+    // builder creates any WebKit process, so the WebProcess inherits it.
+    linux_a2dp::configure_startup_environment(environment.workarounds.a2dp_compat_eligible);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())

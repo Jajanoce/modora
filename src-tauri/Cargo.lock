@@ -2151,7 +2151,9 @@ dependencies = [
 name = "modora"
 version = "0.1.0-alpha.2"
 dependencies = [
+ "cc",
  "libc",
+ "pkg-config",
  "semver",
  "serde",
  "serde_json",

@@ -1,10 +1,84 @@
-# Linux bluez A2DP GStreamer compatibility prototype
+# Linux bluez A2DP GStreamer compatibility tracer
 
-Scoped prototype for **INC-AUDIO-BT-001** task T2 (specs S4/S6/S7). It is an
-optional, process-local workaround for the isolated GStreamer
-`clocksync`/`pulsesink` clock-slaving failure on a PipeWire A2DP route. It is
-not part of Modora Core, does not change global configuration, does not install
-anything and does not perform playback.
+Process-local workaround for **INC-AUDIO-BT-001** (specs S3/S8): the isolated
+GStreamer `clocksync`/`pulsesink` clock-slaving failure on a PipeWire Bluetooth
+A2DP route. It changes one property (`slave-method=none`) on `pulsesink`
+creation and nothing else. It does not change global configuration, install
+system services or perform playback.
+
+## Default-on behavior in the app
+
+The tracer ships **by default** inside the Linux app bundles (AppImage, deb,
+rpm) and is wired into startup automatically; the user needs no manual steps.
+It is still gated, so only the affected A2DP environment is changed:
+
+1. **Environment gate**: `a2dpCompatEligible` from
+   `src-tauri/src/platform_env.rs` is true. That flag is computed from the
+   single start-up detection: CachyOS (`/etc/os-release` `ID`/`ID_LIKE`) **or**
+   PipeWire (`$XDG_RUNTIME_DIR/pipewire-0` or `PIPEWIRE_REMOTE`).
+   `MODORA_ENV_WORKAROUNDS=0|1` is the diagnostic A/B override for the flags;
+   `0` disables the workaround.
+2. **Default output gate**: `pactl get-default-sink` reports a Bluetooth A2DP
+   sink name (`bluez_output.*`, or `bluez_sink.*.a2dp_sink`) and its active
+   profile is verified as A2DP (for example PipeWire
+   `api.bluez5.profile = "a2dp-sink"` or PulseAudio
+   `device.profile.name = "a2dp_sink"`, with `pactl list cards` active profile
+   as fallback). USB/ALSA, HFP/headset profiles, an unset sink, a missing
+   `pactl` or a command failure/timeout leave the environment untouched.
+3. **Plugin present**: the bundled `libgstmodoraa2dp.so` resource must be
+   found next to the executable (cargo target layout), in
+   `$APPDIR/usr/lib/<product>` (AppImage) or `/usr/lib/<product>` (deb/rpm).
+
+When all gates pass, `src-tauri/src/linux_a2dp.rs` sets, before the Tauri
+builder creates any WebKit process:
+
+- `GST_PLUGIN_PATH_1_0=<plugin dir>[:<existing value>]`
+- `GST_TRACERS=<existing [;…]>;modoraa2dp` (existing tracers preserved, no
+  duplicate entry)
+- `MODORA_GST_A2DP_COMPAT=1`
+- `PULSE_SINK=<detected Bluetooth A2DP sink>`
+
+Existing `GST_*` variables are preserved (the plugin directory is prepended and
+the tracer is appended). On every other environment no environment variable is
+set; the process environment stays byte-for-byte unchanged. One info line
+(`[linux_a2dp] INFO a2dpCompat=...`) records the decision at startup.
+
+**Caveat:** detection and the environment are applied once at startup. If you
+switch the system default output to Bluetooth A2DP in the middle of a session,
+restart Modora for the tracer to activate. Switching away from Bluetooth during
+a session also keeps the startup environment until the next restart.
+
+## Tracer-internal gates
+
+The tracer itself remains inert unless **all** of these are true before the
+GStreamer process starts (the app's startup code satisfies them only under the
+gates above):
+
+1. `GST_TRACERS` contains `modoraa2dp`.
+2. `MODORA_GST_A2DP_COMPAT=1`. Any other value (including `0`, `true`, or
+   unset) leaves the stock behavior.
+3. `PULSE_SINK` matches one of these Bluetooth sink name patterns,
+   case-insensitively after trimming:
+   - `bluez_output.*` — PipeWire's bluez output naming, e.g.
+     `bluez_output.00_11_22_33_44_55.1`
+   - `bluez_sink.*.a2dp_sink` — PulseAudio's A2DP sink naming, e.g.
+     `bluez_sink.00_11_22_33_44_55.a2dp_sink`
+
+USB/ALSA, numeric indexes, `@DEFAULT_SINK@`, and non-A2DP `bluez_sink.*`
+names do not match. `bluez_output.*` alone does not prove the active profile;
+the app verifies the profile through `pactl` before setting this environment.
+
+When those gates pass, the tracer registers one GStreamer `element-new` hook.
+For each created element it checks the element factory name first and returns
+unless the factory is exactly `pulsesink`. Only then is `slave-method` set to
+`none` (enum value 2). `pipewiresink`, `clocksync` and every other element are
+untouched.
+
+Because `element-new` is dispatched after the element and factory exist but
+before factory construction properties are applied, a property explicitly
+passed by the application at construction time still wins. An application
+setting applied after creation also wins. This is a compatibility default, not
+an override of an application's explicit choice.
 
 ## Evidence this follows
 
@@ -21,36 +95,6 @@ Pulse sink slaving on this A2DP route. This tracer applies the narrowest
 process-local version of that setting. It does not assign upstream ownership
 and is not offered as a root-cause fix.
 
-## Opt-in contract
-
-The tracer is inert unless **all** of these are true before the process starts:
-
-1. `GST_TRACERS=modoraa2dp` explicitly enables this tracer.
-2. `MODORA_GST_A2DP_COMPAT=1` explicitly opts in. Any other value (including
-   `0`, `true`, or unset) leaves the stock behavior.
-3. `PULSE_SINK` matches one of these Bluetooth sink name patterns,
-   case-insensitively after trimming:
-   - `bluez_output.*` — PipeWire's bluez output naming, e.g.
-     `bluez_output.00_11_22_33_44_55.1`
-   - `bluez_sink.*.a2dp_sink` — PulseAudio's A2DP sink naming, e.g.
-     `bluez_sink.00_11_22_33_44_55.a2dp_sink`
-
-USB/ALSA, numeric indexes, `@DEFAULT_SINK@`, and non-A2DP `bluez_sink.*`
-names do not match. `bluez_output.*` alone does not prove the active profile;
-only opt in after confirming that the selected PipeWire output uses A2DP.
-
-When those gates pass, the tracer registers one GStreamer `element-new` hook.
-For each created element it checks the element factory name first and returns
-unless the factory is exactly `pulsesink`. Only then is `slave-method` set to
-`none` (enum value 2). `pipewiresink`, `clocksync` and every other element are
-untouched.
-
-Because `element-new` is dispatched after the element and factory exist but
-before factory construction properties are applied, a property explicitly
-passed by the application at construction time still wins. An application
-setting applied after creation also wins. This is a compatibility default, not
-an override of an application's explicit choice.
-
 ## Files
 
 - `gstmodoraa2dp.c` — the tracer plugin (`modoraa2dp` tracer in
@@ -59,14 +103,38 @@ an override of an application's explicit choice.
   and prints its `slave-method` enum. If an explicit plugin file is supplied,
   it verifies that the factory came from that file.
 - `run-selftest.sh` — builds both in a fresh temp directory outside the
-  worktree, runs the gating matrix and removes its temp directory.
+  worktree, runs the 7-case gating matrix and removes its temp directory. CI
+  and the release workflow run it after installing the GStreamer development
+  packages.
 
-## Build and self-test
+## Build integration and packaging
+
+`src-tauri/build.rs` compiles `gstmodoraa2dp.c` as part of the normal cargo
+build using the `cc` crate and `pkg-config` probing `gstreamer-1.0` and
+`gstreamer-audio-1.0` (development packages are required; the build fails with
+a clear message if they are missing). The compiled library is written to
+`src-tauri/resources/libgstmodoraa2dp.so` (gitignored generated artifact) and
+is copied/bundled by Tauri as the resource `libgstmodoraa2dp.so` via
+`bundle.resources` in `src-tauri/tauri.conf.json`.
+
+Installed resource locations on Linux match Tauri's resource directory:
+
+- cargo target / development: `<exe dir>/libgstmodoraa2dp.so`
+- AppImage: `$APPDIR/usr/lib/Modora/libgstmodoraa2dp.so`
+- deb/rpm: `/usr/lib/Modora/libgstmodoraa2dp.so`
+
+`src-tauri/src/linux_a2dp.rs` resolves those paths from the executable
+directory, `APPDIR` and `/usr/lib/<product>` without needing a Tauri app
+handle. The release and CI workflows install `libgstreamer1.0-dev`,
+`libgstreamer-plugins-base1.0-dev` and `gstreamer1.0-plugins-good` (Ubuntu
+names) and run the self-test.
+
+## Self-test
 
 The self-test only constructs elements, reads properties and exits. There is no
 `gst_element_set_state()` call, no PulseAudio/PipeWire connection, no playback
-and no audible test. On this host `pulsesink` lives in an extracted
-`gst-plugins-good` plugin directory, so point the test at it:
+and no audible test. On hosts where `pulsesink` lives in an extracted
+`gst-plugins-good` plugin directory, point the test at it:
 
 ```bash
 PULSESINK_PLUGIN=/path/to/libgstpulseaudio.so ./run-selftest.sh
@@ -99,17 +167,16 @@ with `expected none(2), got skew(1)`; every baseline case already matched.
 The stock `pulsesink` default on this version is `skew(1)`, so the target
 assertion is not vacuous.
 
-To build a plugin for a wrapper without the self-test:
+## Manual diagnostic wrapper
+
+The same plugin can still be exercised manually outside the app for diagnosis;
+this is not required for normal operation and does not modify global state:
 
 ```bash
 cc -O2 -fPIC -shared -o /path/to/libgstmodoraa2dp.so gstmodoraa2dp.c \
   $(pkg-config --cflags --libs gstreamer-1.0 gstreamer-audio-1.0)
-```
 
-Then launch the target process with, for example:
-
-```bash
-GST_PLUGIN_PATH=/path/to \
+GST_PLUGIN_PATH_1_0=/path/to \
 GST_TRACERS=modoraa2dp \
 GST_DEBUG=modora-a2dp-compat:4 \
 MODORA_GST_A2DP_COMPAT=1 \
@@ -122,10 +189,6 @@ tracer name `modoraa2dp`. Look for `active for a matching Bluetooth sink name`
 and, when the hook changes a property, `set … slave-method`. Inactive messages
 distinguish an unset opt-in from a rejected value; the tracer does not log the
 raw sink name or opt-in value.
-
-This is documentation of a process-local wrapper only. Integrating it into
-Core startup, packaging or defaults is outside this task and remains a
-parent/human decision (S6).
 
 ## Verified GStreamer API details
 
@@ -146,23 +209,23 @@ Verified against GStreamer 1.28.9 headers and runtime behavior:
   `skew(1)`, `none(2)`, `custom(3)`; `gst_util_set_object_arg(...,
   "slave-method", "none")` yields `none(2)` and persists after the factory
   returns.
+- Multiple `GST_TRACERS` entries are separated with `;` (for example
+  `leaks;modoraa2dp`).
 
 ## Limitations
 
 - This only covers the GStreamer `pulsesink` factory. WebKit's autodetected
   native `pipewiresink` path, GStreamer's system-wide plugin ranking and any
   non-GStreamer playback are deliberately unchanged.
-- The opt-in applies to every `pulsesink` created in that process, including a
-  pulsesink explicitly pointed at a different device. It is intended for a
-  process whose audio output is the selected A2DP route, not as a general
-  multi-device policy.
-- It requires an explicit wrapper environment and a process restart. It does
-  not modify Core, PipeWire, WirePlumber, PulseAudio or global GStreamer
-  configuration.
-- The bluez name match is a static heuristic. PipeWire's `bluez_output.*` name
-  does not encode the profile; the user's explicit `PULSE_SINK` + opt-in is
-  the assertion that this is the intended A2DP output.
-- No audible/transducer verification is performed here. T3 remains responsible
-  for physical playback verification of BT and USB and for documenting it.
+- The workaround applies to every `pulsesink` created in that process,
+  including a `pulsesink` explicitly pointed at another device.
+- The startup decision is made once per process and requires an app restart
+  after switching the default output to or from Bluetooth A2DP.
+- The bluez name match is a static heuristic, combined with the runtime
+  `pactl` profile check. `bluez_output.*` alone does not encode the profile;
+  the app's profile verification gates automatic activation.
+- No audible/transducer verification is performed here. Physical playback
+  verification of Bluetooth and USB remains manual (T7).
 - The hook is registered once at tracer initialization; changing
-  `MODORA_GST_A2DP_COMPAT` or `PULSE_SINK` after `gst_init()` has no effect.
+  `MODORA_GST_A2DP_COMPAT`, `GST_TRACERS` or `PULSE_SINK` after `gst_init()`
+  has no effect.
