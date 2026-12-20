@@ -1,5 +1,8 @@
 {
 	"$schema": "https://inlang.com/schema/inlang-message-format",
+	"chat_panel_title": "チャット · モドラ",
+	"chat_speaker_modora": "モドラ",
+	"chat_speaker_you": "あなた",
 	"mod_host_error_schema": "パッケージまたは設定が無効です。",
 	"mod_host_error_unsupported_api": "このパッケージには別の Mod Host API バージョンが必要です。",
 	"mod_host_error_capability": "要求された機能はサポートされていないか、承認されていません。",

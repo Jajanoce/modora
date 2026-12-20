@@ -10,6 +10,8 @@
 	import { chatDraftStore } from '$lib/stores/chat-draft.svelte';
 	import ChatInput from './ChatInput.svelte';
 	import CopyButton from '$lib/components/ui/CopyButton.svelte';
+	import ZChatLabel from '$lib/components/visual-identity/ZChatLabel.svelte';
+	import ZRings from '$lib/components/visual-identity/ZRings.svelte';
 
 	interface Props {
 		open: boolean;
@@ -81,8 +83,10 @@
 	class:open
 	class:pin-left={displayStore.sidebarPosition === 'left'}
 >
+	<ZRings corner="br" count={3} step={40} alpha={0.12} />
+	<ZRings corner="tl" count={2} step={34} alpha={0.12} />
 	<div class="window-header">
-		<span class="chat-title">Conversation</span>
+		<ZChatLabel kind="title" />
 		<button
 			class="clear-btn"
 			onclick={handleClearHistory}
@@ -109,7 +113,11 @@
 						class:user={msg.role === 'user'}
 						class:assistant={msg.role === 'assistant'}
 					>
-						<div class="bubble">
+						{#if msg.role === 'user' || msg.role === 'assistant'}
+							<ZChatLabel kind={msg.role} />
+						{/if}
+						<div class="bubble z-chat-bubble" class:z-chat-bubble--modora={msg.role === 'assistant'}>
+							{#if msg.role === 'assistant'}<span class="z-flap" aria-hidden="true"></span>{/if}
 							{#if isLastAssistant && revealCadenceMs > 0 && msg.content}
 								<p style="--reveal-cadence: {revealCadenceMs}ms">
 									{@html wrapWordsInHtml(renderMarkdown(msg.content)).html}
@@ -124,7 +132,9 @@
 			{/each}
 			{#if isTyping}
 				<div class="message assistant">
-					<div class="bubble thinking">
+					<ZChatLabel kind="assistant" />
+					<div class="bubble z-chat-bubble z-chat-bubble--modora">
+						<span class="z-flap" aria-hidden="true"></span>
 						<ShimmerLabel label={phaseLabel(phase)} />
 					</div>
 				</div>
@@ -145,17 +155,14 @@
 </div>
 
 <style>
-	.chat-title { flex: 1; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
 	.chat-window {
 		position: absolute;
 		display: flex;
 		flex-direction: column;
-		background: var(--bg-page);
-		backdrop-filter: none;
-		-webkit-backdrop-filter: none;
-		border: 1px solid var(--border-subtle);
-		border-radius: var(--radius-xl);
-		box-shadow: var(--shadow-lg);
+		gap: 12px;
+		padding: 16px 20px 18px;
+		background: var(--color-bg);
+		border-inline-start: 2px solid var(--z-ink);
 		z-index: 45;
 		pointer-events: none;
 		opacity: 0;
@@ -177,8 +184,7 @@
 	.window-header {
 		display: flex;
 		align-items: center;
-		gap: 0.25rem;
-		padding: 0.5rem 0.625rem;
+		justify-content: space-between;
 		flex-shrink: 0;
 		user-select: none;
 		-webkit-user-select: none;
@@ -192,7 +198,7 @@
 		height: 32px;
 		background: transparent;
 		border: none;
-		border-radius: var(--control-radius, var(--radius-md));
+		border-radius: 0;
 		color: var(--text-tertiary);
 		cursor: pointer;
 	}
@@ -201,8 +207,8 @@
 		background: var(--bg-tertiary);
 	}
 	.clear-btn:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
+		outline: 3px solid var(--color-focus);
+		outline-offset: 3px;
 	}
 
 	.clear-btn:disabled {
@@ -218,10 +224,10 @@
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		padding: 0.875rem;
+		padding: 0 5px 5px 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.625rem;
+		gap: 14px;
 	}
 
 	.message {
@@ -240,12 +246,7 @@
 	}
 
 	.bubble {
-		max-width: 85%;
-		padding: 0.5rem 0.75rem;
-		border-radius: var(--radius-lg);
-		font-size: 0.875rem;
-		line-height: 1.6;
-		overflow-wrap: anywhere;
+		max-width: 86%;
 		/* keep the reply's line breaks (lists, short paragraphs) */
 		white-space: pre-line;
 		user-select: text;
@@ -253,25 +254,12 @@
 	}
 
 	.user .bubble {
-		background: var(--t3-message-surface);
-		color: var(--t3-message-foreground);
-		border-bottom-right-radius: var(--radius-sm);
+		max-width: 80%;
 	}
 
 	.user .bubble :global(::selection) {
 		background: var(--text-primary);
 		color: var(--bg-primary);
-	}
-
-	.assistant .bubble {
-		background: var(--control-bg);
-		color: var(--text-primary);
-		border: 1px solid transparent;
-		border-bottom-left-radius: var(--radius-sm);
-	}
-
-	.bubble.thinking {
-		padding: 0.55rem 0.85rem;
 	}
 
 	.bubble p {
@@ -321,10 +309,8 @@
 		margin-top: 2rem;
 	}
 
-	.input-dock {
-		flex-shrink: 0;
-		padding: 0.75rem;
-	}
+	.window-header, .messages, .input-dock { position: relative; }
+	.input-dock { flex-shrink: 0; }
 
 	/* Drag-to-show target while the window owns the input */
 	.drop-overlay {
@@ -366,14 +352,12 @@
 		width: var(--chat-dock-width);
 		min-width: 0;
 		min-height: 0;
-		border-radius: var(--radius-xl) 0 0 0;
-		box-shadow: none;
-		background: color-mix(in srgb, var(--bg-primary) 88%, transparent);
 	}
 	.chat-window.docked.pin-left {
 		left: 0;
 		right: auto;
-		border-radius: 0 var(--radius-xl) 0 0;
+		border-inline-start: 0;
+		border-inline-end: 2px solid var(--z-ink);
 	}
 	.messages {
 		min-height: 0;
@@ -387,8 +371,9 @@
 			right: 0;
 			width: 100%;
 			height: var(--chat-dock-height);
-			border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-			padding-bottom: env(safe-area-inset-bottom, 0px);
+			border-inline: 0;
+			border-top: 2px solid var(--z-ink);
+			padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
 		}
 	}
 	@media (pointer: coarse) {
@@ -398,8 +383,7 @@
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.chat-window {
-			transition: none;
-		}
+		.chat-window { transition: none; }
+		.drop-overlay :global(svg) { animation: none; }
 	}
 </style>

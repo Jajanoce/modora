@@ -66,10 +66,8 @@ test('user messages remain selectable and long text fits the window', async ({
 	}
 });
 
-test('sending through the real chat flow keeps focus before and after a streamed reply', { tag: '@avatar' }, async ({
-	page
-}) => {
-	await openApp(page, { chatDisplayMode: 'sidebar' });
+for (const mode of ['sidebar', 'bubble']) test(`${mode}: streamed reply keeps focus and uses Modora styling`, { tag: '@avatar' }, async ({ page }) => {
+	await openApp(page, { chatDisplayMode: mode });
 	let finishReply!: () => void;
 	const replyReady = new Promise<void>((resolve) => {
 		finishReply = resolve;
@@ -107,11 +105,56 @@ test('sending through the real chat flow keeps focus before and after a streamed
 	} finally {
 		finishReply();
 	}
-	await expect(page.locator('.message.assistant .bubble')).toContainText('Hello again!');
+	const reply = page.locator(mode === 'sidebar' ? '.message.assistant .bubble' : '.speech-bubble');
+	await expect(reply).toContainText('Hello again!');
 	await expect(input).not.toHaveAttribute('readonly', '');
 	await expect(input).toBeFocused();
 	await page.keyboard.type('My next message');
 	await expect(input).toHaveValue('My next message');
+
+	await expect(reply).toHaveCSS('border-top-width', '2px');
+	await expect(reply).toHaveCSS('border-radius', '0px');
+	await expect(reply.locator('.z-flap')).toHaveCSS('width', '26px');
+	if (mode === 'sidebar') {
+		const panel = page.getByRole('region', { name: 'Chat window' });
+		await expect(panel.getByText('Chat · Modora', { exact: true })).toBeVisible();
+		await expect(panel).toHaveCSS('padding', '16px 20px 18px');
+		await expect(panel.locator('.z-rings.z-deco--br circle')).toHaveCount(3);
+		await expect(panel.locator('.z-rings.z-deco--tl circle')).toHaveCount(2);
+		const user = panel.locator('.message.user');
+		await expect(user.getByText('You', { exact: true })).toBeVisible();
+		await expect(user.locator('.bubble')).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+	}
+	if (mode === 'bubble') {
+		const caption = page.locator('.companion-stage-name');
+		await expect(caption).toBeVisible();
+		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(page.locator('.bottom-chat-bar')).toBeVisible();
+		await expect.soft(caption).toBeHidden();
+		const [plateLayer, sceneLayer] = await page.locator('.companion-stage').evaluate((stage) =>
+			['.companion-avatar-plate', '.vrm-stage'].map((selector) =>
+				Number(getComputedStyle(stage.querySelector(selector)!).zIndex)
+			)
+		);
+		expect(plateLayer).toBeGreaterThan(sceneLayer);
+		await expect.poll(async () => {
+			const box = (await reply.boundingBox())!;
+			return box.x >= 0 && box.x + box.width + 3 <= 390;
+		}).toBe(true);
+	}
+	if (process.env.MODORA_CHAT_CAPTURES === '1') {
+		for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844]] as const) {
+			await page.setViewportSize({ width, height });
+			const plate = (await page.locator('.companion-avatar-plate').boundingBox())!;
+			await page.mouse.move(plate.x + plate.width / 2, plate.y + plate.height / 2);
+			for (const theme of ['light', 'dark'] as const) {
+				await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+				if (theme === 'dark') await expect(page.locator('html')).toHaveClass(/dark/);
+				else await expect(page.locator('html')).not.toHaveClass(/dark/);
+				await page.screenshot({ path: `/tmp/modora-captures-T5b/${mode}-${theme === 'light' ? 'day' : 'night'}-${size}.png`, animations: 'disabled' });
+			}
+		}
+	}
 });
 
 test('copy actions copy each message and show failure without changing the conversation', async ({

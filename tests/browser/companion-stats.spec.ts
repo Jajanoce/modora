@@ -5,7 +5,7 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 	test(`Companion stage is static and decorative at ${size}`, async ({ page }) => {
 		await page.setViewportSize({ width, height });
 		await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
-		await openApp(page, { chatDisplayMode: 'sidebar' });
+		await openApp(page, { chatDisplayMode: 'sidebar', keepScreenAwake: true });
 		const art = page.locator('.companion-stage-art');
 		await expect(art).toHaveAttribute('aria-hidden', 'true');
 		await expect(art).toHaveCSS('pointer-events', 'none');
@@ -18,9 +18,30 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 		await expect(plate).toHaveCSS('border-top-width', '2px');
 		await expect(page.locator('.companion-stage-name')).toHaveText('Modora');
 		const markBox = (await art.locator('.companion-stage-hanko').boundingBox())!;
+		const wake = page.getByRole('button', { name: /Turn off keep screen awake/ });
+		await expect(wake).toBeVisible();
+		const wakeBox = (await wake.boundingBox())!;
+		expect(markBox.x + markBox.width).toBeLessThanOrEqual(wakeBox.x);
 		const plateBox = (await plate.boundingBox())!;
 		const canvas = page.locator('.stage-container canvas').first();
 		await expect(canvas).toBeVisible();
+		await page.evaluate(async () => {
+			const path = '/src/lib/stores/vrm.svelte.ts';
+			(await import(/* @vite-ignore */ path)).vrmStore.setLoading(true);
+		});
+		const stage = page.locator('.companion-stage');
+		await expect(stage.locator('.loading-dots')).toBeVisible();
+		const layers = await stage.evaluate((node) =>
+			['.companion-stage-art', '.vrm-stage', '.loading-dots'].map((selector) =>
+				Number(getComputedStyle(node.querySelector(selector)!).zIndex) || 0
+			)
+		);
+		expect(layers[1]).toBeGreaterThan(layers[0]);
+		expect(layers[2]).toBeGreaterThan(layers[1]);
+		await page.evaluate(async () => {
+			const path = '/src/lib/stores/vrm.svelte.ts';
+			(await import(/* @vite-ignore */ path)).vrmStore.setLoading(false);
+		});
 		if (size === 'desktop') expect(markBox.x + markBox.width).toBeLessThanOrEqual(plateBox.x);
 		else {
 			const controls = await page.locator('.top-left-buttons button, .top-right-buttons button')

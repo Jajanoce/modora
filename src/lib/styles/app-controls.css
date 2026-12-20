@@ -451,6 +451,35 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 .z-quarter--hot .z-quarter__fill { fill: var(--color-signal); fill-opacity: 1; }
 .z-quarter--hot .z-quarter__ring { stroke: var(--z-ink); stroke-opacity: 1; }
 
+/* Shared by Companion history and immersive replies, not by the overlay. */
+.z-chat-bubble {
+	position: relative;
+	padding: 10px 14px 12px;
+	border: 2px solid var(--z-ink);
+	border-radius: 0;
+	background: var(--color-signal);
+	color: var(--color-on-signal);
+	box-shadow: 3px 3px 0 var(--z-shadow);
+	font: 500 16px/1.5 var(--font-ui);
+	overflow-wrap: anywhere;
+}
+.z-chat-bubble--modora {
+	padding-right: 36px;
+	background: var(--z-paper);
+	color: var(--color-text);
+}
+.z-flap {
+	position: absolute;
+	top: -2px;
+	right: -2px;
+	width: 26px;
+	height: 26px;
+	pointer-events: none;
+	background: linear-gradient(225deg, var(--color-bg) 46%, var(--z-ink) 47% 54%, var(--z-flap) 55%);
+	border-bottom: 2px solid var(--z-ink);
+	border-left: 2px solid var(--z-ink);
+}
+
 .z-rule { display: block; align-self: stretch; width: var(--z-stroke-width); background: var(--z-ink); }
 .z-rule--dashed {
 	width: 100%;

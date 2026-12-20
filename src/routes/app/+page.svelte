@@ -459,6 +459,7 @@
 	.custom-backdrop, .custom-backdrop .companion-avatar-plate { background-color: transparent; }
 
 	.companion-stage .vrm-stage {
+		z-index: 3;
 		/* A paint-only aperture: unlike clip-path, masking preserves pointer hits. */
 		mask: linear-gradient(#000 0 0)
 			calc(50% + var(--plate-x)) calc(50% + var(--plate-y)) /
@@ -591,6 +592,8 @@
 		}
 
 		.companion-stage .vrm-stage {
+			/* Above the unstacked art, below the transparent plate's frame. */
+			z-index: 1;
 			/* Reflow vertically instead of clipping pixels with the desktop mask.
 			   The renderer and the camera's available region retain their widths. */
 			top: var(--portrait-top);
@@ -613,6 +616,9 @@
 			left: calc(50% + (var(--stage-left) - var(--stage-right)) / 2);
 			top: calc(100% - var(--stage-bottom) - var(--portrait-footer) + 8px);
 		}
+
+		/* The immersive composer occupies the caption's footer on narrow screens. */
+		.main-content:not(.docked-chat) .companion-stage-name { display: none; }
 	}
 
 	@media (max-width: 720px) {
@@ -622,4 +628,6 @@
 	}
 
 	.wake-status { position: fixed; top: 68px; left: 1rem; z-index: 46; }
+	/* Leave room for the Hanko's 52px mark, clear space, border and shadow. */
+	.app-container:has(.companion-stage-hanko) .wake-status { left: calc(1rem + 80px); }
 </style>

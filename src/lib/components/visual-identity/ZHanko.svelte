@@ -1,11 +1,14 @@
-<span class="z-hanko" aria-hidden="true">
-	<img src="/brand-assets/hanko-day-32.svg" width="52" height="52" alt="" />
-	<img src="/brand-assets/hanko-night-32.svg" width="52" height="52" alt="" />
+<script lang="ts">
+	let { size = 52 }: { size?: 52 | 34 | 26 } = $props();
+</script>
+
+<span class="z-hanko" style:--hanko-size="{size}px" aria-hidden="true">
+	<img src="/brand-assets/hanko-day-32.svg" width={size} height={size} alt="" />
+	<img src="/brand-assets/hanko-night-32.svg" width={size} height={size} alt="" />
 </span>
 
 <style>
 	.z-hanko {
-		--hanko-size: 52px;
 		display: block;
 		width: max-content;
 		padding: calc(var(--hanko-size) / 8);
