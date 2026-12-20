@@ -40,6 +40,19 @@ export function getRendererOptions(input: RendererOptionsInput): VrmRendererOpti
 }
 
 /**
+ * Renderer option candidates for the overlay: the gated workaround options
+ * first, then the legacy options as a fallback when the affected WebKitGTK
+ * context rejects the flagged attributes. Other scenes/envs have one mode.
+ */
+export function getOverlayRendererOptionsCandidates(
+	input: RendererOptionsInput
+): VrmRendererOptions[] {
+	const primary = getRendererOptions(input);
+	if (!usesOverlayCompositingWorkaround(input)) return [primary];
+	return [primary, getRendererOptions({ ...input, webkitCompositing: false })];
+}
+
+/**
  * Resolves with `promise`, or with `fallback` when the promise rejects or
  * `timeoutMs` elapses first. Any late result or rejection is ignored.
  */

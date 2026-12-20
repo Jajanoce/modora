@@ -224,6 +224,35 @@ test('flagged overlay disables preserveDrawingBuffer while the main scene keeps 
 	expect(overlayAttrs!.alpha).toBe(true);
 });
 
+test('flagged overlay falls back to the legacy renderer when flagged context creation is rejected', async ({
+	page
+}) => {
+	await setWorkarounds(page, { webkitCompositing: true });
+	await page.addInitScript(() => {
+		const original = HTMLCanvasElement.prototype.getContext;
+		HTMLCanvasElement.prototype.getContext = function (
+			this: HTMLCanvasElement,
+			type: string,
+			attributes?: WebGLContextAttributes
+		) {
+			if (
+				(type === 'webgl2' || type === 'webgl') &&
+				attributes?.preserveDrawingBuffer === false
+			) {
+				return null;
+			}
+			return original.call(this, type, attributes as never);
+		} as typeof HTMLCanvasElement.prototype.getContext;
+	});
+	await openApp(page);
+	const canvas = await openOverlay(page);
+	await expect(page.locator('.vrm-scene-fallback')).toHaveCount(0);
+	const attrs = await contextAttributes(canvas);
+	expect(attrs).not.toBeNull();
+	expect(attrs!.preserveDrawingBuffer).toBe(true);
+	expect(attrs!.alpha).toBe(true);
+});
+
 test(
 	'flagged overlay clears previously covered avatar pixels and photo capture still renders',
 	{ tag: '@avatar' },

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	getRendererOptions,
+	getOverlayRendererOptionsCandidates,
 	usesOverlayCompositingWorkaround,
 	resolveWithin
 } from './renderer-options.ts';
@@ -45,6 +46,24 @@ test('non-overlay scenes keep preserveDrawingBuffer even with webkitCompositing'
 			false
 		);
 	}
+});
+
+test('overlay candidate options try the flagged renderer then the legacy fallback', () => {
+	assert.deepEqual(getOverlayRendererOptionsCandidates({ overlay: true, webkitCompositing: true }), [
+		{
+			antialias: true,
+			alpha: true,
+			preserveDrawingBuffer: false,
+			premultipliedAlpha: true
+		},
+		{ antialias: true, alpha: true, preserveDrawingBuffer: true }
+	]);
+	assert.deepEqual(getOverlayRendererOptionsCandidates({ overlay: true, webkitCompositing: false }), [
+		{ antialias: true, alpha: true, preserveDrawingBuffer: true }
+	]);
+	assert.deepEqual(getOverlayRendererOptionsCandidates({ overlay: false, webkitCompositing: true }), [
+		{ antialias: true, alpha: true, preserveDrawingBuffer: true }
+	]);
 });
 
 test('resolveWithin returns the lookup result when it settles before the timeout', async (t) => {

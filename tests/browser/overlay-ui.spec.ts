@@ -11,6 +11,8 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 	await page.getByRole('group', { name: 'Color theme' }).getByRole('button', { name: 'Dark', exact: true }).click();
 	await expect(overlay.locator('html')).toHaveClass(/dark/);
 	await expect(overlay.locator('.overlay-app')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+	await expect(overlay.locator('.scene-container canvas[data-engine]')).toBeVisible();
+	await expect(overlay.locator('.vrm-scene-fallback')).toHaveCount(0);
 	const camera = overlay.getByRole('button', { name: 'Camera settings', exact: true });
 	await camera.focus();
 	await expect(camera).toHaveCSS('opacity', '1');
