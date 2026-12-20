@@ -17,6 +17,8 @@ import {
 	thresholdsFromEnv,
 	summarizeIntervals,
 	evaluateStall,
+	combineStall,
+	verboseFailureOutputs,
 	evaluateDeveloperFps,
 	evaluateOverlayGhosting,
 	buildSummary,
@@ -42,6 +44,7 @@ const CASE_TITLES = {
 const startedAt = new Date();
 const thresholdsInfo = thresholdsFromEnv(process.env);
 const thresholds = thresholdsInfo.thresholds;
+const verbose = process.env.SMOKE_VERBOSE === '1';
 for (const warning of thresholdsInfo.warnings) {
 	console.error(`[linux-smoke] warning: ${warning}`);
 }
@@ -963,7 +966,7 @@ async function runCase5Mic(session) {
 				s.running = false;
 				const end = performance.now();
 				const alert = (document.querySelector('[role="alert"]')?.textContent || '').trim();
-				return JSON.stringify({ end, gaps: s.gaps, alert });
+				return JSON.stringify({ end, last: s.last, gaps: s.gaps, alert });
 			})()`
 		);
 		const state = JSON.parse(rawState);
@@ -985,6 +988,9 @@ async function runCase5Mic(session) {
 				});
 			}
 		}
+		maxGapMs = combineStall({
+			maxGapMs, openStart: state.last, readTime: state.end, windowStart, windowEnd, handlerMs: clickInfo.handlerMs
+		});
 		const stall = evaluateStall({ maxGapMs, thresholdMs: thresholds.micStallMs });
 		const expectedAlert =
 			'Add a Groq key or a local STT server in Settings > STT for voice input on desktop.';
@@ -1569,7 +1575,7 @@ async function runCase6FirstMessage(session, mock) {
 				const s = window.__modoraSmokeGap;
 				s.running = false;
 				const stop = performance.now();
-				return JSON.stringify({ stop, gaps: s.gaps, alert: (document.querySelector('[role="alert"]')?.textContent || '').trim() });
+				return JSON.stringify({ stop, last: s.last, gaps: s.gaps, alert: (document.querySelector('[role="alert"]')?.textContent || '').trim() });
 			})()`,
 			{ timeoutMs: 10000 }
 		);
@@ -1593,6 +1599,9 @@ async function runCase6FirstMessage(session, mock) {
 				});
 			}
 		}
+		maxGapMs = combineStall({
+			maxGapMs, openStart: state.last, readTime: state.stop, windowStart, windowEnd, handlerMs: clickInfo.handlerMs
+		});
 		const stall = evaluateStall({ maxGapMs, thresholdMs: thresholds.firstMessageStallMs });
 		const failures = [...stall.failures];
 		if (!replyComplete) failures.push('assistant reply did not complete within 30 s');
@@ -1891,6 +1900,15 @@ try {
 	console.error(`[linux-smoke] could not write JSON summary to ${jsonPath}: ${error.message}`);
 }
 console.log(formatHumanSummary(summary));
+const verboseOutputs = verboseFailureOutputs({
+	verbose,
+	failed: cases.some((item) => item.status === 'FAIL') || Boolean(fatalError),
+	outputs: [
+		{ label: 'a2dp selftest', output: selftestResult?.output },
+		...sessions.map((session) => ({ label: `app ${session.name} log`, output: readFileSafe(session.logPath) }))
+	]
+});
+for (const block of verboseOutputs) console.error(block);
 if (fatalError) console.error(`[linux-smoke] fatal: ${fatalError.message}`);
 if (keepState) console.error(`[linux-smoke] state kept at ${scratch}`);
 if (!keepState) {

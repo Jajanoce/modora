@@ -139,6 +139,26 @@ export function evaluateStall({ maxGapMs, thresholdMs }) {
 	};
 }
 
+export function combineStall({ maxGapMs = 0, openStart, readTime, windowStart, windowEnd, handlerMs = 0 }) {
+	const open =
+		Number.isFinite(openStart) && Number.isFinite(readTime)
+			? Math.max(0, Math.min(readTime, windowEnd) - Math.max(openStart, windowStart))
+			: 0;
+	return Math.max(Number.isFinite(maxGapMs) ? maxGapMs : 0, open, Number.isFinite(handlerMs) ? handlerMs : 0);
+}
+
+export function verboseFailureOutputs({ verbose, failed, outputs = [], maxChars = 20000 }) {
+	if (!verbose || !failed) return [];
+	return outputs
+		.map(({ label, output }) => {
+			const text = String(output ?? '').trim();
+			if (!text) return null;
+			const body = text.length > maxChars ? `...(${text.length - maxChars} chars omitted)\n${text.slice(-maxChars)}` : text;
+			return `[linux-smoke] verbose ${label}:\n${body}`;
+		})
+		.filter(Boolean);
+}
+
 export function evaluateDeveloperFps({ mainFps, developerFps, ratioThreshold, floorFps }) {
 	const failures = [];
 	const validMain = typeof mainFps === 'number' && Number.isFinite(mainFps) && mainFps > 0;

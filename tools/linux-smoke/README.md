@@ -156,6 +156,7 @@ Flags override the environment variables, which override the defaults:
 | `--fps-sample-ms N` | `SMOKE_FPS_SAMPLE_MS` | `3000` | FPS sampling window per scene |
 | `--overlay-ghost-max-fraction F` | `SMOKE_OVERLAY_GHOST_MAX_FRACTION` | `0.05` | Max fraction of old avatar pixels still showing after the move |
 | `--startup-timeout-ms N` | `SMOKE_STARTUP_TIMEOUT_MS` | `45000` | App/inspector startup timeout |
+| `--verbose` | `SMOKE_VERBOSE=1` | unset | On failures, print captured command output (A2DP self-test) and app logs to stderr |
 | — | `MODORA_ENV_WORKAROUNDS=0\|1` | unset | Diagnostic A/B override passed through to the app |
 | — | `SMOKE_NO_HOST_AUDIO=1` | unset | Do not connect the app to the host PulseAudio/PipeWire socket |
 | — | `SMOKE_ALLOW_NETWORK=1` | unset | Do not block external network with the dead proxy |

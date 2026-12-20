@@ -10,6 +10,8 @@ import {
 	median,
 	summarizeIntervals,
 	evaluateStall,
+	combineStall,
+	verboseFailureOutputs,
 	evaluateDeveloperFps,
 	evaluateOverlayGhosting,
 	summarizeCases,
@@ -88,6 +90,38 @@ test('evaluateStall passes at the threshold and fails above it', () => {
 
 	const invalid = evaluateStall({ maxGapMs: Number.NaN, thresholdMs: 1000 });
 	assert.equal(invalid.status, 'FAIL');
+});
+
+test('combineStall gates on closed max, open rAF interval and click handler duration', () => {
+	assert.equal(
+		combineStall({ maxGapMs: 12, openStart: 1200, readTime: 2100, windowStart: 100, windowEnd: 3100, handlerMs: 1900 }),
+		1900
+	);
+	assert.equal(
+		combineStall({ maxGapMs: 12, openStart: 90, readTime: 2100, windowStart: 100, windowEnd: 3100, handlerMs: 1900 }),
+		2000
+	);
+	assert.equal(
+		combineStall({ maxGapMs: 5, openStart: 2900, readTime: 5000, windowStart: 100, windowEnd: 3100, handlerMs: 0 }),
+		200
+	);
+	assert.equal(
+		combineStall({ maxGapMs: 4200, openStart: 100, readTime: 150, windowStart: 100, windowEnd: 3100, handlerMs: 80 }),
+		4200
+	);
+});
+
+test('verboseFailureOutputs prints captured command/app output only on failures when verbose', () => {
+	const outputs = [
+		{ label: 'a2dp selftest', output: 'line one\nRESULT: FAIL\n' },
+		{ label: 'app a log', output: '  ' }
+	];
+	assert.deepEqual(verboseFailureOutputs({ verbose: false, failed: true, outputs }), []);
+	assert.deepEqual(verboseFailureOutputs({ verbose: true, failed: false, outputs }), []);
+	const blocks = verboseFailureOutputs({ verbose: true, failed: true, outputs });
+	assert.equal(blocks.length, 1);
+	assert.match(blocks[0], /verbose a2dp selftest/);
+	assert.match(blocks[0], /RESULT: FAIL/);
 });
 
 test('evaluateDeveloperFps enforces ratio and floor independently', () => {
