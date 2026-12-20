@@ -21,6 +21,7 @@ const ENV_TRACERS: &str = "GST_TRACERS";
 const ENV_PULSE_SINK: &str = "PULSE_SINK";
 const ENV_TRACER_SINK: &str = "MODORA_GST_A2DP_SINK";
 const DETECTION_TIMEOUT: Duration = Duration::from_millis(1200);
+const STARTUP_PROBE_BUDGET: Duration = Duration::from_millis(2400);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct A2dpCompatPlan {
@@ -297,19 +298,20 @@ fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> 
     receiver.recv_timeout(remaining).ok()
 }
 
+// Caps each probe at DETECTION_TIMEOUT while respecting the overall deadline.
 fn remaining_budget(deadline: Instant) -> Option<Duration> {
     let now = Instant::now();
     if now >= deadline {
         None
     } else {
-        Some(deadline.saturating_duration_since(now))
+        Some(deadline.saturating_duration_since(now).min(DETECTION_TIMEOUT))
     }
 }
 
 fn detect_a2dp_sink(explicit_sink: Option<&str>) -> Option<(String, String)> {
-    // One shared budget bounds the default-sink lookup and both profile
-    // fallbacks so a stalled audio server cannot stack timeouts at startup.
-    let deadline = Instant::now() + DETECTION_TIMEOUT;
+    // Each probe keeps its own timeout, capped by the overall startup budget
+    // so slow probes can both succeed while a stalled server stays bounded.
+    let deadline = Instant::now() + STARTUP_PROBE_BUDGET;
     let sink = match explicit_sink {
         Some(sink) => sink.trim().to_string(),
         None => {
@@ -701,16 +703,23 @@ mod tests {
     fn detection_probes_share_one_startup_budget() {
         const CHILD_MARKER: &str = "MODORA_A2DP_TEST_SHARED_BUDGET_CHILD";
         if std::env::var_os(CHILD_MARKER).is_some() {
+            let (sink, profile) =
+                detect_a2dp_sink(None).expect("slow probes must both succeed");
+            let active = plan(
+                true,
+                Some(&sink),
+                Some(&profile),
+                Some(Path::new("/opt/modora")),
+                &[],
+            )
+            .is_some();
+            assert!(active, "workaround must activate");
             let started = Instant::now();
-            let detected = detect_a2dp_sink(None);
+            assert!(detect_a2dp_sink(None).is_none(), "stalled probes");
             let elapsed = started.elapsed();
             assert!(
-                detected.is_none(),
-                "stalled probes must not detect a profile"
-            );
-            assert!(
-                elapsed < Duration::from_millis(1800),
-                "startup probes exceeded the shared budget: {elapsed:?}"
+                elapsed < Duration::from_millis(2800),
+                "stalled probes exceeded the overall budget: {elapsed:?}"
             );
             return;
         }
@@ -719,7 +728,7 @@ mod tests {
         let log = temp.path().join("pactl.log");
         let script = temp.path().join("pactl");
         let body = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = get-default-sink ]; then\n  printf '%s\\n' '{}'\nelse\n  exec sleep 5\nfi\n",
+            "#!/bin/sh\nlog='{}'\nsink='{}'\nprintf '%s\\n' \"$*\" >> \"$log\"\nn=$(wc -l < \"$log\")\nif [ \"$n\" -le 2 ]; then sleep 0.7; fi\nif [ \"$1\" = get-default-sink ]; then\n  printf '%s' \"$sink\"\n  exit 0\nfi\nif [ \"$n\" -le 2 ]; then\n  printf 'Sink #1\\n\\tName: %s\\n\\tProperties:\\n\\t\\tapi.bluez5.profile = \"a2dp-sink\"\\n' \"$sink\"\nelse\n  exec sleep 5\nfi\n",
             log.display(),
             PIPEWIRE_SINK
         );
@@ -746,8 +755,8 @@ mod tests {
         assert_single_test_child(&output);
         assert_eq!(
             log_contents.lines().collect::<Vec<_>>(),
-            vec!["get-default-sink", "list sinks"],
-            "profile fallback must not start after the shared budget is spent"
+            vec!["get-default-sink", "list sinks", "get-default-sink", "list sinks", "list cards"],
+            "slow probes succeed and both stalled profile probes stay in the overall budget"
         );
     }
 
