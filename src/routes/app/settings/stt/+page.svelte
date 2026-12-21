@@ -3,7 +3,7 @@
 	import '../settings-page.css';
 </script>
 
-<div class="page">
+<div class="page z-settings-services">
 	<header class="page-header">
 		<h2>Voice Input</h2>
 		<p>Configure speech-to-text providers and the local server timeout.</p>

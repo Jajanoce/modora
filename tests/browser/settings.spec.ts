@@ -209,6 +209,51 @@ for (const theme of ['light', 'dark']) {
 	});
 }
 
+for (const theme of ['light', 'dark'] as const) {
+	test(`T7a: provider and voice cards paint in ${theme} mode`, async ({ page }) => {
+		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+		await prepareOmniVoice(page);
+		const paper = theme === 'light' ? 'rgb(250, 249, 246)' : 'rgb(29, 29, 27)';
+		const field = theme === 'light' ? 'rgb(244, 242, 237)' : 'rgb(35, 35, 33)';
+		const focus = theme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 110, 56)';
+
+		await page.goto('/app/settings/llm');
+		await waitForHydration(page);
+		await page.getByRole('switch', { name: 'Chat (LLM)', exact: true }).check();
+		const provider = page.getByRole('button', { name: 'Select LLM provider...' });
+		await provider.click();
+		const menu = page.getByRole('menu');
+		await expect(menu).toHaveCSS('border-radius', '0px');
+		await expect(menu).toHaveCSS('background-color', paper);
+		await menu.getByRole('menuitem', { name: 'OpenAI-Compatible' }).click();
+		await expect(page.getByRole('button', { name: 'OpenAI-Compatible', exact: true })).toHaveCSS('background-color', field);
+		await expect(page.locator('.settings-section').first()).toHaveCSS('box-shadow', / 3px 3px 0px 0px$/);
+		await snap(page, `t7a-llm-${theme}.png`);
+
+		await page.goto('/app/settings/tts');
+		await expect(page.getByRole('heading', { name: 'Primary voice', exact: true })).toBeVisible();
+		await expect(page.locator('.settings-section').filter({ hasText: 'Primary voice' }).last()).toHaveCSS('background-color', paper);
+		await expect(page.getByRole('radio', { name: 'Cloned', exact: true }).first().locator('..')).toHaveCSS('border-top-width', '2px');
+		await expect(page.getByRole('button', { name: 'Regenerate', exact: false }).first()).toHaveCSS('border-radius', '0px');
+		await snap(page, `t7a-tts-${theme}.png`);
+
+		await page.goto('/app/settings/stt');
+		await waitForHydration(page);
+		const timeout = page.getByRole('spinbutton', { name: 'Transcription timeout (seconds)' });
+		await expect(timeout).toHaveCSS('background-color', field);
+		await expect(timeout).toHaveCSS('border-top-width', '2px');
+		await timeout.focus();
+		await expect(timeout).toHaveCSS('outline', `${focus} solid 3px`);
+		await expect(timeout).toHaveCSS('outline-offset', '3px');
+		await timeout.fill('45');
+		await timeout.press('Tab');
+		await page.reload();
+		await waitForHydration(page);
+		await expect(timeout).toHaveValue('45');
+		await snap(page, `t7a-stt-${theme}.png`);
+	});
+}
+
 test('OmniVoice fields preserve primary and alternative voice settings through reload', async ({
 	page
 }) => {
@@ -532,12 +577,10 @@ test('open dropdown repaints on a live theme change and keeps keyboard selection
 			const style = getComputedStyle(el);
 			return { radius: style.borderRadius, padding: style.padding };
 		});
-		expect(recipe.radius).toBe('8px');
+		expect(recipe.radius).toBe('0px');
 		expect(recipe.padding).toBe('4px');
-		// The theme follows the media change event, which lands on a later frame.
-		await expect
-			.poll(() => popup.evaluate(el => getComputedStyle(el).backdropFilter))
-			.toContain(theme === 'dark' ? '16px' : '12px');
+		await expect(popup).toHaveCSS('backdrop-filter', 'none');
+		await expect(popup).toHaveCSS('border-top-width', '2px');
 		const assertFocusRing = async () => {
 			await expect(language).toHaveCSS('outline-style', 'solid');
 			await expect(language).toHaveCSS('outline-width', '3px');
@@ -545,9 +588,9 @@ test('open dropdown repaints on a live theme change and keeps keyboard selection
 			await expect(language).toHaveCSS('outline-color', theme === 'dark' ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)');
 		};
 		await assertFocusRing();
-		// Check the painted 96% surface, then change OS theme without reopening the menu.
-		const darkSurface = 'color(srgb 0.137255 0.137255 0.129412 / 0.96)';
-		await expect(popup).toHaveCSS('background-color', theme === 'dark' ? darkSurface : 'color(srgb 0.980392 0.976471 0.964706 / 0.96)');
+		// Check the paper surface, then change OS theme without reopening the menu.
+		const darkSurface = 'rgb(29, 29, 27)';
+		await expect(popup).toHaveCSS('background-color', theme === 'dark' ? darkSurface : 'rgb(250, 249, 246)');
 		await snap(page, `language-dropdown-${theme}.png`);
 		if (theme === 'light') {
 			await page.emulateMedia({ colorScheme: 'dark' });

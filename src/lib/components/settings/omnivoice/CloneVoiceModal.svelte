@@ -40,7 +40,7 @@
  <Dialog.Overlay class="ui-dialog-backdrop" />
  <Dialog.Content>
  {#snippet child({ props })}
- <div {...props} class="clone-modal ui-dialog">
+ <div {...props} class="clone-modal ui-dialog z-card">
 		<Dialog.Title level={3}>
 			{#snippet child({ props })}<h3 {...props} class="omnivoice-modal-title">Clone New Voice</h3>{/snippet}
 		</Dialog.Title>
@@ -48,7 +48,7 @@
 		<div class="omnivoice-modal-field">
 			<label class="omnivoice-modal-label" for="clone-audio">Reference Audio (3–10s)</label>
 			<div class="omnivoice-file-row">
-				<label class="btn btn-sm btn-secondary" for="clone-audio">{refAudio?.name || 'Choose file...'}</label>
+				<label class="z-btn z-btn--small" for="clone-audio">{refAudio?.name || 'Choose file...'}</label>
 				<input type="file" accept="audio/*" id="clone-audio" class="omnivoice-hidden-input" onchange={(e) => (refAudio = e.currentTarget.files?.[0] ?? null)} />
 				{#if refAudio?.name}
 					<span class="omnivoice-file-name">{refAudio.name}</span>
@@ -58,12 +58,12 @@
 
 		<div class="omnivoice-modal-field">
 			<label class="omnivoice-modal-label" for="clone-name">Voice Name</label>
-			<input type="text" id="clone-name" class="api-key-input" placeholder="e.g. my_voice" bind:value={name} />
+			<input type="text" id="clone-name" class="z-field__input" placeholder="e.g. my_voice" bind:value={name} />
 		</div>
 
 		<div class="omnivoice-modal-field">
 			<label class="omnivoice-modal-label" for="clone-text">Reference Text</label>
-			<textarea id="clone-text" class="api-key-input omnivoice-clone-textarea" placeholder="Write the sentence you have recorded in the audio file" rows="4" bind:value={refText}></textarea>
+			<textarea id="clone-text" class="z-field__input omnivoice-clone-textarea" placeholder="Write the sentence you have recorded in the audio file" rows="4" bind:value={refText}></textarea>
 		</div>
 
 		{#if error}
@@ -71,8 +71,8 @@
 		{/if}
 
 		<div class="omnivoice-modal-actions">
-			<button class="btn btn-sm btn-secondary" onclick={onClose}>Cancel</button>
-			<button class="btn btn-sm btn-primary" onclick={submit} disabled={loading}>
+			<button class="z-btn z-btn--small" onclick={onClose}>Cancel</button>
+			<button class="z-btn z-btn--small z-btn--signal" onclick={submit} disabled={loading}>
 				{loading ? 'Cloning...' : 'Clone Voice'}
 			</button>
 		</div>
@@ -89,9 +89,8 @@
 
 	.omnivoice-modal-title {
 		margin: 0 0 1rem;
-		font-size: 1rem;
-		font-weight: 600;
-		color: var(--text-primary);
+		font: 800 14px/1.4 var(--font-display);
+		color: var(--color-text);
 	}
 
 	.omnivoice-modal-field {
@@ -100,9 +99,8 @@
 
 	.omnivoice-modal-label {
 		display: block;
-		font-size: 0.8125rem;
-		font-weight: 500;
-		color: var(--text-tertiary);
+		font: 700 11px/1.3 var(--font-display);
+		color: var(--color-text-muted);
 		margin-bottom: 0.3rem;
 	}
 
@@ -115,16 +113,13 @@
 	.omnivoice-modal-actions {
 		display: flex;
 		justify-content: flex-end;
+		flex-wrap: wrap;
 		gap: 0.5rem;
 		margin-top: 1rem;
 	}
 
-	.omnivoice-clone-textarea {
-		resize: vertical;
-		min-height: 5em;
-		width: 100%;
-		font-family: inherit;
-	}
+	.z-field__input { width: 100%; }
+	.omnivoice-clone-textarea { resize: vertical; min-height: 5em; }
 
 	.omnivoice-file-row {
 		display: flex;

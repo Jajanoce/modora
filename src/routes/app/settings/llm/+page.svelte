@@ -32,7 +32,7 @@
 	autoFetchLocalModels(visionState);
 </script>
 
-<div class="page">
+<div class="page z-settings-services">
 	<header class="page-header">
 		<h2>LLM Model</h2>
 		<p>Configure the chat model and provider settings.</p>

@@ -27,6 +27,84 @@
 .ai-fields .hint { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
 .api-key-input { flex: 1; }
 
+/* Opt-in for LLM, TTS and STT. Keep the shared section shell unchanged elsewhere. */
+.settings-layout .page.z-settings-services {
+	counter-reset: settings-card;
+	gap: 18px;
+	padding: 4px 8px 36px;
+}
+
+.z-settings-services .settings-section {
+	counter-increment: settings-card;
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	padding: 14px 16px 16px;
+	background: var(--z-paper);
+	box-shadow: var(--z-shadow-raised);
+}
+.z-settings-services .settings-section > header {
+	margin: 0 0 12px;
+	padding-bottom: 12px;
+	border-bottom: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent);
+}
+.z-settings-services .settings-section > header h3 {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--color-text);
+	font: 800 12px/1.3 var(--font-display);
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+.z-settings-services .settings-section > header h3::before {
+	content: counter(settings-card, decimal-leading-zero) / '';
+	display: inline-grid;
+	place-items: center;
+	min-width: 30px;
+	min-height: 26px;
+	border: var(--z-stroke-width) solid var(--z-ink);
+	background: var(--z-hi);
+}
+.settings-layout .z-settings-services .settings-section > .settings-group {
+	padding: 0;
+	border: 0;
+	border-radius: var(--z-radius);
+	background: transparent;
+}
+.z-settings-services :is(.ui-switch, .ui-switch-thumb) {
+	border-radius: var(--z-radius);
+}
+.z-settings-services .ui-switch::before {
+	border: var(--z-stroke-width) solid var(--z-ink);
+}
+.z-settings-services .ui-switch-thumb {
+	border: 1px solid var(--z-ink);
+}
+.z-settings-services .ui-switch-thumb[data-state='checked'] {
+	border-color: var(--color-on-signal);
+}
+.z-settings-services .ai-field > .settings-label {
+	color: var(--color-text-muted);
+	font: 700 11px/1.3 var(--font-display);
+}
+.z-settings-services .llm-advanced-params {
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	background: var(--z-hi);
+}
+.z-settings-services .llm-advanced-params summary {
+	font: 700 12px/1.4 var(--font-display);
+}
+.z-settings-services :is(summary, .omnivoice-radio input):focus-visible {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
+}
+
+@media (max-width: 640px) {
+	.z-settings-services .settings-section { padding: 12px; }
+	.z-settings-services .llm-param-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (max-width: 640px) {
 	.settings-layout :is(.page, .display-page) { gap: 24px; }
 	.settings-layout .page-header { padding: 0; }
