@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { Icon } from '$lib/components/ui';
+	import TopLeftButtons from './TopLeftButtons.svelte';
 	import CameraSettingsPanel from '$lib/components/ui/CameraSettingsPanel.svelte';
 	import ArUnsupportedModal from '$lib/components/ui/ArUnsupportedModal.svelte';
 	import { localPath } from '$lib/config/links';
@@ -11,6 +12,8 @@
 	import type { Reminder } from '$lib/types/memory';
 
 	interface Props {
+		onOpenMemoryGraph?: () => void;
+		onBoardClick?: () => void;
 		onInfoClick: () => void;
 		upcomingReminders?: Reminder[];
 		onDeleteReminder?: (id: number) => void;
@@ -19,6 +22,8 @@
 	}
 
 	let {
+		onOpenMemoryGraph,
+		onBoardClick,
 		onInfoClick,
 		upcomingReminders = [],
 		onDeleteReminder,
@@ -53,6 +58,18 @@
 	const themeLabel = $derived(
 		colorMode === 'system' ? 'Theme: System' : colorMode === 'light' ? 'Theme: Light' : 'Theme: Dark'
 	);
+
+	type MenuItem = { key: string; icon: string; label: string; title: string; onclick: () => unknown; expanded?: boolean; pressed?: boolean };
+	function menuItems(): MenuItem[] {
+		const items: MenuItem[] = [
+			{ key: 'settings', icon: 'settings', label: 'Settings', title: 'Settings', onclick: () => { clusterOpen = false; goto(localPath('app', '/settings')); } },
+			{ key: 'camera', icon: 'video', label: 'Camera settings', title: 'Camera', onclick: () => (showCamera = !showCamera), expanded: showCamera },
+			{ key: 'theme', icon: themeIcon, label: themeLabel, title: themeLabel, onclick: () => (colorMode = cycleColorMode()) },
+			{ key: 'ar', icon: 'cube', label: arStore.active ? 'Exit AR' : 'Enter AR', title: arStore.active ? 'Exit AR' : 'View in AR', onclick: handleArClick, pressed: arStore.active }
+		];
+		if (isTauri()) items.push({ key: 'quit', icon: 'power', label: 'Quit Modora', title: 'Quit Modora', onclick: handleQuit });
+		return items;
+	}
 
 	onMount(() => {
 		showOverlayBtn = isTauri();
@@ -130,11 +147,37 @@
 	}
 </script>
 
-<div class="top-right-buttons" bind:this={rootEl}>
+<div class="top-toolbar" bind:this={rootEl}>
 	<div class="button-row">
+		<button
+			class="toolbar-icon cluster-trigger"
+			aria-expanded={clusterOpen}
+			aria-label="Controls"
+			title="Controls"
+			onclick={toggleCluster}
+		>
+			<Icon name={clusterOpen ? 'x' : 'bars'} size={15} />
+		</button>
+		{#if clusterOpen}
+			<div class="cluster">
+				{#each menuItems() as item (item.key)}
+					<button
+						class="toolbar-icon cluster-item"
+						aria-expanded={item.expanded}
+						aria-pressed={item.pressed}
+						onclick={item.onclick}
+						aria-label={item.label}
+						title={item.title}
+					>
+						<Icon name={item.icon} size={15} />
+					</button>
+				{/each}
+			</div>
+		{/if}
+		<TopLeftButtons {onOpenMemoryGraph} {onBoardClick} />
 		<div class="reminder-wrapper">
 			<button
-				class="z-btn toolbar-icon reminder-trigger"
+				class="toolbar-icon reminder-trigger"
 				aria-expanded={remindersOpen}
 				onclick={() => (remindersOpen = !remindersOpen)}
 				aria-label={upcomingReminders.length > 0 ? `Open reminders, ${upcomingReminders.length} open` : 'Open reminders'}
@@ -196,82 +239,19 @@
 			{/if}
 		</div>
 		{#if showOverlayBtn}
-			<button class="z-btn z-btn--signal toolbar-icon" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
+			<button class="toolbar-icon" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
 				<Icon name="monitor" size={16} />
 			</button>
 		{/if}
-		<button class="z-btn toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
+		<button class="toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
 			<Icon name="info" size={16} />
-		</button>
-		<button
-			class="z-btn toolbar-icon cluster-trigger"
-			onclick={toggleCluster}
-			aria-label="Controls"
-			aria-expanded={clusterOpen}
-			title="Controls"
-		>
-			<Icon name={clusterOpen ? 'x' : 'sliders'} size={16} />
 		</button>
 	</div>
 
-	{#if clusterOpen}
-		<div class="cluster">
-			<button
-				class="z-btn toolbar-icon cluster-item"
-				style="--i: 0"
-				onclick={() => goto(localPath('app', '/settings'))}
-				aria-label="Settings"
-				title="Settings"
-			>
-				<Icon name="settings" size={16} />
-			</button>
-			<button
-				class="z-btn toolbar-icon cluster-item"
-				aria-expanded={showCamera}
-				style="--i: 1"
-				onclick={() => (showCamera = !showCamera)}
-				aria-label="Camera settings"
-				title="Camera"
-			>
-				<Icon name="video" size={16} />
-			</button>
-			<button
-				class="z-btn toolbar-icon cluster-item"
-				style="--i: 2"
-				onclick={() => (colorMode = cycleColorMode())}
-				aria-label={themeLabel}
-				title={themeLabel}
-			>
-				<Icon name={themeIcon} size={16} />
-			</button>
-			<button
-				class="z-btn toolbar-icon cluster-item"
-				aria-pressed={arStore.active}
-				style="--i: 3"
-				onclick={handleArClick}
-				aria-label={arStore.active ? 'Exit AR' : 'Enter AR'}
-				title={arStore.active ? 'Exit AR' : 'View in AR'}
-			>
-				<Icon name="cube" size={16} />
-			</button>
-			{#if isTauri()}
-				<button
-					class="z-btn toolbar-icon cluster-item"
-					style="--i: 4"
-					onclick={handleQuit}
-					aria-label="Quit Modora"
-					title="Quit Modora"
-				>
-					<Icon name="power" size={16} />
-				</button>
-			{/if}
+	{#if clusterOpen && showCamera}
+		<div class="camera-anchor">
+			<CameraSettingsPanel onclose={() => (showCamera = false)} />
 		</div>
-
-		{#if showCamera}
-			<div class="camera-anchor">
-				<CameraSettingsPanel onclose={() => (showCamera = false)} />
-			</div>
-		{/if}
 	{/if}
 </div>
 
@@ -280,55 +260,70 @@
 {/if}
 
 <style>
-	.top-right-buttons {
+	.top-toolbar {
 		position: fixed;
-		top: 1rem;
-		right: 1rem;
+		top: 14px;
+		left: 14px;
 		z-index: 50;
-		display: flex;
-		flex-direction: column;
-		align-items: flex-end;
 	}
 
 	.button-row {
+		position: relative;
 		display: flex;
-		gap: 0.5rem;
+		gap: 8px;
+		padding-right: 3px;
 	}
 
-	.toolbar-icon { width: 32px; height: 32px; padding: 0; }
-	.toolbar-icon:not(.z-btn--signal):hover { background: var(--z-hi); }
-	@media (pointer: coarse) { .toolbar-icon { width: 44px; height: 44px; } }
+	.button-row :global(.toolbar-icon) {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		background: var(--l2);
+		border: 1px solid var(--edge);
+		color: var(--ink-2);
+		box-shadow: var(--sh-btn);
+		cursor: pointer;
+		transition: transform 80ms ease-out, background 100ms ease;
+	}
 
-	/* Expanded column hangs below the trigger */
+	.button-row :global(.toolbar-icon svg) { width: 15px; height: 15px; }
+
+	.button-row :global(.toolbar-icon:hover),
+	.button-row :global(.cluster-trigger[aria-expanded="true"]) {
+		background: var(--color-signal);
+		border-color: var(--color-signal);
+		color: var(--color-on-signal);
+	}
+
+	.button-row :global(.toolbar-icon:active) {
+		transform: translate(3px, 3px);
+		box-shadow: none;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.button-row :global(.toolbar-icon) { transition: none; }
+	}
+
 	.cluster {
+		position: absolute;
+		top: calc(100% + 8px);
+		left: 0;
+		z-index: 20;
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
-		margin-top: 0.5rem;
-	}
-
-	.cluster-item {
-		animation: clusterIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
-		animation-delay: calc(var(--i) * 45ms);
-	}
-
-	@media (prefers-reduced-motion: reduce) { .cluster-item { animation: none; } }
-
-	@keyframes clusterIn {
-		from {
-			opacity: 0;
-			transform: translateY(-8px) scale(0.9);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0) scale(1);
-		}
+		align-items: flex-start;
+		gap: 8px;
+		padding: 0 3px 3px 0;
 	}
 
 	.camera-anchor {
 		position: absolute;
-		top: 3.25rem;
-		right: 3.25rem;
+		top: 36px;
+		left: 36px;
 	}
 
 
@@ -356,10 +351,10 @@
 	}
 
 	.reminder-dropdown {
-		position: absolute;
-		top: calc(100% + 8px);
-		right: 0;
-		width: 280px;
+		position: fixed;
+		top: 50px;
+		left: 14px;
+		width: min(280px, calc(100vw - 28px));
 		max-height: 320px;
 		overflow-y: auto;
 		padding: 0.75rem;

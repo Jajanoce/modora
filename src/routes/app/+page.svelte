@@ -4,7 +4,7 @@
 	import ZHanko from '$lib/components/visual-identity/ZHanko.svelte';
 	import ZStageArcs from '$lib/components/visual-identity/ZStageArcs.svelte';
 	import FloatingStatIndicators from '$lib/components/ui/FloatingStatIndicators.svelte';
-	import { TopRightButtons, TopLeftButtons, InfoModal, Icon } from '$lib/components/ui';
+	import { TopRightButtons, InfoModal, Icon } from '$lib/components/ui';
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
@@ -269,8 +269,9 @@
 <div class="app-container">
 	<div class="wake-status"><WakeLockIndicator /></div>
 {#if !photomodeStore.active}
-		<TopLeftButtons onOpenMemoryGraph={() => goto(localPath('app', '/settings/memory?view=graph'))} onBoardClick={() => showBoard = true} />
 		<TopRightButtons
+			onOpenMemoryGraph={() => goto(localPath('app', '/settings/memory?view=graph'))}
+			onBoardClick={() => showBoard = true}
 			onInfoClick={() => showInfoModal = true}
 			upcomingReminders={reminderStore.upcoming}
 			onDeleteReminder={reminderStore.deleteReminder}
@@ -447,14 +448,6 @@
 	.app-container:has(.layout-full) { --chat-gutter: var(--companion-gutter); }
 	@media (max-width: 760px) {
 		.app-container { --chat-gutter: var(--companion-gutter); }
-	}
-	.app-container :global(.top-left-buttons) { left: var(--companion-gutter); }
-	.app-container :global(.top-right-buttons) { right: var(--companion-gutter); }
-	@media (width > 760px) {
-		.app-container:has(.docked-chat:not(.layout-full)) :global(.top-right-buttons) { right: var(--chat-gutter); }
-		.app-container:has(.docked-chat.dock-left:not(.layout-full)) :global(.top-right-buttons) {
-			right: calc(100% - var(--chat-dock-width) + var(--chat-gutter));
-		}
 	}
 
 	.main-content {

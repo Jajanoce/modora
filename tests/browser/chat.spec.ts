@@ -175,9 +175,10 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		} else {
 			await expect(header).toBeVisible();
 			await expect(panel.getByRole('button', { name: 'Clear chat history' })).toBeEnabled();
-			const toolbar = (await page.locator('.top-right-buttons').boundingBox())!;
-			const composer = (await panel.locator('.input-wrapper').boundingBox())!;
-			expect.soft(Math.abs(toolbar.x + toolbar.width - composer.x - composer.width)).toBeLessThanOrEqual(1);
+			const toolbar = (await page.locator('.top-toolbar').boundingBox())!;
+			const panelBox = (await panel.boundingBox())!;
+			expect.soft(toolbar).toMatchObject({ x: 14, y: 14 });
+			expect.soft(toolbar.x + toolbar.width).toBeLessThanOrEqual(panelBox.x);
 		}
 		await expect.soft(panel).toHaveCSS('padding-inline-start', `${layout === 'full' ? 16 : 24}px`);
 		await expect(panel.locator('.z-rings.z-deco--br circle')).toHaveCount(3);

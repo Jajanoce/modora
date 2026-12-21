@@ -72,7 +72,7 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 			await expect(panel).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 			await expect(panel).toHaveCSS('border-top-width', '0px');
 			expect(sceneBox.y).toBeGreaterThanOrEqual(markBox.y + markBox.height);
-			for (const control of await page.locator('.top-left-buttons button, .top-right-buttons button').filter({ visible: true }).all()) {
+			for (const control of await page.locator('.top-toolbar .button-row .toolbar-icon').filter({ visible: true }).all()) {
 				const box = (await control.boundingBox())!;
 				// The wake indicator clears every top control; the badge is inert and
 				// stays inside the stage in the S13 top-right corner.
@@ -154,14 +154,12 @@ async function expectComposerAligned(page: Page) {
 	// Read one layout per sample and wait for the resize to reach the renderer.
 	await expect.poll(() => composer.evaluate((el, width) => {
 		const frame = el.getBoundingClientRect();
-		const left = document.querySelector('.top-left-buttons')!.getBoundingClientRect();
-		const right = document.querySelector('.top-right-buttons')!.getBoundingClientRect();
+		const left = document.querySelector('.top-toolbar')!.getBoundingClientRect();
 		return {
-			leftAlignment: frame.left - left.left,
-			rightAlignment: frame.right - right.right,
+			leftAlignment: left.left,
 			symmetry: frame.left - (width - frame.right),
 		};
-	}, viewportWidth)).toEqual({ leftAlignment: 0, rightAlignment: 0, symmetry: 0 });
+	}, viewportWidth)).toEqual({ leftAlignment: 14, symmetry: 0 });
 }
 
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
@@ -215,7 +213,7 @@ for (const [split, share] of Object.entries(STAGE_SHARE) as [Split, number][]) {
 			expect.soft(frame.width).toBe(600);
 			expect.soft(frame.x + frame.width / 2).toBeCloseTo(VIEWPORT.width / 2, 0);
 			expect(scene.width * scene.height).toBeGreaterThanOrEqual(0.9 * VIEWPORT.width * VIEWPORT.height);
-			const busy = ['.chat-window .input-wrapper', '.top-left-buttons', '.top-right-buttons'];
+			const busy = ['.chat-window .input-wrapper', '.top-toolbar'];
 			for (const selector of busy) expect(overlaps(buttonBox, (await page.locator(selector).boundingBox())!), selector).toBe(false);
 		} else {
 			await expect(button.locator('svg')).toHaveClass(new RegExp(`lucide-${SPLIT_ARROW[split].right}`));

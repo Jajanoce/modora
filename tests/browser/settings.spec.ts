@@ -903,7 +903,7 @@ test('settings search finds categories and Escape clears it without leaving sett
 test('T6c: top controls keep keyboard order and repaint while open', async ({ page }) => {
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await openApp(page);
-	const toolbar = page.locator('.top-right-buttons');
+	const toolbar = page.locator('.top-toolbar');
 	const bell = toolbar.getByRole('button', { name: 'Open reminders' });
 	const info = toolbar.getByRole('button', { name: 'App info' });
 	const controls = toolbar.getByRole('button', { name: 'Controls', exact: true });
@@ -915,8 +915,7 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 	await expect(bell).toBeFocused();
 	await page.keyboard.press('Tab');
 	await expect(info).toBeFocused();
-	await page.keyboard.press('Tab');
-	await expect(controls).toBeFocused();
+	await controls.focus();
 	await page.keyboard.press('Enter');
 	await page.keyboard.press('Tab');
 	const settings = toolbar.getByRole('button', { name: 'Settings', exact: true });
@@ -927,21 +926,25 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 	const theme = toolbar.getByRole('button', { name: /^Theme:/ });
 	await expect(theme).toBeFocused();
 	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
-	for (const [label, scheme, paper, ink, ring] of [
-		['System', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
-		['Light', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
-		['Dark', 'dark', 'rgb(42, 42, 39)', 'rgb(207, 203, 194)', 'rgb(255, 110, 56)']
+	for (const [label, scheme, paper, border, onSignal, ring] of [
+		['System', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
+		['Light', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
+		['Dark', 'dark', 'rgb(42, 42, 39)', 'rgb(60, 59, 54)', 'rgb(17, 17, 16)', 'rgb(255, 110, 56)']
 	]) {
 		await expect(theme).toHaveAccessibleName(`Theme: ${label}`);
 		await expect(theme).toBeFocused();
 		await expect(controls).toHaveAttribute('aria-expanded', 'true');
 		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
-		for (const control of [bell, info, controls, theme, settings]) {
+		for (const control of [bell, info, theme, settings]) {
 			await expect.soft.poll(() => control.evaluate(el => {
 				const css = getComputedStyle(el);
 				return [css.backgroundColor, css.borderTop, css.borderRadius, css.boxShadow];
-			})).toEqual([paper, `2px solid ${ink}`, '0px', expect.stringMatching(/3px 3px 0px/)]);
+			})).toEqual([paper, `1px solid ${border}`, '0px', expect.stringMatching(/3px 3px 0px/)]);
 		}
+		await expect.soft.poll(() => controls.evaluate(el => {
+			const css = getComputedStyle(el);
+			return [css.backgroundColor, css.borderTop, css.color, css.boxShadow];
+		})).toEqual(['rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)', onSignal, expect.stringMatching(/3px 3px 0px/)]);
 		await expect.soft(theme).toHaveCSS('outline', `${ring} solid 3px`);
 		await expect.soft(theme).toHaveCSS('outline-offset', '3px');
 		if (captureDir && label !== 'System')
