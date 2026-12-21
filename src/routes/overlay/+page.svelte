@@ -283,7 +283,7 @@
 		<VrmScene overlay={true} locked={true} />
 	</div>
 
-	<!-- Hover chrome: soft frame + corner resize tab -->
+	<!-- Hover chrome: outline and corner resize tab -->
 	<div class="overlay-frame"></div>
 	{#if isTauri()}
 		<div
@@ -300,11 +300,11 @@
 
 	<!-- Control rail (revealed on hover) -->
 	<div class="overlay-rail">
-		<button class="rail-btn" onclick={() => exitToMain()} aria-label="Exit to main app" title="Back to app">
+		<button class="z-btn rail-btn" onclick={() => exitToMain()} aria-label="Exit to main app" title="Back to app">
 			<Icon name="chevron-left" size={15} />
 		</button>
 		<button
-			class="rail-btn"
+			class="z-btn rail-btn"
 			onclick={() => openSettingsKeepOverlay()}
 			aria-label="Open Settings, keep avatar visible"
 			title="Settings (avatar stays)"
@@ -312,7 +312,7 @@
 			<Icon name="settings" size={15} />
 		</button>
 		<button
-			class="rail-btn"
+			class="z-btn rail-btn"
 			class:rail-btn-active={showCamera}
 			onclick={() => (showCamera = !showCamera)}
 			aria-label="Camera settings" aria-expanded={showCamera}
@@ -321,7 +321,7 @@
 			<Icon name="video" size={15} />
 		</button>
 		<button
-			class="rail-btn"
+			class="z-btn rail-btn"
 			class:rail-btn-active={positionLocked}
 			onclick={toggleLock}
 			aria-pressed={positionLocked}
@@ -332,7 +332,7 @@
 		</button>
 		{#if isTauri()}
 			<button
-				class="rail-btn"
+				class="z-btn rail-btn"
 				class:rail-btn-danger={quitArmed}
 				onclick={() => quitConfirm.request()}
 				onblur={() => quitConfirm.cancel()}
@@ -380,7 +380,7 @@
 		</div>
 	{/if}
 
-	{#if windowError}<div class="window-error" role="alert"><span>{windowError}</span><button class="btn btn-ghost btn-sm" aria-label="Dismiss window error" onclick={() => windowError = ''}><Icon name="x" size={14} /></button></div>{/if}
+	{#if windowError}<div class="window-error" role="alert"><span>{windowError}</span><button class="z-btn z-btn--small" aria-label="Dismiss window error" onclick={() => windowError = ''}><Icon name="x" size={14} /></button></div>{/if}
 	<Toasts placement="bottom" />
 
 	<!-- Event Scene Overlay -->
@@ -419,15 +419,14 @@
 		cursor: grabbing;
 	}
 
-	/* A faint fill reveals the draggable window on hover. */
+	/* The outline reveals the window bounds without veiling the avatar. */
 	.overlay-frame {
 		position: fixed;
 		inset: 5px;
-		border-radius: 22px;
+		border: var(--z-stroke-width) solid var(--z-ink);
 		pointer-events: none;
 		z-index: 45;
-		background: color-mix(in srgb, var(--bg-primary) 8%, transparent);
-		box-shadow: var(--shadow-md);
+		box-shadow: 6px 6px 0 var(--z-shadow);
 		opacity: 0;
 		transition: opacity 0.2s ease;
 	}
@@ -446,9 +445,9 @@
 		z-index: 55;
 		cursor: nwse-resize;
 		touch-action: none;
-		border-radius: 16px 4px 8px 4px;
-		background: color-mix(in srgb, var(--bg-tertiary) 65%, transparent);
-		box-shadow: var(--shadow-sm);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		background: var(--z-paper);
+		box-shadow: var(--z-shadow-raised);
 		opacity: 0;
 		transition: opacity 0.2s ease, background 0.15s ease;
 	}
@@ -462,16 +461,15 @@
 		height: 10px;
 		border-left: 2px solid var(--text-secondary);
 		border-top: 2px solid var(--text-secondary);
-		border-radius: 3px 0 0 0;
 	}
 
 	.overlay-container:hover .resize-tab {
-		opacity: 0.75;
+		opacity: 1;
 	}
 
 	.resize-tab:hover {
 		opacity: 1;
-		background: var(--bg-tertiary);
+		background: var(--z-hi);
 	}
 
 	/* Control rail: exit / camera / lock, revealed on hover */
@@ -488,19 +486,10 @@
 	.rail-btn {
 		width: 32px;
 		height: 32px;
-		border: 1px solid transparent;
-		border-radius: 8px;
-		background: var(--control-bg);
-		color: var(--text-secondary);
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		box-shadow: var(--shadow-sm);
+		padding: 0;
 		opacity: 0;
 		pointer-events: none;
-		transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease,
-			box-shadow 0.15s ease, transform 0.15s ease;
+		transition: opacity 0.15s ease, transform 80ms ease-out, box-shadow 80ms ease-out;
 	}
 
 	.overlay-container:hover .rail-btn,
@@ -510,12 +499,8 @@
 		pointer-events: auto;
 	}
 
-	.rail-btn:hover {
-		opacity: 1;
-		color: var(--text-primary);
-		background: color-mix(in srgb, var(--bg-tertiary), var(--text-primary) 8%);
-		box-shadow: var(--shadow-md);
-		transform: none;
+	.rail-btn:hover:not(.rail-btn-active, .rail-btn-danger) {
+		background: var(--z-hi);
 	}
 
 	/* Armed quit confirmation stays visible until it expires or is confirmed */
@@ -523,7 +508,8 @@
 	.overlay-container:hover .rail-btn-danger {
 		opacity: 1;
 		pointer-events: auto;
-		color: var(--danger, #e5484d);
+		background: var(--color-error-bg);
+		color: var(--color-error-text);
 		border-color: currentColor;
 	}
 
@@ -532,6 +518,7 @@
 	.overlay-container:hover .rail-btn-active {
 		opacity: 1;
 		pointer-events: auto;
+		background: var(--z-hi);
 		color: var(--color-signal-text);
 	}
 
@@ -553,10 +540,9 @@
 		align-items: center;
 		max-width: calc(100% - 24px);
 		padding: 6px;
-		border: 1px solid var(--border-light);
-		border-radius: 12px;
-		background: var(--control-bg);
-		box-shadow: var(--shadow-md);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		background: var(--z-paper);
+		box-shadow: var(--z-shadow-raised);
 	}
 
 	.chat-bar-container {
@@ -571,6 +557,78 @@
 		animation: slideUp 0.2s ease-out;
 	}
 
+	/* Shared children keep their markup; these treatments only apply in the overlay. */
+	.overlay-container .overlay-camera-anchor :global(.camera-panel) {
+		width: min(300px, calc(100vw - 6rem));
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
+		background: var(--z-paper);
+		box-shadow: var(--z-shadow-raised);
+		backdrop-filter: none;
+	}
+	.overlay-camera-anchor :global(:is(.panel-title, .group-label, .control-value)) {
+		font: 800 12px/1.3 var(--font-display);
+	}
+	.overlay-camera-anchor :global(.camera-panel .btn) {
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
+		background: var(--z-hi);
+		color: var(--color-text);
+		box-shadow: var(--z-shadow-raised);
+	}
+	.overlay-camera-anchor :global(.camera-panel .btn:active:not(:disabled)) {
+		box-shadow: 1px 1px 0 var(--z-shadow);
+		transform: translate(2px, 2px);
+	}
+
+	.chat-bar-container :global(.input-wrapper) {
+		--chat-frame-width: var(--z-stroke-width);
+		--chat-frame-color: var(--z-ink);
+		--chat-frame-radius: var(--z-radius);
+		background: var(--z-hi);
+		box-shadow: var(--z-shadow-raised);
+	}
+	.chat-bar-container :global(.input-wrapper:is(.recording, .transcribing)) {
+		border-color: var(--color-signal-text);
+		border-style: dashed;
+	}
+	.chat-bar-container :global(.chat-input textarea::placeholder) {
+		color: var(--color-text-muted);
+	}
+	.chat-bar-container :global(.chat-input .voice-btn) {
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
+		background: var(--z-paper);
+		color: var(--color-text);
+		box-shadow: var(--z-shadow-raised);
+	}
+	.chat-bar-container :global(.chat-input .send-btn) {
+		width: 54px;
+		border-radius: var(--z-radius);
+		background: transparent;
+		color: var(--color-on-signal);
+		isolation: isolate;
+	}
+	/* Clip the signal paint, not the button or its keyboard focus ring. */
+	.chat-bar-container :global(.chat-input .send-btn::before) {
+		content: '';
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		background: var(--overlay-send-paint, var(--color-signal));
+		clip-path: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+	}
+	.chat-bar-container :global(.chat-input .send-btn:hover:not(:disabled)) {
+		--overlay-send-paint: var(--accent-hover);
+		background: transparent;
+	}
+	.chat-bar-container :global(.chat-input :is(.voice-btn, .send-btn):active:not(:disabled)) {
+		transform: translate(2px, 2px);
+	}
+	.chat-bar-container :global(.chat-input .voice-btn:active:not(:disabled)) {
+		box-shadow: 1px 1px 0 var(--z-shadow);
+	}
+
 	@keyframes slideUp {
 		from {
 			opacity: 0;
@@ -583,7 +641,13 @@
 	}
 
 	.overlay-wake-status { position: fixed; top: 48px; right: 12px; z-index: 70; }
-	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--control-bg); border: 1px solid var(--color-error); color: var(--text-primary); border-radius: 8px; font-size: 13px; z-index: 100; }
+	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--color-error-bg); border: var(--z-stroke-width) solid var(--color-error-text); color: var(--color-error-text); box-shadow: var(--z-shadow-raised); font-size: 13px; z-index: 100; }
 	@media (hover: none), (pointer: coarse) { .rail-btn { opacity: 1; pointer-events: auto; width: 44px; height: 44px; } .overlay-camera-anchor { right: 68px; } }
-	@media (prefers-reduced-motion: reduce) { .rail-btn, .overlay-frame, .resize-tab { transition: none; } .chat-bar-container { animation: none; } }
+	@media (prefers-reduced-motion: reduce) {
+		.rail-btn, .overlay-frame, .resize-tab,
+		.overlay-camera-anchor :global(.camera-panel .btn),
+		.chat-bar-container :global(.input-wrapper),
+		.chat-bar-container :global(.chat-input .mic-btn) { transition: none; }
+		.chat-bar-container, .overlay-container .overlay-camera-anchor :global(.camera-panel) { animation: none; }
+	}
 </style>

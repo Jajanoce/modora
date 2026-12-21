@@ -31,7 +31,7 @@
 			<span class="listening-text">Listening</span>
 		</div>
 		<button
-			class="floating-mic-btn recording"
+			class="z-btn z-btn--signal floating-mic-btn recording"
 			onclick={handleClick}
 			aria-label="Stop recording"
 			title="Stop recording"
@@ -48,7 +48,7 @@
 			<span class="listening-text">Transcribing...</span>
 		</div>
 		<button
-			class="floating-mic-btn transcribing"
+			class="z-btn floating-mic-btn transcribing"
 			disabled
 			aria-label="Transcribing"
 		>
@@ -59,7 +59,7 @@
 	</div>
 {:else}
 	<button
-		class="floating-mic-btn"
+		class="z-btn floating-mic-btn"
 		onclick={handleClick}
 		aria-label="Quick voice input"
 		title="Quick voice input"
@@ -74,53 +74,16 @@
 	.floating-mic-btn {
 		width: 36px;
 		height: 36px;
-		border-radius: var(--control-radius, var(--radius-md));
-		background: var(--control-bg);
-		border: 1px solid transparent;
-		color: var(--text-secondary);
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		box-shadow: var(--shadow-sm);
-		transition: color 0.15s ease, background 0.15s ease,
-			box-shadow 0.15s ease, transform 0.15s ease;
+		padding: 0;
 		position: relative;
 	}
 
-	.floating-mic-btn:hover:not(:disabled) {
-		color: var(--text-primary);
-		background: color-mix(in srgb, var(--bg-tertiary), var(--text-primary) 8%);
-		box-shadow: var(--shadow-md);
-		transform: translateY(-1px);
-	}
-
-	.floating-mic-btn:focus-visible {
-		outline: none;
-		color: var(--text-primary);
-		box-shadow: 0 0 0 3px var(--accent-muted);
-	}
-
-	.floating-mic-btn:active:not(:disabled) {
-		transform: translateY(0) scale(0.96);
-		box-shadow: var(--shadow-sm);
-	}
-
-	.floating-mic-btn.recording {
-		background: var(--accent);
-		color: var(--accent-contrast);
-		box-shadow: none;
-	}
-
-	.floating-mic-btn.recording:hover {
-		background: var(--accent-hover);
-		color: var(--accent-contrast);
-	}
+	.floating-mic-btn:hover:not(:disabled, .recording) { background: var(--z-hi); }
+	.floating-mic-btn.recording:hover { background: var(--accent-hover); }
 
 	.floating-mic-btn.transcribing {
-		background: var(--bg-secondary);
-		color: var(--text-tertiary);
-		box-shadow: var(--shadow-sm);
+		background: var(--z-hi);
+		color: var(--color-text-muted);
 		cursor: wait;
 	}
 
@@ -170,30 +133,28 @@
 
 	.listening-pill {
 		padding: 0.25rem 0.75rem;
-		border-radius: var(--radius-full);
 		display: flex;
 		align-items: center;
 		gap: 0.375rem;
-		font-size: 0.6875rem;
-		font-weight: 600;
+		font: 800 11px/1.3 var(--font-display);
 		letter-spacing: 0.02em;
 		white-space: nowrap;
-		background: var(--control-bg);
-		border: 1px solid transparent;
-		color: var(--text-secondary);
-		box-shadow: var(--shadow-sm);
+		background: var(--z-paper);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		color: var(--color-signal-text);
+		box-shadow: 2px 2px 0 var(--z-shadow);
 		animation: pill-appear 0.25s ease-out;
 	}
 
 	.transcribing-pill {
-		color: var(--text-tertiary);
+		color: var(--color-text-muted);
 	}
 
 	.listening-dot {
 		width: 6px;
 		height: 6px;
 		border-radius: 50%;
-		background: var(--accent);
+		background: currentColor;
 		animation: dot-blink 1.2s ease-in-out infinite;
 	}
 
@@ -213,4 +174,7 @@
 		}
 	}
 	@media (pointer: coarse) { button { min-width: 44px; min-height: 44px; } }
+	@media (prefers-reduced-motion: reduce) {
+		.pulse-ring, .listening-pill, .listening-dot, .floating-mic-btn.transcribing .icon-inner { animation: none; }
+	}
 </style>

@@ -52,6 +52,65 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 	await overlay.close();
 });
 
+for (const theme of [
+	{ mode: 'light', paper: 'rgb(250, 249, 246)', field: 'rgb(244, 242, 237)', ink: 'rgb(22, 22, 21)', shadow: 'rgb(22, 22, 21)', focus: 'rgb(22, 22, 21)' },
+	{ mode: 'dark', paper: 'rgb(29, 29, 27)', field: 'rgb(35, 35, 33)', ink: 'rgb(207, 203, 194)', shadow: 'rgb(5, 5, 5)', focus: 'rgb(255, 110, 56)' }
+]) {
+	test(`overlay chrome uses Modora recipes in ${theme.mode}`, async ({ page }) => {
+		await page.addInitScript(({ mode, withoutAvatar }) => {
+			localStorage.setItem('colorMode', mode);
+			if (withoutAvatar) (globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
+		}, { mode: theme.mode, withoutAvatar: !process.env.VISUAL_REVIEW });
+		await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort());
+		await page.goto('/overlay');
+		await waitForHydration(page);
+
+		for (const selector of ['html', 'body', '.overlay-app', '.overlay-container', '.overlay-frame']) {
+			await expect(page.locator(selector)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		}
+		const expectFrame = async (element: ReturnType<typeof page.locator>, background: string) => {
+			await expect(element).toHaveCSS('border-radius', '0px');
+			await expect(element).toHaveCSS('border-top', `2px solid ${theme.ink}`);
+			await expect(element).toHaveCSS('background-color', background);
+			await expect(element).toHaveCSS('box-shadow', `${theme.shadow} 3px 3px 0px 0px`);
+		};
+		const camera = page.getByRole('button', { name: 'Camera settings', exact: true });
+		const chat = page.getByRole('button', { name: 'Open chat', exact: true });
+		await expectFrame(camera, theme.paper);
+		await expectFrame(chat, theme.paper);
+		await expectFrame(page.getByRole('button', { name: 'Quick voice input' }), theme.paper);
+		await expectFrame(page.locator('.chat-controls'), theme.paper);
+		await camera.focus();
+		await expect(camera).toHaveCSS('outline', `${theme.focus} solid 3px`);
+		await expect(camera).toHaveCSS('outline-offset', '3px');
+		await camera.press('Enter');
+		const panel = page.getByRole('dialog', { name: 'Camera settings' });
+		await expectFrame(panel, theme.paper);
+		await expect(panel).toHaveCSS('backdrop-filter', 'none');
+		await expect(panel.getByRole('button', { name: 'Reset camera' })).toBeDisabled();
+		const zoom = panel.getByRole('slider', { name: /Zoom/ });
+		await zoom.focus();
+		await snap(page, `overlay-camera-${theme.mode}.png`, { omitBackground: true, animations: 'disabled' });
+		await zoom.press('ArrowRight');
+		await expect(panel.getByRole('button', { name: 'Reset camera' })).toBeEnabled();
+		await panel.getByRole('button', { name: 'Reset camera' }).click();
+		await expect(panel.getByRole('button', { name: 'Reset camera' })).toBeDisabled();
+		await page.keyboard.press('Escape');
+		await expect(panel).toHaveCount(0);
+
+		await chat.click();
+		const input = page.getByRole('textbox', { name: 'Message', exact: true });
+		const send = page.getByRole('button', { name: 'Send message', exact: true });
+		await expect(send).toBeDisabled();
+		await input.fill('Hello, Modora.');
+		await expect(send).toBeEnabled();
+		await expectFrame(page.locator('.chat-bar-container .input-wrapper'), theme.field);
+		await expect(send).toHaveCSS('color', theme.mode === 'light' ? 'rgb(22, 22, 21)' : 'rgb(19, 19, 18)');
+		await expect(send).toHaveCSS('width', '54px');
+		await snap(page, `overlay-composer-${theme.mode}.png`, { omitBackground: true, animations: 'disabled' });
+	});
+}
+
 test('the overlay reply stays a docked bubble without the Companion chat recipes', async ({ page }) => {
 	await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort());
 	await page.route('**/api/chat', (route) =>
