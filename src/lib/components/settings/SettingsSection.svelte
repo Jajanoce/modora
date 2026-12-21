@@ -35,4 +35,21 @@
 	.outlined header { margin-left: 0; }
 	.outlined .settings-group { background: var(--bg-secondary); }
 	@media (max-width: 640px) { header { margin-left: 12px; } .settings-group { padding: 12px; } }
+
+	/* Only the Settings shell opts into the V3 section presentation. */
+	:global(.settings-layout) .settings-section { counter-increment: settings-card; }
+	:global(.settings-layout) header { min-height: 28px; margin: 0 0 12px; padding-right: 5px; }
+	:global(.settings-layout) h3 {
+		display: flex; align-items: baseline; gap: 9px;
+		color: var(--ink); font: 700 12px/1.3 var(--font-display);
+		letter-spacing: .14em; text-transform: uppercase;
+	}
+	:global(.settings-layout) h3::before {
+		content: counter(settings-card, decimal-leading-zero) / '';
+		color: var(--color-signal-text); font-size: 11px; letter-spacing: .08em;
+	}
+	:global(.settings-layout) .settings-section .settings-group {
+		border: var(--z-stroke-width) solid var(--edge); background: var(--l2);
+		box-shadow: var(--sh-card); margin: 0 5px 5px 0; padding: 18px;
+	}
 </style>

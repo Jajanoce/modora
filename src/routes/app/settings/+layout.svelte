@@ -4,7 +4,7 @@
 	import './settings-page.css';
 	import { page } from '$app/stores';
 	import * as m from '$lib/paraglide/messages';
-	import ZQuarter from '$lib/components/visual-identity/ZQuarter.svelte';
+	import SettingsTones from '$lib/components/visual-identity/SettingsTones.svelte';
 	import { localPath } from '$lib/config/links';
 	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
 	import { mcpStore } from '$lib/stores/mcp.svelte';
@@ -45,7 +45,7 @@
 
 <div class="settings-layout">
 	<aside class="sidebar">
-		<ZQuarter corner="bl" radius={150} innerRadius={104} />
+		<SettingsTones surface="sidebar" />
 		<div class="rail-top">
 			<a href={localPath('app')} class="back-button z-btn z-btn--small">
 				<span><span aria-hidden="true">←</span>{m.settings_back()}</span><kbd aria-hidden="true">esc</kbd>
@@ -77,6 +77,7 @@
 		</div>
 	</aside>
 	<main class="content">
+		<SettingsTones surface="canvas" />
 		<header class="settings-topbar" aria-label="Settings breadcrumb">
 			<span class="settings-location">Settings{#if currentPage}{' '}<span aria-hidden="true">/</span>{' '}<strong>{currentPage}</strong>{/if}</span>
 		</header>
@@ -96,18 +97,18 @@
 		background: var(--z-side);
 		border-right: 1px solid var(--hairline);
 	}
-	.sidebar :global(.z-quarter) { z-index: -1; }
 	.rail-top { padding: 16px 22px 16px 14px; border-bottom: 1px solid var(--hairline); }
 	.back-button {
 		width: 100%; min-height: 34px; justify-content: space-between; gap: 8px;
-		border-width: 1px; color: var(--ink-2); text-decoration: none; white-space: nowrap;
+		border: 1px solid var(--btn-edge); color: var(--ink-2); text-decoration: none; white-space: nowrap;
 	}
 	.back-button > span { display: flex; align-items: center; gap: 6px; }
 	.back-button:hover { background: var(--l4); color: var(--ink); }
 	.rail-heading {
 		padding: 14px 18px 8px;
-		color: var(--ink-2);
-		font: 600 10px/1.3 var(--font-display);
+		color: var(--ink-3);
+		font: 10px/1.3 var(--font-display);
+		font-weight: inherit;
 		letter-spacing: .16em; text-transform: uppercase;
 	}
 	.settings-search {
@@ -140,7 +141,7 @@
 	}
 	.nav-item[aria-current='page'] {
 		background: var(--color-signal);
-		border-color: var(--z-ink);
+		border-color: var(--act-edge);
 		box-shadow: var(--z-shadow-raised);
 		color: var(--color-on-signal);
 		font-weight: 700;
@@ -154,7 +155,7 @@
 	.rail-glyph { display: grid; grid-template-columns: repeat(3, 4px); gap: 3px; }
 	.rail-glyph span { width: 4px; height: 4px; background: var(--ink-3); opacity: .55; }
 	.rail-glyph .lit { background: var(--color-signal); opacity: 1; }
-	.content { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+	.content { position: relative; isolation: isolate; flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 	.settings-topbar { flex: none; padding: 21px 36px 16px; border-bottom: 1px solid var(--hairline); }
 	.settings-location {
 		display: flex; gap: 8px; color: var(--ink-2);
@@ -163,7 +164,6 @@
 	.settings-location strong { color: var(--ink); font-weight: 700; }
 	.settings-content {
 		flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column;
-		padding: 20px 22px 36px;
 	}
 	@media (max-width: 767px) {
 		.settings-layout { flex-direction: column; }
@@ -175,6 +175,5 @@
 		.nav-item { min-height: 44px; }
 		.rail-footer { display: none; }
 		.settings-topbar { padding: 8px 16px; }
-		.settings-content { padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
 	}
 </style>

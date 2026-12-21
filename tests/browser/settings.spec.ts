@@ -81,7 +81,7 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 	const themes = page.getByRole('group', { name: 'Color theme' });
 	for (const [label, mode, side, ink, shadow, onSignal, focus] of [
 		['Light', 'day', '237, 235, 229', '22, 22, 21', '22, 22, 21', '22, 22, 21', '22, 22, 21'],
-		['Dark', 'night', '31, 31, 29', '207, 203, 194', '10, 10, 9', '17, 17, 16', '255, 110, 56']
+		['Dark', 'night', '31, 31, 29', '255, 90, 31', '10, 10, 9', '17, 17, 16', '255, 110, 56']
 	]) {
 		await themes.getByRole('button', { name: label, exact: true }).click();
 		const sidebar = page.locator('.sidebar');
@@ -100,12 +100,12 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 		expect.soft(box.x - railBox.x).toBeLessThan(24);
 		expect.soft(box.width).toBeGreaterThan(190);
 		expect.soft(box.y + box.height).toBeLessThan(searchBox.y);
-		const quarter = sidebar.locator('.z-quarter');
-		await expect(quarter).toHaveAttribute('width', '150');
-		await expect(quarter).toHaveCSS('bottom', '0px');
-		await expect(quarter).toHaveCSS('left', '0px');
+		const tones = sidebar.locator('.settings-tones--sidebar');
+		await expect(tones).toHaveAttribute('width', '236');
+		await expect(tones).toHaveCSS('bottom', '0px');
+		await expect(tones).toHaveCSS('left', '0px');
 		await expect(display).toHaveCSS('min-height', '34px');
-		await expect(sidebar.locator('.z-quarter__ring')).toHaveAttribute('r', '104');
+		await expect(tones.locator('circle[fill="none"]')).toHaveCount(3);
 		await expect(display).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 		await expect(display).toHaveCSS('color', `rgb(${onSignal})`);
 		await expect.soft(display).toHaveCSS('border-top', `1px solid rgb(${ink})`);
@@ -218,6 +218,166 @@ test('Settings rail stacks and keeps the active link usable on narrow screens', 
 	const box = (await rail.boundingBox())!;
 	expect(box.y + box.height).toBeLessThanOrEqual((await heading.boundingBox())!.y);
 });
+
+test('T9c Settings frame applies to all eleven route roots', async ({ page }) => {
+	await openApp(page);
+	for (const route of ['persona', 'display', 'animations', 'llm', 'tts', 'stt', 'mcp', 'memory', 'data', 'mods', 'developer']) {
+		await page.goto(`/app/settings/${route}`);
+		await waitForHydration(page);
+		const root = page.locator('.settings-content > *');
+		await expect(root).toHaveCount(1);
+		for (const [width, padding] of [[1440, '30px 36px 56px'], [390, '16px 16px 24px']] as const) {
+			await page.setViewportSize({ width, height: 844 });
+			await expect.soft(root, `${route} at ${width}px`).toHaveCSS('padding', padding, { timeout: 1000 });
+			await expect.soft(root, `${route} at ${width}px`).toHaveCSS('max-width', route === 'memory' ? '1200px' : '1040px', { timeout: 1000 });
+		}
+	}
+});
+
+for (const theme of ['light', 'dark'] as const) {
+	test(`T9c Settings motifs are painted and inert in ${theme}`, async ({ page }) => {
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		await page.emulateMedia({ colorScheme: theme });
+		await page.goto('/app/settings/display');
+		await waitForHydration(page);
+		// Well inside the innermost circle, between the navigation and the footer.
+		const png = await page.screenshot({ clip: { x: 16, y: 950, width: 1, height: 1 }, scale: 'css' });
+		const pixel = await page.evaluate(async base64 => {
+			const img = new Image();
+			img.src = `data:image/png;base64,${base64}`;
+			await img.decode();
+			const ctx = document.createElement('canvas').getContext('2d')!;
+			ctx.drawImage(img, 0, 0);
+			return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+		}, png.toString('base64'));
+		expect(pixel).toEqual(theme === 'dark' ? [56, 55, 49, 255] : [218, 213, 197, 255]);
+
+		const motifs = page.locator('svg.settings-tones');
+		for (const width of [1440, 1000, 390]) {
+			await page.setViewportSize({ width, height: 844 });
+			await expect(motifs).toHaveCount(2);
+			for (const svg of await motifs.all()) {
+				await expect(svg).toHaveAttribute('aria-hidden', 'true');
+				await expect(svg).toHaveCSS('z-index', '-1');
+				const hits = await svg.evaluate(el => {
+					const box = el.getBoundingClientRect();
+					const parent = el.parentElement!.getBoundingClientRect();
+					const left = Math.max(0, box.left, parent.left), right = Math.min(innerWidth, box.right, parent.right);
+					const top = Math.max(0, box.top, parent.top), bottom = Math.min(innerHeight, box.bottom, parent.bottom);
+					if (right <= left || bottom <= top) throw new Error('SVG has no visible sampling area');
+					return Array.from({ length: 25 }, (_, i) => {
+						const x = left + (i % 5 + .5) * (right - left) / 5;
+						const y = top + (Math.floor(i / 5) + .5) * (bottom - top) / 5;
+						return document.elementFromPoint(x, y)?.closest('svg.settings-tones') != null;
+					});
+				});
+				expect(hits, `${width}px`).toEqual(Array(25).fill(false));
+				await expect(svg).toHaveCSS('pointer-events', 'none');
+			}
+		}
+	});
+
+	test(`T9c Settings frame, sections and tonal motifs in ${theme}`, async ({ page }) => {
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		await page.emulateMedia({ colorScheme: theme });
+		await page.goto('/app/settings/display');
+		await waitForHydration(page);
+		const dark = theme === 'dark';
+		const frame = page.locator('.display-page');
+		const sections = frame.locator(':scope > .settings-section');
+		await expect.soft(frame).toHaveCSS('max-width', '1040px', { timeout: 1000 });
+		await expect.soft(frame).toHaveCSS('padding', '30px 36px 56px', { timeout: 1000 });
+		await expect.soft(frame).toHaveCSS('gap', '30px 28px', { timeout: 1000 });
+		const boxes = await sections.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+		const [appearance, chat, typing, behavior] = boxes;
+		expect.soft(appearance.width).toBe(chat.width);
+		expect.soft(typing.y).toBe(behavior.y);
+		expect.soft(behavior.left - typing.right).toBe(28);
+		expect.soft(typing.width).toBeCloseTo((appearance.width - 28) * .425, 0);
+		for (const [i, title] of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior'].entries()) {
+			const section = sections.nth(i);
+			const heading = section.getByRole('heading', { name: title, exact: true });
+			const card = section.locator(':scope > .settings-group');
+			await expect.soft(heading).toHaveCSS('text-transform', 'uppercase', { timeout: 1000 });
+			await expect.soft(heading).toHaveCSS('font-family', /JetBrains Mono/, { timeout: 1000 });
+			await expect.soft(heading).toHaveCSS('font-size', '12px', { timeout: 1000 });
+			await expect.soft(heading).toHaveCSS('letter-spacing', '1.68px', { timeout: 1000 });
+			await expect.soft(heading).toHaveCSS('gap', '9px', { timeout: 1000 });
+			await expect.soft(card).toHaveCSS('padding', '18px', { timeout: 1000 });
+			const index = await heading.evaluate(el => {
+				const style = getComputedStyle(el, '::before');
+				return [style.content, style.color, style.fontSize, style.letterSpacing];
+			});
+			expect.soft(index).toEqual(['counter(settings-card, decimal-leading-zero) / ""', dark ? 'rgb(255, 122, 71)' : 'rgb(192, 58, 7)', '11px', '0.88px']);
+			await expect(card).toHaveCount(1);
+			await expect.soft(card).toHaveCSS('background-color', dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)', { timeout: 1000 });
+			expect.soft((await section.locator('header').boundingBox())!.y).toBeLessThan((await card.boundingBox())!.y);
+			await expect.soft(section).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)', { timeout: 1000 });
+		}
+		const reset = sections.nth(1).getByRole('button', { name: 'Reset to defaults' });
+		await expect(sections.nth(1).locator('header').getByRole('button', { name: 'Reset to defaults' })).toBeVisible();
+		await reset.click({ trial: true });
+
+		const back = page.getByRole('link', { name: 'Back', exact: true });
+		await expect.soft(back).toHaveCSS('border-top', `1px solid ${dark ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)'}`, { timeout: 1000 });
+		await expect.soft(page.locator('.nav-item[aria-current]')).toHaveCSS('border-top-color', dark ? 'rgb(255, 90, 31)' : 'rgb(22, 22, 21)', { timeout: 1000 });
+		const railHeading = page.locator('.rail-heading');
+		await expect.soft(railHeading).toHaveCSS('color', dark ? 'rgb(124, 121, 111)' : 'rgb(127, 123, 114)', { timeout: 1000 });
+		expect.soft(await railHeading.evaluate(el => getComputedStyle(el).fontWeight)).toBe(await railHeading.evaluate(el => getComputedStyle(el.parentElement!).fontWeight));
+
+		for (const [surface, width, height, cx, cy, fills, rings, arc, opacity, rect] of [
+			['sidebar', 236, 300, 0, 300, [262, 196, 134, 76], [196, 134, 76], 'M 0 118 A 182 182 0 0 1 128 300', '.55', [124, 296, 8, 4]],
+			['canvas', 780, 780, 740, 740, [600, 470, 350, 235, 125], [600, 470, 350, 235], 'M 715 451 A 290 290 0 0 0 451 715', '.6', [447, 711, 8, 8]]
+		] as const) {
+			const svg = page.locator(`svg.settings-tones--${surface}`);
+			await expect.soft(svg).toHaveAttribute('viewBox', `0 0 ${width} ${height}`, { timeout: 1000 });
+			if (!(await svg.count())) continue;
+			await expect(svg).toHaveAttribute('aria-hidden', 'true');
+			await expect(svg).toHaveCSS('pointer-events', 'none');
+			await expect(svg).toHaveCSS('bottom', '0px');
+			await expect(svg).toHaveCSS(surface === 'sidebar' ? 'left' : 'right', '0px');
+			const circles = await svg.locator('circle').evaluateAll(els => els.map(el =>
+				['cx', 'cy', 'r'].map(key => Number(el.getAttribute(key)))));
+			expect(circles).toEqual([...fills, ...rings].map(r => [cx, cy, r]));
+			const tones = await svg.locator('circle').evaluateAll((els, count) => {
+				const ctx = document.createElement('canvas').getContext('2d')!;
+				return els.slice(0, count).map(el => { ctx.fillStyle = getComputedStyle(el).fill; return ctx.fillStyle; });
+			}, fills.length);
+			expect(tones).toEqual(surface === 'sidebar'
+				? (dark ? ['#252421', '#2a2a26', '#30302b', '#383731'] : ['#e9e6de', '#e5e1d7', '#e0dccf', '#dad5c5'])
+				: (dark ? ['#20201d', '#262622', '#2d2d28', '#36352f', '#403e37'] : ['#eeece6', '#e9e6dd', '#e3e0d4', '#dcd7c8', '#d4cebb']));
+			await expect(svg.locator('circle').last()).toHaveCSS('stroke', dark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(22, 22, 21, 0.06)');
+			const path = svg.locator('path');
+			await expect(path).toHaveAttribute('d', arc);
+			await expect(path).toHaveAttribute('stroke-opacity', opacity);
+			await expect(path).toHaveCSS('stroke', 'rgb(255, 90, 31)');
+			await expect(path).toHaveCSS('stroke-width', '1.5px');
+			expect(await svg.locator('rect').evaluate(el => ['x', 'y', 'width', 'height'].map(key => Number(el.getAttribute(key))))).toEqual(rect);
+		}
+
+		const capture = async (name: string) => {
+			const dir = process.env.MODORA_SETTINGS_CAPTURES;
+			if (dir) await page.screenshot({ animations: 'disabled', path: `${dir}/${theme}-settings-${name}.png` });
+		};
+		await capture('display');
+		await page.setViewportSize({ width: 390, height: 844 });
+		const narrow = await sections.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
+		expect(narrow[2].left).toBe(narrow[3].left);
+		expect(narrow[2].bottom).toBeLessThan(narrow[3].top);
+		await capture('display-narrow');
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		await page.getByRole('link', { name: 'Animations', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Your animations' })).toBeVisible();
+		await capture('animations');
+		if (process.env.MODORA_SETTINGS_CAPTURES) {
+			await page.getByRole('link', { name: 'Developer', exact: true }).click();
+			await expect(page.getByRole('heading', { name: 'Developer Tools' })).toBeVisible();
+			await capture('developer');
+			await page.setViewportSize({ width: 390, height: 844 });
+			await capture('developer-narrow');
+		}
+	});
+}
 
 // Composite computed colors over their actual solid backgrounds before WCAG luminance.
 async function contrast(target: Locator, property: 'color' | 'borderTopColor' | 'outlineColor', outside = false) {
@@ -481,7 +641,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(menu).toHaveCSS('background-color', paper);
 		await menu.getByRole('menuitem', { name: 'OpenAI-Compatible' }).click();
 		await expect(page.getByRole('button', { name: 'OpenAI-Compatible', exact: true })).toHaveCSS('background-color', field);
-		await expect(page.locator('.settings-section').first()).toHaveCSS('box-shadow', / 5px 5px 0px 0px, .* 6px 6px 0px 0px,/);
+		await expect(page.locator('.settings-section > .settings-group').first()).toHaveCSS('box-shadow', / 5px 5px 0px 0px, .* 6px 6px 0px 0px,/);
 		const advanced = page.getByText('Advanced Parameters', { exact: true });
 		const disclosure = page.locator('details').filter({ has: advanced });
 		await expect(disclosure).toHaveCSS('border-radius', '0px');
@@ -492,7 +652,7 @@ for (const theme of ['light', 'dark'] as const) {
 
 		await page.goto('/app/settings/tts');
 		await expect(page.getByRole('heading', { name: 'Primary voice', exact: true })).toBeVisible();
-		await expect(page.locator('.settings-section').filter({ hasText: 'Primary voice' }).last()).toHaveCSS('background-color', paper);
+		await expect(page.locator('.settings-section').filter({ hasText: 'Primary voice' }).last().locator(':scope > .settings-group')).toHaveCSS('background-color', paper);
 		await expect(page.getByRole('radio', { name: 'Cloned', exact: true }).first().locator('..')).toHaveCSS('border-top-width', '2px');
 		await expect(page.getByRole('button', { name: 'Regenerate', exact: false }).first()).toHaveCSS('border-radius', '0px');
 		await snap(page, `t7a-tts-${theme}.png`);
@@ -895,7 +1055,7 @@ for (const theme of ['light', 'dark'] as const) {
 			const active = page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: label, exact: true });
 			await expect(active).toHaveAttribute('aria-current', 'page');
 			await expect(active.locator('.z-num')).toHaveText(/^0[1-9]$/);
-			const card = page.locator(route === 'memory' ? '.memory-graph' : '.settings-section').first();
+			const card = page.locator(route === 'memory' ? '.memory-graph' : '.settings-section > .settings-group').first();
 			await expect(card).toHaveCSS('background-color', paper);
 			await expect(card).toHaveCSS('border-top', `2px solid ${dark ? 'rgb(60, 59, 54)' : ink}`);
 			await expect(card).toHaveCSS('border-radius', '0px');
@@ -1046,7 +1206,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(clear).toBeVisible();
 
 		const dark = theme === 'dark';
-		const card = page.locator('.settings-section').first();
+		const card = page.locator('.settings-section > .settings-group').first();
 		await expect(card).toHaveCSS('border-top-width', '2px');
 		await expect(card).toHaveCSS('border-radius', '0px');
 		const [paper, shadow] = await card.evaluate(el => {
@@ -1108,7 +1268,7 @@ for (const mode of ['light', 'dark'] as const) {
 		const rgb = (value: string) => `rgb(${value})`;
 		await page.emulateMedia({ colorScheme: mode, reducedMotion: 'reduce' });
 		await page.goto('/app/settings/display');
-		const card = page.locator('.settings-section').first();
+		const card = page.locator('.settings-section > .settings-group').first();
 		const input = page.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' });
 		await expect.soft(page.locator('.settings-layout')).toHaveCSS('background-color', rgb(dark ? '26, 26, 24' : '243, 242, 238'));
 		await expect.soft(page.locator('.sidebar')).toHaveCSS('background-color', rgb(dark ? '31, 31, 29' : '237, 235, 229'));
@@ -1120,7 +1280,7 @@ for (const mode of ['light', 'dark'] as const) {
 			await expect.soft(control).toHaveCSS('border-radius', '0px');
 		}
 		await expect.soft(page.locator('.display-page h2')).toHaveCSS('font-family', /^Rubik/);
-		await expect.soft(card.locator('h3')).toHaveCSS('font-family', /^"JetBrains Mono"/);
+		await expect.soft(page.locator('.settings-section > header h3').first()).toHaveCSS('font-family', /^"JetBrains Mono"/);
 		const plate = rgb(dark ? '58, 57, 51' : '184, 179, 164');
 		const seam = rgb(dark ? '10, 10, 9' : '22, 22, 21');
 		await expect.soft(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);

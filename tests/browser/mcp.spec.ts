@@ -74,7 +74,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await waitForHydration(page);
 		await page.getByRole('button', { name: 'Add Server', exact: true }).press('Enter');
 		const dark = theme === 'dark';
-		const card = page.locator('.settings-section').first();
+		const card = page.locator('.settings-section > .settings-group').first();
 		await expect(card).toHaveCSS('background-color', dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)');
 		await expect(card).toHaveCSS('border-top-width', '2px');
 		await expect(card).toHaveCSS('border-radius', '0px');

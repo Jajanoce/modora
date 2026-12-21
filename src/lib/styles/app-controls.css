@@ -648,7 +648,7 @@ html:has(.app, .overlay-app) :where(body *:not(svg, svg *))::after {
 	border-radius: 0 !important;
 }
 
-html:has(.app, .overlay-app) .settings-layout :is(.settings-section, .section, .memory-graph) {
+html:has(.app, .overlay-app) .settings-layout :is(.section, .memory-graph) {
 	border-color: var(--edge);
 	box-shadow: var(--sh-card);
 	margin-right: 5px;

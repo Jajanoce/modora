@@ -1,11 +1,49 @@
-/* T3 settings pages use one readable column, grouped rows, and restrained headings.
-   position: relative keeps sr-only labels inside the scroller; without it they
-   anchor to the viewport and the whole window scrolls behind the page. */
-.settings-layout .settings-content > :is(.page, .display-page, .character-screen, .dev-layout) {
-	position: relative; width: 100%; max-width: 960px; margin: 0 auto; min-height: 0; height: 100%; overflow-y: auto;
+/* Resting V3 prototype circle palette: its sRGB L1/L0 tints at medio intensity. */
+.settings-layout {
+	--sb1: #e9e6de; --sb2: #e5e1d7; --sb3: #e0dccf; --sb4: #dad5c5;
+	--cv1: #eeece6; --cv2: #e9e6dd; --cv3: #e3e0d4; --cv4: #dcd7c8; --cv5: #d4cebb;
+	--sb-line: rgba(22, 22, 21, .06); --cv-line: var(--sb-line);
+	--btn-edge: var(--edge); --act-edge: var(--ink);
 }
-.settings-layout :is(.page, .display-page) { display: flex; flex-direction: column; gap: 28px; padding-bottom: 24px; }
-.settings-layout .page-header { flex-shrink: 0; margin-bottom: 0; padding: 0 16px; }
+html.dark .settings-layout {
+	--sb1: #252421; --sb2: #2a2a26; --sb3: #30302b; --sb4: #383731;
+	--cv1: #20201d; --cv2: #262622; --cv3: #2d2d28; --cv4: #36352f; --cv5: #403e37;
+	--sb-line: rgba(255, 255, 255, .04);
+	--act-edge: var(--color-signal);
+}
+
+/* Keep sr-only labels anchored to the existing page scroller. */
+.settings-layout .settings-content > * {
+	position: relative; box-sizing: border-box; width: 100%; margin: 0 auto;
+	min-height: 0; height: 100%;
+}
+/* Developer owns its inner panel scrolling. */
+.settings-layout .settings-content > :where(:not(.developer-settings)) { overflow-y: auto; }
+/* Keep the Memory override until T9v; the shell owns all frame insets. */
+.settings-layout main.content > .settings-content > * {
+	max-width: var(--settings-frame-max, 1040px);
+	padding: var(--settings-frame-padding);
+}
+.settings-layout .settings-content > .memory-page { --settings-frame-max: 1200px; }
+.settings-layout :is(.page, .display-page) { display: flex; flex-direction: column; gap: 30px; }
+/* The shell owns this counter without overriding route-local counters (e.g. Mods). */
+.settings-layout .settings-content {
+	--settings-frame-padding: 30px 36px 56px;
+	container-type: inline-size; counter-reset: settings-card;
+}
+.settings-layout :is(.settings-columns, .display-page) {
+	display: grid; grid-template-columns: minmax(0, 1fr);
+	align-content: start; align-items: start; gap: 30px 28px;
+}
+/* 320 + 460 + 28 for the grid, plus 72 for the frame and room for the scrollbar. */
+@container (min-width: 900px) {
+	.settings-layout :is(.settings-columns, .display-page) {
+		grid-template-columns: minmax(320px, .85fr) minmax(460px, 1.15fr);
+	}
+	/* Display keeps Appearance and Chat display full-width; Typing and Behavior share a row. */
+	.settings-layout .display-page > :is(.page-header, .settings-section:nth-of-type(-n+2)) { grid-column: 1 / -1; }
+}
+.settings-layout .page-header { flex-shrink: 0; margin-bottom: 0; }
 .settings-layout .page-header h2 { margin: 0 0 6px; font: 700 30px/1.1 var(--font-ui); letter-spacing: -0.02em; color: var(--color-text); }
 .settings-layout .page-header p { margin: 0; font: 400 14px/1.45 var(--font-ui); color: var(--color-text-muted); }
 .settings-layout .section { min-width: 0; flex-shrink: 0; background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-panel); padding: 16px; box-shadow: none; }
@@ -27,19 +65,9 @@
 .ai-fields .hint { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
 .api-key-input { flex: 1; }
 
-/* Opt-in recipes; keep the shared section shell unchanged elsewhere. */
-.settings-layout .page:is(.z-settings-services, .z-settings-detail) {
-	counter-reset: settings-card;
-	gap: 18px;
-	padding: 4px 8px 36px;
-}
-
+/* Page-specific cards remain in place until their composition units. */
 .z-settings-developer .controls-panel { counter-reset: settings-card; }
-:is(.z-settings-services, .z-settings-detail) .settings-section,
-.settings-layout .z-settings-developer .section {
-	counter-increment: settings-card;
-}
-:is(.z-settings-services, .z-settings-detail) .settings-section,
+.settings-layout .z-settings-developer .section { counter-increment: settings-card; }
 .z-settings-detail :is(.memory-graph, .advanced),
 .settings-layout :is(.z-settings-developer .section, .z-settings-mcp .notice) {
 	border: var(--z-stroke-width) solid var(--z-ink);
@@ -48,13 +76,11 @@
 	background: var(--z-paper);
 	box-shadow: var(--z-shadow-raised);
 }
-:is(.z-settings-services, .z-settings-detail) .settings-section > header,
 .z-settings-developer .section > h3 {
 	margin: 0 0 12px;
 	padding-bottom: 12px;
 	border-bottom: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent);
 }
-:is(.z-settings-services, .z-settings-detail) .settings-section > header h3,
 .z-settings-developer .section > h3 {
 	display: flex;
 	align-items: center;
@@ -64,7 +90,6 @@
 	letter-spacing: 0.04em;
 	text-transform: uppercase;
 }
-:is(.z-settings-services, .z-settings-detail) .settings-section > header h3::before,
 .z-settings-developer .section > h3::before {
 	content: counter(settings-card, decimal-leading-zero) / '';
 	display: inline-grid;
@@ -73,12 +98,6 @@
 	min-height: 26px;
 	border: var(--z-stroke-width) solid var(--z-ink);
 	background: var(--z-hi);
-}
-.settings-layout :is(.z-settings-services, .z-settings-detail) .settings-section > .settings-group {
-	padding: 0;
-	border: 0;
-	border-radius: var(--z-radius);
-	background: transparent;
 }
 :is(.z-settings-services, .z-settings-detail) :is(.ui-switch, .ui-switch-thumb) {
 	border-radius: var(--z-radius);
@@ -110,13 +129,11 @@
 }
 
 @media (max-width: 640px) {
-	.z-settings-services .settings-section { padding: 12px; }
 	.z-settings-services .llm-param-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 640px) {
-	.settings-layout :is(.page, .display-page) { gap: 24px; }
-	.settings-layout .page-header { padding: 0; }
+	.settings-layout .settings-content { --settings-frame-padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px)); }
 	.settings-layout .section { padding: 12px; }
 	.settings-layout .setting-row { gap: 12px; }
 }
@@ -244,6 +261,6 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 }
 
 @media (max-width: 640px) {
-	.z-settings-detail :is(.settings-section, .memory-graph, .advanced),
+	.z-settings-detail :is(.memory-graph, .advanced),
 	.settings-layout .z-settings-developer .section { padding: 12px; }
 }
