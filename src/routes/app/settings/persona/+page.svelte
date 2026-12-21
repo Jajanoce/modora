@@ -38,7 +38,7 @@
 	}
 </script>
 
-<div class="page character-screen">
+<div class="page character-screen z-settings-detail">
 	<header class="page-header"><h2>Character</h2><p>Shape your companion's identity, or see how they're doing.</p></header>
 	<Tabs bind:value={() => view, navigate} items={[{ value: 'profile', label: 'Profile' }, { value: 'state', label: 'State & activity' }]} label="Character views">
 		{#snippet children(tab)}
@@ -79,7 +79,7 @@
 <Dialog.Root open={page.modeConfirmOpen} onOpenChange={(open) => { if (!open) page.cancelModeChange(); }}>
 	<Dialog.Portal>
 		<Dialog.Overlay class="confirm-modal" />
-		<Dialog.Content class="confirm-content">
+		<Dialog.Content class="confirm-content z-character-dialog">
 			<Dialog.Title class="confirm-title">Change companion mode?</Dialog.Title>
 			<Dialog.Description class="confirm-message">This changes whether relationship progression and events are active. Your companion's name and personality stay the same.</Dialog.Description>
 			<div class="confirm-actions"><Dialog.Close class="btn btn-secondary">Cancel</Dialog.Close><button class="btn btn-primary" onclick={page.confirmModeChange}>Change mode</button></div>
@@ -90,7 +90,7 @@
 <Dialog.Root open={page.resetPromptOpen} onOpenChange={(open) => (page.resetPromptOpen = open)}>
 	<Dialog.Portal>
 		<Dialog.Overlay class="confirm-modal" />
-		<Dialog.Content class="confirm-content">
+		<Dialog.Content class="confirm-content z-character-dialog">
 			<Dialog.Title class="confirm-title">Reset system prompt?</Dialog.Title>
 			<Dialog.Description class="confirm-message">Your custom system prompt will be cleared and the built-in one used again. Personality is not affected.</Dialog.Description>
 			<div class="confirm-actions"><Dialog.Close class="btn btn-secondary">Cancel</Dialog.Close><button class="btn btn-danger" onclick={page.resetCustomSystemPrompt}>Reset</button></div>

@@ -617,6 +617,86 @@ test('open dropdown repaints on a live theme change and keeps keyboard selection
 	await expect(page.locator('.dropdown-trigger')).toBeFocused();
 });
 
+for (const theme of ['light', 'dark'] as const) {
+	for (const [route, label] of [
+		['persona', 'Character'], ['display', 'Display'],
+		['animations', 'Animations'], ['memory', 'Memory']
+	] as const) {
+		test(`T7b ${route} settings recipes in ${theme}`, async ({ page }) => {
+			const dark = theme === 'dark';
+			const paper = dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)';
+			const ink = dark ? 'rgb(207, 203, 194)' : 'rgb(22, 22, 21)';
+			const shadow = dark ? 'rgb(5, 5, 5)' : 'rgb(22, 22, 21)';
+			await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+			await page.goto(`/app/settings/${route}`);
+			await waitForHydration(page);
+			await expect(page.getByRole('heading', { name: label, exact: true })).toBeVisible();
+			const active = page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: label, exact: true });
+			await expect(active).toHaveAttribute('aria-current', 'page');
+			await expect(active.locator('.z-num')).toHaveText(/^0[1-9]$/);
+			const card = page.locator(route === 'memory' ? '.memory-graph' : '.settings-section').first();
+			await expect(card).toHaveCSS('background-color', paper);
+			await expect(card).toHaveCSS('border-top', `2px solid ${ink}`);
+			await expect(card).toHaveCSS('border-radius', '0px');
+			await expect(card).toHaveCSS('box-shadow', `${shadow} 3px 3px 0px 0px`);
+			const action = page.getByRole('button', { name: ({
+				persona: 'Add Custom', display: 'Reset to defaults',
+				animations: 'Upload', memory: 'Expand graph'
+			})[route], exact: true });
+			await expect(action).toHaveCSS('border-top', `2px solid ${ink}`);
+			await expect(action).toHaveCSS('border-radius', '0px');
+			if (route === 'persona') {
+				const avatar = page.locator('.model-card[aria-pressed="true"]');
+				await expect(avatar).toHaveCSS('border-radius', '0px');
+				await expect(avatar.locator('.model-preview')).toHaveCSS('border-radius', '0px');
+			}
+			await snap(page, `T7b-${route}-${theme}.png`);
+
+			const control = route === 'persona' ? page.getByRole('textbox', { name: 'Character name' })
+				: route === 'display' ? page.getByRole('button', { name: 'Immersive', exact: true })
+				: route === 'animations' ? page.getByRole('button', { name: 'Thinking animation' })
+				: page.getByRole('tab', { name: 'Graph', exact: true });
+			await expect(control).toBeVisible();
+			await control.focus();
+			await expect(control).toBeFocused();
+			await expect(control).toHaveCSS('border-radius', '0px');
+			await expect(control).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);
+			await expect(control).toHaveCSS('outline-offset', '3px');
+
+			if (route === 'animations') {
+				const value = await control.getAttribute('data-value');
+				await control.press('ArrowDown');
+				const menu = page.getByRole('listbox');
+				await expect(menu).toHaveCSS('background-color', paper);
+				await expect(menu).toHaveCSS('border-top', `2px solid ${ink}`);
+				await expect(menu).toHaveCSS('backdrop-filter', 'none');
+				await page.keyboard.press('Escape');
+				await expect(menu).toHaveCount(0);
+				await expect(control).toBeFocused();
+				await expect(control).toHaveAttribute('data-value', value!);
+			}
+		});
+	}
+}
+
+test('Animations retains the thinking choice and built-in emote availability after reload', async ({ page }) => {
+	await page.goto('/app/settings/animations');
+	await waitForHydration(page);
+	const thinking = page.getByRole('button', { name: 'Thinking animation' });
+	await selectOption(page, thinking, 'idle_1');
+	await expect(thinking).toHaveText('Idle 1');
+	const availability = page.getByRole('switch', { name: /^Companion can use / }).first();
+	await expect(availability).toBeVisible();
+	const previous = await availability.getAttribute('aria-checked');
+	await availability.click();
+	const next = previous === 'true' ? 'false' : 'true';
+	await expect(availability).toHaveAttribute('aria-checked', next);
+	await page.reload();
+	await waitForHydration(page);
+	await expect(thinking).toHaveText('Idle 1');
+	await expect(availability).toHaveAttribute('aria-checked', next);
+});
+
 test('Fish Audio setup offers its models and voices without a failed model fetch', async ({
 	page
 }) => {

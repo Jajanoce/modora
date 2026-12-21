@@ -76,10 +76,10 @@
 	.anim-row { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; min-width: 0; }
 	.anim-row:first-child { padding-top: 0; }
 	.anim-row:last-child { padding-bottom: 0; }
-	:global(.anim-row) + .anim-row { border-top: 1px solid var(--border-subtle); }
+	:global(.z-settings-detail .anim-row) + .anim-row { border-top: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent); }
 	.anim-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 	.anim-name { flex: 1; min-width: 0; max-width: 320px; }
-	.duration { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.duration { font: 600 11px/1.3 var(--font-display); color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 	.anim-actions { display: flex; gap: 4px; margin-left: auto; flex-shrink: 0; }
 	.anim-actions :global(.btn) { display: inline-flex; align-items: center; gap: 6px; }
 	.anim-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

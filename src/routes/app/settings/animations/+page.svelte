@@ -57,7 +57,7 @@
 	}
 </script>
 
-<div class="page">
+<div class="page z-settings-detail">
 	<header class="page-header">
 		<h2>Animations</h2>
 		<p>Motions she can perform. Describe each one so she knows when to use it.</p>

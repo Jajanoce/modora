@@ -47,7 +47,7 @@
 
 <Dialog.Portal>
  <Dialog.Overlay class="ui-dialog-backdrop" />
- <Dialog.Content class="ui-dialog upload-content">
+ <Dialog.Content class="ui-dialog upload-content z-character-dialog">
   <div class="upload-header">
    <Dialog.Title class="upload-title">Upload Custom Model</Dialog.Title>
    <Dialog.Close class="btn btn-ghost btn-icon" aria-label="Close model upload"><Icon name="x" size={16} /></Dialog.Close>

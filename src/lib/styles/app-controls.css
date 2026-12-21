@@ -90,31 +90,31 @@ html:has(.app, .overlay-app) .search-input { min-width: 0; font-size: 14px; }
 	html:has(.app, .overlay-app) :is(.ui-select-content, .dropdown-content, .model-dropdown-content) { background: var(--bg-primary); }
 }
 
-/* Settings service forms opt into square fields. Portal panels are matched
+/* Modora settings pages opt into square fields. Portal panels are matched
    through their open trigger, not an ancestor that the portal leaves behind. */
-html .z-settings-services :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger, .settings-field, .z-field__input) {
+html :is(.z-settings-services, .z-settings-detail) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger, .settings-field, .z-field__input) {
 	border: var(--z-stroke-width) solid var(--z-ink);
 	border-radius: var(--z-radius);
 	background: var(--z-hi);
 	color: var(--color-text);
 }
-html .z-settings-services :is(.settings-field, .z-field__input) {
+html :is(.z-settings-services, .z-settings-detail) :is(.settings-field, .z-field__input) {
 	padding: 8px 10px;
 	font: 500 13px/1.4 var(--font-display);
 }
-html .z-settings-services :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger):is(:hover:not(:disabled), [data-state='open']) {
+html :is(.z-settings-services, .z-settings-detail) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger):is(:hover:not(:disabled), [data-state='open']) {
 	border-color: var(--z-ink);
 	background: var(--control-hover);
 }
-html .z-settings-services .settings-field:is(.error, [aria-invalid='true']) {
+html :is(.z-settings-services, .z-settings-detail) .settings-field:is(.error, [aria-invalid='true']) {
 	border-color: var(--color-error);
 }
 @media (pointer: coarse) {
-	html .z-settings-services :is(.settings-field, .z-field__input) { font-size: 16px; }
+	html :is(.z-settings-services, .z-settings-detail) :is(.settings-field, .z-field__input) { font-size: 16px; }
 }
 
 :is(
-	html:has(.z-settings-services .ui-select-trigger[data-state='open']) .ui-select-content,
+	html:has(:is(.z-settings-services, .z-settings-detail) .ui-select-trigger[data-state='open']) .ui-select-content,
 	html:has(.z-settings-services .dropdown-trigger[data-state='open']) .dropdown-content,
 	html:has(.z-settings-services .model-dropdown-trigger[data-state='open']) .model-dropdown-content
 ) {
@@ -126,14 +126,14 @@ html .z-settings-services .settings-field:is(.error, [aria-invalid='true']) {
 	box-shadow: var(--z-shadow-raised);
 }
 :is(
-	html:has(.z-settings-services .ui-select-trigger[data-state='open']) .ui-select-content,
+	html:has(:is(.z-settings-services, .z-settings-detail) .ui-select-trigger[data-state='open']) .ui-select-content,
 	html:has(.z-settings-services .dropdown-trigger[data-state='open']) .dropdown-content,
 	html:has(.z-settings-services .model-dropdown-trigger[data-state='open']) .model-dropdown-content
 ) :is(.ui-select-item, .provider-item, .model-item, .search-row, .ui-badge) {
 	border-radius: var(--z-radius);
 }
 :is(
-	html:has(.z-settings-services .ui-select-trigger[data-state='open']) .ui-select-content,
+	html:has(:is(.z-settings-services, .z-settings-detail) .ui-select-trigger[data-state='open']) .ui-select-content,
 	html:has(.z-settings-services .dropdown-trigger[data-state='open']) .dropdown-content,
 	html:has(.z-settings-services .model-dropdown-trigger[data-state='open']) .model-dropdown-content
 ) :is(.ui-select-item, .provider-item, .model-item)[data-highlighted] {

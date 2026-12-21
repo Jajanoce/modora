@@ -27,27 +27,30 @@
 .ai-fields .hint { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
 .api-key-input { flex: 1; }
 
-/* Opt-in for LLM, TTS and STT. Keep the shared section shell unchanged elsewhere. */
-.settings-layout .page.z-settings-services {
+/* Opt-in recipes; keep the shared section shell unchanged elsewhere. */
+.settings-layout .page:is(.z-settings-services, .z-settings-detail) {
 	counter-reset: settings-card;
 	gap: 18px;
 	padding: 4px 8px 36px;
 }
 
-.z-settings-services .settings-section {
+:is(.z-settings-services, .z-settings-detail) .settings-section {
 	counter-increment: settings-card;
+}
+:is(.z-settings-services, .z-settings-detail) .settings-section,
+.z-settings-detail :is(.memory-graph, .advanced) {
 	border: var(--z-stroke-width) solid var(--z-ink);
 	border-radius: var(--z-radius);
 	padding: 14px 16px 16px;
 	background: var(--z-paper);
 	box-shadow: var(--z-shadow-raised);
 }
-.z-settings-services .settings-section > header {
+:is(.z-settings-services, .z-settings-detail) .settings-section > header {
 	margin: 0 0 12px;
 	padding-bottom: 12px;
 	border-bottom: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent);
 }
-.z-settings-services .settings-section > header h3 {
+:is(.z-settings-services, .z-settings-detail) .settings-section > header h3 {
 	display: flex;
 	align-items: center;
 	gap: 8px;
@@ -56,7 +59,7 @@
 	letter-spacing: 0.04em;
 	text-transform: uppercase;
 }
-.z-settings-services .settings-section > header h3::before {
+:is(.z-settings-services, .z-settings-detail) .settings-section > header h3::before {
 	content: counter(settings-card, decimal-leading-zero) / '';
 	display: inline-grid;
 	place-items: center;
@@ -65,22 +68,22 @@
 	border: var(--z-stroke-width) solid var(--z-ink);
 	background: var(--z-hi);
 }
-.settings-layout .z-settings-services .settings-section > .settings-group {
+.settings-layout :is(.z-settings-services, .z-settings-detail) .settings-section > .settings-group {
 	padding: 0;
 	border: 0;
 	border-radius: var(--z-radius);
 	background: transparent;
 }
-.z-settings-services :is(.ui-switch, .ui-switch-thumb) {
+:is(.z-settings-services, .z-settings-detail) :is(.ui-switch, .ui-switch-thumb) {
 	border-radius: var(--z-radius);
 }
-.z-settings-services .ui-switch::before {
+:is(.z-settings-services, .z-settings-detail) .ui-switch::before {
 	border: var(--z-stroke-width) solid var(--z-ink);
 }
-.z-settings-services .ui-switch-thumb {
+:is(.z-settings-services, .z-settings-detail) .ui-switch-thumb {
 	border: 1px solid var(--z-ink);
 }
-.z-settings-services .ui-switch-thumb[data-state='checked'] {
+:is(.z-settings-services, .z-settings-detail) .ui-switch-thumb[data-state='checked'] {
 	border-color: var(--color-on-signal);
 }
 .z-settings-services .ai-field > .settings-label {
@@ -110,4 +113,97 @@
 	.settings-layout .page-header { padding: 0; }
 	.settings-layout .section { padding: 12px; }
 	.settings-layout .setting-row { gap: 12px; }
+}
+
+/* Character, Display, Animations and Memory keep their existing control types. */
+.z-settings-detail {
+	--detail-rule: color-mix(in srgb, var(--z-ink) 35%, transparent);
+}
+.settings-layout .z-settings-detail .page-header { padding-inline: 0; }
+.z-settings-detail :is(.profile-sections, .state-panel) { gap: 18px; }
+.z-settings-detail .setting-row + .setting-row { border-top: 2px dotted var(--detail-rule); }
+.z-settings-detail :is(.setting-label, .settings-label) {
+	color: var(--color-text-muted);
+	font: 700 11px/1.3 var(--font-display);
+}
+
+.z-settings-detail :is(.ui-tabs-list, .segmented-control) {
+	gap: 6px;
+	padding: 8px;
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	background: var(--z-hi);
+}
+.z-settings-detail :is(.ui-tab, .segmented-control > button) {
+	border: 1px solid transparent;
+	border-radius: var(--z-radius);
+}
+.z-settings-detail :is(.ui-tab[data-state='active'], .segmented-control > button[aria-pressed='true']) {
+	border-color: var(--z-ink);
+	background: var(--color-signal);
+	color: var(--color-on-signal);
+	font-weight: 700;
+	box-shadow: 2px 2px 0 var(--z-shadow);
+}
+.z-settings-detail :is(.ui-tab, .segmented-control > button, summary, input.settings-range):focus-visible {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
+}
+
+html:has(.app) .z-character-dialog {
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	background: var(--z-paper);
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	box-shadow: var(--z-shadow-raised);
+}
+html.dark:has(.app) .z-character-dialog { box-shadow: var(--z-shadow-raised); }
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn {
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	font-weight: 700;
+	box-shadow: var(--z-shadow-raised);
+	transition: transform 80ms ease-out, box-shadow 80ms ease-out;
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-ghost { color: var(--color-text); }
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:not(.btn-primary, .btn-danger):not(:hover) {
+	background: var(--z-paper);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:hover:not(:disabled) {
+	box-shadow: var(--z-shadow-raised);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:disabled) {
+	box-shadow: 1px 1px 0 var(--z-shadow);
+	transform: translate(2px, 2px);
+}
+@media (prefers-reduced-motion: reduce) {
+	html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn { transition: none; }
+}
+
+.settings-layout .z-settings-detail .model-card {
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	box-shadow: 2px 2px 0 var(--z-shadow);
+}
+.settings-layout .z-settings-detail .model-card[aria-pressed='true'] { border-color: var(--color-signal-text); }
+.settings-layout .z-settings-detail :is(.model-preview, .active-check) { border-radius: var(--z-radius); }
+.settings-layout .z-settings-detail .active-check { border: 1px solid var(--z-ink); }
+
+.z-settings-detail .pool-option {
+	padding: 4px 10px;
+	border: 1px solid var(--z-ink);
+	background: var(--z-hi);
+}
+.z-settings-detail .pool-option:has(:checked) { box-shadow: 2px 2px 0 var(--z-shadow); }
+.settings-layout .z-settings-detail .graph-container { border-radius: var(--z-radius); }
+.settings-layout .z-settings-detail .selected-detail {
+	border: var(--z-stroke-width) solid var(--z-ink);
+	border-radius: var(--z-radius);
+	background: var(--z-hi);
+}
+.z-settings-detail .advanced > summary { font: 700 12px/1.4 var(--font-display); }
+
+@media (max-width: 640px) {
+	.z-settings-detail :is(.settings-section, .memory-graph, .advanced) { padding: 12px; }
 }

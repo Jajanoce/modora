@@ -67,7 +67,7 @@
 	);
 </script>
 
-<div class="display-page">
+<div class="display-page z-settings-detail">
 	<header class="page-header"><h2>Display</h2><p>Choose your appearance and how conversations appear on screen.</p></header>
 	<SettingsSection title="Appearance">
 		<div class="setting-row">
@@ -152,7 +152,7 @@
 					aria-valuetext={mouthLabel}
 					oninput={(e) => displayStore.setLipSyncIntensity(parseFloat(e.currentTarget.value))}
 				/>
-				<span class="range-value" aria-hidden="true">{mouthLabel}</span>
+				<span class="range-value z-thr__value" aria-hidden="true">{mouthLabel}</span>
 			</div>
 		</div>
 		<div class="setting-row">

@@ -49,7 +49,7 @@
 	}
 </script>
 
-<div class="page memory-page">
+<div class="page memory-page z-settings-detail">
 	<header class="page-header">
 		<h2>Memory</h2>
 		<p>Explore what your companion remembers and keep it accurate.</p>
@@ -189,9 +189,5 @@
 		color: var(--text-primary);
 		font-size: 0.875rem;
 		font-weight: 600;
-	}
-	summary:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
 	}
 </style>
