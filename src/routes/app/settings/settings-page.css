@@ -215,7 +215,24 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 
 /* Keep native radios, checkboxes and the hidden VRM input keyboard-visible. */
 .z-settings-detail :is(.data-management, .transport-toggle, .checkbox-row) input:is([type='radio'], [type='checkbox']),
-.z-settings-developer input[type='checkbox'] { accent-color: var(--color-signal); }
+/* Retain the shared checked marks and native keyboard semantics; ink defines the edge in both themes. */
+html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):not(.settings-toggle) {
+	border: var(--z-stroke-width) solid var(--z-ink);
+}
+html:has(.app) .settings-layout input.settings-toggle:not(:checked) {
+	box-shadow: inset 0 0 0 var(--z-stroke-width) var(--z-ink);
+}
+html:has(.app) .settings-layout input.settings-toggle:not(:checked)::before {
+	background: var(--z-ink);
+}
+@media (forced-colors: active) {
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']) {
+		appearance: auto;
+		background: revert;
+		border: revert;
+	}
+	html:has(.app) .settings-layout input.settings-toggle::before { content: none; }
+}
 .z-settings-detail :is(.data-management, .transport-toggle, .checkbox-row) input:is([type='radio'], [type='checkbox']):focus-visible,
 .z-settings-developer :is(input[type='checkbox']:focus-visible, label.btn:has(input:focus-visible)) {
 	outline: var(--z-focus-width) solid var(--color-focus);

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, waitForHydration } from './helpers';
+import { openApp, snap, waitForHydration } from './helpers';
 
 type AdminStub = {
 	calls: string[];
@@ -7,8 +7,8 @@ type AdminStub = {
 	error?: string;
 	failCommand?: string;
 };
-async function stubAdmin(page: Page, label = 'main') {
-	await page.addInitScript((label) => {
+async function stubAdmin(page: Page, label = 'main', empty = false) {
+	await page.addInitScript(({ label, empty }) => {
 		const stub: AdminStub = { calls: [], requests: [] };
 		const schema = {
 			enabled: { type: 'boolean', default: true },
@@ -20,7 +20,7 @@ async function stubAdmin(page: Page, label = 'main') {
 		const digest = 'b'.repeat(64);
 		const item = (id: string, active: boolean) => ({ id, active, version: '1.0.0', capabilities: [], settings: { enabled: true, limit: 2, label: 'auto', mode: 'basic' }, settingsSchema: schema, disabled: null,
 			provenance: { source: 'local-import', digest: 'a'.repeat(64), importedAt: 1760000000, approval: 'local' } });
-		let snapshot = { revision: 4, mods: [item('local.example-mod', false), item('local.other-mod', true)] };
+		let snapshot = { revision: 4, mods: empty ? [] : [item('local.example-mod', false), item('local.other-mod', true)] };
 		Object.assign(window, {
 			adminStub: stub, isTauri: true,
 			__TAURI_INTERNALS__: {
@@ -63,7 +63,7 @@ async function stubAdmin(page: Page, label = 'main') {
 				},
 			},
 		});
-	}, label);
+	}, { label, empty });
 }
 
 async function goToSettings(page: Page, route: string) {
@@ -149,6 +149,30 @@ async function openMods(page: Page) {
 	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
 	await page.getByRole('link', { name: 'Mods', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'local.example-mod', exact: true })).toBeVisible();
+}
+
+for (const count of [0, 2]) {
+	test(`T8b Mods card numbering with ${count} installed mods`, async ({ page }) => {
+		await stubAdmin(page, 'main', count === 0);
+		await goToSettings(page, 'developer');
+		await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
+		await page.getByRole('link', { name: 'Mods', exact: true }).click();
+		const cards = page.locator('.mods-page .z-card');
+		// The Packages card starts at 01 when empty; each installed mod contributes
+		// summary and integrity cards before it, so the two-mod case ends at 05.
+		await expect(cards).toHaveCount(count * 2 + 1);
+		await expect(page.getByText('No installed mods.', { exact: true })).toHaveCount(count === 0 ? 1 : 0);
+		await expect(page.getByRole('region', { name: /^local\./ })).toHaveCount(count);
+		await expect(page.locator('.mods-page')).toHaveCSS('counter-reset', 'mod-card 0');
+		for (const card of await cards.all()) {
+			await expect(card).toHaveCSS('counter-increment', 'mod-card 1');
+			const number = card.locator('.z-card__heading .z-num');
+			await expect(number).toBeVisible();
+			expect(await number.evaluate(el => getComputedStyle(el, '::before').content)).toBe('counter(mod-card, decimal-leading-zero)');
+		}
+		expect(await adminCalls(page)).toEqual(['mod_host_list']);
+		await snap(page, `mods-card-numbering-${count}.png`, { animations: 'disabled' });
+	});
 }
 
 const captureDir = process.env.MODORA_SETTINGS_CAPTURES;

@@ -309,6 +309,8 @@ test('recording keeps a visible composer state beyond colour in both themes', as
 	await expect(composer).toHaveCSS('border-top-style', 'solid');
 	await page.getByRole('button', { name: 'Voice input', exact: true }).click();
 	await expect(composer).toHaveClass(/recording/);
+	const stop = page.getByRole('button', { name: 'Stop recording', exact: true });
+	await expect(stop).toHaveCSS('animation-name', /recording-pulse/);
 	const word = composer.getByText('Listening...', { exact: true });
 	await expect(word).toBeVisible();
 	expect(await word.evaluate((el) => getComputedStyle(el, '::before').borderRadius)).toBe('50%');
@@ -316,6 +318,7 @@ test('recording keeps a visible composer state beyond colour in both themes', as
 		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
 		await expect(composer).toHaveCSS('border-top', '2px dashed rgb(255, 90, 31)');
+		await expect(stop).toHaveCSS('animation-name', 'none');
 		const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
 		if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-recording.png`, animations: 'disabled' });
 	}

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { openApp, waitForHydration, selectOption, snap } from './helpers';
 
 async function speechSettings(page: Page) {
@@ -167,6 +167,107 @@ test('Settings rail stacks and keeps the active link usable on narrow screens', 
 	expect(box.y + box.height).toBeLessThanOrEqual((await heading.boundingBox())!.y);
 });
 
+// Composite computed colors over their actual solid backgrounds before WCAG luminance.
+async function contrast(target: Locator, property: 'color' | 'borderTopColor' | 'outlineColor', outside = false) {
+	return target.evaluate((el, { property, outside }) => {
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = 1;
+		const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+		const layers: string[] = [];
+		for (let node = outside ? el.parentElement : el; node; node = node.parentElement) {
+			layers.unshift(getComputedStyle(node).backgroundColor);
+		}
+		const paint = (color: string) => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); };
+		const luminance = () => {
+			const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map(value => {
+				const channel = value / 255;
+				return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+			});
+			return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+		};
+		paint('white');
+		layers.forEach(paint);
+		const background = luminance();
+		paint(getComputedStyle(el)[property]);
+		const foreground = luminance();
+		return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
+	}, { property, outside });
+}
+
+for (const scheme of ['light', 'dark'] as const) {
+	test(`T8b unchecked Settings controls in ${scheme}`, async ({ page }) => {
+		await page.route('**/api/mcp/tools', route => route.fulfill({ json: { tools: [], errors: [] } }));
+		await page.setViewportSize({ width: 1280, height: 1050 });
+		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+		await page.goto('/app/settings/mcp');
+		await waitForHydration(page);
+		await page.getByRole('button', { name: 'Add Server', exact: true }).click();
+		const verify = async (control: Locator, label: string) => {
+			await expect(control).not.toBeChecked();
+			await expect(control).toHaveCSS('border-top-style', 'solid');
+			const fill = await contrast(control, 'borderTopColor');
+			const surrounding = await contrast(control, 'borderTopColor', true);
+			console.log(`${scheme} ${label}: ${fill.toFixed(2)}:1 vs fill; ${surrounding.toFixed(2)}:1 vs surroundings`);
+			expect.soft(Math.min(fill, surrounding), label).toBeGreaterThanOrEqual(3);
+			await page.keyboard.press('Tab');
+			await control.focus();
+			await expect(control).toHaveCSS('outline-style', 'solid');
+			await expect(control).toHaveCSS('outline-width', '3px');
+			await expect(control).toHaveCSS('outline-offset', '3px');
+			expect(await contrast(control, 'outlineColor', true), `${label} focus contrast`).toBeGreaterThanOrEqual(3);
+		};
+		for (const name of ['stdio', 'Bearer']) await verify(page.getByRole('radio', { name, exact: true }), name);
+		const inject = page.getByRole('checkbox', { name: /Inject text tool results/ });
+		await verify(inject, 'Inject text tool results');
+		if (process.env.VISUAL_REVIEW) {
+			await inject.blur();
+			await page.locator('.form-card').screenshot({ path: test.info().outputPath(`mcp-controls-${scheme}.png`), animations: 'disabled' });
+		}
+		await inject.press('Space');
+		await expect(inject).toBeChecked();
+		await expect(inject).toHaveCSS('background-image', /^url\(/);
+		await page.goto('/app/settings/developer');
+		await waitForHydration(page);
+		const admin = page.getByRole('checkbox', { name: 'Enable Mods administration' });
+		await verify(admin, 'Enable Mods administration');
+		if (process.env.VISUAL_REVIEW) {
+			await admin.blur();
+			await page.locator('.section').filter({ has: admin }).screenshot({ path: test.info().outputPath(`developer-controls-${scheme}.png`), animations: 'disabled' });
+		}
+		await admin.press('Space');
+		await expect(admin).toBeChecked();
+		await expect(page.getByRole('link', { name: 'Mods', exact: true })).toBeVisible();
+	});
+}
+
+test('T8b Companion and overlay composer meet contrast and keyboard focus thresholds', async ({ page }) => {
+	await openApp(page, { chatDisplayMode: 'sidebar' });
+	for (const route of ['/app', '/overlay']) {
+		await page.goto(route);
+		await waitForHydration(page);
+		if (route === '/overlay') await page.getByRole('button', { name: 'Open chat', exact: true }).click();
+		const input = page.getByRole('textbox', { name: 'Message', exact: true });
+		const frame = page.locator('.input-wrapper').filter({ has: input });
+		for (const scheme of ['light', 'dark'] as const) {
+			await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+			await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+			await input.focus();
+			await expect(frame).toHaveCSS('outline-style', 'solid');
+			await expect(frame).toHaveCSS('outline-width', '3px');
+			await expect(frame).toHaveCSS('outline-offset', '3px');
+			await expect(input).toHaveCSS('color', scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(236, 234, 228)');
+			const text = await contrast(input, 'color');
+			const border = await contrast(frame, 'borderTopColor');
+			console.log(`${route} ${scheme}: composer text ${text.toFixed(2)}:1; frame ${border.toFixed(2)}:1 vs fill`);
+			expect.soft(text).toBeGreaterThanOrEqual(4.5);
+			expect.soft(border).toBeGreaterThanOrEqual(3);
+			if (route === '/overlay') {
+				await expect(page.locator('.chat-bar-container')).toHaveCSS('animation-name', 'none');
+			}
+		}
+	}
+});
+
 for (const theme of ['light', 'dark']) {
 	test(`every settings page fits the viewport in ${theme} mode`, async ({ page }) => {
 		test.setTimeout(90_000);
@@ -201,6 +302,11 @@ for (const theme of ['light', 'dark']) {
 				theme
 			);
 			await expect(page.locator('.content')).toBeVisible();
+			for (const selector of ['.page-header h2', '.page-header p', '.nav-item[aria-current="page"] > span:last-child']) {
+				const text = page.locator(selector).first();
+				await expect(text).toBeVisible();
+				expect.soft(await contrast(text, 'color'), `${route} ${selector}`).toBeGreaterThanOrEqual(4.5);
+			}
 			const overflow = await page.evaluate(() => {
 				const content = document.querySelector('.content')!.getBoundingClientRect();
 				return Array.from(
