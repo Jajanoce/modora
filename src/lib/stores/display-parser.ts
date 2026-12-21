@@ -8,6 +8,8 @@ import {
 	CAMERA_DEFAULTS,
 	CAMERA_LIMITS,
 	DEFAULT_CHAT_DISPLAY_MODE,
+	LEGACY_CHAT_DISPLAY_MODE,
+	DEFAULT_CHAT_WINDOW_SPLIT,
 	DEFAULT_SIDEBAR_POSITION,
 	DEFAULT_TYPING_INDICATOR_DELAY_MS,
 	DEFAULT_WAIT_TONE_ENABLED,
@@ -15,6 +17,7 @@ import {
 	DEFAULT_CHAT_BAR_ALIGNMENT,
 	type CameraSettings,
 	type ChatDisplayMode,
+	type ChatWindowSplit,
 	type SidebarPosition,
 	type TextRevealSpeed,
 	type ChatBarAlignment
@@ -34,6 +37,10 @@ export function sanitizeCamera(raw: Partial<CameraSettings> | undefined): Camera
 
 function isChatDisplayMode(value: unknown): value is ChatDisplayMode {
 	return value === 'bubble' || value === 'sidebar';
+}
+
+function isChatWindowSplit(value: unknown): value is ChatWindowSplit {
+	return value === 'full' || value === '50-50' || value === '70-30';
 }
 
 function isSidebarPosition(value: unknown): value is SidebarPosition {
@@ -59,6 +66,7 @@ export interface ParsedDisplaySettings {
 	lipSyncIntensity: number;
 	sceneBackground: SceneBackground;
 	chatDisplayMode: ChatDisplayMode;
+	chatWindowSplit: ChatWindowSplit;
 	sidebarPosition: SidebarPosition;
 	waitToneEnabled: boolean;
 	typingIndicatorDelayMs: number;
@@ -94,7 +102,8 @@ export function parseDisplaySettings(raw: unknown): ParsedDisplaySettings {
 			physicsIntensity: PHYSICS_INTENSITY_DEFAULT,
 			lipSyncIntensity: LIPSYNC_INTENSITY_DEFAULT,
 			sceneBackground: sanitizeSceneBackground(undefined),
-			chatDisplayMode: DEFAULT_CHAT_DISPLAY_MODE,
+			chatDisplayMode: raw == null ? DEFAULT_CHAT_DISPLAY_MODE : LEGACY_CHAT_DISPLAY_MODE,
+			chatWindowSplit: DEFAULT_CHAT_WINDOW_SPLIT,
 			sidebarPosition: DEFAULT_SIDEBAR_POSITION,
 			waitToneEnabled: DEFAULT_WAIT_TONE_ENABLED,
 			typingIndicatorDelayMs: DEFAULT_TYPING_INDICATOR_DELAY_MS,
@@ -137,9 +146,14 @@ export function parseDisplaySettings(raw: unknown): ParsedDisplaySettings {
 
 	const sceneBackground = sanitizeSceneBackground(parsed.sceneBackground);
 
+	// Existing records keep the old fallback (including retired 'off').
 	const chatDisplayMode = parsed.chatDisplayMode === 'both' ? 'sidebar' : isChatDisplayMode(parsed.chatDisplayMode)
 		? parsed.chatDisplayMode
-		: DEFAULT_CHAT_DISPLAY_MODE;
+		: LEGACY_CHAT_DISPLAY_MODE;
+
+	const chatWindowSplit = isChatWindowSplit(parsed.chatWindowSplit)
+		? parsed.chatWindowSplit
+		: DEFAULT_CHAT_WINDOW_SPLIT;
 
 	const sidebarPosition = isSidebarPosition(parsed.sidebarPosition)
 		? parsed.sidebarPosition
@@ -163,5 +177,5 @@ export function parseDisplaySettings(raw: unknown): ParsedDisplaySettings {
 		? parsed.chatBarAlignment
 		: DEFAULT_CHAT_BAR_ALIGNMENT;
 
-	return { keepScreenAwake: parsed.keepScreenAwake === true, moodExpressions: parsed.moodExpressions !== false, generatedMoments: parsed.generatedMoments !== false, camera, overlayCamera, physicsIntensity, lipSyncIntensity, sceneBackground, chatDisplayMode, sidebarPosition, waitToneEnabled, typingIndicatorDelayMs, textRevealSpeed, chatBarAlignment };
+	return { keepScreenAwake: parsed.keepScreenAwake === true, moodExpressions: parsed.moodExpressions !== false, generatedMoments: parsed.generatedMoments !== false, camera, overlayCamera, physicsIntensity, lipSyncIntensity, sceneBackground, chatDisplayMode, chatWindowSplit, sidebarPosition, waitToneEnabled, typingIndicatorDelayMs, textRevealSpeed, chatBarAlignment };
 }
