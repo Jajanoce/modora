@@ -85,8 +85,10 @@ async function composerInset(composer: Locator) {
 }
 for (const [mode, layout] of [['sidebar', 'balanced'], ['sidebar', 'avatar'], ['sidebar', 'full'], ['bubble', '']] as const)
 test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and uses Modora styling`, { tag: '@avatar' }, async ({ page }) => {
-	test.setTimeout(75_000);
+	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
+	test.setTimeout(captureDir ? 150_000 : 75_000);
 	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await openApp(page, { chatDisplayMode: mode });
 	const layoutControls = page.getByRole('group', { name: 'Chat layout' });
 	if (layout === 'avatar' || layout === 'full') await page.getByRole('button', { name: LAYOUT_BUTTON[layout], exact: true }).click();
@@ -149,11 +151,10 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	const send = page.getByRole('button', { name: 'Send message', exact: true });
 	await page.mouse.move(1, 400); // the pointer still rests on Send after clicking it
 	await expect(send).toHaveCSS('width', '54px');
-	const paint = await send.evaluate(el => {
+	await expect.poll(() => send.evaluate(el => {
 		const css = getComputedStyle(el, '::before');
 		return [css.clipPath, css.backgroundColor];
-	});
-	expect(paint).toEqual(['polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))', 'rgb(255, 90, 31)']);
+	})).toEqual(['polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))', 'rgb(255, 90, 31)']);
 	await expect(send).toHaveCSS('color', 'rgb(22, 22, 21)');
 	for (const name of ['Attach an image', 'Voice input']) {
 		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '2px solid rgb(22, 22, 21)');
@@ -163,17 +164,6 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		await expect(content).toHaveCSS('max-height', '120px');
 		await expect(content).toHaveCSS('overflow-y', 'auto');
 		expect(await content.evaluate((el) => el.clientHeight <= 120 && el.scrollHeight > el.clientHeight)).toBe(true);
-		// The fold's cut corner shows the stage it floats over, not a canvas-coloured wedge.
-		const stage = await page.evaluate(() => {
-			const probe = document.body.appendChild(document.createElement('i'));
-			probe.style.background = 'var(--z-stage)';
-			const value = getComputedStyle(probe).backgroundColor;
-			probe.remove();
-			return value;
-		});
-		expect(await reply.locator('.z-flap').evaluate((el) => getComputedStyle(el).backgroundImage)).toMatch(
-			new RegExp(`^linear-gradient\\(225deg, ${stage.replace(/[()]/g, '\\$&')}`)
-		);
 	}
 	if (mode === 'sidebar') {
 		const panel = page.getByRole('region', { name: 'Chat window' });
@@ -190,7 +180,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			const composer = (await panel.locator('.input-wrapper').boundingBox())!;
 			expect.soft(Math.abs(toolbar.x + toolbar.width - composer.x - composer.width)).toBeLessThanOrEqual(1);
 		}
-		await expect.soft(panel).toHaveCSS('padding-inline-start', `${layout === 'full' ? 152 : 24}px`);
+		await expect.soft(panel).toHaveCSS('padding-inline-start', `${layout === 'full' ? 16 : 24}px`);
 		await expect(panel.locator('.z-rings.z-deco--br circle')).toHaveCount(3);
 		await expect(panel.locator('.z-rings.z-deco--tl circle')).toHaveCount(2);
 		const user = panel.locator('.message.user');
@@ -210,13 +200,12 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			return box.x >= 0 && box.x + box.width + 3 <= 390;
 		}).toBe(true);
 	}
-	// Opt-in review captures, e.g. MODORA_LAYOUT_CAPTURES=/tmp/modora-captures-T6a
-	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
+	// Opt-in review captures use a fresh context and the mocked reply above.
 	{
 		const composer = page.locator(mode === 'sidebar' ? '.chat-window .input-wrapper' : '.bottom-chat-bar .input-wrapper');
 		for (const [shot, width, height] of [
 			[layout, 1280, 800],
-			...(captureDir && layout ? [[`${layout}-narrow`, 390, 844] as const] : [])
+			...(captureDir && layout === 'balanced' ? [['narrow', 390, 844] as const] : [])
 		] as const) {
 			await page.setViewportSize({ width, height });
 			// Review captures show the composer focused with the typed draft.
@@ -234,7 +223,22 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 					await expect.soft(divider).toHaveCSS('background-color', scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 255, 255)');
 					await expect.soft(divider).toHaveCSS('height', `${height}px`);
 				}
-				if (captureDir && layout) await page.screenshot({ path: `${captureDir}/companion-${theme}-${shot}.png`, animations: 'disabled' });
+				if (shot === layout && (mode === 'bubble' || layout === 'balanced')) {
+					const flap = reply.locator('.z-flap');
+					const edge = scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(207, 203, 194)';
+					const fill = scheme === 'light' ? 'rgb(64, 64, 64)' : 'rgb(0, 0, 0)';
+					await expect.soft(reply).toHaveCSS('filter', /drop-shadow\(rgb\([^)]+\) 3px 3px 0px\)/);
+					await expect.soft(reply).toHaveCSS('box-shadow', 'none');
+					await expect.soft(flap).toHaveCSS('background-color', fill);
+					await expect.soft(flap).toHaveCSS('border-left-color', edge);
+					await expect.soft(flap).toHaveCSS('clip-path', /^polygon/);
+					if (captureDir && layout === 'balanced') {
+						const box = (await reply.boundingBox())!;
+						await page.screenshot({ path: `${captureDir}/companion-${theme}-bubble-detail.png`, animations: 'disabled',
+							clip: { x: box.x - 5, y: box.y - 5, width: box.width + 13, height: box.height + 13 } });
+					}
+				}
+				if (captureDir && layout && layout !== 'avatar') await page.screenshot({ path: `${captureDir}/companion-${theme}-${shot}.png`, animations: 'disabled' });
 			}
 		}
 	}

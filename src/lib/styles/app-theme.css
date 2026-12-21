@@ -24,6 +24,7 @@ html:has(.app, .overlay-app) {
 	--z-flap: var(--color-line);
 	/* Chat panel: a shade off the canvas so the Modora bubble's cut corner reads. */
 	--z-chat-panel: var(--z-side);
+	--z-chat-fold: #404040;
 	--z-ink: #161615;
 	--z-shadow: var(--z-ink);
 	--seal-field: #161615;
@@ -86,6 +87,7 @@ html.dark:has(.app, .overlay-app) {
 	--z-hi: var(--color-screen);
 	--z-side: var(--z-paper);
 	--z-chat-panel: #181817;
+	--z-chat-fold: #000000;
 	--z-ink: #CFCBC2;
 	--z-shadow: #050505;
 	--seal-field: #FF5A1F;

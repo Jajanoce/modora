@@ -468,16 +468,46 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 	background: var(--color-signal);
 	color: var(--color-on-signal);
 }
-.z-chat-bubble--modora { padding-right: 36px; }
+.z-chat-bubble--modora {
+	--bubble-fold-size: 26px;
+	padding-right: 36px;
+	isolation: isolate;
+	background: transparent;
+	border-color: transparent;
+	box-shadow: none;
+	/* Shadow the painted silhouette, not the rectangular layout box. */
+	filter: drop-shadow(3px 3px 0 var(--z-shadow));
+}
+.z-chat-bubble--modora::before,
+.z-chat-bubble--modora::after {
+	content: '';
+	position: absolute;
+	pointer-events: none;
+	clip-path: polygon(0 0, calc(100% - var(--fold-cut)) 0, 100% var(--fold-cut), 100% 100%, 0 100%);
+}
+.z-chat-bubble--modora::before {
+	--fold-cut: var(--bubble-fold-size);
+	inset: -2px;
+	z-index: -2;
+	background-color: var(--z-ink);
+}
+.z-chat-bubble--modora::after {
+	/* Inset the fill without doubling the stroke at the chamfer. */
+	--fold-cut: calc(var(--bubble-fold-size) - 1px);
+	inset: 0;
+	z-index: -1;
+	background-color: var(--z-paper);
+}
 .z-flap {
 	position: absolute;
 	top: -2px;
 	right: -2px;
-	width: 26px;
-	height: 26px;
+	width: var(--bubble-fold-size);
+	height: var(--bubble-fold-size);
 	pointer-events: none;
-	/* The cut corner shows whatever surface the bubble sits on. */
-	background: linear-gradient(225deg, var(--z-flap-cut, var(--color-bg)) 46%, var(--z-ink) 47% 54%, var(--z-flap) 55%);
+	background-color: var(--z-chat-fold);
+	/* The fold sits inside the cut, leaving the exterior truly transparent. */
+	clip-path: polygon(0 3px, calc(100% - 3px) 100%, 0 100%);
 	border-bottom: 2px solid var(--z-ink);
 	border-left: 2px solid var(--z-ink);
 }

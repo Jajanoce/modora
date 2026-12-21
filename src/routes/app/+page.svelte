@@ -143,7 +143,6 @@
 		await tick();
 		layoutControls?.querySelector<HTMLElement>(`[data-layout="${previous}"]`)?.focus();
 	}
-	let availableHeight = $state(0);
 	let frameWidth = $state(0);
 	let frameHeight = $state(0);
 	// Images she's currently being shown, floated above her head while she thinks
@@ -265,9 +264,7 @@
 		<Photoboard onClose={() => showBoard = false} />
 	{/if}
 
-	<main class="main-content {dockedChat ? `layout-${chatLayout}` : ''}" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}
-		bind:clientHeight={availableHeight}
-		style:--chat-dock-height={availableHeight > 0 && availableHeight < 500 ? '70%' : '50%'}>
+	<main class="main-content {dockedChat ? `layout-${chatLayout}` : ''}" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}>
 		<div class="character-frame" aria-hidden="true" bind:clientWidth={frameWidth} bind:clientHeight={frameHeight}></div>
 		<!-- VRM Stage (Full Background) -->
 		<div class="stage-container" class:companion-stage={!photomodeStore.active}>
@@ -413,6 +410,7 @@
 	.app-container {
 		/* The chat column keeps a reading measure; spare width is divided by
 		   --chat-gutter-divisor, so each side's gutter takes one quarter of it. */
+		--companion-gutter: 1rem;
 		--chat-measure: 42rem;
 		--chat-gutter-divisor: 4;
 		--chat-dock-width: 50vw;
@@ -429,7 +427,12 @@
 
 	:global(html.dark) .app-container { --chat-frame-color: var(--color-signal); --chat-divider-color: white; }
 	.app-container:has(.layout-avatar) { --chat-dock-width: 30vw; }
-	.app-container:has(.layout-full) { --chat-dock-width: 100vw; }
+	.app-container:has(.layout-full) { --chat-gutter: var(--companion-gutter); }
+	@media (max-width: 760px) {
+		.app-container { --chat-gutter: var(--companion-gutter); }
+	}
+	.app-container :global(.top-left-buttons) { left: var(--companion-gutter); }
+	.app-container :global(.top-right-buttons) { right: var(--companion-gutter); }
 	@media (width > 760px) {
 		.app-container:has(.docked-chat:not(.layout-full)) :global(.top-right-buttons) { right: var(--chat-gutter); }
 		.app-container:has(.docked-chat.dock-left:not(.layout-full)) :global(.top-right-buttons) {
@@ -438,7 +441,6 @@
 	}
 
 	.main-content {
-		--chat-dock-height: 50%;
 		min-height: 0;
 		flex: 1;
 		display: flex;
@@ -454,20 +456,18 @@
 		z-index: 0;
 	}
 
-	.docked-chat {
-		--stage-left: 0px;
-		--stage-right: var(--chat-dock-width);
-		--stage-bottom: 0px;
-	}
-	.docked-chat.dock-left {
-		--stage-left: var(--chat-dock-width);
-		--stage-right: 0px;
-	}
 	@media (width > 760px) {
-		:is(.layout-full, .layout-full.dock-left) { --stage-left: 0px; --stage-right: 0px; }
-	}
-	.docked-chat :is(.stage-container, .character-frame) {
-		inset: 0 var(--stage-right) var(--stage-bottom) var(--stage-left);
+		.docked-chat:not(.layout-full) {
+			--stage-left: 0px;
+			--stage-right: var(--chat-dock-width);
+		}
+		.docked-chat.dock-left:not(.layout-full) {
+			--stage-left: var(--chat-dock-width);
+			--stage-right: 0px;
+		}
+		.docked-chat:not(.layout-full) :is(.stage-container, .character-frame) {
+			inset: 0 var(--stage-right) 0 var(--stage-left);
+		}
 	}
 
 	.layout-controls, .layout-divider { position: absolute; z-index: 46; left: calc(100% - var(--chat-dock-width)); }
@@ -475,11 +475,12 @@
 	.layout-controls { top: 50%; translate: -50% -50%; display: flex; flex-direction: column; gap: 12px; }
 	.layout-move { width: 32px; height: 32px; padding: 0; justify-content: center; }
 	.dock-left :is(.layout-controls, .layout-divider) { left: var(--chat-dock-width); }
-	/* Arrows point toward the chat side. */
-	.dock-left .layout-move :global(svg) { scale: -1 1; }
+	/* Keep the balanced arrows right/left from top to bottom, on either dock side. */
+	.dock-left:not(.layout-balanced) .layout-move :global(svg),
+	.layout-balanced .layout-move[data-layout='avatar'] :global(svg) { scale: -1 1; }
 	/* Full screen has no divider: the way back waits at the edge the chat returns to. */
-	.layout-full .layout-controls { left: auto; right: 16px; translate: 0 -50%; }
-	.layout-full.dock-left .layout-controls { left: 16px; right: auto; }
+	.layout-full .layout-controls { left: auto; right: var(--companion-gutter); translate: 0 -50%; }
+	.layout-full.dock-left .layout-controls { left: var(--companion-gutter); right: auto; }
 
 	.companion-stage-art {
 		position: absolute;
@@ -494,7 +495,7 @@
 		background-size: 40px 40px, 40px 40px;
 	}
 
-	.companion-stage-hanko { position: absolute; top: 68px; left: 16px; z-index: 1; }
+	.companion-stage-hanko { position: absolute; top: 68px; left: var(--companion-gutter); z-index: 1; }
 	.custom-backdrop { background-color: transparent; }
 	/* The Modora grid backdrop already draws the grid; drop the art's own copy. */
 	.suppress-art-grid { background-image: none; }
@@ -602,28 +603,19 @@
 	}
 
 	@media (max-width: 760px) {
-		.main-content {
-			--portrait-top: 148px;
-			--portrait-footer: 28px;
-		}
-		.docked-chat, .docked-chat.dock-left {
-			--stage-left: 0px;
-			--stage-right: 0px;
-			--stage-bottom: var(--chat-dock-height);
-		}
+		.main-content { --portrait-clearance: min(148px, 25%); }
 		.layout-controls, .layout-divider { display: none; }
 		.character-frame:has(+ .companion-stage) {
-			top: var(--portrait-top);
-			bottom: calc(var(--stage-bottom, 0px) + var(--portrait-footer));
+			inset-block: var(--portrait-clearance);
 		}
 		.companion-stage .vrm-stage {
-			top: var(--portrait-top);
-			height: max(0px, calc(100% - var(--portrait-top) - var(--portrait-footer)));
+			top: var(--portrait-clearance);
+			height: calc(100% - 2 * var(--portrait-clearance));
 		}
 		.main-content:not(.docked-chat) .companion-stage-name { display: none; }
 	}
 
-	.wake-status { position: fixed; top: 68px; left: 1rem; z-index: 46; }
+	.wake-status { position: fixed; top: 68px; left: var(--companion-gutter); z-index: 46; }
 	/* Leave room for the Hanko's 52px mark, clear space, border and shadow. */
-	.app-container:has(.companion-stage-hanko) .wake-status { left: calc(1rem + 80px); }
+	.app-container:has(.companion-stage-hanko) .wake-status { left: calc(var(--companion-gutter) + 80px); }
 </style>

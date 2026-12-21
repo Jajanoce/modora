@@ -162,7 +162,6 @@
 		flex-direction: column;
 		gap: 12px;
 		padding: 16px var(--chat-gutter, 20px) 18px;
-		--z-flap-cut: var(--z-chat-panel);
 		background: var(--z-chat-panel);
 		border-inline-start: 2px solid var(--z-ink);
 		z-index: 45;
@@ -374,26 +373,27 @@
 		/* Pinned left, the column sits under the top-left toolbar: its 1rem inset and
 		   32px buttons, plus a 36px gap before the title (84px in all). */
 		.chat-window.docked.pin-left { --chat-toolbar-clearance: calc(1rem + 32px + 36px); padding-top: var(--chat-toolbar-clearance); }
-		:global(.layout-full) :is(.messages, .window-header) { display: none; }
+		:global(.layout-full) :is(.messages, .window-header),
 		:global(.layout-full) .chat-window > :global(.z-rings) { display: none; }
 		:global(.layout-full) .chat-window.docked {
 			top: auto;
 			inset-inline: 0;
 			width: 100%;
 			background: transparent;
+			padding-top: 16px;
 		}
 	}
+
+	/* Stacked view uses the same composer-only presentation as full screen. */
 	@media (max-width: 760px) {
-		.chat-window.docked,
-		.chat-window.docked.pin-left {
+		:is(.messages, .window-header), .chat-window > :global(.z-rings) { display: none; }
+		.chat-window.docked, .chat-window.docked.pin-left {
 			top: auto;
-			left: 0;
-			right: 0;
+			inset-inline: 0;
 			width: 100%;
-			height: var(--chat-dock-height);
-			border-inline: 0;
-			border-top: 2px solid var(--z-ink);
-			padding: 16px 12px calc(18px + env(safe-area-inset-bottom, 0px));
+			border: 0;
+			background: transparent;
+			padding: 16px var(--chat-gutter) calc(18px + env(safe-area-inset-bottom, 0px));
 		}
 	}
 	@media (pointer: coarse) {

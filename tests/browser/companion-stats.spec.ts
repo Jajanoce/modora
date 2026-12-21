@@ -51,7 +51,16 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 		await expect(stage.locator('.vrm-stage')).toHaveCSS('mask-image', 'none');
 		if (size === 'narrow') {
 			await expect(page.getByRole('group', { name: 'Chat layout' })).toBeHidden();
+			await expectComposerAligned(page);
 			expect(sceneBox.width).toBe(width);
+			expect(artBox.height).toBe(height);
+			expect(sceneBox.y + sceneBox.height / 2).toBeCloseTo(height / 2, 0);
+			const panel = page.getByRole('region', { name: 'Chat window' });
+			await expect(panel.locator('.messages')).toBeHidden();
+			await expect(panel.locator('.window-header')).toBeHidden();
+			await expect(panel.locator('.z-rings').first()).toBeHidden();
+			await expect(panel).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+			await expect(panel).toHaveCSS('border-top-width', '0px');
 			expect(sceneBox.y).toBeGreaterThanOrEqual(markBox.y + markBox.height);
 			for (const control of await page.locator('.top-left-buttons button, .top-right-buttons button').filter({ visible: true }).all()) {
 				const box = (await control.boundingBox())!;
@@ -102,6 +111,17 @@ async function openLayout(page: Page, layout: Layout) {
 	return expectLayoutButtons(page, layout);
 }
 
+async function expectComposerAligned(page: Page) {
+	const composer = page.locator('.chat-window .input-wrapper');
+	await expect(composer).toBeVisible();
+	const frame = (await composer.boundingBox())!;
+	const left = (await page.locator('.top-left-buttons').boundingBox())!;
+	const right = (await page.locator('.top-right-buttons').boundingBox())!;
+	expect.soft(frame.x).toBe(left.x);
+	expect.soft(frame.x + frame.width).toBe(right.x + right.width);
+	expect(frame.x).toBe(page.viewportSize()!.width - frame.x - frame.width);
+}
+
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
 function contrast(fore: string, back: string) {
@@ -134,18 +154,26 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 		const stage = page.locator('.stage-container');
 		const canvas = stage.locator('canvas').first();
 		const panel = page.getByRole('region', { name: 'Chat window' });
+		await expect.poll(async () => (await stage.boundingBox())!.width / VIEWPORT.width).toBeCloseTo(share, 2);
 		const scene = (await stage.boundingBox())!;
 		const chat = (await panel.boundingBox())!;
-		expect(scene.width / VIEWPORT.width).toBeCloseTo(share, 2);
 		if (layout === 'full') {
 			await expect(page.locator('.layout-divider')).toHaveCount(0);
 			await expect(panel).toHaveCSS('border-top-width', '0px');
 			await expect(panel.locator('.messages')).toBeHidden();
+			await expectComposerAligned(page);
 			expect(scene.width * scene.height).toBeGreaterThanOrEqual(0.9 * VIEWPORT.width * VIEWPORT.height);
 			const busy = ['.chat-window .input-wrapper', '.top-left-buttons', '.top-right-buttons'];
 			for (const button of await buttons.all())
 				for (const selector of busy) expect(overlaps((await button.boundingBox())!, (await page.locator(selector).boundingBox())!), selector).toBe(false);
 		} else {
+			if (layout === 'balanced') {
+				await expect(buttons.nth(0).locator('svg')).toHaveClass(/lucide-arrow-right/);
+				await expect(buttons.nth(0).locator('svg')).toHaveCSS('scale', 'none');
+				await expect(buttons.nth(1).locator('svg')).toHaveClass(/lucide-chevron-right/);
+				await expect(buttons.nth(1).locator('svg')).toHaveCSS('scale', '-1 1');
+				expect((await buttons.nth(0).boundingBox())!.y).toBeLessThan((await buttons.nth(1).boundingBox())!.y);
+			}
 			expect(chat.x).toBeCloseTo(scene.x + scene.width, 0);
 			expect(chat.width / VIEWPORT.width).toBeCloseTo(1 - share, 2);
 			for (const button of await buttons.all()) {
@@ -241,14 +269,12 @@ for (const layout of Object.keys(STAGE_SHARE) as Layout[]) {
 					};
 					const style = (selector: string) => getComputedStyle(node.querySelector(selector)!);
 					return {
-						panel: getComputedStyle(node).backgroundColor, canvas: token('--color-bg'), fold: token('--z-flap'),
-						paper: style('.z-chat-bubble--modora').backgroundColor, cut: style('.z-flap').backgroundImage,
+						panel: getComputedStyle(node).backgroundColor, canvas: token('--color-bg'),
+						paper: getComputedStyle(node.querySelector('.z-chat-bubble--modora')!, '::after').backgroundColor,
 						label: style('.window-header span').color, text: style('.z-chat-bubble--modora').color
 					};
 				});
-				expect(colors.panel).not.toBe(colors.fold);
 				expect(colors.panel).not.toBe(colors.paper);
-				expect(colors.cut.startsWith(`linear-gradient(225deg, ${colors.panel}`)).toBe(true);
 				const shift = contrast(colors.panel, 'rgb(0, 0, 0)') - contrast(colors.canvas, 'rgb(0, 0, 0)');
 				expect(scheme === 'light' ? shift < 0 : shift > 0, `${scheme} panel tone`).toBe(true);
 				for (const ink of [colors.label, colors.text]) expect(contrast(ink, colors.panel)).toBeGreaterThanOrEqual(4.5);
