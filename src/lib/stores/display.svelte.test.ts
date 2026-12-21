@@ -217,6 +217,30 @@ test('legacy Settings reset still resets its original fields only', async () => 
 	}
 });
 
+test('setChatWindowSplit ignores invalid values without persisting them', async () => {
+	const browser = installBrowser({ ...unrelated, ...chatDefaults, chatWindowSplit: '50-50' });
+	let close = async () => {};
+	try {
+		const loaded = await loadDisplayStore();
+		close = loaded.close;
+		assert.equal(loaded.store.chatWindowSplit, '50-50');
+		assert.equal(browser.writes, 0);
+		for (const invalid of ['75-25', 'balanced', '', undefined, null, '70/30']) {
+			loaded.store.setChatWindowSplit(invalid as never);
+			assert.equal(loaded.store.chatWindowSplit, '50-50');
+			assert.equal(browser.writes, 0);
+			assert.equal(JSON.parse(browser.values.get(STORAGE_KEY)!).chatWindowSplit, '50-50');
+		}
+		loaded.store.setChatWindowSplit('70-30');
+		assert.equal(loaded.store.chatWindowSplit, '70-30');
+		assert.equal(browser.writes, 1);
+		assert.equal(JSON.parse(browser.values.get(STORAGE_KEY)!).chatWindowSplit, '70-30');
+	} finally {
+		await close();
+		browser.restore();
+	}
+});
+
 test('storage events update linked windows without writing stored data', async () => {
 	const browser = installBrowser({ ...unrelated, ...chatDefaults });
 	let close = async () => {};

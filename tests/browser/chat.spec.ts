@@ -66,7 +66,7 @@ test('user messages remain selectable and long text fits the window', async ({
 	}
 });
 
-const LAYOUT_BUTTON = { avatar: 'Switch to 70/30 split', full: 'Switch to full screen' } as const;
+const LAYOUT_SPLIT = { balanced: '50-50', avatar: '70-30', full: 'full' } as const;
 // Minimum gap between the composer's inner border edge and its draft, mood selector and icons.
 const COMPOSER_INSET = 14;
 async function composerInset(composer: Locator) {
@@ -89,9 +89,8 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	test.setTimeout(captureDir ? 150_000 : 75_000);
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: 'reduce' });
-	await openApp(page, { chatDisplayMode: mode });
-	const layoutControls = page.getByRole('group', { name: 'Chat layout' });
-	if (layout === 'avatar' || layout === 'full') await page.getByRole('button', { name: LAYOUT_BUTTON[layout], exact: true }).click();
+	await openApp(page, { chatDisplayMode: mode, ...(layout ? { chatWindowSplit: LAYOUT_SPLIT[layout] } : {}) });
+	const layoutButton = page.locator('.split-btn');
 	let finishReply!: () => void;
 	const replyReady = new Promise<void>((resolve) => {
 		finishReply = resolve;
@@ -194,7 +193,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		await expect(page.locator('.bottom-chat-bar')).toBeVisible();
 		await expect.soft(caption).toBeHidden();
 		await expect(page.locator('.companion-avatar-plate')).toHaveCount(0);
-		await expect(layoutControls).toBeHidden();
+		await expect(layoutButton).toBeHidden();
 		await expect.poll(async () => {
 			const box = (await reply.boundingBox())!;
 			return box.x >= 0 && box.x + box.width + 3 <= 390;
@@ -221,7 +220,9 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 				expect.soft(await composerInset(composer), `${shot} ${theme} composer inset`).toBeGreaterThanOrEqual(COMPOSER_INSET);
 				if (layout && layout !== 'full' && shot === layout) {
 					const divider = page.locator('.layout-divider');
-					await expect.soft(divider).toHaveCSS('background-color', scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 255, 255)');
+					await expect.soft(divider).toHaveCSS('background-color', scheme === 'light' ? 'rgb(85, 82, 75)' : 'rgb(168, 165, 155)');
+					await expect.soft(divider).toHaveCSS('opacity', '0.85');
+					await expect.soft(divider).toHaveCSS('width', '1px');
 					await expect.soft(divider).toHaveCSS('height', `${height}px`);
 				}
 				if (shot === layout && (mode === 'bubble' || layout === 'balanced')) {

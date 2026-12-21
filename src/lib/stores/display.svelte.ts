@@ -246,6 +246,8 @@ function createDisplayStore() {
 	}
 
 	function setChatWindowSplit(split: ChatWindowSplit) {
+		// Runtime guard matching the parser: invalid values never reach storage.
+		if (split !== 'full' && split !== '50-50' && split !== '70-30') return;
 		chatWindowSplit = split;
 		save();
 	}

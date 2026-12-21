@@ -48,12 +48,12 @@
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { characterStore } from '$lib/stores/character.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
-	import { displayStore } from '$lib/stores/display.svelte';
+	import { displayStore, type ChatWindowSplit } from '$lib/stores/display.svelte';
 	import { startWaitTone, stopWaitTone, destroyWaitTone } from '$lib/utils/wait-tone';
 	import { getLLMProvider } from '$lib/services/providers/registry';
 	import { isLocalLLMProvider } from '$lib/services/providers/local-endpoints';
 	import { settingsStore } from '$lib/stores/settings.svelte';
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import {
 		companionConversationFlags,
 		connectCompanionConversation,
@@ -125,23 +125,37 @@
 	import { m } from '$lib/paraglide/messages';
 
 	const dockedChat = $derived(windowMode && !photomodeStore.active);
-	// Page-local layout (S19): the share of the window the avatar takes. Each entry
-	// names the button that leads to it and lists the moves offered from it.
-	type ChatLayout = 'full' | 'balanced' | 'avatar';
-	const CHAT_LAYOUTS: Record<ChatLayout, { label: () => string; icon: string; moves: ChatLayout[] }> = {
-		full: { label: m.chat_layout_to_full, icon: 'arrow-right', moves: ['balanced'] },
-		balanced: { label: m.chat_layout_to_balanced, icon: 'chevron-left', moves: ['full', 'avatar'] },
-		avatar: { label: m.chat_layout_to_avatar, icon: 'chevron-right', moves: ['balanced'] }
+	// S11: one split control cycles full avatar → 50/50 → 70/30 over the persisted split.
+	const CHAT_LAYOUT_CLASS: Record<ChatWindowSplit, string> = {
+		full: 'full',
+		'50-50': 'balanced',
+		'70-30': 'avatar'
 	};
-	let chatLayout = $state<ChatLayout>('balanced');
-	let layoutControls = $state<HTMLElement>();
+	const NEXT_CHAT_SPLIT: Record<ChatWindowSplit, ChatWindowSplit> = {
+		full: '50-50',
+		'50-50': '70-30',
+		'70-30': 'full'
+	};
+	const chatLayout = $derived(CHAT_LAYOUT_CLASS[displayStore.chatWindowSplit]);
+	const nextChatSplit = $derived(NEXT_CHAT_SPLIT[displayStore.chatWindowSplit]);
+	// Accessible name states the state the next activation opens.
+	const chatSplitLabel = $derived(
+		displayStore.chatWindowSplit === 'full'
+			? m.chat_layout_to_balanced()
+			: displayStore.chatWindowSplit === '50-50'
+				? m.chat_layout_to_avatar()
+				: m.chat_layout_to_full()
+	);
+	// Full points toward where the panel opens; 50/50 and 70/30 point toward the avatar.
+	// Both are mirrored when the chat is docked on the left.
+	const chatSplitArrow = $derived(
+		(displayStore.chatWindowSplit === 'full') !== (displayStore.sidebarPosition === 'left')
+			? 'chevron-left'
+			: 'chevron-right'
+	);
 
-	// The pressed button leaves with its layout; focus the one that leads back.
-	async function setChatLayout(next: ChatLayout) {
-		const previous = chatLayout;
-		chatLayout = next;
-		await tick();
-		layoutControls?.querySelector<HTMLElement>(`[data-layout="${previous}"]`)?.focus();
+	function cycleChatSplit() {
+		displayStore.setChatWindowSplit(nextChatSplit);
 	}
 	let frameWidth = $state(0);
 	let frameHeight = $state(0);
@@ -344,14 +358,10 @@
 		{/if}
 
 		{#if dockedChat}
-			{#if chatLayout !== 'full'}<span class="layout-divider" aria-hidden="true"></span>{/if}
-			<div class="layout-controls" role="group" aria-label={m.chat_layout_group()} bind:this={layoutControls}>
-				{#each CHAT_LAYOUTS[chatLayout].moves as target (target)}
-					<button type="button" class="layout-move z-btn" data-layout={target} aria-label={CHAT_LAYOUTS[target].label()}
-						title={CHAT_LAYOUTS[target].label()} onclick={() => setChatLayout(target)}
-					><Icon name={CHAT_LAYOUTS[target].icon} size={16} /></button>
-				{/each}
-			</div>
+			{#if displayStore.chatWindowSplit !== 'full'}<span class="layout-divider" aria-hidden="true"></span>{/if}
+			<button type="button" class="split-btn" data-state={displayStore.chatWindowSplit}
+				aria-label={chatSplitLabel} title={chatSplitLabel} onclick={cycleChatSplit}
+			><Icon name={chatSplitArrow} size={14} /></button>
 		{/if}
 
 		<!-- Chat window (hides with the rest of the chat UI in photo mode) -->
@@ -418,14 +428,13 @@
 		--chat-frame-color: var(--z-ink);
 		--chat-frame-width: 2px;
 		--chat-frame-radius: 0;
-		--chat-divider-color: var(--z-ink);
 		display: flex;
 		flex-direction: column;
 		height: 100%;
 		overflow: hidden;
 	}
 
-	:global(html.dark) .app-container { --chat-frame-color: var(--color-signal); --chat-divider-color: white; }
+	:global(html.dark) .app-container { --chat-frame-color: var(--color-signal); }
 	.app-container:has(.layout-avatar) { --chat-dock-width: 30vw; }
 	.app-container:has(.layout-full) { --chat-gutter: var(--companion-gutter); }
 	@media (max-width: 760px) {
@@ -470,17 +479,21 @@
 		}
 	}
 
-	.layout-controls, .layout-divider { position: absolute; z-index: 46; left: calc(100% - var(--chat-dock-width)); }
-	.layout-divider { inset-block: 0; width: 2px; translate: -50% 0; background: var(--chat-divider-color); pointer-events: none; }
-	.layout-controls { top: 50%; translate: -50% -50%; display: flex; flex-direction: column; gap: 12px; }
-	.layout-move { width: 32px; height: 32px; padding: 0; justify-content: center; }
-	.dock-left :is(.layout-controls, .layout-divider) { left: var(--chat-dock-width); }
-	/* Keep the balanced arrows right/left from top to bottom, on either dock side. */
-	.dock-left:not(.layout-balanced) .layout-move :global(svg),
-	.layout-balanced .layout-move[data-layout='avatar'] :global(svg) { scale: -1 1; }
-	/* Full screen has no divider: the way back waits at the edge the chat returns to. */
-	.layout-full .layout-controls { left: auto; right: var(--companion-gutter); translate: 0 -50%; }
-	.layout-full.dock-left .layout-controls { left: var(--companion-gutter); right: auto; }
+	.layout-divider { position: absolute; z-index: 46; inset-block: 0; left: calc(100% - var(--chat-dock-width)); width: 1px; background: var(--ink-2); opacity: 0.85; pointer-events: none; }
+	.split-btn {
+		position: absolute; z-index: 46; top: 50%; left: calc(100% - var(--chat-dock-width));
+		margin: -13px 0 0 -13px; box-sizing: border-box; width: 26px; height: 26px; padding: 0;
+		display: inline-flex; align-items: center; justify-content: center; background: var(--l1); color: var(--color-signal-text);
+		border: 1px solid var(--color-signal); border-radius: 0; box-shadow: var(--z-shadow-raised); cursor: pointer; transition: background 100ms ease;
+	}
+	.split-btn :global(svg) { width: 14px; height: 14px; stroke-width: 2.4; }
+	.split-btn:hover { background: var(--color-signal); color: var(--color-on-signal); }
+	.split-btn:active { box-shadow: none; transform: translate(3px, 3px); }
+	.split-btn:focus-visible { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
+	.dock-left :is(.layout-divider, .split-btn) { left: var(--chat-dock-width); }
+	/* Full screen has no divider: the button waits 10px inside the edge the chat returns to. */
+	.layout-full .split-btn { left: auto; right: 10px; margin-left: 0; }
+	.layout-full.dock-left .split-btn { left: 10px; right: auto; margin-left: 0; }
 
 	.companion-stage-art {
 		position: absolute;
@@ -604,7 +617,7 @@
 
 	@media (max-width: 760px) {
 		.main-content { --portrait-clearance: min(148px, 25%); }
-		.layout-controls, .layout-divider { display: none; }
+		.split-btn, .layout-divider { display: none; }
 		.character-frame:has(+ .companion-stage) {
 			inset-block: var(--portrait-clearance);
 		}

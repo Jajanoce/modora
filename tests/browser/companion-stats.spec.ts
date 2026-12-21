@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 
 type Box = { x: number; y: number; width: number; height: number };
-import { openApp, snap } from './helpers';
+import { openApp, snap, waitForHydration } from './helpers';
 
 for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844]] as const) {
 	test(`Companion stage is static and decorative at ${size}`, async ({ page }) => {
@@ -50,7 +50,7 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 		expect(sceneBox.width).toBe(artBox.width);
 		await expect(stage.locator('.vrm-stage')).toHaveCSS('mask-image', 'none');
 		if (size === 'narrow') {
-			await expect(page.getByRole('group', { name: 'Chat layout' })).toBeHidden();
+			await expect(page.locator('.split-btn')).toBeHidden();
 			await expectComposerAligned(page);
 			expect(sceneBox.width).toBe(width);
 			expect(artBox.height).toBe(height);
@@ -82,13 +82,21 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 }
 
 
-// Directional layout buttons are named for the layout each one switches to.
-const LAYOUT_BUTTON = { full: 'Switch to full screen', balanced: 'Switch to 50/50 split', avatar: 'Switch to 70/30 split' } as const;
-// The moves offered from each layout, in on-screen order.
-const LAYOUT_MOVES = { full: ['balanced'], balanced: ['full', 'avatar'], avatar: ['balanced'] } as const;
-// Share of the window width the avatar stage takes in each layout.
-const STAGE_SHARE = { balanced: 0.5, avatar: 0.7, full: 1 } as const;
-type Layout = keyof typeof LAYOUT_MOVES;
+// One split button cycles full avatar → 50/50 → 70/30 → full avatar.
+// Its accessible name states the state the next activation opens.
+const STAGE_SHARE = { '50-50': 0.5, '70-30': 0.7, full: 1 } as const;
+type Split = keyof typeof STAGE_SHARE;
+const SPLIT_LABEL: Record<Split, string> = {
+	full: 'Full avatar → 50/50 split',
+	'50-50': '50/50 split → 70/30 split',
+	'70-30': '70/30 split → full avatar'
+};
+// Arrow points toward where the chat panel opens / to the avatar, mirrored with dock Left.
+const SPLIT_ARROW: Record<Split, { right: string; left: string }> = {
+	full: { right: 'chevron-left', left: 'chevron-right' },
+	'50-50': { right: 'chevron-right', left: 'chevron-left' },
+	'70-30': { right: 'chevron-right', left: 'chevron-left' }
+};
 const VIEWPORT = { width: 1280, height: 800 } as const;
 // A 4px strip across one stage grid line (40px cells), under the top controls.
 const GRID_PROBE = { x: 40, y: 55, width: 4, height: 1 } as const;
@@ -96,19 +104,24 @@ const GRID_LINE_RED = 0; // red byte of the first probed pixel, on the line
 const GRID_CELL_RED = 8; // red byte of the third probed pixel, inside the cell
 const MIN_GRID_LINE_DELTA = 5;
 
-async function expectLayoutButtons(page: Page, layout: Layout) {
-	const buttons = page.getByRole('group', { name: 'Chat layout' }).getByRole('button');
-	await expect(buttons).toHaveCount(LAYOUT_MOVES[layout].length);
-	for (const [i, target] of LAYOUT_MOVES[layout].entries()) await expect(buttons.nth(i)).toHaveAccessibleName(LAYOUT_BUTTON[target]);
-	return buttons;
+const splitButton = (page: Page) => page.locator('.split-btn');
+
+async function openSplit(page: Page, split: Split, side: 'left' | 'right' = 'right', scheme?: 'light' | 'dark') {
+	await page.setViewportSize(VIEWPORT);
+	await page.emulateMedia({ reducedMotion: 'reduce', ...(scheme ? { colorScheme: scheme } : {}) });
+	await openApp(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: split });
+	const button = splitButton(page);
+	await expect(button).toHaveCount(1);
+	await expect(button).toHaveAccessibleName(SPLIT_LABEL[split]);
+	return button;
 }
 
-async function openLayout(page: Page, layout: Layout) {
-	await page.setViewportSize(VIEWPORT);
-	await page.emulateMedia({ reducedMotion: 'reduce' });
-	await openApp(page, { chatDisplayMode: 'sidebar' });
-	if (layout !== 'balanced') await page.getByRole('button', { name: LAYOUT_BUTTON[layout], exact: true }).click();
-	return expectLayoutButtons(page, layout);
+async function captureCompanionThemes(page: Page, dir: string, name: string) {
+	for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
+		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+		await page.screenshot({ path: `${dir}/companion-${theme}-${name}.png`, animations: 'disabled' });
+	}
 }
 
 async function expectComposerAligned(page: Page) {
@@ -139,7 +152,7 @@ function contrast(fore: string, back: string) {
 }
 
 test('the stage grid shows through the live avatar canvas', { tag: '@avatar' }, async ({ page }) => {
-	await openLayout(page, 'balanced');
+	await openSplit(page, '50-50');
 	const pixels = await page.screenshot({ clip: GRID_PROBE });
 	const [line, cell] = await page.evaluate(async ([base64, probe, bytes]) => {
 		const image = new Image();
@@ -153,18 +166,23 @@ test('the stage grid shows through the live avatar canvas', { tag: '@avatar' }, 
 	expect(Math.abs(cell - line)).toBeGreaterThan(MIN_GRID_LINE_DELTA);
 });
 
-for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][]) {
-	test(`${layout} layout sizes the stage and keeps stats and photo mode usable`, { tag: '@avatar' }, async ({ page }) => {
+for (const [split, share] of Object.entries(STAGE_SHARE) as [Split, number][]) {
+	test(`${split} layout sizes the stage and keeps stats and photo mode usable`, { tag: '@avatar' }, async ({ page }) => {
 		test.setTimeout(75_000);
-		const buttons = await openLayout(page, layout);
+		const button = await openSplit(page, split);
 		const stage = page.locator('.stage-container');
 		const canvas = stage.locator('canvas').first();
 		const panel = page.getByRole('region', { name: 'Chat window' });
 		await expect.poll(async () => (await stage.boundingBox())!.width / VIEWPORT.width).toBeCloseTo(share, 2);
 		const scene = (await stage.boundingBox())!;
 		const chat = (await panel.boundingBox())!;
-		if (layout === 'full') {
+		if (split === 'full') {
 			await expect(page.locator('.layout-divider')).toHaveCount(0);
+			await expect(button).toHaveAccessibleName(SPLIT_LABEL.full);
+			const buttonBox = (await button.boundingBox())!;
+			expect.soft(buttonBox.width).toBe(26);
+			expect.soft(buttonBox.height).toBe(26);
+			expect.soft(buttonBox.x + buttonBox.width).toBe(VIEWPORT.width - 10);
 			await expect(panel).toHaveCSS('border-top-width', '0px');
 			await expect(panel.locator('.messages')).toBeHidden();
 			const dock = panel.locator('.input-dock');
@@ -175,25 +193,16 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 			expect.soft(frame.x + frame.width / 2).toBeCloseTo(VIEWPORT.width / 2, 0);
 			expect(scene.width * scene.height).toBeGreaterThanOrEqual(0.9 * VIEWPORT.width * VIEWPORT.height);
 			const busy = ['.chat-window .input-wrapper', '.top-left-buttons', '.top-right-buttons'];
-			for (const button of await buttons.all())
-				for (const selector of busy) expect(overlaps((await button.boundingBox())!, (await page.locator(selector).boundingBox())!), selector).toBe(false);
+			for (const selector of busy) expect(overlaps(buttonBox, (await page.locator(selector).boundingBox())!), selector).toBe(false);
 		} else {
-			if (layout === 'balanced') {
-				await expect(buttons.nth(0).locator('svg')).toHaveClass(/lucide-arrow-right/);
-				await expect(buttons.nth(0).locator('svg')).toHaveCSS('scale', 'none');
-				await expect(buttons.nth(1).locator('svg')).toHaveClass(/lucide-chevron-right/);
-				await expect(buttons.nth(1).locator('svg')).toHaveCSS('scale', '-1 1');
-				expect((await buttons.nth(0).boundingBox())!.y).toBeLessThan((await buttons.nth(1).boundingBox())!.y);
-			}
+			await expect(button.locator('svg')).toHaveClass(new RegExp(`lucide-${SPLIT_ARROW[split].right}`));
 			expect(chat.x).toBeCloseTo(scene.x + scene.width, 0);
 			expect(chat.width / VIEWPORT.width).toBeCloseTo(1 - share, 2);
 			const frame = (await panel.locator('.input-wrapper').boundingBox())!;
 			expect.soft(frame.x - chat.x).toBeCloseTo(24, 0);
 			expect.soft(chat.x + chat.width - frame.x - frame.width).toBeCloseTo(24, 0);
-			for (const button of await buttons.all()) {
-				const box = (await button.boundingBox())!;
-				expect(box.x + box.width / 2).toBeCloseTo(chat.x, 0);
-			}
+			const buttonBox = (await button.boundingBox())!;
+			expect(buttonBox.x + buttonBox.width / 2).toBeCloseTo(chat.x, 0);
 		}
 		await expect.poll(() => canvas.evaluate((node) => {
 			const el = node as HTMLCanvasElement;
@@ -206,13 +215,15 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 		await page.getByRole('button', { name: 'Open photo mode' }).click();
 		const photo = page.getByRole('region', { name: 'Photo mode' });
 		await expect(photo).toBeVisible();
-		await expect(page.getByRole('group', { name: 'Chat layout' })).toBeHidden();
+		await expect(splitButton(page)).toBeHidden();
 		await photo.getByRole('button', { name: 'Exit photo mode' }).click();
-		await expectLayoutButtons(page, layout);
-		if (layout === 'full') {
+		await expect(button).toBeVisible();
+		await expect(button).toHaveAccessibleName(SPLIT_LABEL[split]);
+		if (split === 'full') {
 			const narrowViewport = { width: 390, height: 844 };
 			const inset = 16;
 			await page.setViewportSize(narrowViewport);
+			await expect(splitButton(page)).toBeHidden();
 			await expectComposerAligned(page);
 			const frame = (await panel.locator('.input-dock').boundingBox())!;
 			expect(frame.x).toBe(inset);
@@ -221,36 +232,192 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 	});
 }
 
-test('directional layout buttons switch layouts by keyboard and keep focus', async ({ page }) => {
-	await openLayout(page, 'balanced');
-	const group = page.getByRole('group', { name: 'Chat layout' });
-	const button = (target: Layout) => group.getByRole('button', { name: LAYOUT_BUTTON[target], exact: true });
-	await button('full').focus();
-	await page.keyboard.press('Tab');
-	await expect(button('avatar')).toBeFocused();
-	await expect(button('avatar')).toHaveCSS('outline-width', '3px');
-	await page.keyboard.press('Enter');
-	await expectLayoutButtons(page, 'avatar');
-	await expect(button('balanced')).toBeFocused();
-	await page.keyboard.press('Space');
-	await expectLayoutButtons(page, 'balanced');
-	await expect(button('avatar')).toBeFocused();
-	await page.keyboard.press('Shift+Tab');
-	await page.keyboard.press('Enter');
-	await expectLayoutButtons(page, 'full');
-	await expect(button('balanced')).toBeFocused();
-	await expect(button('balanced')).toHaveCSS('outline-width', '3px');
-	await page.keyboard.press('Enter');
-	await expectLayoutButtons(page, 'balanced');
-	await expect(button('full')).toBeFocused();
-	await page.setViewportSize({ width: 760, height: 800 });
-	await expect(group).toBeHidden();
-	await expect.poll(async () => (await page.getByRole('region', { name: 'Chat window' }).boundingBox())!.width).toBe(760);
+for (const side of ['right', 'left'] as const) {
+	test(`T9f split button cycles full → 50/50 → 70/30 → full with dock ${side}`, async ({ page }) => {
+		const captureDir = process.env.MODORA_T9F_CAPTURES;
+		test.setTimeout(captureDir ? 180_000 : 60_000);
+		await page.setViewportSize(VIEWPORT);
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		await openApp(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' });
+		const button = splitButton(page);
+		const divider = page.locator('.layout-divider');
+		const stage = page.locator('.stage-container');
+		const panel = page.getByRole('region', { name: 'Chat window' });
+		const expectSplit = async (split: Split) => {
+			await expect(button).toHaveAccessibleName(SPLIT_LABEL[split]);
+			await expect(button).toHaveAttribute('title', SPLIT_LABEL[split]);
+			await expect(button.locator('svg')).toHaveClass(new RegExp(`lucide-${SPLIT_ARROW[split][side]}`));
+			await expect.poll(async () => Math.abs((await stage.boundingBox())!.width - VIEWPORT.width * STAGE_SHARE[split])).toBeLessThanOrEqual(1);
+			const stageBox = (await stage.boundingBox())!;
+			if (split === 'full') {
+				await expect(divider).toHaveCount(0);
+				expect(stageBox.x).toBe(0);
+			} else {
+				await expect(divider).toHaveCount(1);
+				await expect.poll(async () => Math.abs((await panel.boundingBox())!.width - VIEWPORT.width * (1 - STAGE_SHARE[split]))).toBeLessThanOrEqual(1);
+				const chatBox = (await panel.boundingBox())!;
+				if (side === 'right') {
+					expect(stageBox.x).toBe(0);
+					expect(chatBox.x).toBeCloseTo(stageBox.x + stageBox.width, 0);
+				} else {
+					expect(chatBox.x).toBe(0);
+					expect(stageBox.x).toBeCloseTo(chatBox.width, 0);
+					expect(stageBox.x + stageBox.width).toBeCloseTo(VIEWPORT.width, 0);
+				}
+			}
+			const box = (await button.boundingBox())!;
+			expect([box.width, box.height]).toEqual([26, 26]);
+			expect(Math.abs(box.y + box.height / 2 - VIEWPORT.height / 2)).toBeLessThanOrEqual(1);
+			if (split === 'full') {
+				if (side === 'right') expect(Math.abs(box.x + box.width - (VIEWPORT.width - 10))).toBeLessThanOrEqual(1);
+				else expect(Math.abs(box.x - 10)).toBeLessThanOrEqual(1);
+			} else {
+				const chatBox = (await panel.boundingBox())!;
+				const boundary = side === 'right' ? chatBox.x : chatBox.x + chatBox.width;
+				expect(Math.abs(box.x + box.width / 2 - boundary)).toBeLessThanOrEqual(1);
+			}
+		};
+		await expectSplit('full');
+		if (captureDir) await captureCompanionThemes(page, captureDir, `full-dock-${side}`);
+		for (const next of ['50-50', '70-30', 'full'] as const) {
+			await button.click();
+			await expectSplit(next);
+			expect(await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!).chatWindowSplit)).toBe(next);
+			if (next === '70-30') {
+				await page.reload();
+				await waitForHydration(page);
+				await expectSplit('70-30');
+			}
+			if (captureDir) await captureCompanionThemes(page, captureDir, `${next}-dock-${side}`);
+		}
+	});
+}
+
+for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
+	test(`T9f split button recipe, divider and focus in ${theme}`, async ({ page }) => {
+		const captureDir = process.env.MODORA_T9F_CAPTURES;
+		test.setTimeout(captureDir ? 120_000 : 60_000);
+		await page.setViewportSize(VIEWPORT);
+		await openSplit(page, '70-30', 'right', scheme);
+		const button = splitButton(page);
+		const divider = page.locator('.layout-divider');
+		const l1 = scheme === 'light' ? 'rgb(237, 235, 229)' : 'rgb(31, 31, 29)';
+		const ink2 = scheme === 'light' ? 'rgb(85, 82, 75)' : 'rgb(168, 165, 155)';
+		const arrow = scheme === 'light' ? 'rgb(192, 58, 7)' : 'rgb(255, 122, 71)';
+		const focus = scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 110, 56)';
+		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+		await expect(button).toHaveCSS('width', '26px');
+		await expect(button).toHaveCSS('height', '26px');
+		await expect(button).toHaveCSS('background-color', l1);
+		await expect(button).toHaveCSS('border', '1px solid rgb(255, 90, 31)');
+		await expect(button).toHaveCSS('border-radius', '0px');
+		await expect(button).toHaveCSS('color', arrow);
+		await expect(button).toHaveCSS('box-shadow', /3px 3px 0px 0px/);
+		await expect(divider).toHaveCSS('width', '1px');
+		await expect(divider).toHaveCSS('height', `${VIEWPORT.height}px`);
+		await expect(divider).toHaveCSS('background-color', ink2);
+		await expect(divider).toHaveCSS('opacity', '0.85');
+		await button.focus();
+		await expect(button).toBeFocused();
+		await expect(button).toHaveCSS('outline', `${focus} solid 3px`);
+		await expect(button).toHaveCSS('outline-offset', '3px');
+		if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-split-button-focus.png`, animations: 'disabled' });
+	});
+}
+
+test('T9f existing Chat window record without a split opens at 70/30', async ({ page }) => {
+	await page.setViewportSize(VIEWPORT);
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'sidebar' });
+	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!));
+	expect(saved.chatDisplayMode).toBe('sidebar');
+	expect(saved).not.toHaveProperty('chatWindowSplit');
+	const button = splitButton(page);
+	await expect(button).toHaveAccessibleName(SPLIT_LABEL['70-30']);
+	await expect(button.locator('svg')).toHaveClass(/lucide-chevron-right/);
+	const stage = (await page.locator('.stage-container').boundingBox())!;
+	const chat = (await page.getByRole('region', { name: 'Chat window' }).boundingBox())!;
+	expect(Math.abs(stage.width - VIEWPORT.width * 0.7)).toBeLessThanOrEqual(1);
+	expect(Math.abs(chat.width - VIEWPORT.width * 0.3)).toBeLessThanOrEqual(1);
 });
 
-for (const layout of Object.keys(STAGE_SHARE) as Layout[]) {
-	test(`${layout}: the chat column is symmetric, decorated from its top-left and separates the fold`, async ({ page }) => {
-		await openLayout(page, layout);
+test('T9f reset to defaults from Display restores the 70/30 companion split', async ({ page }) => {
+	await page.setViewportSize(VIEWPORT);
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'sidebar', sidebarPosition: 'left', chatWindowSplit: '50-50' });
+	await expect(splitButton(page)).toHaveAccessibleName(SPLIT_LABEL['50-50']);
+	await page.goto('/app/settings/display');
+	await waitForHydration(page);
+	await page.getByRole('button', { name: 'Reset to defaults' }).click();
+	expect((await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!))).chatWindowSplit).toBe('70-30');
+	await page.goto('/app');
+	await waitForHydration(page);
+	await expect(splitButton(page)).toHaveAccessibleName(SPLIT_LABEL['70-30']);
+	const stage = (await page.locator('.stage-container').boundingBox())!;
+	const chat = (await page.getByRole('region', { name: 'Chat window' }).boundingBox())!;
+	expect(Math.abs(stage.width - VIEWPORT.width * 0.7)).toBeLessThanOrEqual(1);
+	expect(Math.abs(chat.width - VIEWPORT.width * 0.3)).toBeLessThanOrEqual(1);
+	expect(stage.x).toBe(0);
+	expect(chat.x).toBeCloseTo(stage.width, 0);
+});
+
+test('T9f split control is hidden in Immersive', async ({ page }) => {
+	const captureDir = process.env.MODORA_T9F_CAPTURES;
+	test.setTimeout(captureDir ? 120_000 : 45_000);
+	await page.setViewportSize(VIEWPORT);
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'bubble', chatWindowSplit: '50-50' });
+	await expect(splitButton(page)).toHaveCount(0);
+	await expect(page.locator('.layout-divider')).toHaveCount(0);
+	const stage = (await page.locator('.stage-container').boundingBox())!;
+	expect(Math.abs(stage.width - VIEWPORT.width)).toBeLessThanOrEqual(1);
+	if (captureDir) await captureCompanionThemes(page, captureDir, 'immersive');
+});
+
+test('T9f split button is keyboard operable and keeps focus and visible focus', async ({ page }) => {
+	await page.setViewportSize(VIEWPORT);
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'sidebar' });
+	const button = splitButton(page);
+	await button.focus();
+	await expect(button).toBeFocused();
+	await expect(button).toHaveCSS('outline-width', '3px');
+	await page.keyboard.press('Enter');
+	await expect(button).toHaveAccessibleName(SPLIT_LABEL.full);
+	await expect(button).toBeFocused();
+	await expect(button.locator('svg')).toHaveClass(/lucide-chevron-left/);
+	await page.keyboard.press('Space');
+	await expect(button).toHaveAccessibleName(SPLIT_LABEL['50-50']);
+	await expect(button).toBeFocused();
+	await page.keyboard.press('Enter');
+	await expect(button).toHaveAccessibleName(SPLIT_LABEL['70-30']);
+	await expect(button).toBeFocused();
+	expect(await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!).chatWindowSplit)).toBe('70-30');
+});
+
+test('T9f narrow viewport hides the split control and keeps the stacked composer fallback', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, { chatDisplayMode: 'sidebar', chatWindowSplit: '70-30' });
+	const button = splitButton(page);
+	const stage = page.locator('.stage-container');
+	await expect(button).toBeHidden();
+	await expect(page.locator('.layout-divider')).toBeHidden();
+	await expect.poll(async () => (await stage.boundingBox())!.width).toBe(390);
+	const panel = page.getByRole('region', { name: 'Chat window' });
+	await expect(panel.locator('.messages')).toBeHidden();
+	await expect(panel.locator('.window-header')).toBeHidden();
+	await expect(panel.locator('.input-wrapper')).toBeVisible();
+	await expectComposerAligned(page);
+	await page.setViewportSize(VIEWPORT);
+	await expect(button).toBeVisible();
+	await expect(button).toHaveAccessibleName(SPLIT_LABEL['70-30']);
+	await expect.poll(async () => Math.abs((await stage.boundingBox())!.width - VIEWPORT.width * 0.7)).toBeLessThanOrEqual(1);
+});
+
+for (const split of Object.keys(STAGE_SHARE) as Split[]) {
+	test(`${split}: the chat column is symmetric, decorated from its top-left and separates the fold`, async ({ page }) => {
+		await openSplit(page, split);
 		await page.evaluate(async () => {
 			const path = '/src/lib/stores/chat.svelte.ts';
 			const { chatStore } = await import(/* @vite-ignore */ path);
@@ -263,12 +430,12 @@ for (const layout of Object.keys(STAGE_SHARE) as Layout[]) {
 			const part = (await panel.locator(selector).first().boundingBox())!;
 			return [part.x - box.x, box.x + box.width - part.x - part.width];
 		};
-		const parts = layout === 'full' ? ['.input-wrapper'] : ['.window-header', '.input-wrapper'];
+		const parts = split === 'full' ? ['.input-wrapper'] : ['.window-header', '.input-wrapper'];
 		for (const selector of parts) {
 			const [left, right] = await gaps(selector);
 			expect.soft(Math.abs(left - right), selector).toBeLessThanOrEqual(1);
 		}
-		if (layout === 'full') return;
+		if (split === 'full') return;
 		const [modoraLeft] = await gaps('.message.assistant .bubble');
 		const [, userRight] = await gaps('.message.user .bubble');
 		expect.soft(Math.abs(modoraLeft - userRight), 'message bubbles').toBeLessThanOrEqual(1);
