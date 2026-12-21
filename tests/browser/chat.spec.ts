@@ -205,7 +205,8 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		const composer = page.locator(mode === 'sidebar' ? '.chat-window .input-wrapper' : '.bottom-chat-bar .input-wrapper');
 		for (const [shot, width, height] of [
 			[layout, 1280, 800],
-			...(captureDir && layout === 'balanced' ? [['narrow', 390, 844] as const] : [])
+			...(captureDir && layout === 'balanced' ? [['narrow', 390, 844] as const] : []),
+			...(captureDir && layout === 'full' ? [['full-narrow', 390, 844] as const] : [])
 		] as const) {
 			await page.setViewportSize({ width, height });
 			// Review captures show the composer focused with the typed draft.

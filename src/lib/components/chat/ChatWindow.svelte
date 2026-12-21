@@ -382,6 +382,11 @@
 			background: transparent;
 			padding-top: 16px;
 		}
+		:global(.layout-full) .chat-window.docked .input-dock {
+			width: 100%;
+			max-width: 600px;
+			margin-inline: auto;
+		}
 	}
 
 	/* Stacked view uses the same composer-only presentation as full screen. */

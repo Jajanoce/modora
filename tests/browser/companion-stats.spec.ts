@@ -161,7 +161,11 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 			await expect(page.locator('.layout-divider')).toHaveCount(0);
 			await expect(panel).toHaveCSS('border-top-width', '0px');
 			await expect(panel.locator('.messages')).toBeHidden();
-			await expectComposerAligned(page);
+			const composer = panel.locator('.input-wrapper');
+			await expect(composer).toBeVisible();
+			const frame = (await composer.boundingBox())!;
+			expect.soft(frame.width).toBe(600);
+			expect.soft(frame.x + frame.width / 2).toBeCloseTo(VIEWPORT.width / 2, 0);
 			expect(scene.width * scene.height).toBeGreaterThanOrEqual(0.9 * VIEWPORT.width * VIEWPORT.height);
 			const busy = ['.chat-window .input-wrapper', '.top-left-buttons', '.top-right-buttons'];
 			for (const button of await buttons.all())
@@ -176,6 +180,9 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 			}
 			expect(chat.x).toBeCloseTo(scene.x + scene.width, 0);
 			expect(chat.width / VIEWPORT.width).toBeCloseTo(1 - share, 2);
+			const frame = (await panel.locator('.input-wrapper').boundingBox())!;
+			expect.soft(frame.x - chat.x).toBeCloseTo(24, 0);
+			expect.soft(chat.x + chat.width - frame.x - frame.width).toBeCloseTo(24, 0);
 			for (const button of await buttons.all()) {
 				const box = (await button.boundingBox())!;
 				expect(box.x + box.width / 2).toBeCloseTo(chat.x, 0);
@@ -195,6 +202,13 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 		await expect(page.getByRole('group', { name: 'Chat layout' })).toBeHidden();
 		await photo.getByRole('button', { name: 'Exit photo mode' }).click();
 		await expectLayoutButtons(page, layout);
+		if (layout === 'full') {
+			await page.setViewportSize({ width: 390, height: 844 });
+			await expectComposerAligned(page);
+			const frame = (await panel.locator('.input-wrapper').boundingBox())!;
+			expect(frame.x).toBe(16);
+			expect(frame.width).toBe(358);
+		}
 	});
 }
 
