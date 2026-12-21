@@ -56,7 +56,7 @@ test('settings uses Rubik and can load every branded font weight locally', async
 	expect(faces).toEqual(Array(8).fill(true));
 });
 
-test('settings rail keeps its numbering, focus, and companion link', async ({ page }) => {
+test('T9b settings rail keeps its numbering, focus, and companion link', async ({ page }) => {
 	await page.route('**/api/mcp/tools', (route) => route.fulfill({ json: { tools: [], errors: [] } }));
 	await openApp(page);
 	await page.goto('/app/settings/display');
@@ -68,7 +68,7 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 	const search = page.getByRole('textbox', { name: 'Search settings' });
 	const back = page.getByRole('link', { name: 'Back', exact: true });
 	await expect(links).toHaveCount(10);
-	await expect(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10']);
+	await expect.soft(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '11']);
 	await expect(rail.getByRole('link', { name: 'Mods', exact: true })).toHaveCount(0);
 	await page.keyboard.press('/');
 	await expect(search).toBeFocused();
@@ -85,9 +85,21 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 	]) {
 		await themes.getByRole('button', { name: label, exact: true }).click();
 		const sidebar = page.locator('.sidebar');
-		await expect(sidebar).toHaveCSS('width', '208px');
+		await expect.soft(sidebar).toHaveCSS('width', '236px');
 		await expect(sidebar).toHaveCSS('background-color', `rgb(${side})`);
-		await expect(sidebar).toHaveCSS('border-right-width', '2px');
+		await expect.soft(sidebar).toHaveCSS('border-right-width', '1px');
+		await expect.soft(sidebar.getByRole('link', { name: 'Back', exact: true })).toHaveText('←Backesc');
+		await expect.soft(back.locator('kbd')).toHaveText('esc');
+		await expect.soft(sidebar.locator('.settings-search kbd')).toHaveText('/');
+		await expect.soft(sidebar.locator('.rail-heading')).toHaveText('Settings');
+		await expect.soft(sidebar.locator('.rail-footer')).toHaveText('C · SEÑAL / V3');
+		await expect.soft(sidebar.locator('.rail-glyph span')).toHaveCount(9);
+		const box = (await back.boundingBox())!;
+		const railBox = (await sidebar.boundingBox())!;
+		const searchBox = (await search.boundingBox())!;
+		expect.soft(box.x - railBox.x).toBeLessThan(24);
+		expect.soft(box.width).toBeGreaterThan(190);
+		expect.soft(box.y + box.height).toBeLessThan(searchBox.y);
 		const quarter = sidebar.locator('.z-quarter');
 		await expect(quarter).toHaveAttribute('width', '150');
 		await expect(quarter).toHaveCSS('bottom', '0px');
@@ -96,11 +108,11 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 		await expect(sidebar.locator('.z-quarter__ring')).toHaveAttribute('r', '104');
 		await expect(display).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 		await expect(display).toHaveCSS('color', `rgb(${onSignal})`);
-		await expect(display).toHaveCSS('border-top', `2px solid rgb(${ink})`);
+		await expect.soft(display).toHaveCSS('border-top', `1px solid rgb(${ink})`);
 		await expect(display).toHaveCSS('box-shadow', `${mode === 'day' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)'} 3px 3px 0px 0px, rgb(${shadow}) 4px 4px 0px 0px`);
 		await expect(display).toHaveCSS('font-weight', '700');
 		await expect(display).toHaveCSS('white-space', 'nowrap');
-		await expect(page.getByRole('heading', { name: 'Display', exact: true })).toHaveCSS('font-size', '34px');
+		await expect.soft(page.getByRole('heading', { name: 'Display', exact: true })).toHaveCSS('font-size', '30px');
 		await expect(page.getByText('Choose your appearance and how conversations appear on screen.')).toBeVisible();
 		await expect(back).toHaveClass(/z-btn--small/);
 		if (process.env.MODORA_SETTINGS_CAPTURES) {
@@ -115,6 +127,19 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 		await expect(display).toBeFocused();
 		await expect(display).toHaveCSS('outline', `rgb(${focus}) solid 3px`);
 		await expect(display).toHaveCSS('outline-offset', '3px');
+		await page.keyboard.press('/');
+		await search.fill('voice');
+		await expect(numbers).toHaveText(['05']);
+		if (process.env.MODORA_SETTINGS_CAPTURES) {
+			await page.screenshot({ animations: 'disabled', path: `${process.env.MODORA_SETTINGS_CAPTURES}/settings-filtered-${mode}.png` });
+		}
+		await page.keyboard.press('Shift+Tab');
+		await expect.soft(back).toBeFocused();
+		await expect.soft(back).toHaveCSS('outline', `rgb(${focus}) solid 3px`);
+		if (process.env.MODORA_SETTINGS_CAPTURES) {
+			await page.screenshot({ animations: 'disabled', path: `${process.env.MODORA_SETTINGS_CAPTURES}/settings-back-focused-${mode}.png` });
+		}
+		await search.press('Escape');
 	}
 
 	await rail.getByRole('link', { name: 'Developer', exact: true }).click();
@@ -124,7 +149,7 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 	await expect(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11']);
 	await mods.click();
 	await expect(mods).toHaveAttribute('aria-current', 'page');
-	await expect(page.getByRole('heading', { name: 'Mods', exact: true })).toHaveCSS('font-size', '34px');
+	await expect.soft(page.getByRole('heading', { name: 'Mods', exact: true })).toHaveCSS('font-size', '30px');
 	await expect(page.getByText('Manage local mod packages and inspect their provenance.')).toBeVisible();
 	const captureDir = process.env.MODORA_SETTINGS_CAPTURES;
 	if (captureDir) {
@@ -139,16 +164,43 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 		await mods.click();
 		await expect(mods).toHaveAttribute('aria-current', 'page');
 	}
-	await page.keyboard.press('/');
+	const breadcrumb = page.locator('.settings-topbar');
 	for (const link of await links.all()) {
-		await page.keyboard.press('Tab');
-		await expect(link).toBeFocused();
+		const label = await link.getAttribute('aria-label');
+		await link.click();
+		await expect(breadcrumb).toHaveText(`Settings / ${label}`);
 	}
-	await page.keyboard.press('Tab');
-	await expect(back).toBeFocused();
+	await page.keyboard.press('/');
+	await page.keyboard.press('Shift+Tab');
+	await expect.soft(back).toBeFocused();
 	await expect(back).toHaveCSS('outline', 'rgb(255, 110, 56) solid 3px');
 	await expect(back).toHaveCSS('outline-offset', '3px');
 	await back.press('Enter');
+	await expect(page).toHaveURL(/\/app$/);
+});
+
+test('T9b ordinals leave gaps for both gated sections', async ({ page }) => {
+	await page.route('**/api/mcp/tools', route => route.fulfill({ status: 404 }));
+	await page.goto('/app/settings/mcp');
+	await expect(page.getByText('MCP disabled on this server', { exact: true })).toBeVisible();
+	const rail = page.getByRole('navigation', { name: 'Settings' });
+	await expect(rail.getByRole('link', { name: 'MCP', exact: true })).toHaveCount(0);
+	await expect(rail.getByRole('link', { name: 'Mods', exact: true })).toHaveCount(0);
+	await expect(rail.locator('.z-num')).toHaveText(['01', '02', '03', '04', '05', '06', '08', '09', '11']);
+});
+
+test('T9b Escape dismisses the Settings dialog before navigating', async ({ page }) => {
+	await page.goto('/app/settings/persona');
+	await waitForHydration(page);
+	const upload = page.getByRole('button', { name: 'Add Custom', exact: true });
+	await upload.click();
+	const dialog = page.getByRole('dialog', { name: 'Upload Custom Model' });
+	await expect(dialog).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(dialog).toHaveCount(0);
+	await expect(upload).toBeFocused();
+	await expect(page).toHaveURL(/\/settings\/persona$/);
+	await page.keyboard.press('Escape');
 	await expect(page).toHaveURL(/\/app$/);
 });
 

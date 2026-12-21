@@ -1,5 +1,6 @@
 {
 	"$schema": "https://inlang.com/schema/inlang-message-format",
+	"settings_back": "戻る",
 	"chat_panel_title": "チャット · モドラ",
 	"chat_speaker_modora": "モドラ",
 	"chat_speaker_you": "あなた",

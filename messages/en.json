@@ -1,5 +1,6 @@
 {
 	"$schema": "https://inlang.com/schema/inlang-message-format",
+	"settings_back": "Back",
 	"chat_panel_title": "Chat · Modora",
 	"chat_speaker_modora": "Modora",
 	"chat_speaker_you": "You",

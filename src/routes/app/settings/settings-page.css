@@ -6,7 +6,7 @@
 }
 .settings-layout :is(.page, .display-page) { display: flex; flex-direction: column; gap: 28px; padding-bottom: 24px; }
 .settings-layout .page-header { flex-shrink: 0; margin-bottom: 0; padding: 0 16px; }
-.settings-layout .page-header h2 { margin: 0 0 6px; font: 700 34px/1.05 var(--font-ui); letter-spacing: -0.04em; color: var(--color-text); }
+.settings-layout .page-header h2 { margin: 0 0 6px; font: 700 30px/1.1 var(--font-ui); letter-spacing: -0.02em; color: var(--color-text); }
 .settings-layout .page-header p { margin: 0; font: 400 14px/1.45 var(--font-ui); color: var(--color-text-muted); }
 .settings-layout .section { min-width: 0; flex-shrink: 0; background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-panel); padding: 16px; box-shadow: none; }
 
