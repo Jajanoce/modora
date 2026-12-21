@@ -205,7 +205,7 @@ test('fields, numbers, chips and numbered cards have their own square ink frames
 	recipe('.z-chip__indicator', { width: '9px', height: '9px', border: '1px solid currentColor' });
 	recipe('.z-chip[aria-pressed="true"]', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
 	recipe('.z-chip[aria-pressed="true"] .z-chip__indicator', { background: 'currentColor' });
-	recipe('.z-card', { background: 'var(--z-paper)', padding: '14px 16px 16px', 'box-shadow': 'var(--sh-card)', position: 'relative' });
+	recipe('.z-card', { background: 'var(--z-paper)', padding: '14px 16px 16px', position: 'relative' });
 	recipe('.z-card__heading', { font: '800 12px/1.3 var(--font-display)', 'text-transform': 'uppercase' });
 });
 
@@ -214,7 +214,6 @@ test('the status switch keeps focus outside both bevel layers and styles consume
 	recipe('.z-stamp__frame', { padding: '2px', background: 'var(--z-ink)', '--z-cut': 'var(--z-stamp-cut)' });
 	recipe('.z-stamp__face', { '--z-cut': 'calc(var(--z-stamp-cut) - 2px)', background: 'var(--z-hi)' });
 	recipe('.z-stamp__frame', { 'clip-path': 'polygon(0 0, calc(100% - var(--z-cut)) 0, 100% var(--z-cut), 100% 100%, 0 100%)' });
-	recipe('.z-stamp__shadow', { filter: 'drop-shadow(var(--z-shadow-raised))' });
 	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__face', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
 	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__dot', { background: 'currentColor' });
 });

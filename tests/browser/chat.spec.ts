@@ -313,7 +313,7 @@ test('recording keeps a visible composer state beyond colour in both themes', as
 	await expect(stop).toHaveCSS('animation-name', /recording-pulse/);
 	const word = composer.getByText('Listening...', { exact: true });
 	await expect(word).toBeVisible();
-	expect(await word.evaluate((el) => getComputedStyle(el, '::before').borderRadius)).toBe('50%');
+	expect(await word.evaluate((el) => getComputedStyle(el, '::before').borderRadius)).toBe('0px');
 	for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);

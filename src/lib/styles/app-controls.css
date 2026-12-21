@@ -468,6 +468,11 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 	isolation: isolate;
 	padding: 14px 16px 16px;
 	background: var(--z-paper);
+}
+/* Keep card relief ahead of the legacy dialog shadow, including its dark override. */
+html:has(.app, .overlay-app) .z-card,
+html:has(.app, .overlay-app) .ui-dialog.z-card {
+	border-color: var(--edge);
 	box-shadow: var(--sh-card);
 	margin-right: 5px;
 	margin-bottom: 5px;
@@ -598,7 +603,10 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 	font: 700 26px/1.1 var(--font-ui);
 	letter-spacing: -0.03em;
 }
-.z-stamp__shadow { display: block; filter: drop-shadow(var(--z-shadow-raised)); }
+.z-stamp__shadow {
+	display: block;
+	filter: drop-shadow(3px 3px 0 var(--plate)) drop-shadow(4px 4px 0 var(--seam));
+}
 .z-stamp__frame {
 	--z-cut: var(--z-stamp-cut);
 	display: block;
@@ -632,12 +640,15 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 }
 
 /* V3 geometry also covers portaled controls and component-local radii. */
-html:has(.app, .overlay-app) :where(body *, body *::before, body *::after):not(svg *) {
+html:has(.app, .overlay-app) :where(body *:not(svg, svg *)) {
+	border-radius: 0 !important;
+}
+html:has(.app, .overlay-app) :where(body *:not(svg, svg *))::before,
+html:has(.app, .overlay-app) :where(body *:not(svg, svg *))::after {
 	border-radius: 0 !important;
 }
 
-html:has(.app, .overlay-app) .settings-layout :is(.settings-section, .section, .memory-graph),
-html:has(.app, .overlay-app) .z-card {
+html:has(.app, .overlay-app) .settings-layout :is(.settings-section, .section, .memory-graph) {
 	border-color: var(--edge);
 	box-shadow: var(--sh-card);
 	margin-right: 5px;
@@ -654,10 +665,15 @@ html:has(.app, .overlay-app) .segmented-control {
 html:has(.app, .overlay-app) .segmented-control > button[aria-pressed='true'] {
 	box-shadow: var(--sh-seg);
 }
-html:has(.app, .overlay-app) :is(.btn-primary, .btn-secondary, .btn-danger, .settings-layout .z-settings-detail .btn):not(:disabled) {
+/* Keep descendant selectors separate so :is() cannot raise the simple button selectors' specificity. */
+html:has(.app, .overlay-app) :is(.btn-primary, .btn-secondary, .btn-danger):not(:disabled),
+html:has(.app, .overlay-app) .settings-layout .z-settings-detail .btn:not(:disabled),
+html:has(.app, .overlay-app) body .z-character-dialog .btn:not(:disabled) {
 	box-shadow: var(--sh-btn);
 }
-html:has(.app, .overlay-app) :is(.btn-primary, .btn-secondary, .btn-danger, .settings-layout .z-settings-detail .btn, body .z-character-dialog .btn):active:not(:disabled) {
+html:has(.app, .overlay-app) :is(.btn-primary, .btn-secondary, .btn-danger):active:not(:disabled),
+html:has(.app, .overlay-app) .settings-layout .z-settings-detail .btn:active:not(:disabled),
+html:has(.app, .overlay-app) body .z-character-dialog .btn:active:not(:disabled) {
 	box-shadow: none;
 	transform: translate(3px, 3px);
 }
