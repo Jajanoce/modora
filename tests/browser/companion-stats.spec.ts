@@ -12,19 +12,29 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 		await expect(art).toHaveAttribute('aria-hidden', 'true');
 		await expect(art).toHaveCSS('pointer-events', 'none');
 		await expect(art.locator('a, button, [tabindex]')).toHaveCount(0);
-		await expect(art.locator('.z-rings circle')).toHaveCount(6);
-		await expect(art.locator('.z-seg-rings circle')).toHaveCount(3);
-		await expect(art.locator('.z-seg-rings')).toHaveCSS('animation-name', 'none');
-		const backdrop = page.locator('.photo-bg-layer');
-		await expect(backdrop).toHaveCSS('background-size', '40px 40px, 40px 40px');
-		await expect(backdrop).toHaveCSS('background-image', /linear-gradient.*linear-gradient/);
+		await expect(art.locator('.z-stage-arcs--tr circle')).toHaveCount(3);
+		await expect(art.locator('.z-stage-arcs--bl circle')).toHaveCount(3);
+		await expect(art.locator('.z-stage-arcs--bl path')).toHaveCount(1);
+		await expect(art.locator('.z-rings, .z-seg-rings')).toHaveCount(0);
+		await expect(art).toHaveCSS('animation-name', 'none');
+		const grid = art.locator('.companion-stage-grid');
+		await expect(grid).toBeVisible();
+		await expect(grid).toHaveCSS('background-size', '192px 192px, 192px 192px, 48px 48px, 48px 48px');
+		await expect(grid).toHaveCSS('background-image', /linear-gradient.*linear-gradient.*linear-gradient.*linear-gradient/);
+		const vignette = await grid.evaluate((el) => {
+			const css = getComputedStyle(el, '::after');
+			return { image: css.backgroundImage, opacity: css.opacity };
+		});
+		expect(vignette.image).toContain('radial-gradient(');
+		expect(vignette.opacity).toBe('0.7');
 		await expect(art.locator('.companion-avatar-plate')).toHaveCount(0);
 		await expect(page.locator('.companion-stage-name')).toHaveText('Modora');
-		const markBox = (await art.locator('.companion-stage-hanko').boundingBox())!;
+		const markBox = (await page.locator('.companion-stage-badge').boundingBox())!;
 		const wake = page.getByRole('button', { name: /Turn off keep screen awake/ });
 		await expect(wake).toBeVisible();
 		const wakeBox = (await wake.boundingBox())!;
-		expect(markBox.x + markBox.width).toBeLessThanOrEqual(wakeBox.x);
+		expect(markBox.x).toBeGreaterThan(wakeBox.x + wakeBox.width);
+		expect(overlaps(markBox, wakeBox)).toBe(false);
 		const canvas = page.locator('.stage-container canvas').first();
 		await expect(canvas).toBeVisible();
 		await page.evaluate(async () => {
@@ -64,18 +74,31 @@ for (const [size, width, height] of [['desktop', 1280, 800], ['narrow', 390, 844
 			expect(sceneBox.y).toBeGreaterThanOrEqual(markBox.y + markBox.height);
 			for (const control of await page.locator('.top-left-buttons button, .top-right-buttons button').filter({ visible: true }).all()) {
 				const box = (await control.boundingBox())!;
-				expect(markBox.y).toBeGreaterThanOrEqual(box.y + box.height);
-				// The wake indicator also clears every top control.
+				// The wake indicator clears every top control; the badge is inert and
+				// stays inside the stage in the S13 top-right corner.
 				expect(overlaps(wakeBox, box)).toBe(false);
+				expect(control).toHaveCSS('pointer-events', 'auto');
 			}
+			const stageBox = (await page.locator('.stage-container').boundingBox())!;
+			expect(markBox.x).toBeGreaterThanOrEqual(stageBox.x);
+			expect(markBox.y).toBeGreaterThanOrEqual(stageBox.y);
+			expect(markBox.x + markBox.width).toBeLessThanOrEqual(stageBox.x + stageBox.width);
+			expect(markBox.y + markBox.height).toBeLessThanOrEqual(stageBox.y + stageBox.height);
 		}
 		const captureDir = process.env.MODORA_STAGE_CAPTURES;
+		const badge = page.locator('.companion-stage-badge .z-hanko');
 		for (const theme of ['day', 'night'] as const) {
 			await page.evaluate((night) => document.documentElement.classList.toggle('dark', night), theme === 'night');
-			const hanko = art.locator(`img[src$="hanko-${theme}-32.svg"]`);
-			await expect(hanko).toBeVisible();
-			await expect(hanko).toHaveCSS('width', '52px');
-			await expect(art.locator(`img:not([src$="hanko-${theme}-32.svg"])`)).toBeHidden();
+			const glyph = badge.locator('svg');
+			await expect(glyph).toBeVisible();
+			await expect(glyph).toHaveAttribute('viewBox', '0 0 24 24');
+			await expect(glyph).toHaveAttribute('focusable', 'false');
+			await expect(glyph).toHaveCSS('width', '26px');
+			await expect(glyph).toHaveCSS('height', '26px');
+			await expect(glyph.locator('path')).toHaveAttribute('d', 'M3 8l3-5 3 4h6l3-4 3 5v10H3z');
+			expect(await glyph.locator('rect').evaluateAll((els) => els.map((el) => el.getAttribute('fill'))))
+				.toEqual(['#FF5A1F', '#FF5A1F', '#ECEAE4']);
+			await expect(badge.locator('img')).toHaveCount(0);
 			if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-${size}.png`, animations: 'disabled' });
 		}
 	});
@@ -98,8 +121,8 @@ const SPLIT_ARROW: Record<Split, { right: string; left: string }> = {
 	'70-30': { right: 'chevron-right', left: 'chevron-left' }
 };
 const VIEWPORT = { width: 1280, height: 800 } as const;
-// A 4px strip across one stage grid line (40px cells), under the top controls.
-const GRID_PROBE = { x: 40, y: 55, width: 4, height: 1 } as const;
+// A 4px strip across one stage grid line (48px cells, origin -1px), under the top controls.
+const GRID_PROBE = { x: 47, y: 55, width: 4, height: 1 } as const;
 const GRID_LINE_RED = 0; // red byte of the first probed pixel, on the line
 const GRID_CELL_RED = 8; // red byte of the third probed pixel, inside the cell
 const MIN_GRID_LINE_DELTA = 5;

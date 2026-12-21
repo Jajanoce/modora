@@ -2,8 +2,7 @@
 	import WakeLockIndicator from '$lib/components/display/WakeLockIndicator.svelte';
 	import VrmScene from '$lib/components/vrm/VrmScene.svelte';
 	import ZHanko from '$lib/components/visual-identity/ZHanko.svelte';
-	import ZRings from '$lib/components/visual-identity/ZRings.svelte';
-	import ZSegRings from '$lib/components/visual-identity/ZSegRings.svelte';
+	import ZStageArcs from '$lib/components/visual-identity/ZStageArcs.svelte';
 	import FloatingStatIndicators from '$lib/components/ui/FloatingStatIndicators.svelte';
 	import { TopRightButtons, TopLeftButtons, InfoModal, Icon } from '$lib/components/ui';
 	import Toasts from '$lib/components/ui/Toasts.svelte';
@@ -31,6 +30,15 @@
 		if (displayStore.sceneBackground.type !== 'default') return displayStore.sceneBackground;
 		return null;
 	});
+	// Legacy unset records still resolve to the Modora grid preset; S13 treats
+	// both it and the Default preset as the stage's own default background.
+	const defaultStageBackdrop = $derived(
+		!effectiveBackdrop ||
+			(effectiveBackdrop.type === 'pattern' && effectiveBackdrop.value === MODORA_GRID)
+	);
+	const backdropLayer = $derived(
+		(photomodeStore.active || !defaultStageBackdrop) && effectiveBackdrop ? effectiveBackdrop : null
+	);
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
 	import { shouldSuppress } from '$lib/stores/mod-host-logic';
 	import { modHostStore } from '$lib/stores/mod-host.svelte';
@@ -283,14 +291,14 @@
 		<!-- VRM Stage (Full Background) -->
 		<div class="stage-container" class:companion-stage={!photomodeStore.active}>
 			{#if !photomodeStore.active}
-				<div class="companion-stage-art" class:custom-backdrop={!!effectiveBackdrop}
-					class:suppress-art-grid={effectiveBackdrop?.type === 'pattern' && effectiveBackdrop.value === MODORA_GRID}
+				<div class="companion-stage-art" class:custom-backdrop={!!backdropLayer}
 					aria-hidden="true">
-					<ZRings corner="bl" count={4} step={44} alpha={0.22} />
-					<ZRings corner="br" count={2} step={36} alpha={0.16} />
-					<ZSegRings />
-					<div class="companion-stage-hanko"><ZHanko /></div>
+					{#if !backdropLayer}
+						<div class="companion-stage-grid"></div>
+					{/if}
+					<ZStageArcs />
 				</div>
+				<div class="companion-stage-badge" aria-hidden="true"><ZHanko /></div>
 				{#if personaStore.activeCard.name?.trim()}
 					<p class="companion-stage-name">{personaStore.activeCard.name}</p>
 				{/if}
@@ -306,11 +314,11 @@
 			<!-- Backdrop behind the transparent GL canvas: the persistent scene
 			     background in daily use, or the photo-mode override while posing.
 			     Captures composite the identical background. -->
-			{#if effectiveBackdrop}
+			{#if backdropLayer}
 				<div
 					class="photo-bg-layer"
 					style:filter={photoFilterCss}
-					style:background={backgroundToCss(effectiveBackdrop, displayStore.activeBackgroundImage?.url)}
+					style:background={backgroundToCss(backdropLayer, displayStore.activeBackgroundImage?.url)}
 				></div>
 			{/if}
 
@@ -501,17 +509,38 @@
 		z-index: 1;
 		overflow: hidden;
 		pointer-events: none;
-		--grid-ink: color-mix(in srgb, var(--z-ink) 7%, transparent);
 		background-color: var(--z-stage);
-		background-image: linear-gradient(to right, var(--grid-ink) 1px, transparent 1px),
-			linear-gradient(to bottom, var(--grid-ink) 1px, transparent 1px);
-		background-size: 40px 40px, 40px 40px;
 	}
 
-	.companion-stage-hanko { position: absolute; top: 68px; left: var(--companion-gutter); z-index: 1; }
+	.companion-stage-grid {
+		position: absolute;
+		inset: 0;
+		background-image:
+			linear-gradient(var(--z-grid-2) 1px, transparent 1px),
+			linear-gradient(90deg, var(--z-grid-2) 1px, transparent 1px),
+			linear-gradient(var(--z-grid) 1px, transparent 1px),
+			linear-gradient(90deg, var(--z-grid) 1px, transparent 1px);
+		background-size: 192px 192px, 192px 192px, 48px 48px, 48px 48px;
+		background-position: -1px -1px;
+	}
+
+	.companion-stage-grid::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(ellipse at 50% 55%, transparent 30%, var(--l0) 100%);
+		opacity: 0.7;
+	}
+
+	.companion-stage-badge {
+		position: absolute;
+		top: 14px;
+		right: 14px;
+		z-index: 6;
+		pointer-events: none;
+	}
+
 	.custom-backdrop { background-color: transparent; }
-	/* The Modora grid backdrop already draws the grid; drop the art's own copy. */
-	.suppress-art-grid { background-image: none; }
 	@media (width > 760px) { .docked-chat .companion-stage-name { display: none; } }
 	.companion-stage .vrm-stage { z-index: 3; }
 
@@ -629,6 +658,4 @@
 	}
 
 	.wake-status { position: fixed; top: 68px; left: var(--companion-gutter); z-index: 46; }
-	/* Leave room for the Hanko's 52px mark, clear space, border and shadow. */
-	.app-container:has(.companion-stage-hanko) .wake-status { left: calc(var(--companion-gutter) + 80px); }
 </style>
