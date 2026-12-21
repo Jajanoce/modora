@@ -737,3 +737,85 @@ test('Fish Audio setup offers its models and voices without a failed model fetch
 	});
 	await snap(page, 'fish-audio-settings.png');
 });
+
+for (const theme of ['light', 'dark'] as const) {
+	test(`T7c Data previews and cancels sensitive actions in ${theme}`, async ({ page }) => {
+		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+		await page.goto('/app/settings/data');
+		await waitForHydration(page);
+		const file = page.getByLabel('Import save file');
+		const importButton = page.getByRole('button', { name: 'Import', exact: true });
+		const clear = page.getByRole('button', { name: 'Clear All Data', exact: true });
+		const confirm = page.getByRole('button', { name: 'Yes, Delete Everything', exact: true });
+		const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+		await expect(importButton).toHaveCount(0);
+		await expect(confirm).toHaveCount(0);
+		await file.setInputFiles({
+			name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{}')
+		});
+		await expect(page.getByText('Invalid save file format')).toBeVisible();
+		await expect(importButton).toHaveCount(0);
+		const download = page.waitForEvent('download');
+		await page.getByRole('button', { name: 'Download Save File' }).click();
+		const save = await download;
+		expect(save.suggestedFilename()).toMatch(/\.json$/);
+		await file.setInputFiles(await save.path());
+		await expect(page.getByText('Save File Preview')).toBeVisible();
+		await expect(page.getByRole('radio', { name: /Replace/ })).toBeChecked();
+		await page.getByRole('radio', { name: /Merge/ }).press('Space');
+		await expect(page.getByRole('radio', { name: /Merge/ })).toBeChecked();
+		await expect(importButton).toBeEnabled();
+		await cancel.press('Enter');
+		await expect(importButton).toHaveCount(0);
+		await expect(file).toHaveValue('');
+		await clear.press('Enter');
+		await expect(confirm).toBeVisible();
+		await expect(page.getByText(/Are you sure\? Saves, memories/)).toBeVisible();
+		await cancel.press('Enter');
+		await expect(confirm).toHaveCount(0);
+		await expect(clear).toBeVisible();
+
+		const dark = theme === 'dark';
+		const card = page.locator('.settings-section').first();
+		await expect(card).toHaveCSS('border-top-width', '2px');
+		await expect(card).toHaveCSS('border-radius', '0px');
+		await expect(card).toHaveCSS('background-color', dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)');
+		await expect(card).toHaveCSS('box-shadow', `${dark ? 'rgb(5, 5, 5)' : 'rgb(22, 22, 21)'} 3px 3px 0px 0px`);
+		await expect(file).toHaveCSS('border-top-width', '2px');
+		await file.focus();
+		await expect(file).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);
+		await expect(file).toHaveCSS('outline-offset', '3px');
+		await file.blur();
+		await snap(page, `T7c-data-${dark ? 'night' : 'day'}.png`);
+	});
+
+	test(`T7c Developer cards and keyboard menu in ${theme}`, async ({ page }) => {
+		if (!process.env.VISUAL_REVIEW) {
+			await page.addInitScript(() => Object.assign(globalThis, { __modoraE2eNoAvatar: true }));
+		}
+		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+		await page.goto('/app/settings/developer');
+		await waitForHydration(page);
+		const dark = theme === 'dark';
+		const paper = dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)';
+		const card = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Mods', exact: true }) });
+		await expect(card).toHaveCSS('border-top-width', '2px');
+		await expect(card).toHaveCSS('border-radius', '0px');
+		await expect(card).toHaveCSS('background-color', paper);
+		await expect(page.getByRole('button', { name: 'Reset Character Data' })).toHaveCSS('border-top-width', '2px');
+		await snap(page, `T7c-developer-${dark ? 'night' : 'day'}.png`);
+
+		const control = page.getByRole('button', { name: 'Material debug' });
+		await control.focus();
+		await expect(control).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);
+		await expect(control).toHaveCSS('outline-offset', '3px');
+		await control.press('ArrowDown');
+		const list = page.getByRole('listbox');
+		await expect(list).toHaveCSS('background-color', paper);
+		await expect(list).toHaveCSS('border-top-width', '2px');
+		await expect(list).toHaveCSS('border-radius', '0px');
+		await page.keyboard.press('Escape');
+		await expect(list).toHaveCount(0);
+		await expect(control).toBeFocused();
+	});
+}

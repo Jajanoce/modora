@@ -2,7 +2,7 @@
 	import DataManagement from '$lib/components/settings/DataManagement.svelte';
 </script>
 
-<div class="page">
+<div class="page z-settings-detail">
 	<DataManagement />
 </div>
 

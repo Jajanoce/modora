@@ -34,23 +34,28 @@
 	padding: 4px 8px 36px;
 }
 
-:is(.z-settings-services, .z-settings-detail) .settings-section {
+.z-settings-developer .controls-panel { counter-reset: settings-card; }
+:is(.z-settings-services, .z-settings-detail) .settings-section,
+.settings-layout .z-settings-developer .section {
 	counter-increment: settings-card;
 }
 :is(.z-settings-services, .z-settings-detail) .settings-section,
-.z-settings-detail :is(.memory-graph, .advanced) {
+.z-settings-detail :is(.memory-graph, .advanced),
+.settings-layout :is(.z-settings-developer .section, .z-settings-mcp .notice) {
 	border: var(--z-stroke-width) solid var(--z-ink);
 	border-radius: var(--z-radius);
 	padding: 14px 16px 16px;
 	background: var(--z-paper);
 	box-shadow: var(--z-shadow-raised);
 }
-:is(.z-settings-services, .z-settings-detail) .settings-section > header {
+:is(.z-settings-services, .z-settings-detail) .settings-section > header,
+.z-settings-developer .section > h3 {
 	margin: 0 0 12px;
 	padding-bottom: 12px;
 	border-bottom: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent);
 }
-:is(.z-settings-services, .z-settings-detail) .settings-section > header h3 {
+:is(.z-settings-services, .z-settings-detail) .settings-section > header h3,
+.z-settings-developer .section > h3 {
 	display: flex;
 	align-items: center;
 	gap: 8px;
@@ -59,7 +64,8 @@
 	letter-spacing: 0.04em;
 	text-transform: uppercase;
 }
-:is(.z-settings-services, .z-settings-detail) .settings-section > header h3::before {
+:is(.z-settings-services, .z-settings-detail) .settings-section > header h3::before,
+.z-settings-developer .section > h3::before {
 	content: counter(settings-card, decimal-leading-zero) / '';
 	display: inline-grid;
 	place-items: center;
@@ -204,6 +210,16 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 }
 .z-settings-detail .advanced > summary { font: 700 12px/1.4 var(--font-display); }
 
+/* Keep native radios, checkboxes and the hidden VRM input keyboard-visible. */
+.z-settings-detail :is(.data-management, .transport-toggle, .checkbox-row) input:is([type='radio'], [type='checkbox']),
+.z-settings-developer input[type='checkbox'] { accent-color: var(--color-signal); }
+.z-settings-detail :is(.data-management, .transport-toggle, .checkbox-row) input:is([type='radio'], [type='checkbox']):focus-visible,
+.z-settings-developer :is(input[type='checkbox']:focus-visible, label.btn:has(input:focus-visible)) {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
+}
+
 @media (max-width: 640px) {
-	.z-settings-detail :is(.settings-section, .memory-graph, .advanced) { padding: 12px; }
+	.z-settings-detail :is(.settings-section, .memory-graph, .advanced),
+	.settings-layout .z-settings-developer .section { padding: 12px; }
 }

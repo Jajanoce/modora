@@ -228,7 +228,7 @@
 	}
 </script>
 
-<div class="developer-settings">
+<div class="developer-settings z-settings-detail z-settings-developer">
 	<div class="page-header">
 		<div>
 			<h2>Developer Tools</h2>
@@ -402,12 +402,14 @@
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
+		gap: 18px;
 	}
 
 	.dev-layout {
 		display: grid;
 		grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1fr);
-		gap: 1.5rem;
+		gap: 18px;
+		padding: 4px 8px 8px;
 		flex: 1;
 		min-height: 0;
 		overflow: hidden;
@@ -423,10 +425,11 @@
 	.viewport {
 		flex: 1;
 		min-height: 400px;
-		background: var(--bg-secondary);
-		border-radius: var(--radius-lg);
+		background: var(--z-hi);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
 		overflow: hidden;
-		box-shadow: var(--shadow-sm);
+		box-shadow: var(--z-shadow-raised);
 	}
 
 	.viewport-controls {
@@ -442,20 +445,7 @@
 		padding-bottom: 1rem;
 	}
 
-	.section {
-		margin-bottom: 1.25rem;
-		padding: 1.25rem;
-		background: var(--bg-primary);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-sm);
-	}
-
-	.section h3 {
-		margin: 0 0 0.75rem;
-		font-size: 0.9375rem;
-		font-weight: 600;
-		color: var(--text-primary);
-	}
+	.section { margin-bottom: 18px; }
 
 	.hint {
 		margin: 0 0 0.75rem;
@@ -475,8 +465,8 @@
 		justify-content: space-between;
 		gap: 0.75rem;
 		padding: 0.5rem 0.75rem;
-		background: var(--bg-tertiary);
-		border-radius: var(--radius-lg);
+		background: var(--z-hi);
+		border: var(--z-stroke-width) solid var(--z-ink);
 	}
 
 	.temp-model-name {
@@ -499,8 +489,8 @@
 
 	.tag {
 		padding: 0.3rem 0.6rem;
-		background: var(--bg-tertiary);
-		border-radius: var(--radius-sm);
+		background: var(--z-hi);
+		border: 1px solid var(--z-ink);
 		font-size: 0.75rem;
 		font-family: var(--font-mono);
 		color: var(--text-secondary);
@@ -551,16 +541,6 @@
 		.viewport {
 			min-height: 240px;
 			max-height: 280px;
-		}
-
-		.section {
-			padding: 1rem;
-			margin-bottom: 1rem;
-		}
-
-		.section h3 {
-			font-size: 0.9rem;
-			margin-bottom: 0.75rem;
 		}
 
 		.hint {

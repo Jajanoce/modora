@@ -59,3 +59,25 @@ test('switching from bearer HTTP to stdio does not require a hidden token', asyn
 	expect(saved[0]).toMatchObject({ transport: 'stdio', command: 'npx', args: ['-y', 'example-mcp'] });
 	expect(saved[0].auth).toBeUndefined();
 });
+
+for (const theme of ['light', 'dark'] as const) {
+	test(`T7c MCP cards and fields in ${theme}`, async ({ page }) => {
+		await page.route('**/api/mcp/tools', (route) => route.fulfill({ json: { tools: [], errors: [] } }));
+		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+		await page.goto('/app/settings/mcp');
+		await waitForHydration(page);
+		await page.getByRole('button', { name: 'Add Server', exact: true }).press('Enter');
+		const dark = theme === 'dark';
+		const card = page.locator('.settings-section').first();
+		await expect(card).toHaveCSS('background-color', dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)');
+		await expect(card).toHaveCSS('border-top-width', '2px');
+		await expect(card).toHaveCSS('border-radius', '0px');
+		const field = page.getByLabel('Name', { exact: true });
+		await expect(field).toHaveCSS('background-color', dark ? 'rgb(35, 35, 33)' : 'rgb(244, 242, 237)');
+		await expect(field).toHaveCSS('border-top-width', '2px');
+		await field.focus();
+		await expect(field).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);
+		await expect(field).toHaveCSS('outline-offset', '3px');
+		await snap(page, `T7c-mcp-${dark ? 'night' : 'day'}.png`);
+	});
+}

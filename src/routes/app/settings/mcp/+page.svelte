@@ -114,7 +114,7 @@
 	});
 </script>
 
-<div class="page">
+<div class="page z-settings-detail z-settings-mcp">
 	<header class="page-header">
 		<h2>MCP Servers</h2>
 		<p>
@@ -398,10 +398,6 @@
 </div>
 
 <style>
-	.section {
-		margin-bottom: 1rem;
-	}
-
 	.notice {
 		display: flex;
 		flex-direction: column;
@@ -427,9 +423,9 @@
 	}
 
 	.form-card {
-		background: var(--bg-secondary);
-		border: 1px solid var(--border-light);
-		border-radius: var(--radius-md);
+		background: var(--z-hi);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
 		padding: 1rem;
 		margin-bottom: 1rem;
 		display: flex;
@@ -437,7 +433,7 @@
 		gap: 0.7rem;
 	}
 
-	.form-title { font-size: 14px; font-weight: 500; color: var(--text-primary); }
+	.form-title { font: 800 12px/1.3 var(--font-display); color: var(--color-text); }
 
 	.form-row {
 		display: flex;
@@ -446,13 +442,9 @@
 		gap: 0.75rem;
 	}
 
-	.form-label { font-size: 14px; font-weight: 500; color: var(--text-primary); min-width: 80px; }
+	.form-label { font: 700 11px/1.3 var(--font-display); color: var(--color-text-muted); min-width: 80px; }
 
-	.form-textarea {
-		resize: vertical;
-		font-family: monospace;
-		line-height: 1.4;
-	}
+	.form-textarea { resize: vertical; }
 
 	.form-hint { font-size: 13px; font-weight: 400; line-height: 1.45; color: var(--text-secondary); }
 
@@ -497,9 +489,9 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 1rem;
-		background: var(--bg-secondary);
-		border: 1px solid var(--border-light);
-		border-radius: var(--radius-md);
+		background: var(--z-hi);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
 		padding: 0.75rem 1rem;
 	}
 
@@ -534,9 +526,9 @@
 	}
 
 	.tool-card {
-		background: var(--bg-secondary);
-		border: 1px solid var(--border-light);
-		border-radius: var(--radius-md);
+		background: var(--z-hi);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
 		padding: 0.65rem 0.9rem;
 	}
 

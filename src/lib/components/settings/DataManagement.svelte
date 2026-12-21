@@ -305,9 +305,17 @@
 </div>
 
 <style>
-	.data-management { display: flex; flex-direction: column; gap: 28px; }
+	.data-management, .actions { display: flex; flex-direction: column; gap: 18px; }
 
-	.actions { display: flex; flex-direction: column; gap: 24px; }
+	.settings-file::file-selector-button {
+		margin-inline-end: 8px;
+		padding: 4px 8px;
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
+		background: var(--z-paper);
+		color: var(--color-text);
+		font: 700 13px/1.4 var(--font-ui);
+	}
 
 	.error-message {
 		display: flex;
@@ -344,8 +352,9 @@
 	}
 
 	.import-preview {
-		background: var(--bg-secondary);
-		border-radius: var(--radius-md);
+		background: var(--z-hi);
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
 		padding: 1rem;
 		margin-bottom: 1rem;
 	}
@@ -354,8 +363,8 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		font-weight: 600;
-		color: var(--accent-text);
+		font: 800 12px/1.3 var(--font-display);
+		color: var(--color-text);
 		margin-bottom: 0.75rem;
 	}
 
@@ -395,10 +404,9 @@
 		gap: 0.25rem 0.75rem;
 		cursor: pointer;
 		padding: 0.75rem;
-		border: 1px solid var(--border-light);
-		background: var(--bg-primary);
-		border-radius: var(--radius-md);
-		transition: background 0.15s ease, border-color 0.15s ease;
+		border: var(--z-stroke-width) solid var(--z-ink);
+		background: var(--z-paper);
+		border-radius: var(--z-radius);
 	}
 
 	.mode-option:hover {
@@ -407,7 +415,7 @@
 
 	.mode-option:has(input:checked) {
 		background: var(--control-selected);
-		border-color: transparent;
+		box-shadow: 2px 2px 0 var(--z-shadow);
 	}
 
 	.mode-option input {
@@ -439,8 +447,9 @@
 		align-items: center;
 		gap: 0.5rem;
 		padding: 0.875rem 1rem;
-		background: color-mix(in srgb, var(--color-warning) 12%, transparent);
-		border-radius: var(--radius-md);
+		background: color-mix(in srgb, var(--color-warning) 12%, var(--z-paper));
+		border: var(--z-stroke-width) solid var(--z-ink);
+		border-radius: var(--z-radius);
 		color: var(--text-primary);
 		font-size: 0.875rem;
 		margin-bottom: 1rem;
