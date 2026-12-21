@@ -2,10 +2,10 @@
 	import { onMount } from 'svelte';
 	import { getColorMode, setColorMode, type ColorMode } from '$lib/utils/color-mode';
 	let colorMode = $state<ColorMode>('system');
-	const colorModes: { value: ColorMode; label: string; icon: string }[] = [
-		{ value: 'system', label: 'System', icon: 'monitor' },
-		{ value: 'light', label: 'Light', icon: 'sun' },
-		{ value: 'dark', label: 'Dark', icon: 'moon' }
+	const colorModes: { value: ColorMode; label: string }[] = [
+		{ value: 'system', label: 'System' },
+		{ value: 'light', label: 'Light' },
+		{ value: 'dark', label: 'Dark' }
 	];
 	onMount(() => { colorMode = getColorMode(); });
 
@@ -68,30 +68,23 @@
 </script>
 
 <div class="display-page z-settings-detail">
-	<header class="page-header"><h2>Display</h2><p>Choose your appearance and how conversations appear on screen.</p></header>
-	<SettingsSection title="Appearance">
+	<header class="page-header"><h2>Display</h2><p>Theme, chat presentation and small behaviors.</p></header>
+	<SettingsSection title="Appearance" full>
 		<div class="setting-row">
-			<div class="setting-info"><span class="setting-label">Color theme</span><span class="setting-desc">Choose a theme or follow your device's appearance.</span></div>
-			<SegmentedControl label="Color theme" options={colorModes} value={colorMode} onchange={(value) => { colorMode = value; setColorMode(value); }} compact />
+			<div class="setting-info"><span class="setting-label">Color mode</span><span class="setting-desc">Changes the whole app. <strong>System</strong> follows your operating system; try <strong>Light</strong> to see the Day palette.</span></div>
+			<SegmentedControl label="Color mode" options={colorModes} value={colorMode} onchange={(value) => { colorMode = value; setColorMode(value); }} compact />
 		</div>
 	</SettingsSection>
-	<SettingsSection title="Chat display">
-		{#snippet actions()}<Button variant="ghost" size="sm" onclick={() => displayStore.resetChatDisplay()}>Reset to defaults</Button>{/snippet}
+	<SettingsSection title="Chat display" full>
+		{#snippet actions()}<Button variant="ghost" size="sm" onclick={() => displayStore.resetChatDisplayDefaults()}>Reset to defaults</Button>{/snippet}
 		<div class="setting-row">
 			<div class="setting-info"><span class="setting-label">Conversation layout</span><span class="setting-desc">Show replies beside your companion or in a docked chat window.</span></div>
 			<SegmentedControl label="Chat display mode" options={modes} value={displayStore.chatDisplayMode} onchange={displayStore.setChatDisplayMode} compact />
 		</div>
-		{#if sidebarActive}
-			<div class="setting-row">
-				<div class="setting-info"><span class="setting-label">Dock side</span><span class="setting-desc">Dock beside the avatar on wide screens, or below it on small screens.</span></div>
-				<SegmentedControl label="Chat window dock side" options={positions} value={displayStore.sidebarPosition} onchange={displayStore.setSidebarPosition} compact />
-			</div>
-		{:else}
-			<div class="setting-row">
-				<div class="setting-info"><span class="setting-label">Input bar alignment</span><span class="setting-desc">Where the input bar sits along the bottom edge.</span></div>
-				<SegmentedControl label="Floating bar alignment" options={alignments} value={displayStore.chatBarAlignment} onchange={displayStore.setChatBarAlignment} compact />
-			</div>
-		{/if}
+		<div class="setting-row">
+			<div class="setting-info"><span class="setting-label">Dock side</span><span class="setting-desc">Dock beside the avatar on wide screens, or below it on small screens.</span></div>
+			<SegmentedControl label="Chat window dock side" options={positions} value={displayStore.sidebarPosition} onchange={displayStore.setSidebarPosition} compact />
+		</div>
 		<div class="setting-row">
 			<div class="setting-info"><span class="setting-label">Text reveal</span><span class="setting-desc">How quickly replies appear. Off shows the full response immediately.</span></div>
 			<SegmentedControl label="Text reveal speed" options={revealSpeeds} value={displayStore.textRevealSpeed} onchange={displayStore.setTextRevealSpeed} compact />
@@ -163,6 +156,14 @@
 			<Switch label="Personalized moments" checked={displayStore.generatedMoments} onchange={displayStore.setGeneratedMoments} />
 		</div>
 	</SettingsSection>
+	{#if !sidebarActive}
+		<SettingsSection title="Floating bar" full>
+			<div class="setting-row">
+				<div class="setting-info"><span class="setting-label">Input bar alignment</span><span class="setting-desc">Where the input bar sits along the bottom edge.</span></div>
+				<SegmentedControl label="Floating bar alignment" options={alignments} value={displayStore.chatBarAlignment} onchange={displayStore.setChatBarAlignment} compact />
+			</div>
+		</SettingsSection>
+	{/if}
 </div>
 
 <style>

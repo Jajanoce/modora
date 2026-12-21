@@ -78,7 +78,7 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 	await expect(page).toHaveURL(/\/settings\/display$/);
 	await expect(display).toHaveAttribute('aria-current', 'page');
 
-	const themes = page.getByRole('group', { name: 'Color theme' });
+	const themes = page.getByRole('group', { name: 'Color mode' });
 	for (const [label, mode, side, ink, shadow, onSignal, focus] of [
 		['Light', 'day', '237, 235, 229', '22, 22, 21', '22, 22, 21', '22, 22, 21', '22, 22, 21'],
 		['Dark', 'night', '31, 31, 29', '255, 90, 31', '10, 10, 9', '17, 17, 16', '255, 110, 56']
@@ -113,7 +113,7 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 		await expect(display).toHaveCSS('font-weight', '700');
 		await expect(display).toHaveCSS('white-space', 'nowrap');
 		await expect.soft(page.getByRole('heading', { name: 'Display', exact: true })).toHaveCSS('font-size', '30px');
-		await expect(page.getByText('Choose your appearance and how conversations appear on screen.')).toBeVisible();
+		await expect(page.getByText('Theme, chat presentation and small behaviors.')).toBeVisible();
 		await expect(back).toHaveClass(/z-btn--small/);
 		if (process.env.MODORA_SETTINGS_CAPTURES) {
 			await page.screenshot({ animations: 'disabled', path: `${process.env.MODORA_SETTINGS_CAPTURES}/settings-display-${mode}.png` });
@@ -754,10 +754,20 @@ test('shared LLM and display controls keep their existing values and callbacks',
 		page.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' })
 	).toHaveValue('0.1');
 	await page.getByRole('button', { name: 'Reset to defaults' }).click();
-	await expect(page.getByRole('switch', { name: 'Wait tone', exact: true })).not.toBeChecked();
+	await expect(
+		page
+			.getByRole('group', { name: 'Chat display mode' })
+			.getByRole('button', { name: 'Chat window', exact: true })
+	).toHaveAttribute('aria-pressed', 'true');
+	await expect(
+		page
+			.getByRole('group', { name: 'Chat window dock side' })
+			.getByRole('button', { name: 'Right', exact: true })
+	).toHaveAttribute('aria-pressed', 'true');
+	await expect(page.getByRole('switch', { name: 'Wait tone', exact: true })).toBeChecked();
 	await expect(
 		page.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' })
-	).toHaveValue('0.0');
+	).toHaveValue('0.1');
 });
 
 test('the separate vision model keeps its own provider and model next to chat', async ({ page }) => {
@@ -953,7 +963,7 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 test('appearance persists and app tokens follow the selected theme', async ({ page }) => {
 	await page.goto('/app/settings/display');
 	await waitForHydration(page);
-	const themes = page.getByRole('group', { name: 'Color theme' });
+	const themes = page.getByRole('group', { name: 'Color mode' });
 	for (const [label, canvas, signalText, focus] of [
 		['Light', '#f3f2ee', '#c03a07', '#161615'],
 		['Dark', '#1a1a18', '#ff7a47', '#ff6e38']
@@ -1070,7 +1080,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(action).toHaveCSS('border-top', `2px solid ${ink}`);
 			await expect(action).toHaveCSS('border-radius', '0px');
 			if (route === 'display') {
-				const selected = page.getByRole('group', { name: 'Color theme' }).getByRole('button', { pressed: true });
+				const selected = page.getByRole('group', { name: 'Color mode' }).getByRole('button', { pressed: true });
 				await expect(selected).toHaveCSS('background-color', dark ? 'rgb(236, 234, 228)' : 'rgb(22, 22, 21)');
 				await expect(selected).toHaveCSS('color', paper);
 				await expect(active).toHaveCSS('background-color', 'rgb(255, 90, 31)');

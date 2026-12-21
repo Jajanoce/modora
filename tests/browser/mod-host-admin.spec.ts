@@ -199,7 +199,7 @@ if (captureDir) {
 		for (const [theme, mode] of [['Light', 'day'], ['Dark', 'night']]) {
 			await page.setViewportSize({ width: 1440, height: 1500 });
 			await page.getByRole('link', { name: 'Display', exact: true }).click();
-			await page.getByRole('group', { name: 'Color theme' }).getByRole('button', { name: theme, exact: true }).click();
+			await page.getByRole('group', { name: 'Color mode' }).getByRole('button', { name: theme, exact: true }).click();
 			await page.getByRole('link', { name: 'Mods', exact: true }).click();
 			const mod = page.getByRole('region', { name: 'local.example-mod', exact: true });
 			await expect(mod.getByRole('switch', { name: 'Mod activation', exact: true })).toBeVisible();
