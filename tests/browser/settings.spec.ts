@@ -915,7 +915,11 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 	await expect(bell).toBeFocused();
 	await page.keyboard.press('Tab');
 	await expect(info).toBeFocused();
-	await controls.focus();
+	for (const name of ['Open reminders', 'Photoboard', 'Open memory graph', 'Open photo mode', 'Controls']) {
+		await page.keyboard.press('Shift+Tab');
+		await expect(toolbar.getByRole('button', { name, exact: true })).toBeFocused();
+	}
+	await expect(controls).toBeFocused();
 	await page.keyboard.press('Enter');
 	await page.keyboard.press('Tab');
 	const settings = toolbar.getByRole('button', { name: 'Settings', exact: true });
@@ -926,11 +930,16 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 	const theme = toolbar.getByRole('button', { name: /^Theme:/ });
 	await expect(theme).toBeFocused();
 	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
-	for (const [label, scheme, paper, border, onSignal, ring] of [
+	for (const [index, [label, scheme, paper, border, onSignal, ring]] of [
 		['System', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
 		['Light', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
 		['Dark', 'dark', 'rgb(42, 42, 39)', 'rgb(60, 59, 54)', 'rgb(17, 17, 16)', 'rgb(255, 110, 56)']
-	]) {
+	].entries()) {
+		if (index > 0) {
+			await page.keyboard.press('Enter');
+			await expect(controls).toHaveAttribute('aria-expanded', 'true');
+			for (let tab = 0; tab < 3; tab++) await page.keyboard.press('Tab');
+		}
 		await expect(theme).toHaveAccessibleName(`Theme: ${label}`);
 		await expect(theme).toBeFocused();
 		await expect(controls).toHaveAttribute('aria-expanded', 'true');
@@ -950,10 +959,20 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 		if (captureDir && label !== 'System')
 			await page.screenshot({ path: `${captureDir}/companion-${label === 'Light' ? 'day' : 'night'}-theme-open.png`, animations: 'disabled' });
 		await page.keyboard.press('Enter');
+		await expect(controls).toBeFocused();
+		await expect(controls).toHaveAttribute('aria-expanded', 'false');
+		await expect(theme).toHaveCount(0);
 	}
+	await page.keyboard.press('Enter');
+	await expect(controls).toHaveAttribute('aria-expanded', 'true');
+	await page.keyboard.press('Tab');
+	await expect(settings).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(toolbar.getByRole('button', { name: 'Camera settings' })).toBeFocused();
+	await page.keyboard.press('Tab');
 	await expect(theme).toHaveAccessibleName('Theme: System');
 	await page.keyboard.press('Escape');
-	await expect(theme).toBeHidden();
+	await expect(theme).toHaveCount(0);
 	await expect(controls).toBeFocused();
 	await expect(controls).toHaveAttribute('aria-expanded', 'false');
 	await page.keyboard.press('Enter');

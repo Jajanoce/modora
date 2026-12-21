@@ -50,7 +50,7 @@ test('T9h unified V3 toolbar stays top-left with original actions, geometry and 
 });
 
 test('T9h menu stacks under ☰, dismisses with Escape/outside and keeps real handlers', async ({ page }) => {
-	const captureDir = process.env.MODORA_T9H_CAPTURES;
+	const captureDir = process.env.MODORA_T9I_CAPTURES ?? process.env.MODORA_T9H_CAPTURES;
 	await open(page);
 	const control = trigger(page);
 	const item = (name: string | RegExp) => toolbar(page).getByRole('button', { name, exact: typeof name === 'string' });
@@ -73,33 +73,59 @@ test('T9h menu stacks under ☰, dismisses with Escape/outside and keeps real ha
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
 
-	await menuItems(page).nth(1).focus();
+	// Tab walks the real vertical menu order; Escape returns focus to ☰.
+	await expect(control).toBeFocused();
+	for (const name of ['Settings', 'Camera settings', 'Theme: System', 'Enter AR']) {
+		await page.keyboard.press('Tab');
+		await expect(item(name)).toBeFocused();
+	}
 	await page.keyboard.press('Escape');
 	await expect(menuItems(page)).toHaveCount(0);
 	await expect(control).toBeFocused();
 	await expect(control).toHaveAttribute('aria-expanded', 'false');
+
 	await control.click();
-	await page.locator('.stage-container').click({ position: { x: 600, y: 400 } });
+	await expect(menuItems(page)).toHaveCount(4);
+	await page.mouse.click(700, 520);
 	await expect(menuItems(page)).toHaveCount(0);
+	await expect(control).toHaveAttribute('aria-expanded', 'false');
 
 	await control.click();
 	await item('Camera settings').click();
-	await expect(page.getByRole('dialog', { name: 'Camera settings' })).toBeVisible();
-	await expect(item('Camera settings')).toHaveAttribute('aria-expanded', 'true');
-	await expect(menuItems(page)).toHaveCount(4);
+	const panel = page.getByRole('dialog', { name: 'Camera settings' });
+	await expect(panel).toBeVisible();
+	await expect(menuItems(page)).toHaveCount(0);
+	await expect(control).toHaveAttribute('aria-expanded', 'false');
+	await expect(panel).toBeFocused();
+	const zoom = panel.getByRole('slider', { name: /Zoom/ });
+	const zoomBefore = await zoom.inputValue();
+	await zoom.focus();
+	await zoom.press('ArrowRight');
+	await expect(zoom).not.toHaveValue(zoomBefore);
+	if (captureDir) {
+		await page.screenshot({ path: `${captureDir}/companion-day-camera-panel.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+		await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+		await page.screenshot({ path: `${captureDir}/companion-night-camera-panel.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	}
 	await page.keyboard.press('Escape');
-	await expect(page.getByRole('dialog', { name: 'Camera settings' })).toHaveCount(0);
-	await expect(item('Camera settings')).toBeFocused();
-	await page.keyboard.press('Escape');
+	await expect(panel).toHaveCount(0);
+	await expect(menuItems(page)).toHaveCount(0);
 	await expect(control).toBeFocused();
 
 	await control.click();
 	const theme = toolbar(page).getByRole('button', { name: /^Theme:/ });
 	await expect(theme).toHaveAccessibleName('Theme: System');
 	await theme.click();
-	await expect(theme).toHaveAccessibleName('Theme: Light');
+	await expect(menuItems(page)).toHaveCount(0);
+	await expect(control).toBeFocused();
+	await expect(control).toHaveAttribute('aria-expanded', 'false');
 	await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
+	await control.click();
+	await expect(toolbar(page).getByRole('button', { name: 'Theme: Light', exact: true })).toBeVisible();
 	await page.keyboard.press('Escape');
+	await expect(control).toBeFocused();
 
 	await control.click();
 	await item('Enter AR').click();
@@ -113,6 +139,49 @@ test('T9h menu stacks under ☰, dismisses with Escape/outside and keeps real ha
 	await control.click();
 	await item('Settings').click();
 	await expect(page).toHaveURL(/\/app\/settings(?:\/[^?]*)?$/);
+});
+
+test('T9i supported AR selection closes the menu and keeps AR callbacks', async ({ page }) => {
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'xr', {
+			configurable: true,
+			value: { isSessionSupported: async () => true }
+		});
+	});
+	await open(page);
+	const readSupport = () =>
+		page.evaluate(async () => {
+			const path = '/src/lib/stores/ar.svelte.ts';
+			return (await import(/* @vite-ignore */ path)).arStore.supported;
+		});
+	await expect.poll(readSupport).toBe(true);
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/ar.svelte.ts';
+		const { arStore } = await import(/* @vite-ignore */ path);
+		const calls: string[] = [];
+		(window as unknown as { t9iArCalls: string[] }).t9iArCalls = calls;
+		arStore.enter = async () => { calls.push('enter'); };
+		arStore.exit = async () => { calls.push('exit'); };
+	});
+	const calls = () => page.evaluate(() => (window as unknown as { t9iArCalls: string[] }).t9iArCalls);
+	const control = trigger(page);
+	await control.click();
+	await toolbar(page).getByRole('button', { name: 'Enter AR', exact: true }).click();
+	await expect(menuItems(page)).toHaveCount(0);
+	await expect(control).toBeFocused();
+	await expect.poll(calls).toEqual(['enter']);
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/ar.svelte.ts';
+		(await import(/* @vite-ignore */ path)).arStore.setActive(true);
+	});
+	await control.click();
+	const exitAr = toolbar(page).getByRole('button', { name: 'Exit AR', exact: true });
+	await expect(exitAr).toHaveAttribute('aria-pressed', 'true');
+	await exitAr.click();
+	await expect(menuItems(page)).toHaveCount(0);
+	await expect(control).toBeFocused();
+	await expect.poll(calls).toEqual(['enter', 'exit']);
+	await expect(page.getByRole('dialog', { name: 'AR mode requirements', exact: true })).toHaveCount(0);
 });
 
 test('T9h toolbar keeps Tauri overlay/quit gating and the 7-button/5-action desktop order', async ({ page }) => {
@@ -139,11 +208,20 @@ test('T9h toolbar keeps Tauri overlay/quit gating and the 7-button/5-action desk
 	await trigger(page).click();
 	expect(await labels(menuItems(page))).toEqual(['Settings', 'Camera settings', 'Theme: System', 'Enter AR', 'Quit Modora']);
 	await expectBoxes(menuItems(page), column(5));
+	await expect(trigger(page)).toBeFocused();
+	for (let index = 0; index < 5; index++) {
+		await page.keyboard.press('Tab');
+		await expect(menuItems(page).nth(index)).toBeFocused();
+	}
 	await page.keyboard.press('Escape');
+	await expect(menuItems(page)).toHaveCount(0);
+	await expect(trigger(page)).toBeFocused();
 	await toolbar(page).getByRole('button', { name: 'Launch overlay', exact: true }).click();
 	await expect.poll(calls).toContain('show_overlay');
 	await trigger(page).click();
 	await toolbar(page).getByRole('button', { name: 'Quit Modora', exact: true }).click();
+	await expect(menuItems(page)).toHaveCount(0);
+	await expect(trigger(page)).toBeFocused();
 	await expect.poll(calls).toContain('quit_app');
 });
 

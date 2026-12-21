@@ -242,6 +242,7 @@ test('T9g non-default scene background still overrides the default stage grid', 
 		await page.keyboard.press('Escape');
 		await expect(panel).toHaveCount(0);
 		await captureThemes(page, captureDir, 'background-mist');
+		await page.getByRole('button', { name: 'Controls', exact: true }).click();
 		await page.getByRole('button', { name: 'Camera settings', exact: true }).click();
 		await expect(panel).toBeVisible();
 	}

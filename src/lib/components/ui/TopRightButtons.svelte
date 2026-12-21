@@ -8,7 +8,7 @@
 	import { isTauri } from '$lib/services/platform';
 	import { arStore } from '$lib/stores/ar.svelte';
 	import { getColorMode, cycleColorMode, type ColorMode } from '$lib/utils/color-mode';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import type { Reminder } from '$lib/types/memory';
 
 	interface Props {
@@ -38,18 +38,43 @@
 	let rootEl = $state<HTMLDivElement | null>(null);
 	let showArModal = $state(false);
 
+	function focusControls() {
+		rootEl?.querySelector<HTMLButtonElement>('.cluster-trigger')?.focus();
+	}
+
+	function closeMenu(focusTrigger = true) {
+		clusterOpen = false;
+		if (focusTrigger) focusControls();
+	}
+
+	function focusCameraOrigin() {
+		const origin = clusterOpen
+			? rootEl?.querySelector<HTMLButtonElement>('button[aria-label="Camera settings"]')
+			: null;
+		(origin ?? rootEl?.querySelector<HTMLButtonElement>('.cluster-trigger'))?.focus();
+	}
+
+	function closeCamera() {
+		showCamera = false;
+		focusCameraOrigin();
+	}
+
+	function toggleCameraFromMenu() {
+		const opening = !showCamera;
+		closeMenu(false);
+		showCamera = opening;
+		if (opening) void tick().then(() => rootEl?.querySelector<HTMLElement>('.camera-panel')?.focus());
+		else focusControls();
+	}
+
 	function handleArClick() {
+		closeMenu();
 		if (!arStore.supported) {
-			rootEl?.querySelector<HTMLButtonElement>('.cluster-trigger')?.focus();
 			showArModal = true;
-			clusterOpen = false;
 			return;
 		}
-		if (arStore.active) {
-			arStore.exit();
-		} else {
-			arStore.enter();
-		}
+		if (arStore.active) void arStore.exit();
+		else void arStore.enter();
 	}
 
 	const themeIcon = $derived(
@@ -63,11 +88,11 @@
 	function menuItems(): MenuItem[] {
 		const items: MenuItem[] = [
 			{ key: 'settings', icon: 'settings', label: 'Settings', title: 'Settings', onclick: () => { clusterOpen = false; goto(localPath('app', '/settings')); } },
-			{ key: 'camera', icon: 'video', label: 'Camera settings', title: 'Camera', onclick: () => (showCamera = !showCamera), expanded: showCamera },
-			{ key: 'theme', icon: themeIcon, label: themeLabel, title: themeLabel, onclick: () => (colorMode = cycleColorMode()) },
+			{ key: 'camera', icon: 'video', label: 'Camera settings', title: 'Camera', onclick: toggleCameraFromMenu, expanded: showCamera },
+			{ key: 'theme', icon: themeIcon, label: themeLabel, title: themeLabel, onclick: () => { closeMenu(); colorMode = cycleColorMode(); } },
 			{ key: 'ar', icon: 'cube', label: arStore.active ? 'Exit AR' : 'Enter AR', title: arStore.active ? 'Exit AR' : 'View in AR', onclick: handleArClick, pressed: arStore.active }
 		];
-		if (isTauri()) items.push({ key: 'quit', icon: 'power', label: 'Quit Modora', title: 'Quit Modora', onclick: handleQuit });
+		if (isTauri()) items.push({ key: 'quit', icon: 'power', label: 'Quit Modora', title: 'Quit Modora', onclick: () => { closeMenu(); return handleQuit(); } });
 		return items;
 	}
 
@@ -85,13 +110,21 @@
 		const onKeydown = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
 			if (event.target instanceof Element && event.target.closest('[role="dialog"]:not(.camera-panel)')) return;
-			let target: string;
-			if (showCamera) { showCamera = false; target = '[aria-label="Camera settings"]'; }
-			else if (remindersOpen) { remindersOpen = false; target = '.reminder-trigger'; }
-			else if (clusterOpen) { clusterOpen = false; target = '.cluster-trigger'; }
-			else return;
-			event.preventDefault();
-			rootEl?.querySelector<HTMLButtonElement>(target)?.focus();
+			if (showCamera) {
+				event.preventDefault();
+				closeCamera();
+				return;
+			}
+			if (remindersOpen) {
+				event.preventDefault();
+				remindersOpen = false;
+				rootEl?.querySelector<HTMLButtonElement>('.reminder-trigger')?.focus();
+				return;
+			}
+			if (clusterOpen) {
+				event.preventDefault();
+				closeMenu();
+			}
 		};
 		document.addEventListener('pointerdown', onPointerDown);
 		document.addEventListener('keydown', onKeydown);
@@ -104,7 +137,6 @@
 	function toggleCluster() {
 		clusterOpen = !clusterOpen;
 		remindersOpen = false;
-		if (!clusterOpen) showCamera = false;
 	}
 
 	function formatTimeLabel(date: Date): string {
@@ -248,9 +280,9 @@
 		</button>
 	</div>
 
-	{#if clusterOpen && showCamera}
+	{#if showCamera}
 		<div class="camera-anchor">
-			<CameraSettingsPanel onclose={() => (showCamera = false)} />
+			<CameraSettingsPanel onclose={closeCamera} />
 		</div>
 	{/if}
 </div>

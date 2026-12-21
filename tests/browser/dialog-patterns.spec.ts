@@ -26,19 +26,24 @@ test('app dialogs trap focus, close with Escape, and nested photos leave the boa
 	await page.keyboard.press('Escape');
 	await expect(ar).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Controls', exact: true })).toBeFocused();
-	await page.getByRole('button', { name: 'Controls', exact: true }).click();
-	const camera = page.getByRole('button', { name: 'Camera settings', exact: true });
-	await camera.click();
+	const controls = page.getByRole('button', { name: 'Controls', exact: true });
+	await controls.click();
+	await page.getByRole('button', { name: 'Camera settings', exact: true }).click();
+	const cameraPanel = page.getByRole('dialog', { name: 'Camera settings' });
+	await expect(cameraPanel).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Camera settings', exact: true })).toHaveCount(0);
 	await page.getByRole('slider', { name: /^Zoom/ }).focus();
 	await page.keyboard.press('Escape');
-	await expect(page.getByRole('dialog', { name: 'Camera settings' })).toHaveCount(0);
-	await expect(camera).toBeFocused();
-	await camera.click();
+	await expect(cameraPanel).toHaveCount(0);
+	await expect(controls).toBeFocused();
+	await controls.click();
+	await page.getByRole('button', { name: 'Camera settings', exact: true }).click();
+	await expect(cameraPanel).toBeVisible();
 	await page.getByRole('button', { name: 'Close camera settings', exact: true }).click();
-	await expect(page.getByRole('dialog', { name: 'Camera settings' })).toHaveCount(0);
-	await expect(camera).toBeFocused();
+	await expect(cameraPanel).toHaveCount(0);
+	await expect(controls).toBeFocused();
 	await page.keyboard.press('Escape');
-	await expect(page.getByRole('button', { name: 'Controls', exact: true })).toBeFocused();
+	await expect(controls).toBeFocused();
 
 	await page.evaluate(async () => {
 		const path = '/src/lib/services/storage/keepsakes.ts';
