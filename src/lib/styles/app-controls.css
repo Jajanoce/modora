@@ -93,7 +93,7 @@ html:has(.app, .overlay-app) .search-input { min-width: 0; font-size: 14px; }
 /* Modora settings pages opt into square fields. Portal panels are matched
    through their open trigger, not an ancestor that the portal leaves behind. */
 html :is(.z-settings-services, .z-settings-detail) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger, .settings-field, .z-field__input) {
-	border: var(--z-stroke-width) solid var(--z-ink);
+	border: var(--z-stroke-width) solid var(--in-edge);
 	border-radius: var(--z-radius);
 	background: var(--z-hi);
 	color: var(--color-text);
@@ -103,7 +103,7 @@ html :is(.z-settings-services, .z-settings-detail) :is(.settings-field, .z-field
 	font: 500 13px/1.4 var(--font-display);
 }
 html :is(.z-settings-services, .z-settings-detail) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger):is(:hover:not(:disabled), [data-state='open']) {
-	border-color: var(--z-ink);
+	border-color: var(--in-edge);
 	background: var(--control-hover);
 }
 html :is(.z-settings-services, .z-settings-detail) .settings-field:is(.error, [aria-invalid='true']) {
@@ -149,7 +149,7 @@ html :is(.z-settings-services, .z-settings-detail) .settings-field:is(.error, [a
 
   html:has(.app, .overlay-app) input[type="range"]::-webkit-slider-runnable-track {
     height: 0.375rem;
-    border-radius: 9999px;
+    border-radius: 0;
     background: linear-gradient(
       to right,
       var(--accent) 0 var(--settings-slider-fill-position),
@@ -161,14 +161,14 @@ html :is(.z-settings-services, .z-settings-detail) .settings-field:is(.error, [a
 
   html:has(.app, .overlay-app) input[type="range"]::-moz-range-track {
     height: 0.375rem;
-    border-radius: 9999px;
+    border-radius: 0;
     background: color-mix(in srgb, var(--text-secondary) 22%, transparent);
     box-shadow: none;
   }
 
   html:has(.app, .overlay-app) input[type="range"]::-moz-range-progress {
     height: 0.375rem;
-    border-radius: 9999px;
+    border-radius: 0;
     background: var(--accent);
   }
 
@@ -178,7 +178,7 @@ html :is(.z-settings-services, .z-settings-detail) .settings-field:is(.error, [a
     height: 1rem;
     margin-top: -0.3125rem;
     border: 2px solid var(--accent);
-    border-radius: 9999px;
+    border-radius: 0;
     background: var(--bg-page);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 12%, transparent);
     transition:
@@ -190,7 +190,7 @@ html :is(.z-settings-services, .z-settings-detail) .settings-field:is(.error, [a
     width: 1rem;
     height: 1rem;
     border: 2px solid var(--accent);
-    border-radius: 9999px;
+    border-radius: 0;
     background: var(--bg-page);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 12%, transparent);
     transition:
@@ -410,7 +410,7 @@ html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:disabled { o
 .z-btn--signal { background: var(--color-signal); color: var(--color-on-signal); }
 .z-btn--ink { background: var(--color-action); color: var(--color-on-action); }
 .z-btn:hover:not(:disabled) { text-decoration: underline; }
-.z-btn:active:not(:disabled) { box-shadow: 1px 1px 0 var(--z-shadow); transform: translate(2px, 2px); }
+.z-btn:active:not(:disabled) { box-shadow: none; transform: translate(3px, 3px); }
 .z-btn,
 .z-chip,
 .z-stamp { cursor: pointer; }
@@ -468,7 +468,9 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 	isolation: isolate;
 	padding: 14px 16px 16px;
 	background: var(--z-paper);
-	box-shadow: var(--z-shadow-raised);
+	box-shadow: var(--sh-card);
+	margin-right: 5px;
+	margin-bottom: 5px;
 }
 .z-card__heading {
 	display: flex;
@@ -627,4 +629,35 @@ html:has(.app, .overlay-app) .z-thr input[type="range"]:focus-visible {
 
 @media (pointer: coarse) {
 	.z-btn, .z-chip, .z-stamp, .z-thr input[type="range"] { min-height: 44px; }
+}
+
+/* V3 geometry also covers portaled controls and component-local radii. */
+html:has(.app, .overlay-app) :where(body *, body *::before, body *::after):not(svg *) {
+	border-radius: 0 !important;
+}
+
+html:has(.app, .overlay-app) .settings-layout :is(.settings-section, .section, .memory-graph),
+html:has(.app, .overlay-app) .z-card {
+	border-color: var(--edge);
+	box-shadow: var(--sh-card);
+	margin-right: 5px;
+	margin-bottom: 5px;
+}
+html:has(.app, .overlay-app) :is(.settings-field, .z-field__input):hover:not(:disabled),
+html:has(.app, .overlay-app) .segmented-control > button:not([aria-pressed='true']):hover:not(:disabled) {
+	background: var(--l4);
+}
+html:has(.app, .overlay-app) .segmented-control {
+	background: var(--l3);
+	border-color: var(--in-edge);
+}
+html:has(.app, .overlay-app) .segmented-control > button[aria-pressed='true'] {
+	box-shadow: var(--sh-seg);
+}
+html:has(.app, .overlay-app) :is(.btn-primary, .btn-secondary, .btn-danger, .settings-layout .z-settings-detail .btn):not(:disabled) {
+	box-shadow: var(--sh-btn);
+}
+html:has(.app, .overlay-app) :is(.btn-primary, .btn-secondary, .btn-danger, .settings-layout .z-settings-detail .btn, body .z-character-dialog .btn):active:not(:disabled) {
+	box-shadow: none;
+	transform: translate(3px, 3px);
 }

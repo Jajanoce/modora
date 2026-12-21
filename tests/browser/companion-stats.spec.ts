@@ -376,7 +376,7 @@ for (const mode of ['bubble', 'sidebar']) {
 		expect(box.y + box.height).toBeLessThanOrEqual(button.y);
 		if (mode === 'bubble') {
 			const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
-			for (const [theme, scheme, unlit] of [['day', 'light', 'rgb(244, 242, 237)'], ['night', 'dark', 'rgb(35, 35, 33)']] as const) {
+			for (const [theme, scheme, unlit] of [['day', 'light', 'rgb(243, 242, 238)'], ['night', 'dark', 'rgb(53, 53, 48)']] as const) {
 				await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 				await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
 				for (const [label, lit] of [['Energy', 4], ['Affection', 3], ['Trust', 2]] as const) {

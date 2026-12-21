@@ -75,11 +75,11 @@ for (const theme of ['light', 'dark'] as const) {
 		await page.getByRole('button', { name: 'Add Server', exact: true }).press('Enter');
 		const dark = theme === 'dark';
 		const card = page.locator('.settings-section').first();
-		await expect(card).toHaveCSS('background-color', dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)');
+		await expect(card).toHaveCSS('background-color', dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)');
 		await expect(card).toHaveCSS('border-top-width', '2px');
 		await expect(card).toHaveCSS('border-radius', '0px');
 		const field = page.getByLabel('Name', { exact: true });
-		await expect(field).toHaveCSS('background-color', dark ? 'rgb(35, 35, 33)' : 'rgb(244, 242, 237)');
+		await expect(field).toHaveCSS('background-color', dark ? 'rgb(53, 53, 48)' : 'rgb(243, 242, 238)');
 		await expect(field).toHaveCSS('border-top-width', '2px');
 		await field.focus();
 		await expect(field).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);

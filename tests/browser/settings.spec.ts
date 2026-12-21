@@ -80,8 +80,8 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 
 	const themes = page.getByRole('group', { name: 'Color theme' });
 	for (const [label, mode, side, ink, shadow, onSignal, focus] of [
-		['Light', 'day', '234, 231, 224', '22, 22, 21', '22, 22, 21', '22, 22, 21', '22, 22, 21'],
-		['Dark', 'night', '29, 29, 27', '207, 203, 194', '5, 5, 5', '19, 19, 18', '255, 110, 56']
+		['Light', 'day', '237, 235, 229', '22, 22, 21', '22, 22, 21', '22, 22, 21', '22, 22, 21'],
+		['Dark', 'night', '31, 31, 29', '207, 203, 194', '10, 10, 9', '17, 17, 16', '255, 110, 56']
 	]) {
 		await themes.getByRole('button', { name: label, exact: true }).click();
 		const sidebar = page.locator('.sidebar');
@@ -97,7 +97,7 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 		await expect(display).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 		await expect(display).toHaveCSS('color', `rgb(${onSignal})`);
 		await expect(display).toHaveCSS('border-top', `2px solid rgb(${ink})`);
-		await expect(display).toHaveCSS('box-shadow', `rgb(${shadow}) 3px 3px 0px 0px`);
+		await expect(display).toHaveCSS('box-shadow', `${mode === 'day' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)'} 3px 3px 0px 0px, rgb(${shadow}) 4px 4px 0px 0px`);
 		await expect(display).toHaveCSS('font-weight', '700');
 		await expect(display).toHaveCSS('white-space', 'nowrap');
 		await expect(page.getByRole('heading', { name: 'Display', exact: true })).toHaveCSS('font-size', '34px');
@@ -415,8 +415,8 @@ for (const theme of ['light', 'dark'] as const) {
 	test(`LLM, TTS and STT use the service settings recipes in ${theme} mode`, async ({ page }) => {
 		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 		await prepareOmniVoice(page);
-		const paper = theme === 'light' ? 'rgb(250, 249, 246)' : 'rgb(29, 29, 27)';
-		const field = theme === 'light' ? 'rgb(244, 242, 237)' : 'rgb(35, 35, 33)';
+		const paper = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(42, 42, 39)';
+		const field = theme === 'light' ? 'rgb(243, 242, 238)' : 'rgb(53, 53, 48)';
 		const focus = theme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 110, 56)';
 
 		await page.goto('/app/settings/llm');
@@ -429,7 +429,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(menu).toHaveCSS('background-color', paper);
 		await menu.getByRole('menuitem', { name: 'OpenAI-Compatible' }).click();
 		await expect(page.getByRole('button', { name: 'OpenAI-Compatible', exact: true })).toHaveCSS('background-color', field);
-		await expect(page.locator('.settings-section').first()).toHaveCSS('box-shadow', / 3px 3px 0px 0px$/);
+		await expect(page.locator('.settings-section').first()).toHaveCSS('box-shadow', / 5px 5px 0px 0px, .* 6px 6px 0px 0px,/);
 		const advanced = page.getByText('Advanced Parameters', { exact: true });
 		const disclosure = page.locator('details').filter({ has: advanced });
 		await expect(disclosure).toHaveCSS('border-radius', '0px');
@@ -706,9 +706,9 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 	await expect(theme).toBeFocused();
 	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
 	for (const [label, scheme, paper, ink, ring] of [
-		['System', 'light', 'rgb(250, 249, 246)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
-		['Light', 'light', 'rgb(250, 249, 246)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
-		['Dark', 'dark', 'rgb(29, 29, 27)', 'rgb(207, 203, 194)', 'rgb(255, 110, 56)']
+		['System', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
+		['Light', 'light', 'rgb(255, 255, 255)', 'rgb(22, 22, 21)', 'rgb(22, 22, 21)'],
+		['Dark', 'dark', 'rgb(42, 42, 39)', 'rgb(207, 203, 194)', 'rgb(255, 110, 56)']
 	]) {
 		await expect(theme).toHaveAccessibleName(`Theme: ${label}`);
 		await expect(theme).toBeFocused();
@@ -743,8 +743,8 @@ test('appearance persists and app tokens follow the selected theme', async ({ pa
 	await waitForHydration(page);
 	const themes = page.getByRole('group', { name: 'Color theme' });
 	for (const [label, canvas, signalText, focus] of [
-		['Light', '#f4f2ed', '#a82d04', '#161615'],
-		['Dark', '#131312', '#ff6e38', '#ff6e38']
+		['Light', '#f3f2ee', '#c03a07', '#161615'],
+		['Dark', '#1a1a18', '#ff7a47', '#ff6e38']
 	]) {
 		await themes.getByRole('button', { name: label, exact: true }).click();
 		await page.reload();
@@ -797,8 +797,8 @@ test('open dropdown repaints on a live theme change and keeps keyboard selection
 		};
 		await assertFocusRing();
 		// Check the paper surface, then change OS theme without reopening the menu.
-		const darkSurface = 'rgb(29, 29, 27)';
-		await expect(popup).toHaveCSS('background-color', theme === 'dark' ? darkSurface : 'rgb(250, 249, 246)');
+		const darkSurface = 'rgb(42, 42, 39)';
+		await expect(popup).toHaveCSS('background-color', theme === 'dark' ? darkSurface : 'rgb(255, 255, 255)');
 		await snap(page, `language-dropdown-${theme}.png`);
 		if (theme === 'light') {
 			await page.emulateMedia({ colorScheme: 'dark' });
@@ -832,9 +832,10 @@ for (const theme of ['light', 'dark'] as const) {
 	] as const) {
 		test(`T7b ${route} settings recipes in ${theme}`, async ({ page }) => {
 			const dark = theme === 'dark';
-			const paper = dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)';
+			const paper = dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)';
 			const ink = dark ? 'rgb(207, 203, 194)' : 'rgb(22, 22, 21)';
-			const shadow = dark ? 'rgb(5, 5, 5)' : 'rgb(22, 22, 21)';
+			const plate = dark ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
+			const seam = dark ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
 			await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 			await page.goto(`/app/settings/${route}`);
 			await waitForHydration(page);
@@ -844,9 +845,9 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(active.locator('.z-num')).toHaveText(/^0[1-9]$/);
 			const card = page.locator(route === 'memory' ? '.memory-graph' : '.settings-section').first();
 			await expect(card).toHaveCSS('background-color', paper);
-			await expect(card).toHaveCSS('border-top', `2px solid ${ink}`);
+			await expect(card).toHaveCSS('border-top', `2px solid ${dark ? 'rgb(60, 59, 54)' : ink}`);
 			await expect(card).toHaveCSS('border-radius', '0px');
-			await expect(card).toHaveCSS('box-shadow', `${shadow} 3px 3px 0px 0px`);
+			await expect(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);
 			const actionScope = route === 'animations'
 				? page.locator('section').filter({ has: page.getByRole('heading', { name: 'Your animations' }) })
 				: page;
@@ -859,7 +860,7 @@ for (const theme of ['light', 'dark'] as const) {
 			if (route === 'display') {
 				const selected = page.getByRole('group', { name: 'Color theme' }).getByRole('button', { pressed: true });
 				await expect(selected).toHaveCSS('background-color', dark ? 'rgb(236, 234, 228)' : 'rgb(22, 22, 21)');
-				await expect(selected).toHaveCSS('color', dark ? 'rgb(19, 19, 18)' : paper);
+				await expect(selected).toHaveCSS('color', paper);
 				await expect(active).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 			}
 			if (route === 'persona') {
@@ -1001,7 +1002,7 @@ for (const theme of ['light', 'dark'] as const) {
 			el.append(probe);
 			try {
 				probe.style.backgroundColor = 'var(--z-paper)';
-				probe.style.boxShadow = '3px 3px 0 var(--z-shadow)';
+				probe.style.boxShadow = 'var(--sh-card)';
 				const css = getComputedStyle(probe);
 				return [css.backgroundColor, css.boxShadow];
 			} finally {
@@ -1026,7 +1027,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await page.goto('/app/settings/developer');
 		await waitForHydration(page);
 		const dark = theme === 'dark';
-		const paper = dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)';
+		const paper = dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)';
 		const card = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Mods', exact: true }) });
 		await expect(card).toHaveCSS('border-top-width', '2px');
 		await expect(card).toHaveCSS('border-radius', '0px');
@@ -1046,5 +1047,31 @@ for (const theme of ['light', 'dark'] as const) {
 		await page.keyboard.press('Escape');
 		await expect(list).toHaveCount(0);
 		await expect(control).toBeFocused();
+	});
+}
+
+for (const mode of ['light', 'dark'] as const) {
+	test(`T9a ${mode}: V3 surface roles, square geometry and card relief`, async ({ page }) => {
+		const dark = mode === 'dark';
+		const rgb = (value: string) => `rgb(${value})`;
+		await page.emulateMedia({ colorScheme: mode, reducedMotion: 'reduce' });
+		await page.goto('/app/settings/display');
+		const card = page.locator('.settings-section').first();
+		const input = page.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' });
+		await expect.soft(page.locator('.settings-layout')).toHaveCSS('background-color', rgb(dark ? '26, 26, 24' : '243, 242, 238'));
+		await expect.soft(page.locator('.sidebar')).toHaveCSS('background-color', rgb(dark ? '31, 31, 29' : '237, 235, 229'));
+		await expect.soft(card).toHaveCSS('background-color', rgb(dark ? '42, 42, 39' : '255, 255, 255'));
+		await expect.soft(input).toHaveCSS('background-color', rgb(dark ? '53, 53, 48' : '243, 242, 238'));
+		await input.hover();
+		await expect.soft(input).toHaveCSS('background-color', rgb(dark ? '69, 68, 63' : '228, 225, 216'));
+		for (const control of [card, input, page.getByRole('switch').first()]) {
+			await expect.soft(control).toHaveCSS('border-radius', '0px');
+		}
+		await expect.soft(page.locator('.display-page h2')).toHaveCSS('font-family', /^Rubik/);
+		await expect.soft(card.locator('h3')).toHaveCSS('font-family', /^"JetBrains Mono"/);
+		const plate = rgb(dark ? '58, 57, 51' : '184, 179, 164');
+		const seam = rgb(dark ? '10, 10, 9' : '22, 22, 21');
+		await expect.soft(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);
+		for (const side of ['right', 'bottom']) await expect.soft(card).toHaveCSS(`margin-${side}`, '5px');
 	});
 }

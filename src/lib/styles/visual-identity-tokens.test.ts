@@ -6,26 +6,23 @@ const theme = readFileSync(new URL('./app-theme.css', import.meta.url), 'utf8');
 const controls = readFileSync(new URL('./app-controls.css', import.meta.url), 'utf8');
 const global = readFileSync(new URL('../../app.css', import.meta.url), 'utf8').replace(/^@import[^;]+;/gm, '');
 const palette = [
-	['--color-bg', '#F4F2ED', '#131312'],
-	['--color-surface', '#FAF9F6', '#1D1D1B'],
-	['--color-screen', '#FAF9F6', '#232321'],
-	['--z-paper', '#FAF9F6', '#1D1D1B'],
-	['--z-stage', '#FAF9F6', '#1D1D1B'],
-	['--z-hi', '#F4F2ED', '#232321'],
-	['--z-side', '#EAE7E0', '#1D1D1B'],
-	['--z-plate', '#EAE7E0', '#1D1D1B'],
-	['--z-flap', '#DAD8D1', '#2C2C29'],
+	['--color-bg', '#F3F2EE', '#1A1A18'],
+	['--color-surface', '#FFFFFF', '#2A2A27'],
+	['--color-screen', '#F3F2EE', '#353530'],
+	['--z-paper', '#FFFFFF', '#2A2A27'],
+	['--z-stage', '#F3F2EE', '#1A1A18'],
+	['--z-hi', '#F3F2EE', '#353530'],
+	['--z-side', '#EDEBE5', '#1F1F1D'],
+	['--z-plate', '#B8B3A4', '#3A3933'],
+	['--z-flap', '#E4E1D8', '#45443F'],
 	['--color-text', '#161615', '#ECEAE4'],
-	['--color-text-muted', '#55534E', '#9A9891'],
-	['--color-line', '#DAD8D1', '#2C2C29'],
+	['--color-text-muted', '#55524B', '#A8A59B'],
+	['--color-line', 'RGBA(22,22,21,.16)', 'RGBA(236,234,228,.09)'],
 	['--z-ink', '#161615', '#CFCBC2'],
-	['--z-shadow', '#161615', '#050505'],
-	['--color-signal', '#FF5A1F', '#FF5A1F'],
-	['--color-on-signal', '#161615', '#131312'],
-	['--color-signal-text', '#A82D04', '#FF6E38'],
+	['--z-shadow', '#161615', '#0A0A09'],
 	['--color-key-signal-edge', '#A82D04', '#A82D04'],
 	['--color-action', '#161615', '#ECEAE4'],
-	['--color-on-action', '#FAF9F6', '#131312'],
+	['--color-on-action', '#FFFFFF', '#2A2A27'],
 	['--color-focus', '#161615', '#FF6E38'],
 	['--seal-field', '#161615', '#FF5A1F'],
 	['--seal-ink', '#161615', '#161615'],
@@ -99,8 +96,7 @@ for (const [mode, overrides] of [['Día', day], ['Noche', tokens(theme, darkSele
 	});
 
 	test(`${mode}: text, state and focus contrast`, () => {
-		const success = (mode === 'Día' ? tokens(global, ':root') : overrides).get('--color-success');
-		assert.ok(success, `${mode}: missing --color-success in the theme rule`);
+		const success = color('--color-success');
 		function contrast(fore: string, back: string, minimum = 4.5) {
 			const levels = [luminance(fore), luminance(back)].sort((a, b) => b - a);
 			assert.ok((levels[0] + .05) / (levels[1] + .05) >= minimum, `${fore} on ${back} needs ${minimum}:1`);
@@ -110,9 +106,10 @@ for (const [mode, overrides] of [['Día', day], ['Noche', tokens(theme, darkSele
 		contrast(color('--color-error-text'), color('--color-error-bg'));
 		contrast(color('--color-error-contrast'), color('--color-error-fill'));
 		for (const surface of ['--color-bg', '--color-surface', '--color-screen', '--z-side', '--z-chat-panel']) {
-			for (const text of ['--color-text-muted', '--color-signal-text', '--color-error-text']) {
+			for (const text of ['--color-text-muted', '--color-error-text']) {
 				contrast(color(text), color(surface));
 			}
+			contrast(color('--color-signal-text'), color(surface));
 			contrast(success, color(surface));
 			contrast(color('--color-focus'), color(surface), 3);
 			contrast(color('--z-ink'), color(surface), 3);
@@ -185,7 +182,7 @@ test('ZBtn has three tones, two sizes, and enabled-only hover and press', () => 
 	recipe('.z-btn--small', { padding: '4px 12px', 'font-size': '13px' });
 	recipe('.z-btn:hover:not(:disabled)', { 'text-decoration': 'underline' });
 	recipe('.z-btn:disabled', { cursor: 'not-allowed' });
-	recipe('.z-btn:active:not(:disabled)', { 'box-shadow': '1px 1px 0 var(--z-shadow)', transform: 'translate(2px, 2px)' });
+	recipe('.z-btn:active:not(:disabled)', { 'box-shadow': 'none', transform: 'translate(3px, 3px)' });
 	assert.match(controls, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.z-btn\s*\{\s*transition: none;/);
 });
 
@@ -208,7 +205,7 @@ test('fields, numbers, chips and numbered cards have their own square ink frames
 	recipe('.z-chip__indicator', { width: '9px', height: '9px', border: '1px solid currentColor' });
 	recipe('.z-chip[aria-pressed="true"]', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
 	recipe('.z-chip[aria-pressed="true"] .z-chip__indicator', { background: 'currentColor' });
-	recipe('.z-card', { background: 'var(--z-paper)', padding: '14px 16px 16px', 'box-shadow': 'var(--z-shadow-raised)', position: 'relative' });
+	recipe('.z-card', { background: 'var(--z-paper)', padding: '14px 16px 16px', 'box-shadow': 'var(--sh-card)', position: 'relative' });
 	recipe('.z-card__heading', { font: '800 12px/1.3 var(--font-display)', 'text-transform': 'uppercase' });
 });
 
@@ -338,3 +335,36 @@ test('live runtime states use readable signal text and a filled dot; crashed use
 	recipe(`${live} .z-runtime__dot`, { background: 'currentColor' });
 	recipe(".z-runtime__status[data-state='crashed']", { color: 'var(--color-error-text)' });
 });
+
+const v3Palette = [
+	["--l0","#F3F2EE","#1A1A18"],
+	["--l1","#EDEBE5","#1F1F1D"],
+	["--l2","#FFFFFF","#2A2A27"],
+	["--l3","#F3F2EE","#353530"],
+	["--l4","#E4E1D8","#45443F"],
+	["--ink","#161615","#ECEAE4"],
+	["--ink-2","#55524B","#A8A59B"],
+	["--ink-3","#7F7B72","#7C796F"],
+	["--edge","#161615","#3C3B36"],
+	["--in-edge","#161615","RGBA(236,234,228,.16)"],
+	["--hairline","RGBA(22,22,21,.16)","RGBA(236,234,228,.09)"],
+	["--plate","#B8B3A4","#3A3933"],
+	["--seam","#161615","#0A0A09"],
+	["--color-signal","#FF5A1F","#FF5A1F"],
+	["--color-on-signal","#161615","#111110"],
+	["--color-signal-text","#C03A07","#FF7A47"],
+	["--ok","#0A8F5B","#34D399"],
+	["--ok-text","#06684A","#34D399"],
+	["--danger","#D93829","#D93829"],
+	["--danger-edge","#161615","#8E2018"],
+	["--on-danger","#FFFFFF","#FFFFFF"]
+];
+
+for (const [index, mode] of ['Día', 'Noche'].entries()) {
+	test(`T9a ${mode}: exact V3 token matrix`, () => {
+		const active = new Map([...day, ...(index ? tokens(theme, darkSelector) : day)]);
+		for (const [name, light, dark] of v3Palette) {
+			assert.equal(active.get(name)?.toUpperCase(), index ? dark : light, name);
+		}
+	});
+}

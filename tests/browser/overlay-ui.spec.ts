@@ -22,7 +22,7 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 		return ['--t3-surface-overlay', '--accent', '--accent-contrast'].map(name =>
 			style.getPropertyValue(name).trim().toLowerCase()
 		);
-	})).toEqual(['#232321', '#ff5a1f', '#131312']);
+	})).toEqual(['#2a2a27', '#ff5a1f', '#111110']);
 	await overlay.keyboard.press('Escape');
 	await expect(overlay.locator('.camera-panel')).toHaveCount(0);
 	await expect(camera).toBeFocused();
@@ -53,8 +53,8 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 });
 
 for (const theme of [
-	{ mode: 'light', paper: 'rgb(250, 249, 246)', field: 'rgb(244, 242, 237)', ink: 'rgb(22, 22, 21)', shadow: 'rgb(22, 22, 21)', focus: 'rgb(22, 22, 21)' },
-	{ mode: 'dark', paper: 'rgb(29, 29, 27)', field: 'rgb(35, 35, 33)', ink: 'rgb(207, 203, 194)', shadow: 'rgb(5, 5, 5)', focus: 'rgb(255, 110, 56)' }
+	{ mode: 'light', paper: 'rgb(255, 255, 255)', field: 'rgb(243, 242, 238)', ink: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', focus: 'rgb(22, 22, 21)' },
+	{ mode: 'dark', paper: 'rgb(42, 42, 39)', field: 'rgb(53, 53, 48)', ink: 'rgb(207, 203, 194)', shadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px', focus: 'rgb(255, 110, 56)' }
 ]) {
 	test(`overlay chrome uses Modora recipes in ${theme.mode}`, async ({ page }) => {
 		await page.addInitScript(({ mode, withoutAvatar }) => {
@@ -72,7 +72,7 @@ for (const theme of [
 			await expect(element).toHaveCSS('border-radius', '0px');
 			await expect(element).toHaveCSS('border-top', `2px solid ${theme.ink}`);
 			await expect(element).toHaveCSS('background-color', background);
-			await expect(element).toHaveCSS('box-shadow', `${theme.shadow} 3px 3px 0px 0px`);
+			await expect(element).toHaveCSS('box-shadow', theme.shadow);
 		};
 		const camera = page.getByRole('button', { name: 'Camera settings', exact: true });
 		const chat = page.getByRole('button', { name: 'Open chat', exact: true });
@@ -105,7 +105,7 @@ for (const theme of [
 		await input.fill('Hello, Modora.');
 		await expect(send).toBeEnabled();
 		await expectFrame(page.locator('.chat-bar-container .input-wrapper'), theme.field);
-		await expect(send).toHaveCSS('color', theme.mode === 'light' ? 'rgb(22, 22, 21)' : 'rgb(19, 19, 18)');
+		await expect(send).toHaveCSS('color', theme.mode === 'light' ? 'rgb(22, 22, 21)' : 'rgb(17, 17, 16)');
 		await expect(send).toHaveCSS('width', '54px');
 		await snap(page, `overlay-composer-${theme.mode}.png`, { omitBackground: true, animations: 'disabled' });
 	});

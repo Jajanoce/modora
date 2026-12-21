@@ -2,31 +2,48 @@
    Root scoping also themes dialogs and menus portaled to body. */
 html:has(.app, .overlay-app) {
 	color-scheme: light;
-	/* C · Señal: the Definitiva surfaces take precedence over the kit palette. */
-	--color-bg: #F4F2ED;
-	--color-surface: #FAF9F6;
-	--color-screen: #FAF9F6;
-	--color-text: #161615;
-	--color-text-muted: #55534E;
-	--color-line: #DAD8D1;
+	--l0: #F3F2EE;
+	--l1: #EDEBE5;
+	--l2: #FFFFFF;
+	--l3: #F3F2EE;
+	--l4: #E4E1D8;
+	--ink: #161615;
+	--ink-2: #55524B;
+	--ink-3: #7F7B72;
+	--edge: #161615;
+	--in-edge: #161615;
+	--hairline: rgba(22,22,21,.16);
+	--plate: #B8B3A4;
+	--seam: #161615;
 	--color-signal: #FF5A1F;
 	--color-on-signal: #161615;
-	--color-signal-text: #A82D04;
+	--color-signal-text: #C03A07;
+	--ok: #0A8F5B;
+	--ok-text: #06684A;
+	--danger: #D93829;
+	--danger-edge: #161615;
+	--on-danger: #FFFFFF;
+	--color-bg: var(--l0);
+	--color-surface: var(--l2);
+	--color-screen: var(--l3);
+	--color-text: var(--ink);
+	--color-text-muted: var(--ink-2);
+	--color-line: var(--hairline);
 	--color-key-signal-edge: #A82D04;
-	--color-action: var(--color-text);
-	--color-on-action: var(--color-surface);
+	--color-action: var(--ink);
+	--color-on-action: var(--l2);
 	--color-focus: #161615;
-	--z-paper: var(--color-surface);
-	--z-stage: var(--z-paper);
-	--z-hi: var(--color-bg);
-	--z-side: #EAE7E0;
-	--z-plate: var(--z-side);
-	--z-flap: var(--color-line);
-	/* Chat panel: a shade off the canvas so the Modora bubble's cut corner reads. */
-	--z-chat-panel: var(--z-side);
+	--color-success: var(--ok-text);
+	--z-paper: var(--l2);
+	--z-stage: var(--l0);
+	--z-hi: var(--l3);
+	--z-side: var(--l1);
+	--z-plate: var(--plate);
+	--z-flap: var(--l4);
+	--z-chat-panel: var(--l1);
 	--z-chat-fold: #404040;
-	--z-ink: #161615;
-	--z-shadow: var(--z-ink);
+	--z-ink: var(--ink);
+	--z-shadow: var(--seam);
 	--seal-field: #161615;
 	--seal-ink: #161615;
 	--seal-paper: #F3F2EE;
@@ -34,15 +51,15 @@ html:has(.app, .overlay-app) {
 	--seal-plate: #161615;
 	--seal-katakana: #A82D04;
 
-	/* Compatibility names for existing controls; geometry migrates separately. */
+	/* Compatibility roles for existing components. */
 	--t3-canvas: var(--color-bg);
 	--t3-surface: var(--z-paper);
 	--t3-surface-overlay: var(--z-paper);
 	--t3-text: var(--color-text);
 	--t3-text-muted: var(--color-text-muted);
 	--t3-border: transparent;
-	--t3-input: var(--color-line);
-	--control-bg: var(--z-side);
+	--t3-input: var(--l3);
+	--control-bg: var(--l3);
 	--control-hover: var(--z-flap);
 	--control-selected: color-mix(in srgb, var(--z-flap), var(--z-ink) 7%);
 	--selection-bg: var(--z-hi);
@@ -61,11 +78,11 @@ html:has(.app, .overlay-app) {
 	--t3-sidebar-row-hover: var(--color-bg);
 	--t3-sidebar-row-selected: var(--z-paper);
 	--t3-sidebar-border: transparent;
-	--t3-error: #fb2c36;
+	--t3-error: var(--danger);
 	--t3-error-foreground: #c10007;
 	--t3-error-surface: #fcebec;
-	--t3-error-fill: #e7000b;
-	--t3-error-fill-foreground: #ffffff;
+	--t3-error-fill: var(--danger);
+	--t3-error-fill-foreground: var(--on-danger);
 	--t3-warning: #fe9a00;
 	--t3-warning-foreground: #bb4d00;
 	--t3-warning-surface: #fcf4e8;
@@ -73,35 +90,36 @@ html:has(.app, .overlay-app) {
 
 html.dark:has(.app, .overlay-app) {
 	color-scheme: dark;
-	--color-success: #4ade80;
-	--color-bg: #131312;
-	--color-surface: #1D1D1B;
-	--color-screen: #232321;
-	--color-text: #ECEAE4;
-	--color-text-muted: #9A9891;
-	--color-line: #2C2C29;
-	--color-on-signal: #131312;
-	--color-signal-text: #FF6E38;
-	--color-on-action: var(--color-bg);
+	--l0: #1A1A18;
+	--l1: #1F1F1D;
+	--l2: #2A2A27;
+	--l3: #353530;
+	--l4: #45443F;
+	--ink: #ECEAE4;
+	--ink-2: #A8A59B;
+	--ink-3: #7C796F;
+	--edge: #3C3B36;
+	--in-edge: rgba(236,234,228,.16);
+	--hairline: rgba(236,234,228,.09);
+	--plate: #3A3933;
+	--seam: #0A0A09;
+	--color-on-signal: #111110;
+	--color-signal-text: #FF7A47;
+	--ok: #34D399;
+	--ok-text: #34D399;
+	--danger-edge: #8E2018;
 	--color-focus: #FF6E38;
-	--z-hi: var(--color-screen);
-	--z-side: var(--z-paper);
-	--z-chat-panel: #181817;
 	--z-chat-fold: #000000;
 	--z-ink: #CFCBC2;
-	--z-shadow: #050505;
 	--seal-field: #FF5A1F;
 	--seal-cup: #FFFFFF;
 	--seal-plate: #ECEAE4;
 	--seal-katakana: #FF6E38;
 
-	--t3-surface-overlay: var(--color-screen);
-	--control-bg: var(--z-hi);
 	--selection-bg: var(--control-selected);
 	--t3-accent-surface: var(--z-hi);
 	--t3-sidebar-row-selected: var(--z-hi);
-	--t3-error: #fb414a;
-	--t3-error-foreground: #ff6467;
+	--t3-error-foreground: #FF777A;
 	--t3-error-surface: #301214;
 	--t3-warning: #fe9a00;
 	--t3-warning-foreground: #ffb900;
@@ -134,30 +152,32 @@ html:has(.app, .overlay-app) {
 	--font-display: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
 	--font-sans: var(--font-ui);
 	--font-mono: var(--font-display);
-	/* Additive Definitiva recipe tokens. Existing radius/size aliases stay intact. */
+	/* Shared relief; the single seam remains for legacy effects. */
 	--z-radius: 0px;
 	--z-stroke-width: 2px;
-	--z-shadow-raised: 3px 3px 0 var(--z-shadow);
+	--z-shadow-raised: var(--sh-btn);
+	--sh-card: 5px 5px 0 0 var(--plate), 6px 6px 0 0 var(--seam), inset 0 1px 0 rgb(255 255 255 / 9%);
+	--sh-btn: 3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam);
+	--sh-seg: 2px 2px 0 0 var(--plate), 3px 3px 0 0 var(--seam);
 	--z-focus-width: 3px;
 	--z-focus-offset: 3px;
-	--radius-badge: 4px;
-	--radius-control: 8px;
-	--radius-panel: 12px;
-	--radius-dialog: 18px;
-	--radius-full: 9999px;
+	--radius-badge: var(--z-radius);
+	--radius-control: var(--z-radius);
+	--radius-panel: var(--z-radius);
+	--radius-dialog: var(--z-radius);
+	--radius-full: var(--z-radius);
 	--radius-xs: var(--radius-badge);
 	--radius-md: var(--radius-control);
 	--radius-lg: var(--radius-panel);
 	--radius-xl: var(--radius-dialog);
 	--control-radius: var(--radius-control);
-	/* Off the scale; kept until its remaining consumers move to a scale step. */
-	--radius-sm: 6px;
+	--radius-sm: var(--z-radius);
 	--shadow-xs: 0 0 transparent;
 	--shadow-sm: 0 1px 3px rgb(0 0 0 / 8%);
 	--shadow-md: 0 4px 12px rgb(0 0 0 / 10%);
 	--shadow-lg: 0 8px 24px rgb(0 0 0 / 16%);
 	--shadow-xl: 0 16px 48px rgb(0 0 0 / 24%);
-	--scrollbar-thumb: var(--t3-input);
+	--scrollbar-thumb: var(--l4);
 	--scrollbar-thumb-hover: var(--text-secondary);
 	font-family: var(--font-sans);
 }
@@ -199,7 +219,7 @@ html:has(.app, .overlay-app) .btn-primary {
 	border-color: var(--accent);
 	color: var(--accent-contrast);
 }
-html:has(.app, .overlay-app) .btn-primary:hover:not(:disabled) { background: var(--accent-hover); box-shadow: none; }
+html:has(.app, .overlay-app) .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 html:has(.app, .overlay-app) .btn-secondary {
 	background: var(--control-bg);
 	color: var(--text-primary);
@@ -211,7 +231,7 @@ html:has(.app, .overlay-app) .btn-secondary:is([aria-pressed="true"], [aria-expa
 }
 html:has(.app, .overlay-app) .btn-ghost { color: var(--text-secondary); background: transparent; }
 html:has(.app, .overlay-app) .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-secondary); }
-html:has(.app, .overlay-app) .btn-danger { background: var(--color-error-fill); color: var(--color-error-contrast); }
+html:has(.app, .overlay-app) .btn-danger { background: var(--color-error-fill); border-color: var(--danger-edge); color: var(--color-error-contrast); }
 html:has(.app, .overlay-app) .btn-danger:hover:not(:disabled) { filter: brightness(0.94); }
 html:has(.app, .overlay-app) .btn-icon { flex: 0 0 auto; width: 32px; height: 32px; padding: 0; }
 html:has(.app, .overlay-app) .btn:disabled { opacity: 0.64; cursor: not-allowed; }
