@@ -174,10 +174,20 @@ async function contrast(target: Locator, property: 'color' | 'borderTopColor' | 
 		canvas.width = canvas.height = 1;
 		const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 		const layers: string[] = [];
-		for (let node = outside ? el.parentElement : el; node; node = node.parentElement) {
-			layers.unshift(getComputedStyle(node).backgroundColor);
-		}
 		const paint = (color: string) => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); };
+		let opaque = false;
+		for (let node: Element | null = el; node; node = node.parentElement) {
+			const style = getComputedStyle(node);
+			const name = `${node.tagName}.${node.className}`;
+			if (style.opacity !== '1') throw new Error(`Contrast cannot model opacity on ${name}: ${style.opacity}`);
+			// An opaque layer hides deeper backgrounds, but not ancestor group opacity.
+			if (opaque || (outside && node === el)) continue;
+			if (style.backgroundImage !== 'none') throw new Error(`Contrast cannot model background-image on ${name}`);
+			layers.unshift(style.backgroundColor);
+			ctx.clearRect(0, 0, 1, 1);
+			paint(style.backgroundColor);
+			opaque = ctx.getImageData(0, 0, 1, 1).data[3] === 255;
+		}
 		const luminance = () => {
 			const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map(value => {
 				const channel = value / 255;
@@ -194,29 +204,86 @@ async function contrast(target: Locator, property: 'color' | 'borderTopColor' | 
 	}, { property, outside });
 }
 
+async function tabTo(page: Page, control: Locator) {
+	await expect(control).toBeVisible();
+	// Only keyboard navigation may reach the target; focus() would bypass the tab order.
+	for (let step = 0; step < 40; step++) {
+		await page.keyboard.press('Tab');
+		if (await control.evaluate(el => el.matches(':focus-visible'))) return;
+	}
+	throw new Error(`Not reachable with :focus-visible within 40 Tabs: ${control}`);
+}
+
+async function openMcpForm(page: Page) {
+	await page.route('**/api/mcp/tools', route => route.fulfill({ json: { tools: [], errors: [] } }));
+	await page.goto('/app/settings/mcp');
+	await waitForHydration(page);
+	await page.getByRole('button', { name: 'Add Server', exact: true }).click();
+}
+
+test('T8b Settings detail controls retain the signal accent', async ({ page }) => {
+	await openMcpForm(page);
+	const radio = page.getByRole('radio', { name: 'stdio', exact: true });
+	// --accent normally aliases --color-signal at the root; distinguish the local declaration.
+	await radio.evaluate((el: HTMLElement) => el.style.setProperty('--color-signal', 'rgb(11, 22, 33)'));
+	await expect.soft(radio).toHaveCSS('accent-color', 'rgb(11, 22, 33)', { timeout: 1000 });
+	await page.goto('/app/settings/developer');
+	const admin = page.getByRole('checkbox', { name: 'Enable Mods administration' });
+	await admin.evaluate((el: HTMLElement) => el.style.setProperty('--color-signal', 'rgb(11, 22, 33)'));
+	await expect(admin).toHaveCSS('accent-color', 'rgb(11, 22, 33)', { timeout: 1000 });
+});
+
+test('T8b Settings checkboxes and radios use native borders in forced colors', async ({ page }) => {
+	await openMcpForm(page);
+	for (const control of [page.getByRole('radio', { name: 'stdio' }), page.getByRole('checkbox', { name: /Inject text tool results/ })]) {
+		await page.emulateMedia({ forcedColors: 'active' });
+		await expect(control).toHaveCSS('appearance', 'auto');
+		const nativeBorder = await control.evaluate((el: HTMLInputElement) => {
+			// Distinguish the native border from an author border of the same default width.
+			el.style.setProperty('--z-stroke-width', '6px');
+			const reference = document.createElement('input');
+			reference.type = el.type;
+			reference.style.setProperty('all', 'revert', 'important');
+			el.parentElement!.append(reference);
+			const border = getComputedStyle(reference).borderTop;
+			reference.remove();
+			return border;
+		});
+		await expect.soft(control).toHaveCSS('border-top', nativeBorder, { timeout: 1000 });
+		await page.emulateMedia({ forcedColors: 'none' });
+		await expect.soft(control).toHaveCSS('border-top-width', '6px', { timeout: 1000 });
+	}
+});
+
 for (const scheme of ['light', 'dark'] as const) {
 	test(`T8b unchecked Settings controls in ${scheme}`, async ({ page }) => {
-		await page.route('**/api/mcp/tools', route => route.fulfill({ json: { tools: [], errors: [] } }));
 		await page.setViewportSize({ width: 1280, height: 1050 });
 		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
-		await page.goto('/app/settings/mcp');
-		await waitForHydration(page);
-		await page.getByRole('button', { name: 'Add Server', exact: true }).click();
-		const verify = async (control: Locator, label: string) => {
+		await openMcpForm(page);
+		const verify = async (control: Locator, label: string, selectedRadio?: Locator) => {
 			await expect(control).not.toBeChecked();
 			await expect(control).toHaveCSS('border-top-style', 'solid');
 			const fill = await contrast(control, 'borderTopColor');
 			const surrounding = await contrast(control, 'borderTopColor', true);
 			console.log(`${scheme} ${label}: ${fill.toFixed(2)}:1 vs fill; ${surrounding.toFixed(2)}:1 vs surroundings`);
 			expect.soft(Math.min(fill, surrounding), label).toBeGreaterThanOrEqual(3);
-			await page.keyboard.press('Tab');
-			await control.focus();
+			await tabTo(page, selectedRadio ?? control);
+			// Native radio groups have one Tab stop. The arrow key reaches the unchecked choice.
+			if (selectedRadio) await page.keyboard.press('ArrowRight');
+			await expect(control).toBeFocused();
+			expect(await control.evaluate(el => el.matches(':focus-visible'))).toBe(true);
 			await expect(control).toHaveCSS('outline-style', 'solid');
 			await expect(control).toHaveCSS('outline-width', '3px');
 			await expect(control).toHaveCSS('outline-offset', '3px');
 			expect(await contrast(control, 'outlineColor', true), `${label} focus contrast`).toBeGreaterThanOrEqual(3);
+			if (selectedRadio) {
+				await page.keyboard.press('ArrowLeft');
+				await expect(selectedRadio).toBeChecked();
+			}
 		};
-		for (const name of ['stdio', 'Bearer']) await verify(page.getByRole('radio', { name, exact: true }), name);
+		for (const [name, selected] of [['stdio', 'HTTP'], ['Bearer', 'None']]) {
+			await verify(page.getByRole('radio', { name, exact: true }), name, page.getByRole('radio', { name: selected, exact: true }));
+		}
 		const inject = page.getByRole('checkbox', { name: /Inject text tool results/ });
 		await verify(inject, 'Inject text tool results');
 		if (process.env.VISUAL_REVIEW) {
@@ -251,7 +318,7 @@ test('T8b Companion and overlay composer meet contrast and keyboard focus thresh
 		for (const scheme of ['light', 'dark'] as const) {
 			await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 			await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
-			await input.focus();
+			await tabTo(page, input);
 			await expect(frame).toHaveCSS('outline-style', 'solid');
 			await expect(frame).toHaveCSS('outline-width', '3px');
 			await expect(frame).toHaveCSS('outline-offset', '3px');
@@ -302,7 +369,10 @@ for (const theme of ['light', 'dark']) {
 				theme
 			);
 			await expect(page.locator('.content')).toBeVisible();
-			for (const selector of ['.page-header h2', '.page-header p', '.nav-item[aria-current="page"] > span:last-child']) {
+			const headerRoutes = ['persona', 'display', 'animations', 'llm', 'tts', 'stt', 'mcp', 'memory', 'developer'];
+			const selectors = ['.nav-item[aria-current="page"] > span:last-child'];
+			if (headerRoutes.includes(route)) selectors.push('.page-header h2', '.page-header p');
+			for (const selector of selectors) {
 				const text = page.locator(selector).first();
 				await expect(text).toBeVisible();
 				expect.soft(await contrast(text, 'color'), `${route} ${selector}`).toBeGreaterThanOrEqual(4.5);

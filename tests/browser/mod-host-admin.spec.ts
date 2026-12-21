@@ -151,27 +151,44 @@ async function openMods(page: Page) {
 	await expect(page.getByRole('heading', { name: 'local.example-mod', exact: true })).toBeVisible();
 }
 
-for (const count of [0, 2]) {
-	test(`T8b Mods card numbering with ${count} installed mods`, async ({ page }) => {
-		await stubAdmin(page, 'main', count === 0);
+// Decorative numbers are aria-hidden and computed content only returns counter(...).
+// Chromium's layout snapshot exposes the resolved glyph text without pixels or DOM changes.
+async function renderedModOrdinals(page: Page) {
+	const session = await page.context().newCDPSession(page);
+	try {
+		const { documents: [{ nodes, layout }], strings } = await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
+		const classIs = (index: number, name: string) => {
+			const attrs = nodes.attributes?.[index] ?? [];
+			return attrs.some((attr, i) => i % 2 === 0 && strings[attr] === 'class' && strings[attrs[i + 1]].split(/\s+/).includes(name));
+		};
+		const beforeNumbers = new Set((nodes.pseudoType?.index ?? []).filter((node, i) =>
+			strings[nodes.pseudoType!.value[i]] === 'before' && classIs(nodes.parentIndex![node], 'z-num')));
+		return layout.text.flatMap((text, i) => beforeNumbers.has(layout.nodeIndex[i]) && text >= 0 ? [strings[text]] : []);
+	} finally {
+		await session.detach();
+	}
+}
+
+for (const { name, empty, regions, kinds, ordinals } of [
+	{ name: 'no installed mods', empty: true, regions: [], kinds: ['packages'], ordinals: ['01'] },
+	{ name: 'two installed mods', empty: false, regions: ['local.example-mod', 'local.other-mod'],
+		kinds: ['card', 'integrity', 'card', 'integrity', 'packages'], ordinals: ['01', '02', '03', '04', '05'] },
+]) {
+	test(`T8b Mods card numbering with ${name}`, async ({ page }) => {
+		await stubAdmin(page, 'main', empty);
 		await goToSettings(page, 'developer');
 		await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
 		await page.getByRole('link', { name: 'Mods', exact: true }).click();
 		const cards = page.locator('.mods-page .z-card');
-		// The Packages card starts at 01 when empty; each installed mod contributes
-		// summary and integrity cards before it, so the two-mod case ends at 05.
-		await expect(cards).toHaveCount(count * 2 + 1);
-		await expect(page.getByText('No installed mods.', { exact: true })).toHaveCount(count === 0 ? 1 : 0);
-		await expect(page.getByRole('region', { name: /^local\./ })).toHaveCount(count);
-		await expect(page.locator('.mods-page')).toHaveCSS('counter-reset', 'mod-card 0');
-		for (const card of await cards.all()) {
-			await expect(card).toHaveCSS('counter-increment', 'mod-card 1');
-			const number = card.locator('.z-card__heading .z-num');
-			await expect(number).toBeVisible();
-			expect(await number.evaluate(el => getComputedStyle(el, '::before').content)).toBe('counter(mod-card, decimal-leading-zero)');
-		}
+		await expect(cards).toHaveClass(kinds.map(kind => new RegExp(`\\bmod-${kind}\\b`)));
+		await expect(page.getByText('No installed mods.', { exact: true })).toHaveCount(empty ? 1 : 0);
+		const modRegions = page.getByRole('region', { name: /^local\./ });
+		await expect(modRegions).toHaveCount(regions.length);
+		for (const [i, region] of regions.entries()) await expect(modRegions.nth(i)).toHaveAccessibleName(region);
+		for (const number of await cards.locator('.z-card__heading .z-num').all()) await expect(number).toBeVisible();
+		await expect.poll(() => renderedModOrdinals(page)).toEqual(ordinals);
 		expect(await adminCalls(page)).toEqual(['mod_host_list']);
-		await snap(page, `mods-card-numbering-${count}.png`, { animations: 'disabled' });
+		await snap(page, `mods-card-numbering-${regions.length}.png`, { animations: 'disabled' });
 	});
 }
 

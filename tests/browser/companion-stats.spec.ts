@@ -114,12 +114,18 @@ async function openLayout(page: Page, layout: Layout) {
 async function expectComposerAligned(page: Page) {
 	const composer = page.locator('.chat-window .input-wrapper');
 	await expect(composer).toBeVisible();
-	const frame = (await composer.boundingBox())!;
-	const left = (await page.locator('.top-left-buttons').boundingBox())!;
-	const right = (await page.locator('.top-right-buttons').boundingBox())!;
-	expect.soft(frame.x).toBe(left.x);
-	expect.soft(frame.x + frame.width).toBe(right.x + right.width);
-	expect(frame.x).toBe(page.viewportSize()!.width - frame.x - frame.width);
+	const viewportWidth = page.viewportSize()!.width;
+	// Read one layout per sample and wait for the resize to reach the renderer.
+	await expect.poll(() => composer.evaluate((el, width) => {
+		const frame = el.getBoundingClientRect();
+		const left = document.querySelector('.top-left-buttons')!.getBoundingClientRect();
+		const right = document.querySelector('.top-right-buttons')!.getBoundingClientRect();
+		return {
+			leftAlignment: frame.left - left.left,
+			rightAlignment: frame.right - right.right,
+			symmetry: frame.left - (width - frame.right),
+		};
+	}, viewportWidth)).toEqual({ leftAlignment: 0, rightAlignment: 0, symmetry: 0 });
 }
 
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
