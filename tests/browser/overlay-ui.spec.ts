@@ -112,6 +112,10 @@ for (const theme of [
 }
 
 test('the overlay reply stays a docked bubble without the Companion chat recipes', async ({ page }) => {
+	await page.addInitScript(() => {
+		(globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
+	});
+	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort());
 	await page.route('**/api/chat', (route) =>
 		route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify('Hello from the overlay.')}\n` })
@@ -130,9 +134,12 @@ test('the overlay reply stays a docked bubble without the Companion chat recipes
 	await page.getByRole('button', { name: 'Open chat', exact: true }).click();
 	const input = page.getByRole('textbox', { name: 'Message', exact: true });
 	await input.fill('Hi');
+	const response = page.waitForResponse(res => new URL(res.url()).pathname === '/api/chat');
 	await input.press('Enter');
+	expect((await response).ok()).toBe(true);
+	await expect(input).toHaveCount(0);
 	const docked = page.locator('.speech-bubble-container.docked');
-	await expect(docked).toContainText('Hello from the overlay.');
+	await expect(docked.locator('.message')).toHaveText('Hello from the overlay.');
 	await expect(docked.locator('.z-chat-bubble, .z-flap')).toHaveCount(0);
 	// No speaker label: the bubble is the container's only child.
 	await expect(docked.locator(':scope > :not(.speech-bubble)')).toHaveCount(0);

@@ -161,9 +161,10 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 			await expect(page.locator('.layout-divider')).toHaveCount(0);
 			await expect(panel).toHaveCSS('border-top-width', '0px');
 			await expect(panel.locator('.messages')).toBeHidden();
-			const composer = panel.locator('.input-wrapper');
-			await expect(composer).toBeVisible();
-			const frame = (await composer.boundingBox())!;
+			const dock = panel.locator('.input-dock');
+			await expect(dock).toBeVisible();
+			await expect(dock).toHaveCSS('max-width', '600px');
+			const frame = (await dock.boundingBox())!;
 			expect.soft(frame.width).toBe(600);
 			expect.soft(frame.x + frame.width / 2).toBeCloseTo(VIEWPORT.width / 2, 0);
 			expect(scene.width * scene.height).toBeGreaterThanOrEqual(0.9 * VIEWPORT.width * VIEWPORT.height);
@@ -203,11 +204,13 @@ for (const [layout, share] of Object.entries(STAGE_SHARE) as [Layout, number][])
 		await photo.getByRole('button', { name: 'Exit photo mode' }).click();
 		await expectLayoutButtons(page, layout);
 		if (layout === 'full') {
-			await page.setViewportSize({ width: 390, height: 844 });
+			const narrowViewport = { width: 390, height: 844 };
+			const inset = 16;
+			await page.setViewportSize(narrowViewport);
 			await expectComposerAligned(page);
-			const frame = (await panel.locator('.input-wrapper').boundingBox())!;
-			expect(frame.x).toBe(16);
-			expect(frame.width).toBe(358);
+			const frame = (await panel.locator('.input-dock').boundingBox())!;
+			expect(frame.x).toBe(inset);
+			expect(frame.width).toBe(narrowViewport.width - 2 * inset);
 		}
 	});
 }

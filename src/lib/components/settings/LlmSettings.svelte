@@ -318,7 +318,7 @@
 	}
 
 	.llm-advanced-params {
-		border-radius: var(--radius-lg);
+		border-radius: var(--z-radius);
 		padding: 12px 16px;
 		background: var(--bg-secondary);
 	}

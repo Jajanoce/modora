@@ -647,7 +647,7 @@
 		.rail-btn, .overlay-frame, .resize-tab,
 		.overlay-camera-anchor :global(.camera-panel .btn),
 		.chat-bar-container :global(.input-wrapper),
-		.chat-bar-container :global(.chat-input .mic-btn) { transition: none; }
+		.chat-bar-container :global(.chat-input .voice-btn) { transition: none; }
 		.chat-bar-container, .overlay-container .overlay-camera-anchor :global(.camera-panel) { animation: none; }
 	}
 </style>

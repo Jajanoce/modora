@@ -51,6 +51,12 @@ test('switching from bearer HTTP to stdio does not require a hidden token', asyn
 	await page.getByLabel('Name', { exact: true }).fill('Local tools');
 	await page.getByRole('radio', { name: 'Bearer', exact: true }).check();
 	await page.getByRole('radio', { name: 'stdio', exact: true }).check();
+	const env = page.getByRole('textbox', { name: /Env Vars/ });
+	await expect(env).toHaveCSS('font-family', 'monospace');
+	expect(await env.evaluate(el => {
+		const css = getComputedStyle(el);
+		return parseFloat(css.lineHeight) / parseFloat(css.fontSize);
+	})).toBeCloseTo(1.4);
 	await page.getByLabel('Command', { exact: true }).fill('npx');
 	await page.getByLabel('Arguments', { exact: true }).fill('-y example-mcp');
 	await page.locator('.form-actions').getByRole('button', { name: 'Add Server', exact: true }).click();

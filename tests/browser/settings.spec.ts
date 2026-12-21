@@ -88,7 +88,11 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 		await expect(sidebar).toHaveCSS('width', '208px');
 		await expect(sidebar).toHaveCSS('background-color', `rgb(${side})`);
 		await expect(sidebar).toHaveCSS('border-right-width', '2px');
-		await expect(sidebar.locator('.z-quarter')).toHaveAttribute('width', '150');
+		const quarter = sidebar.locator('.z-quarter');
+		await expect(quarter).toHaveAttribute('width', '150');
+		await expect(quarter).toHaveCSS('bottom', '0px');
+		await expect(quarter).toHaveCSS('left', '0px');
+		await expect(display).toHaveCSS('min-height', '34px');
 		await expect(sidebar.locator('.z-quarter__ring')).toHaveAttribute('r', '104');
 		await expect(display).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 		await expect(display).toHaveCSS('color', `rgb(${onSignal})`);
@@ -103,8 +107,11 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 			await page.screenshot({ animations: 'disabled', path: `${process.env.MODORA_SETTINGS_CAPTURES}/settings-display-${mode}.png` });
 		}
 		await page.keyboard.press('/');
-		await page.keyboard.press('Tab');
-		await page.keyboard.press('Tab');
+		for (const link of await links.all()) {
+			await page.keyboard.press('Tab');
+			await expect(link).toBeFocused();
+			if ((await link.getAttribute('aria-current')) === 'page') break;
+		}
 		await expect(display).toBeFocused();
 		await expect(display).toHaveCSS('outline', `rgb(${focus}) solid 3px`);
 		await expect(display).toHaveCSS('outline-offset', '3px');
@@ -133,12 +140,31 @@ test('settings rail keeps its numbering, focus, and companion link', async ({ pa
 		await expect(mods).toHaveAttribute('aria-current', 'page');
 	}
 	await page.keyboard.press('/');
-	for (let i = 0; i <= 11; i++) await page.keyboard.press('Tab');
+	for (const link of await links.all()) {
+		await page.keyboard.press('Tab');
+		await expect(link).toBeFocused();
+	}
+	await page.keyboard.press('Tab');
 	await expect(back).toBeFocused();
 	await expect(back).toHaveCSS('outline', 'rgb(255, 110, 56) solid 3px');
 	await expect(back).toHaveCSS('outline-offset', '3px');
 	await back.press('Enter');
 	await expect(page).toHaveURL(/\/app$/);
+});
+
+test('Settings rail stacks and keeps the active link usable on narrow screens', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto('/app/settings/display');
+	await waitForHydration(page);
+	const heading = page.getByRole('heading', { name: 'Display', exact: true });
+	const rail = page.getByRole('navigation', { name: 'Settings' });
+	const active = rail.getByRole('link', { name: 'Display', exact: true });
+	await expect(rail).toHaveCSS('flex-direction', 'row');
+	await expect(active).toHaveAttribute('aria-current', 'page');
+	await expect(active).toBeInViewport();
+	await expect(active).toHaveCSS('min-height', '44px');
+	const box = (await rail.boundingBox())!;
+	expect(box.y + box.height).toBeLessThanOrEqual((await heading.boundingBox())!.y);
 });
 
 for (const theme of ['light', 'dark']) {
@@ -210,7 +236,7 @@ for (const theme of ['light', 'dark']) {
 }
 
 for (const theme of ['light', 'dark'] as const) {
-	test(`T7a: provider and voice cards paint in ${theme} mode`, async ({ page }) => {
+	test(`LLM, TTS and STT use the service settings recipes in ${theme} mode`, async ({ page }) => {
 		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 		await prepareOmniVoice(page);
 		const paper = theme === 'light' ? 'rgb(250, 249, 246)' : 'rgb(29, 29, 27)';
@@ -228,6 +254,12 @@ for (const theme of ['light', 'dark'] as const) {
 		await menu.getByRole('menuitem', { name: 'OpenAI-Compatible' }).click();
 		await expect(page.getByRole('button', { name: 'OpenAI-Compatible', exact: true })).toHaveCSS('background-color', field);
 		await expect(page.locator('.settings-section').first()).toHaveCSS('box-shadow', / 3px 3px 0px 0px$/);
+		const advanced = page.getByText('Advanced Parameters', { exact: true });
+		const disclosure = page.locator('details').filter({ has: advanced });
+		await expect(disclosure).toHaveCSS('border-radius', '0px');
+		await advanced.press('Enter');
+		await expect(disclosure.getByRole('slider', { name: /Temperature/ })).toBeVisible();
+		await expect(disclosure).toHaveCSS('border-radius', '0px');
 		await snap(page, `t7a-llm-${theme}.png`);
 
 		await page.goto('/app/settings/tts');
@@ -639,12 +671,21 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(card).toHaveCSS('border-top', `2px solid ${ink}`);
 			await expect(card).toHaveCSS('border-radius', '0px');
 			await expect(card).toHaveCSS('box-shadow', `${shadow} 3px 3px 0px 0px`);
-			const action = page.getByRole('button', { name: ({
+			const actionScope = route === 'animations'
+				? page.locator('section').filter({ has: page.getByRole('heading', { name: 'Your animations' }) })
+				: page;
+			const action = actionScope.getByRole('button', { name: ({
 				persona: 'Add Custom', display: 'Reset to defaults',
 				animations: 'Upload', memory: 'Expand graph'
 			})[route], exact: true });
 			await expect(action).toHaveCSS('border-top', `2px solid ${ink}`);
 			await expect(action).toHaveCSS('border-radius', '0px');
+			if (route === 'display') {
+				const selected = page.getByRole('group', { name: 'Color theme' }).getByRole('button', { pressed: true });
+				await expect(selected).toHaveCSS('background-color', dark ? 'rgb(236, 234, 228)' : 'rgb(22, 22, 21)');
+				await expect(selected).toHaveCSS('color', dark ? 'rgb(19, 19, 18)' : paper);
+				await expect(active).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+			}
 			if (route === 'persona') {
 				const avatar = page.locator('.model-card[aria-pressed="true"]');
 				await expect(avatar).toHaveCSS('border-radius', '0px');
@@ -779,8 +820,20 @@ for (const theme of ['light', 'dark'] as const) {
 		const card = page.locator('.settings-section').first();
 		await expect(card).toHaveCSS('border-top-width', '2px');
 		await expect(card).toHaveCSS('border-radius', '0px');
-		await expect(card).toHaveCSS('background-color', dark ? 'rgb(29, 29, 27)' : 'rgb(250, 249, 246)');
-		await expect(card).toHaveCSS('box-shadow', `${dark ? 'rgb(5, 5, 5)' : 'rgb(22, 22, 21)'} 3px 3px 0px 0px`);
+		const [paper, shadow] = await card.evaluate(el => {
+			const probe = document.createElement('span');
+			el.append(probe);
+			try {
+				probe.style.backgroundColor = 'var(--z-paper)';
+				probe.style.boxShadow = '3px 3px 0 var(--z-shadow)';
+				const css = getComputedStyle(probe);
+				return [css.backgroundColor, css.boxShadow];
+			} finally {
+				probe.remove();
+			}
+		});
+		await expect(card).toHaveCSS('background-color', paper);
+		await expect(card).toHaveCSS('box-shadow', shadow);
 		await expect(file).toHaveCSS('border-top-width', '2px');
 		await file.focus();
 		await expect(file).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);

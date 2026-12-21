@@ -76,7 +76,7 @@
 	.anim-row { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; min-width: 0; }
 	.anim-row:first-child { padding-top: 0; }
 	.anim-row:last-child { padding-bottom: 0; }
-	:global(.z-settings-detail .anim-row) + .anim-row { border-top: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent); }
+	:global(.z-settings-detail .anim-row) + .anim-row { border-top: var(--detail-rule); }
 	.anim-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 	.anim-name { flex: 1; min-width: 0; max-width: 320px; }
 	.duration { font: 600 11px/1.3 var(--font-display); color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }

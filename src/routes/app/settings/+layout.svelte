@@ -61,8 +61,8 @@
 			{#each filteredItems as item}
 				<a href={item.href} aria-label={item.label} title={item.label}
 					aria-current={$page.url.pathname === item.href ? 'page' : undefined}
-					class="nav-item" class:active={$page.url.pathname === item.href}>
-					<span class="z-num" class:z-num--active={$page.url.pathname === item.href} aria-hidden="true">
+					class="nav-item">
+					<span class="z-num" aria-hidden="true">
 						{String(navItems.indexOf(item) + 1).padStart(2, '0')}
 					</span>
 					<span>{item.label}</span>
@@ -125,12 +125,16 @@
 	.nav { display: flex; flex-direction: column; gap: 8px; overflow: auto; margin: -6px; padding: 6px; }
 	.nav-item {
 		flex: none; display: flex; align-items: center; gap: 8px;
-		padding: 3px 6px; border: var(--z-stroke-width) solid transparent;
+		min-height: 34px; padding: 3px 6px; border: var(--z-stroke-width) solid transparent;
 		color: var(--color-text); font: 500 14px/1.3 var(--font-ui);
 		white-space: nowrap; text-decoration: none;
 	}
-	.nav-item:not(.active):hover { background: var(--z-hi); }
-	.nav-item.active {
+	.nav-item:not([aria-current]):hover { background: var(--z-hi); }
+	.nav-item[aria-current='page'] .z-num {
+		background: var(--color-signal);
+		color: var(--color-on-signal);
+	}
+	.nav-item[aria-current='page'] {
 		background: var(--color-signal);
 		border-color: var(--z-ink);
 		box-shadow: var(--z-shadow-raised);

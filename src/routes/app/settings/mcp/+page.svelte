@@ -444,7 +444,11 @@
 
 	.form-label { font: 700 11px/1.3 var(--font-display); color: var(--color-text-muted); min-width: 80px; }
 
-	.form-textarea { resize: vertical; }
+	.settings-field.form-textarea {
+		resize: vertical;
+		font-family: monospace;
+		line-height: 1.4;
+	}
 
 	.form-hint { font-size: 13px; font-weight: 400; line-height: 1.45; color: var(--text-secondary); }
 

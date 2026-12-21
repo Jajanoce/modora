@@ -255,9 +255,6 @@
 		{#if modsDeveloperMode.enabled && mainWindow}
 			<div class="header-actions">
 				<button type="button" class="z-btn z-btn--small" disabled={busy} onclick={refresh}>Refresh</button>
-				{#if !snapshot && !showImport}
-					{@render importButton()}
-				{/if}
 			</div>
 		{/if}
 	</header>

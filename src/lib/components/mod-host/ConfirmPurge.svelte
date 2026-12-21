@@ -40,7 +40,7 @@
 			<p>Permanently delete all retained data for <strong>{target}</strong>?</p>
 			<div class="form-actions">
 				<button type="button" class="z-btn z-btn--small" disabled={blocked} onclick={() => { reviewed = null; }}>Cancel purge</button>
-				<button type="button" class="z-btn z-btn--small z-btn--ink purge-danger" disabled={blocked} onclick={confirm}>Permanently purge data</button>
+				<button type="button" class="z-btn z-btn--small purge-danger" disabled={blocked} onclick={confirm}>Permanently purge data</button>
 			</div>
 		</div>
 	{/if}

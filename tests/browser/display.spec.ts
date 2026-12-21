@@ -15,8 +15,9 @@ for (const side of ['left', 'right']) {
 		const box = (await panel.boundingBox())!;
 		const scene = (await stage.boundingBox())!;
 		await expect(canvas).toBeVisible();
-		expect((await canvas.boundingBox())!.width).toBe(page.viewportSize()!.width);
-		expect((await canvas.boundingBox())!.height).toBe(page.viewportSize()!.height);
+		// The balanced layout draws inside its reserved stage, not behind the chat.
+		await expect.poll(async () => (await canvas.boundingBox())?.width).toBe(scene.width);
+		expect((await canvas.boundingBox())!.height).toBe(scene.height);
 		if (side === 'left') expect(box.x + box.width).toBeLessThanOrEqual(scene.x + 1);
 		else expect(scene.x + scene.width).toBeLessThanOrEqual(box.x + 1);
 		expect(box.x).toBeGreaterThanOrEqual(0);
@@ -120,9 +121,8 @@ for (const layout of [undefined, 'floating']) {
 				return box.y + box.height;
 			})
 			.toBeLessThanOrEqual(420);
-		await expect
-			.poll(async () => (await page.locator('.chat-window .messages').boundingBox())!.height)
-			.toBeGreaterThanOrEqual(60);
+		// Narrow layouts deliberately show the composer without the chat history.
+		await expect(page.getByRole('region', { name: 'Chat window' }).locator('.messages')).toBeHidden();
 		const send = (await page
 			.getByRole('button', { name: 'Send message', exact: true })
 			.boundingBox())!;
@@ -183,7 +183,8 @@ test('only settings switch between the persistent window and immersive bar', asy
 	});
 	page.once('dialog', (dialog) => dialog.dismiss());
 	await page.getByRole('button', { name: 'Clear chat history', exact: true }).click();
-	await expect(panel.locator('.message.user')).toHaveText('A message to clear');
+	await expect(panel.locator('.message.user .bubble')).toHaveText('A message to clear');
+	await expect(panel.locator('.message.user')).toContainText('You');
 	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Clear chat history', exact: true }).click();
 	await expect(panel.locator('.message')).toHaveCount(0);
