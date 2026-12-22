@@ -51,15 +51,20 @@
 	</p>
 {/snippet}
 
-<SettingsSection
-	{title}
-	description={vision ? 'Let a different model look at photos for your chat model.' : undefined}
->
-	{#snippet actions()}<Switch checked={state.isLLMEnabled} onchange={state.toggleLLM} label={switchLabel} />{/snippet}
+<SettingsSection {title}>
+	{#snippet actions()}
+		<span class="llm-toggle">
+			<span class="toggle-state" class:on={state.isLLMEnabled} aria-hidden="true">{state.isLLMEnabled ? 'ON' : 'OFF'}</span>
+			<Switch checked={state.isLLMEnabled} onchange={state.toggleLLM} label={switchLabel} />
+		</span>
+	{/snippet}
 	<div class="ai-fields">
+		{#if vision}
+			<p class="field-hint">Let a different model look at photos for your chat model.</p>
+		{/if}
 		{#if state.isLLMEnabled}
-			<div class="ai-field">
-				<span class="settings-label">Provider</span>
+			<div class="field-group">
+				<span class="field-label">Provider</span>
 				<ProviderDropdown
 					type="llm"
 					value={state.activeProvider}
@@ -72,8 +77,8 @@
 				{@const provider = getLLMProvider(state.activeProvider)}
 
 				{#if provider?.requiresApiKey || provider?.custom}
-					<div class="ai-field">
-						<label class="settings-label" for="{idp}-api-key">{provider?.custom ? 'API key (optional)' : 'API key'}</label>
+					<div class="field-group">
+						<label class="field-label" for="{idp}-api-key">{provider?.custom ? 'API key (optional)' : 'API key'}</label>
 						<input
 							id="{idp}-api-key"
 							type="password"
@@ -88,8 +93,8 @@
 				{/if}
 
 				{#if provider?.isLocal || provider?.custom}
-					<div class="ai-field">
-						<label class="settings-label" for="{idp}-base-url">Base URL</label>
+					<div class="field-group">
+						<label class="field-label" for="{idp}-base-url">Base URL</label>
 						<input
 							id="{idp}-base-url"
 							type="text"
@@ -114,10 +119,12 @@
 					</div>
 				{/if}
 
+				<hr class="card-divider" />
+
 				{#if provider?.custom}
 					{@const customConfig = settingsStore.getProviderConfig(provider.id)}
-					<div class="ai-field">
-						<label class="settings-label" for="{idp}-custom-model">Model</label>
+					<div class="field-group">
+						<label class="field-label" for="{idp}-custom-model">Model</label>
 						<input
 							id="{idp}-custom-model"
 							type="text"
@@ -241,8 +248,8 @@
 					</details>
 					{/if}
 				{:else}
-					<div class="ai-field">
-						<span class="settings-label">Model</span>
+					<div class="field-group">
+						<span class="field-label">Model</span>
 						<ModelDropdown
 							models={state.llmModels}
 							value={state.activeModel}
@@ -282,7 +289,7 @@
 				{/if}
 			{/if}
 		{:else}
-			<p class="hint">
+			<p class="field-hint">
 				{vision
 					? "Off. Photos go to your chat model. Turn this on to have another model describe them instead, and your chat model replies from that description. Useful when the chat model can't see images, or its image tokens cost more."
 					: 'Turn on chat to pick a provider and model.'}
@@ -292,76 +299,85 @@
 </SettingsSection>
 
 <style>
-	.hint.error {
-		display: flex;
-		align-items: flex-start;
-		gap: 6px;
+	.llm-toggle { display: inline-flex; align-items: center; gap: 10px; }
+	.toggle-state {
+		min-width: 24px; text-align: right;
+		font: 700 10.5px/1.3 var(--font-display); letter-spacing: .12em; color: var(--ink-3);
 	}
-
+	.toggle-state.on { color: var(--color-signal-text); }
+	.ai-fields { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+	.field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+	.field-label {
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .15em;
+		text-transform: uppercase; color: var(--ink-3);
+	}
+	.field-hint, .hint { margin: 0; font: 400 12px/1.5 var(--font-ui); color: var(--ink-3); }
 	.hint.error {
+		display: flex; align-items: flex-start; gap: 6px;
 		color: var(--color-error);
 	}
-
-	.hint :global(svg) {
-		flex-shrink: 0;
-		margin-top: 2px;
-	}
-
+	.hint :global(svg) { flex-shrink: 0; margin-top: 2px; }
 	.hint a {
-		color: inherit;
-		text-decoration: underline;
-		text-underline-offset: 2px;
+		color: inherit; text-decoration: underline; text-underline-offset: 2px;
+	}
+	.hint a:hover { color: var(--text-primary); }
+	.card-divider { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--hairline); }
+	.setting-row {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+		gap: 12px; padding-top: 16px; border-top: 1px solid var(--hairline);
+	}
+	.setting-info { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 3px; }
+	.setting-label {
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .15em;
+		text-transform: uppercase; color: var(--ink-3);
+	}
+	.setting-desc { font: 400 12px/1.5 var(--font-ui); color: var(--ink-3); }
+
+	/* Context window slider reuses the real control, styled as a V3 slider row. */
+	.ai-fields :global(.context-size-row) { gap: 12px; }
+	.ai-fields :global(.context-size-label) {
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .15em;
+		text-transform: uppercase; color: var(--ink-3);
+	}
+	.ai-fields :global(.context-size-value) {
+		padding: 2px 9px; border: 1px solid var(--in-edge); background: var(--l3);
+		color: var(--ink); font: 700 11.5px/1.3 var(--font-display);
+		letter-spacing: 0; text-transform: none; font-variant-numeric: tabular-nums;
+	}
+	.ai-fields :global(.context-size-slider-row) { gap: 6px; }
+	.ai-fields :global(.context-size-ticks) {
+		padding: 0; color: var(--ink-3); font: 400 9px/1.3 var(--font-display);
+	}
+	.ai-fields :global(.context-size-note) {
+		color: var(--ink-3); font: 400 12px/1.5 var(--font-ui);
 	}
 
-	.hint a:hover {
-		color: var(--text-primary);
+	.ai-fields .llm-advanced-params {
+		padding: 12px;
+		border: 1px solid var(--in-edge);
+		background: var(--l3);
 	}
-
-	.llm-advanced-params {
-		border-radius: var(--z-radius);
-		padding: 12px 16px;
-		background: var(--bg-secondary);
+	.ai-fields .llm-advanced-params summary {
+		font: 700 10px/1.4 var(--font-display);
+		letter-spacing: .15em; text-transform: uppercase;
+		color: var(--ink-2); cursor: pointer; user-select: none;
 	}
-
-	.llm-advanced-params summary {
-		font-size: 14px;
-		font-weight: 500;
-		color: var(--text-primary);
-		cursor: pointer;
-		user-select: none;
-	}
-
+	.ai-fields .llm-advanced-params[open] summary { margin-bottom: 12px; }
 	.llm-param-grid {
-		margin-top: 12px;
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 		gap: 16px;
 	}
-
-	.llm-param-row {
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
+	.llm-advanced-params[open] .llm-param-grid { margin-top: 0; }
+	.llm-param-row { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 	.llm-param-label {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		font-size: 14px;
-		font-weight: 500;
-		color: var(--text-primary);
+		display: flex; justify-content: space-between; align-items: center; gap: 8px;
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .15em;
+		text-transform: uppercase; color: var(--ink-3);
 	}
-
 	.llm-param-value {
-		font-size: 13px;
-		color: var(--text-secondary);
-		font-variant-numeric: tabular-nums;
-	}
-
-	@media (max-width: 640px) {
-		.llm-advanced-params {
-			padding: 12px;
-		}
+		padding: 2px 9px; border: 1px solid var(--in-edge); background: var(--l2);
+		color: var(--ink); font: 700 11.5px/1.3 var(--font-display);
+		letter-spacing: 0; text-transform: none; font-variant-numeric: tabular-nums;
 	}
 </style>
