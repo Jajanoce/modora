@@ -177,13 +177,14 @@
 
 	/* S19: the title row shares the 14px top + 28px height of the top-right buttons. */
 	.window-header {
+		--chat-header-inset: 18px;
 		display: flex;
 		align-items: flex-start;
 		justify-content: flex-start;
 		flex: 0 0 auto;
 		box-sizing: border-box;
 		height: 56px;
-		padding: 14px 14px 0 18px;
+		padding: 14px 14px 0 var(--chat-header-inset);
 		overflow: hidden;
 		background: transparent;
 		border: 0;
@@ -349,8 +350,11 @@
 	}
 	@media (width > 760px) {
 		.chat-window.docked, .chat-window.docked.pin-left { border-inline: 0; }
-		/* Pinned left, the title clears the fixed top-left toolbar horizontally. */
-		.chat-window.docked.pin-left .window-header { padding-left: 127px; }
+		/* Pinned left, mirror the same 18px inset from the divider on the panel's edge. */
+		.chat-window.docked.pin-left .window-header {
+			justify-content: flex-end;
+			padding-right: var(--chat-header-inset);
+		}
 		:global(.layout-full) :is(.messages, .window-header),
 		:global(.layout-full) .chat-window > :global(.z-rings) { display: none; }
 		:global(.layout-full) .chat-window.docked {

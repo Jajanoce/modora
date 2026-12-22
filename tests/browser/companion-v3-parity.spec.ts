@@ -283,30 +283,39 @@ test('S19 Immersive and full avatar show no messages and hide the clear button w
 });
 
 for (const [width, height] of [[1280, 800], [1920, 1080]] as const) {
-	test(`S19 CHAT · MODORA sits 18px from the divider, centers on the right buttons and clips scroll at ${width}`, async ({ page }) => {
-		const captureDir = process.env.MODORA_T9J_CAPTURES;
-		await openCase(page, { chatWindowSplit: '70-30' }, { viewport: { width, height } });
-		await addMessages(page, 24);
-		const panel = page.getByRole('region', { name: 'Chat window' });
-		const header = panel.locator('.window-header');
-		const title = header.getByText('Chat · Modora');
-		const divider = (await page.locator('.layout-divider').boundingBox())!;
-		await expect(title).toBeVisible();
-		const titleBox = (await title.boundingBox())!;
-		const rightButtonBox = (await rightButtons(page).first().boundingBox())!;
-		expect(titleBox.x - divider.x).toBeCloseTo(18, 1);
-		expect(titleBox.y).toBeCloseTo(rightButtonBox.y, 1);
-		expect(titleBox.height).toBeCloseTo(rightButtonBox.height, 1);
-		expect(titleBox.y + titleBox.height / 2).toBeCloseTo(rightButtonBox.y + rightButtonBox.height / 2, 1);
-		const headerBox = (await header.boundingBox())!;
-		const messagesBox = (await panel.locator('.messages').boundingBox())!;
-		const composerBox = (await panel.locator('.input-dock').boundingBox())!;
-		expect(messagesBox.y).toBeCloseTo(headerBox.y + headerBox.height, 1);
-		expect(messagesBox.y + messagesBox.height).toBeCloseTo(composerBox.y, 1);
-		if (captureDir && width === 1920) {
-			await page.screenshot({ path: `${captureDir}/header-alignment-1920x1080.png`, animations: 'disabled' });
+	for (const side of ['left', 'right'] as const) {
+		for (const split of ['50-50', '70-30'] as const) {
+			test(`S19 CHAT · MODORA sits 18px from the divider with dock ${side} at ${split}, centers on the right buttons and clips scroll at ${width}`, async ({ page }) => {
+				const captureDir = process.env.MODORA_DOCK18_CAPTURES;
+				await openCase(page, { chatWindowSplit: split, sidebarPosition: side }, { viewport: { width, height } });
+				await addMessages(page, 24);
+				const panel = page.getByRole('region', { name: 'Chat window' });
+				const header = panel.locator('.window-header');
+				const title = header.getByText('Chat · Modora');
+				const divider = (await page.locator('.layout-divider').boundingBox())!;
+				await expect(title).toBeVisible();
+				const titleBox = (await title.boundingBox())!;
+				const rightButtonBox = (await rightButtons(page).first().boundingBox())!;
+				if (side === 'right') expect(titleBox.x - divider.x).toBeCloseTo(18, 1);
+				else expect(divider.x - (titleBox.x + titleBox.width)).toBeCloseTo(18, 1);
+				expect(titleBox.y).toBeCloseTo(rightButtonBox.y, 1);
+				expect(titleBox.height).toBeCloseTo(rightButtonBox.height, 1);
+				expect(titleBox.y + titleBox.height / 2).toBeCloseTo(rightButtonBox.y + rightButtonBox.height / 2, 1);
+				const headerBox = (await header.boundingBox())!;
+				const messagesBox = (await panel.locator('.messages').boundingBox())!;
+				const composerBox = (await panel.locator('.input-dock').boundingBox())!;
+				expect(messagesBox.y).toBeCloseTo(headerBox.y + headerBox.height, 1);
+				expect(messagesBox.y + messagesBox.height).toBeCloseTo(composerBox.y, 1);
+				if (captureDir && split === '70-30') {
+					for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
+						await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+						await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+						await page.screenshot({ path: `${captureDir}/dock-${side}-${split}-${width}x${height}-${theme}.png`, animations: 'disabled' });
+					}
+				}
+			});
 		}
-	});
+	}
 }
 
 test('S19 Modora Day bubble shadow is a 3px plate plus exactly 1px seam on right and bottom edges', async ({ page }) => {
