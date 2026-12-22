@@ -3,12 +3,12 @@
 	import WakeLockIndicator from '$lib/components/display/WakeLockIndicator.svelte';
 	import VrmScene from '$lib/components/vrm/VrmScene.svelte';
 	import { pop } from '$lib/utils/motion';
-	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
 	import { shouldSuppress } from '$lib/stores/mod-host-logic';
 	import { modHostStore } from '$lib/stores/mod-host.svelte';
 	import FloatingChatIcon from '$lib/components/overlay/FloatingChatIcon.svelte';
+	import QuickChatPopover from '$lib/components/overlay/QuickChatPopover.svelte';
 	import FloatingMicButton from '$lib/components/overlay/FloatingMicButton.svelte';
 	import HotkeyHandler from '$lib/components/overlay/HotkeyHandler.svelte';
 	import CompanionStats from '$lib/components/ui/CompanionStats.svelte';
@@ -21,6 +21,8 @@
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { chatStore } from '$lib/stores/chat.svelte';
+	import { chatHintStore } from '$lib/stores/chat-hint.svelte';
+	import { ttsStore } from '$lib/stores/tts.svelte';
 	import { settingsStore } from '$lib/stores/settings.svelte';
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
@@ -56,6 +58,12 @@
 	let railCollapsed = $state(false);
 
 	const chatExpanded = $derived(overlayStore.chatExpanded);
+
+	// Surface TTS playback failures through the same hint BottomChatBar raises
+	// in the main window, so the overlay keeps the existing error feedback.
+	$effect(() => {
+		if (ttsStore.lastError) chatHintStore.showHint(ttsStore.lastError);
+	});
 
 	// --- Overlay window sizing & lock ---
 	const SIZE_KEY = STORAGE_INVENTORY.localStorage.overlaySize;
@@ -377,19 +385,17 @@
 	<!-- Floating stat change indicators -->
 	<FloatingStatIndicators />
 
-	<!-- Bottom controls (status + mic + chat icon) -->
+	<!-- Bottom dock (model/character selector + mic + quick chat) -->
 	<div class="chat-controls">
 		<CompanionStats onOpenSettings={() => openSettingsKeepOverlay('/app/settings/persona?view=state')} />
-		{#if !chatExpanded}
-			<FloatingMicButton onTranscript={handleSend} />
-		{/if}
+		<FloatingMicButton onTranscript={handleSend} />
 		<FloatingChatIcon />
 	</div>
 
-	<!-- Expandable Chat Bar -->
+	<!-- Quick chat popover above the dock -->
 	{#if chatExpanded}
 		<div class="chat-bar-container" out:pop={{ base: 'translateX(-50%)', y: 10, duration: 180 }}>
-			<BottomChatBar onSend={handleSend} disabled={chatStore.isLoading} overlay />
+			<QuickChatPopover onSend={handleSend} disabled={chatStore.isLoading} />
 		</div>
 	{/if}
 
@@ -563,29 +569,61 @@
 	}
 
 	.chat-controls {
-		position: absolute;
-		bottom: 1.5rem;
+		position: fixed;
+		bottom: 18px;
 		left: 50%;
 		transform: translateX(-50%);
 		z-index: 40;
 		display: flex;
-		gap: 8px;
+		gap: 6px;
 		align-items: center;
 		max-width: calc(100% - 24px);
 		padding: 6px;
-		border: var(--z-stroke-width) solid var(--z-ink);
-		background: var(--z-paper);
-		box-shadow: var(--z-shadow-raised);
+		background: var(--l2);
+		border: 1px solid var(--edge);
+		box-shadow: var(--sh-card);
+	}
+
+	.chat-controls :global(.companion-stats-trigger) {
+		height: 30px;
+		min-height: 30px;
+		padding: 0 10px;
+		gap: 8px;
+		background: var(--l3);
+		border: 1px solid var(--in-edge);
+		color: var(--ink);
+		box-shadow: none;
+		font: 700 10.5px/1 var(--font-display);
+		letter-spacing: 0.04em;
+	}
+
+	.chat-controls :global(.companion-stats-trigger:hover) {
+		background: var(--l4);
+		color: var(--ink);
+	}
+
+	.chat-controls :global(.companion-stats-trigger[data-state='open']) {
+		background: var(--color-action);
+		color: var(--color-on-action);
+	}
+
+	.chat-controls :global(.companion-stats-trigger .z-chip__indicator) {
+		width: 8px;
+		height: 8px;
+		border: 1px solid var(--ink-2);
+	}
+
+	.chat-controls :global(.companion-stats-trigger > svg) {
+		width: 11px;
+		height: 11px;
 	}
 
 	.chat-bar-container {
 		position: fixed;
-		bottom: 5rem;
+		bottom: 82px;
 		left: 50%;
 		transform: translateX(-50%);
-		width: 100%;
-		max-width: 400px;
-		padding: 0 1rem;
+		width: min(380px, calc(100% - 48px));
 		z-index: 35;
 		animation: slideUp 0.2s ease-out;
 	}
@@ -614,54 +652,6 @@
 		transform: translate(2px, 2px);
 	}
 
-	.chat-bar-container :global(.input-wrapper) {
-		--chat-frame-width: var(--z-stroke-width);
-		--chat-frame-color: var(--z-ink);
-		--chat-frame-radius: var(--z-radius);
-		background: var(--z-hi);
-		box-shadow: var(--z-shadow-raised);
-	}
-	.chat-bar-container :global(.input-wrapper:is(.recording, .transcribing)) {
-		border-color: var(--color-signal-text);
-		border-style: dashed;
-	}
-	.chat-bar-container :global(.chat-input textarea::placeholder) {
-		color: var(--color-text-muted);
-	}
-	.chat-bar-container :global(.chat-input .voice-btn) {
-		border: var(--z-stroke-width) solid var(--z-ink);
-		border-radius: var(--z-radius);
-		background: var(--z-paper);
-		color: var(--color-text);
-		box-shadow: var(--z-shadow-raised);
-	}
-	.chat-bar-container :global(.chat-input .send-btn) {
-		width: 54px;
-		border-radius: var(--z-radius);
-		background: transparent;
-		color: var(--color-on-signal);
-		isolation: isolate;
-	}
-	/* Clip the signal paint, not the button or its keyboard focus ring. */
-	.chat-bar-container :global(.chat-input .send-btn::before) {
-		content: '';
-		position: absolute;
-		inset: 0;
-		z-index: -1;
-		background: var(--overlay-send-paint, var(--color-signal));
-		clip-path: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
-	}
-	.chat-bar-container :global(.chat-input .send-btn:hover:not(:disabled)) {
-		--overlay-send-paint: var(--accent-hover);
-		background: transparent;
-	}
-	.chat-bar-container :global(.chat-input :is(.voice-btn, .send-btn):active:not(:disabled)) {
-		transform: translate(2px, 2px);
-	}
-	.chat-bar-container :global(.chat-input .voice-btn:active:not(:disabled)) {
-		box-shadow: 1px 1px 0 var(--z-shadow);
-	}
-
 	@keyframes slideUp {
 		from {
 			opacity: 0;
@@ -678,9 +668,7 @@
 	@media (hover: none), (pointer: coarse) { .rail-btn { opacity: 1; pointer-events: auto; width: 44px; height: 44px; } .overlay-camera-anchor { right: 68px; } }
 	@media (prefers-reduced-motion: reduce) {
 		.rail-btn, .overlay-frame, .resize-tab,
-		.overlay-camera-anchor :global(.camera-panel .btn),
-		.chat-bar-container :global(.input-wrapper),
-		.chat-bar-container :global(.chat-input .voice-btn) { transition: none; }
+		.overlay-camera-anchor :global(.camera-panel .btn) { transition: none; }
 		.chat-bar-container, .overlay-container .overlay-camera-anchor :global(.camera-panel) { animation: none; }
 	}
 </style>

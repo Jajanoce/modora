@@ -27,13 +27,29 @@
 
 <style>
 	.floating-chat-icon {
-		width: 36px;
-		height: 36px;
+		width: 30px;
+		height: 30px;
 		padding: 0;
+		border: 1px solid var(--in-edge);
+		background: var(--l3);
+		color: var(--ink-2);
+		box-shadow: none;
+	}
+
+	.floating-chat-icon :global(svg) {
+		width: 16px;
+		height: 16px;
 	}
 
 	.floating-chat-icon:hover:not(.z-btn--ink) {
-		background: var(--z-hi);
+		background: var(--l4);
+		color: var(--ink);
+	}
+
+	.floating-chat-icon.z-btn--ink {
+		background: var(--color-signal);
+		border-color: var(--color-signal);
+		color: var(--color-on-signal);
 	}
 
 	.icon-inner {

@@ -72,18 +72,32 @@
 
 <style>
 	.floating-mic-btn {
-		width: 36px;
-		height: 36px;
+		width: 30px;
+		height: 30px;
 		padding: 0;
 		position: relative;
+		border: 1px solid var(--in-edge);
+		background: var(--l3);
+		color: var(--ink-2);
+		box-shadow: none;
 	}
 
-	.floating-mic-btn:hover:not(:disabled, .recording) { background: var(--z-hi); }
-	.floating-mic-btn.recording:hover { background: var(--accent-hover); }
+	.floating-mic-btn :global(svg) {
+		width: 16px;
+		height: 16px;
+	}
+
+	.floating-mic-btn:hover:not(:disabled, .recording) { background: var(--l4); color: var(--ink); }
+	.floating-mic-btn.recording {
+		background: var(--color-signal);
+		border-color: var(--color-signal);
+		color: var(--color-on-signal);
+	}
+	.floating-mic-btn.recording:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 	.floating-mic-btn.transcribing {
-		background: var(--z-hi);
-		color: var(--color-text-muted);
+		background: var(--l3);
+		color: var(--ink-2);
 		cursor: wait;
 	}
 

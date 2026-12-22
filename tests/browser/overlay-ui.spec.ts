@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { openApp, waitForHydration, snap } from './helpers';
+import { openApp, setLoading, waitForHydration, snap } from './helpers';
 
 test('overlay controls work with keyboard and touch and theme changes sync between windows', async ({ page, context }) => {
 	test.setTimeout(90_000);
@@ -77,9 +77,6 @@ for (const theme of [
 		const camera = page.getByRole('button', { name: 'Camera settings', exact: true });
 		const chat = page.getByRole('button', { name: 'Open chat', exact: true });
 		await expectFrame(camera, theme.paper);
-		await expectFrame(chat, theme.paper);
-		await expectFrame(page.getByRole('button', { name: 'Quick voice input' }), theme.paper);
-		await expectFrame(page.locator('.chat-controls'), theme.paper);
 		await camera.focus();
 		await expect(camera).toHaveCSS('outline', `${theme.focus} solid 3px`);
 		await expect(camera).toHaveCSS('outline-offset', '3px');
@@ -104,9 +101,13 @@ for (const theme of [
 		await expect(send).toBeDisabled();
 		await input.fill('Hello, Modora.');
 		await expect(send).toBeEnabled();
-		await expectFrame(page.locator('.chat-bar-container .input-wrapper'), theme.field);
+		const popoverInput = page.locator('.chat-bar-container .input-wrapper');
+		await expect(popoverInput).toHaveCSS('border-radius', '0px');
+		await expect(popoverInput).toHaveCSS('border-top', `1px solid ${theme.ink}`);
+		await expect(popoverInput).toHaveCSS('background-color', theme.field);
+		await expect(popoverInput).toHaveCSS('box-shadow', 'none');
 		await expect(send).toHaveCSS('color', theme.mode === 'light' ? 'rgb(22, 22, 21)' : 'rgb(17, 17, 16)');
-		await expect(send).toHaveCSS('width', '54px');
+		await expect(send).toHaveCSS('width', '34px');
 		await snap(page, `overlay-composer-${theme.mode}.png`, { omitBackground: true, animations: 'disabled' });
 	});
 }
@@ -169,6 +170,39 @@ async function openRail(page: Page, mode: RailTheme['mode']) {
 	await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort());
 	await page.goto('/overlay');
 	await waitForHydration(page, false);
+}
+
+async function completeFirstConversation(page: Page) {
+	await page.evaluate(async () => {
+		const eventsPath = '/src/lib/engine/events.ts';
+		const dataPath = '/src/lib/data/events/index.ts';
+		const { eventsApi } = await import(/* @vite-ignore */ eventsPath);
+		const { allEvents } = await import(/* @vite-ignore */ dataPath);
+		await eventsApi.recordCompletedEvent(allEvents.find((event: { id: string }) => event.id === 'first_conversation'));
+	});
+}
+
+async function configureOverlayChat(page: Page, speech = false) {
+	await page.evaluate(async (withSpeech) => {
+		const modulesPath = '/src/lib/stores/modules.svelte.ts';
+		const settingsPath = '/src/lib/stores/settings.svelte.ts';
+		const { modulesStore } = await import(/* @vite-ignore */ modulesPath);
+		const { settingsStore } = await import(/* @vite-ignore */ settingsPath);
+		settingsStore.setProviderConfig('openai', { apiKey: 'browser-test-only' });
+		await modulesStore.setModuleSettings('consciousness', { activeProvider: 'openai', activeModel: 'gpt-4o-mini' });
+		await modulesStore.setModuleEnabled('consciousness', true);
+		if (withSpeech) {
+			settingsStore.setProviderConfig('fish-audio', { apiKey: 'browser-test-only' });
+			await modulesStore.setModuleSettings('speech', {
+				...modulesStore.getModuleSettings('speech'),
+				activeProvider: 'fish-audio',
+				activeModel: 's2.1-pro-free',
+				activeVoiceId: 'https://fish.audio/m/4f14b263c4ee418b9193de6ab1123015/'
+			});
+			await modulesStore.setModuleEnabled('speech', true);
+		}
+	}, speech);
+	await completeFirstConversation(page);
 }
 
 async function revealRail(page: Page) {
@@ -532,4 +566,265 @@ test('T9n S16/S18 collapsed rail leaves tab order and armed quit cancels on blur
 	await rail.getByRole('button', { name: 'Open Settings, keep avatar visible', exact: true }).click();
 	await expect.poll(async () => (await calls()).some((call) => call.command === 'plugin:event|emit_to')).toBe(true);
 	expect((await calls()).some((call) => call.command === 'plugin:window|hide')).toBe(false);
+});
+
+type DockTheme = {
+	mode: 'light' | 'dark';
+	l2: string;
+	l3: string;
+	l4: string;
+	edge: string;
+	inEdge: string;
+	ink: string;
+	ink2: string;
+	onSignal: string;
+	shadow: string;
+};
+const dockThemes: DockTheme[] = [
+	{
+		mode: 'light', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', l4: 'rgb(228, 225, 216)',
+		edge: 'rgb(22, 22, 21)', inEdge: '1px solid rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)',
+		ink2: 'rgb(85, 82, 75)', onSignal: 'rgb(22, 22, 21)',
+		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset'
+	},
+	{
+		mode: 'dark', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', l4: 'rgb(69, 68, 63)',
+		edge: 'rgb(60, 59, 54)', inEdge: '1px solid rgba(236, 234, 228, 0.16)', ink: 'rgb(236, 234, 228)',
+		ink2: 'rgb(168, 165, 155)', onSignal: 'rgb(17, 17, 16)',
+		shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset'
+	}
+];
+
+type DockBox = { x: number; y: number; width: number; height: number };
+
+for (const theme of dockThemes) {
+	test(`T9o overlay dock uses V3 square geometry and controls in ${theme.mode}`, async ({ page }) => {
+		const captureDir = process.env.MODORA_T9O_CAPTURES;
+		await openRail(page, theme.mode);
+		await expect(page.locator('html')).toHaveClass(theme.mode === 'dark' ? /dark/ : /^(?!.*dark).*$/);
+		const bar = page.locator('.chat-controls');
+		await expect(bar).toHaveCSS('position', 'fixed');
+		await expect(bar).toHaveCSS('bottom', '18px');
+		await expect(bar).toHaveCSS('background-color', theme.l2);
+		await expect(bar).toHaveCSS('border-top', `1px solid ${theme.edge}`);
+		await expect(bar).toHaveCSS('box-shadow', theme.shadow);
+		await expect(bar).toHaveCSS('border-radius', '0px');
+		const barBox = (await bar.boundingBox())!;
+		expect(Math.abs(barBox.y + barBox.height - (800 - 18))).toBeLessThanOrEqual(1);
+		expect(Math.abs(barBox.x + barBox.width / 2 - 640)).toBeLessThanOrEqual(1);
+
+		const selector = bar.getByRole('button', { name: 'Companion stats', exact: true });
+		const mic = bar.getByRole('button', { name: 'Quick voice input', exact: true });
+		const chat = bar.locator('.floating-chat-icon');
+		await expect(selector).toBeVisible();
+		await expect(mic).toBeVisible();
+		await expect(chat).toBeVisible();
+		await expect(chat).toHaveAccessibleName('Open chat');
+		const [sBox, mBox, cBox] = (await Promise.all([selector, mic, chat].map((loc) => loc.boundingBox()))) as DockBox[];
+		expect(sBox.x).toBeLessThan(mBox.x);
+		expect(mBox.x).toBeLessThan(cBox.x);
+		expect([mBox.width, mBox.height]).toEqual([30, 30]);
+		expect([cBox.width, cBox.height]).toEqual([30, 30]);
+		expect(sBox.height).toBeCloseTo(30, 1);
+		for (const control of [mic, chat]) {
+			await expect(control).toHaveCSS('background-color', theme.l3);
+			await expect(control).toHaveCSS('border-top', theme.inEdge);
+			await expect(control).toHaveCSS('box-shadow', 'none');
+			await expect(control).toHaveCSS('border-radius', '0px');
+			await expect(control).toHaveCSS('color', theme.ink2);
+		}
+		await expect(selector).toHaveCSS('background-color', theme.l3);
+		await expect(selector).toHaveCSS('border-top', theme.inEdge);
+		await expect(selector).toHaveCSS('box-shadow', 'none');
+		const selectorStyle = await selector.evaluate((el) => {
+			const css = getComputedStyle(el);
+			return { family: css.fontFamily, size: css.fontSize, weight: css.fontWeight, color: css.color };
+		});
+		expect(selectorStyle.family).toContain('JetBrains Mono');
+		expect(selectorStyle).toMatchObject({ size: '10.5px', weight: '700', color: theme.ink });
+
+		await mic.hover();
+		await expect(mic).toHaveCSS('background-color', theme.l4);
+		await expect(mic).toHaveCSS('color', theme.ink);
+		await chat.hover();
+		await expect(chat).toHaveCSS('background-color', theme.l4);
+		await chat.click();
+		await expect(chat).toHaveAccessibleName('Collapse chat');
+		await expect(chat).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+		await expect(chat).toHaveCSS('color', theme.onSignal);
+		await expect(chat).toHaveCSS('border-top-color', 'rgb(255, 90, 31)');
+		if (captureDir) {
+			const box = (await bar.boundingBox())!;
+			await page.screenshot({
+				path: `${captureDir}/overlay-dock-${theme.mode}.png`, omitBackground: true, animations: 'disabled',
+				clip: { x: Math.max(0, box.x - 12), y: Math.max(0, box.y - 12), width: box.width + 32, height: box.height + 32 }
+			});
+		}
+	});
+}
+
+for (const theme of dockThemes) {
+	test(`T9o quick chat popover sits above the dock with Quick message field in ${theme.mode}`, async ({ page }) => {
+		test.setTimeout(90_000);
+		const captureDir = process.env.MODORA_T9O_CAPTURES;
+		await openRail(page, theme.mode);
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		const bar = page.locator('.chat-controls');
+		const chat = bar.locator('.floating-chat-icon');
+		await expect(page.locator('.chat-bar-container')).toHaveCount(0);
+		await chat.click();
+		const container = page.locator('.chat-bar-container');
+		const pop = page.locator('.quick-chat-popover');
+		await expect(pop).toBeVisible();
+		await expect(bar.getByRole('button', { name: 'Quick voice input', exact: true })).toBeVisible();
+		await expect(container).toHaveCSS('position', 'fixed');
+		await expect(container).toHaveCSS('bottom', '82px');
+		const popBox = (await pop.boundingBox())!;
+		expect(Math.abs(popBox.width - 380)).toBeLessThanOrEqual(1);
+		expect(Math.abs(popBox.x + popBox.width / 2 - 640)).toBeLessThanOrEqual(1);
+		expect(Math.abs(popBox.y + popBox.height - (800 - 82))).toBeLessThanOrEqual(1);
+		await expect(pop).toHaveCSS('background-color', theme.l2);
+		await expect(pop).toHaveCSS('border-top', `1px solid ${theme.edge}`);
+		await expect(pop).toHaveCSS('box-shadow', theme.shadow);
+		await expect(pop).toHaveCSS('border-radius', '0px');
+		await expect(pop.getByText('Say something to Modora.', { exact: true })).toBeVisible();
+		const input = pop.getByRole('textbox', { name: 'Message', exact: true });
+		await expect(input).toHaveAttribute('placeholder', 'Quick message...');
+		const send = pop.getByRole('button', { name: 'Send message', exact: true });
+		await expect(send).toBeDisabled();
+		await expect(send).toHaveCSS('width', '34px');
+		await expect(send).toHaveCSS('height', '34px');
+		await expect(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+		await expect(pop.locator('.input-wrapper')).toHaveCSS('background-color', theme.l3);
+		if (captureDir) {
+			await page.screenshot({ path: `${captureDir}/overlay-quick-chat-${theme.mode}.png`, omitBackground: true, animations: 'disabled' });
+		}
+
+		await page.keyboard.press('Escape');
+		await expect(pop).toHaveCount(0);
+		const open = page.getByRole('button', { name: 'Open chat', exact: true });
+		await expect(open).toBeFocused();
+		await open.click();
+		await expect(pop).toBeVisible();
+		await page.setViewportSize({ width: 390, height: 800 });
+		const narrowBox = (await pop.boundingBox())!;
+		expect(Math.abs(narrowBox.width - 342)).toBeLessThanOrEqual(1);
+		expect(Math.abs(narrowBox.x + narrowBox.width / 2 - 195)).toBeLessThanOrEqual(1);
+		expect(Math.abs(narrowBox.y + narrowBox.height - (800 - 82))).toBeLessThanOrEqual(1);
+		await page.getByRole('button', { name: 'Collapse chat', exact: true }).click();
+		await expect(pop).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Open chat', exact: true })).toHaveCount(1);
+	});
+}
+
+test('T9o quick chat sends through the existing companion pipeline and keeps messages in the popover', async ({ page }) => {
+	test.setTimeout(90_000);
+	await openRail(page, 'light');
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.route('**/api/chat', (route) =>
+		route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify('Hello from the dock.')}\n` })
+	);
+	await configureOverlayChat(page);
+	const bar = page.locator('.chat-controls');
+	const chat = bar.locator('.floating-chat-icon');
+	await chat.click();
+	const pop = page.locator('.quick-chat-popover');
+	const input = pop.getByPlaceholder('Quick message...');
+	await input.fill('Hi from the dock');
+	const send = pop.getByRole('button', { name: 'Send message', exact: true });
+	await expect(send).toBeEnabled();
+	const response = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/chat');
+	await input.press('Enter');
+	expect((await response).ok()).toBe(true);
+	await expect(pop).toHaveCount(0);
+	await expect(page.locator('.speech-bubble-container.docked .message')).toHaveText('Hello from the dock.');
+	await chat.click();
+	await expect(pop).toBeVisible();
+	await expect(pop.getByText('Hi from the dock', { exact: true })).toBeVisible();
+	await expect(pop.getByText('Hello from the dock.', { exact: true })).toBeVisible();
+	await expect(input).toHaveValue('');
+});
+
+test('T9o quick chat surfaces TTS playback errors through the shared hint', async ({ page }) => {
+	test.setTimeout(90_000);
+	await openRail(page, 'light');
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.route('**/api/chat', (route) =>
+		route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify('Hello with voice.')}\n` })
+	);
+	await page.route('**/api/tts/fish-audio', (route) =>
+		route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: 'Voice offline.' }) })
+	);
+	await configureOverlayChat(page, true);
+	await page.locator('.chat-controls .floating-chat-icon').click();
+	const pop = page.locator('.quick-chat-popover');
+	const input = pop.getByRole('textbox', { name: 'Message', exact: true });
+	await input.fill('Speak please');
+	await input.press('Enter');
+	const toast = page.locator('.toasts.bottom .toast');
+	await expect(toast).toBeVisible();
+	await expect(toast).toContainText('Fish Audio error 503: Voice offline.');
+});
+
+test('T9o quick chat marks the field busy and readonly while loading with Stop reply', async ({ page }) => {
+	await openRail(page, 'light');
+	await page.locator('.chat-controls .floating-chat-icon').click();
+	const pop = page.locator('.quick-chat-popover');
+	const input = pop.getByRole('textbox', { name: 'Message', exact: true });
+	await expect(input).toHaveAttribute('aria-busy', 'false');
+	await setLoading(page, true);
+	await expect(input).toHaveAttribute('aria-busy', 'true');
+	await expect(input).toHaveAttribute('readonly', '');
+	await expect(pop.getByRole('button', { name: 'Stop reply', exact: true })).toBeVisible();
+	await expect(pop.getByRole('button', { name: 'Send message', exact: true })).toHaveCount(0);
+	await setLoading(page, false);
+	await expect(input).toHaveAttribute('aria-busy', 'false');
+	await expect(input).not.toHaveAttribute('readonly', '');
+	await expect(pop.getByRole('button', { name: 'Send message', exact: true })).toBeVisible();
+});
+
+test('T9o quick chat ignores form submits during IME composition', async ({ page }) => {
+	test.setTimeout(90_000);
+	await openRail(page, 'light');
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	let requests = 0;
+	await page.route('**/api/chat', (route) => {
+		requests++;
+		return route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify('Reply after IME.')}\n` });
+	});
+	await configureOverlayChat(page);
+	await page.locator('.chat-controls .floating-chat-icon').click();
+	const pop = page.locator('.quick-chat-popover');
+	const input = pop.getByRole('textbox', { name: 'Message', exact: true });
+	await input.fill('こんにちは');
+	await input.evaluate((el) => el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'こんにちは' })));
+	await input.evaluate((el) => (el.closest('form') as HTMLFormElement).requestSubmit());
+	await page.waitForTimeout(150);
+	expect(requests).toBe(0);
+	await expect(pop).toBeVisible();
+	await expect(input).toHaveValue('こんにちは');
+	await input.evaluate((el) => el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'こんにちは' })));
+	const response = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/chat');
+	await input.evaluate((el) => (el.closest('form') as HTMLFormElement).requestSubmit());
+	expect((await response).ok()).toBe(true);
+	await expect(pop).toHaveCount(0);
+});
+
+test('T9o overlay dock mic keeps its voice recording state', async ({ page }) => {
+	await page.addInitScript(() => {
+		class FakeRecognition extends EventTarget {
+			onstart: (() => void) | null = null;
+			onend: (() => void) | null = null;
+			start() { this.onstart?.(); }
+			stop() { this.onend?.(); }
+			abort() { this.onend?.(); }
+		}
+		Object.assign(window, { SpeechRecognition: FakeRecognition, webkitSpeechRecognition: FakeRecognition });
+	});
+	await openRail(page, 'light');
+	const bar = page.locator('.chat-controls');
+	await bar.getByRole('button', { name: 'Quick voice input', exact: true }).click();
+	await expect(bar.getByRole('button', { name: 'Stop recording', exact: true })).toBeVisible();
+	await bar.getByRole('button', { name: 'Stop recording', exact: true }).click();
+	await expect(bar.getByRole('button', { name: 'Quick voice input', exact: true })).toBeVisible();
 });
