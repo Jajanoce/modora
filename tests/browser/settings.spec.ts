@@ -915,10 +915,11 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 	await expect(bell).toBeFocused();
 	await page.keyboard.press('Tab');
 	await expect(info).toBeFocused();
-	for (const name of ['Open reminders', 'Photoboard', 'Open memory graph', 'Open photo mode', 'Controls']) {
+	for (const name of ['Open reminders', 'Photoboard', 'Open memory graph', 'Open photo mode']) {
 		await page.keyboard.press('Shift+Tab');
 		await expect(toolbar.getByRole('button', { name, exact: true })).toBeFocused();
 	}
+	await controls.focus();
 	await expect(controls).toBeFocused();
 	await page.keyboard.press('Enter');
 	await page.keyboard.press('Tab');

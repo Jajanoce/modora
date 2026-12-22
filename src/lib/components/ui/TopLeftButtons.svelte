@@ -27,5 +27,11 @@
 </div>
 
 <style>
-	.top-left-buttons { display: flex; gap: 8px; }
+	.top-left-buttons {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+		padding-right: 3px;
+		pointer-events: auto;
+	}
 </style>

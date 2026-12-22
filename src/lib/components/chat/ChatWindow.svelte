@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { browser } from '$app/environment';
 	import { chatStore } from '$lib/stores/chat.svelte';
 	import { displayStore, REVEAL_SPEED_MS } from '$lib/stores/display.svelte';
 	import { Icon, ShimmerLabel } from '$lib/components/ui';
@@ -65,13 +64,6 @@
 	const visibleMessages = $derived(chatStore.messages.filter((m) => m.role !== 'system'));
 
 	const revealCadenceMs = $derived(REVEAL_SPEED_MS[displayStore.textRevealSpeed]);
-
-	function handleClearHistory() {
-		if (!browser) return;
-		if (confirm('Delete all messages in this chat?')) {
-			chatStore.clearMessages();
-		}
-	}
 </script>
 
 <div
@@ -87,15 +79,6 @@
 	<ZRings corner="tl" count={2} step={34} alpha={0.12} />
 	<div class="window-header">
 		<ZChatLabel kind="title" />
-		<button
-			class="clear-btn"
-			onclick={handleClearHistory}
-			aria-label="Clear chat history"
-			title="Clear chat history"
-			disabled={visibleMessages.length === 0}
-		>
-			<Icon name="trash" size={14} />
-		</button>
 	</div>
 
 	<div class="messages" bind:this={messagesEl}>
@@ -118,7 +101,11 @@
 						{/if}
 						<div class="bubble z-chat-bubble" class:z-chat-bubble--user={msg.role === 'user'}
 							class:z-chat-bubble--modora={msg.role === 'assistant'}>
-							{#if msg.role === 'assistant'}<span class="z-flap" aria-hidden="true"></span>{/if}
+							{#if msg.role === 'assistant'}
+								<span class="z-bubble-seam" aria-hidden="true"></span>
+								<span class="z-bubble-plate" aria-hidden="true"></span>
+								<span class="z-flap" aria-hidden="true"></span>
+							{/if}
 							{#if isLastAssistant && revealCadenceMs > 0 && msg.content}
 								<p style="--reveal-cadence: {revealCadenceMs}ms">
 									{@html wrapWordsInHtml(renderMarkdown(msg.content)).html}
@@ -135,6 +122,8 @@
 				<div class="message assistant">
 					<ZChatLabel kind="assistant" />
 					<div class="bubble z-chat-bubble z-chat-bubble--modora">
+						<span class="z-bubble-seam" aria-hidden="true"></span>
+						<span class="z-bubble-plate" aria-hidden="true"></span>
 						<span class="z-flap" aria-hidden="true"></span>
 						<ShimmerLabel label={phaseLabel(phase)} />
 					</div>
@@ -160,12 +149,13 @@
 		position: absolute;
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
-		padding: 16px var(--chat-gutter, 20px) 18px;
+		gap: 0;
+		padding: 0;
 		background: var(--z-chat-panel);
 		border-inline-start: 2px solid var(--z-ink);
 		z-index: 45;
 		pointer-events: none;
+		visibility: hidden;
 		opacity: 0;
 		transform: translateY(6px) scale(0.985);
 		transition:
@@ -177,57 +167,43 @@
 	}
 
 	.chat-window.open {
+		visibility: visible;
 		opacity: 1;
 		transform: translateY(0) scale(1);
 		pointer-events: auto;
 	}
 
+	/* S19: the title row shares the 14px top + 28px height of the top-right buttons. */
 	.window-header {
 		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		flex-shrink: 0;
+		align-items: flex-start;
+		justify-content: flex-start;
+		flex: 0 0 auto;
+		box-sizing: border-box;
+		height: 56px;
+		padding: 14px 14px 0 18px;
+		overflow: hidden;
+		background: transparent;
+		border: 0;
 		user-select: none;
 		-webkit-user-select: none;
 	}
 
-	.clear-btn {
-		display: flex;
+	.window-header :global(span) {
+		display: inline-flex;
 		align-items: center;
-		justify-content: center;
-		width: 32px;
-		height: 32px;
-		background: transparent;
-		border: none;
-		border-radius: 0;
-		color: var(--text-tertiary);
-		cursor: pointer;
-	}
-	.clear-btn:hover:not(:disabled) {
-		color: var(--text-primary);
-		background: var(--bg-tertiary);
-	}
-	.clear-btn:focus-visible {
-		outline: 3px solid var(--color-focus);
-		outline-offset: 3px;
-	}
-
-	.clear-btn:disabled {
-		opacity: 0.4;
-		cursor: default;
-	}
-
-	.clear-btn:hover:disabled {
-		background: transparent;
-		color: var(--text-tertiary);
+		height: 28px;
+		line-height: 28px;
+		font-size: 11px;
+		letter-spacing: 0.16em;
+		color: var(--ink-2);
+		white-space: nowrap;
 	}
 
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		/* Room for bubble shadows on both sides, without shifting the bubbles. */
-		margin-inline: -5px;
-		padding: 0 5px 5px;
+		padding: 20px var(--chat-gutter, 24px) 16px;
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
@@ -313,7 +289,10 @@
 	}
 
 	.window-header, .messages, .input-dock { position: relative; }
-	.input-dock { flex-shrink: 0; }
+	.input-dock {
+		flex-shrink: 0;
+		padding: 0 var(--chat-gutter, 24px) 18px;
+	}
 
 	/* Drag-to-show target while the window owns the input */
 	.drop-overlay {
@@ -368,11 +347,8 @@
 	}
 	@media (width > 760px) {
 		.chat-window.docked, .chat-window.docked.pin-left { border-inline: 0; }
-		/* The title shares the top row with the window toolbar on the right. */
-		.window-header { justify-content: flex-start; gap: 8px; }
-		/* Pinned left, the column sits under the top-left toolbar: its 1rem inset and
-		   32px buttons, plus a 36px gap before the title (84px in all). */
-		.chat-window.docked.pin-left { --chat-toolbar-clearance: calc(1rem + 32px + 36px); padding-top: var(--chat-toolbar-clearance); }
+		/* Pinned left, the title clears the fixed top-left toolbar horizontally. */
+		.chat-window.docked.pin-left .window-header { padding-left: 127px; }
 		:global(.layout-full) :is(.messages, .window-header),
 		:global(.layout-full) .chat-window > :global(.z-rings) { display: none; }
 		:global(.layout-full) .chat-window.docked {
@@ -380,12 +356,13 @@
 			inset-inline: 0;
 			width: 100%;
 			background: transparent;
-			padding-top: 16px;
+			padding: 16px 16px 18px;
 		}
 		:global(.layout-full) .chat-window.docked .input-dock {
 			width: 100%;
 			max-width: 600px;
 			margin-inline: auto;
+			padding: 0;
 		}
 	}
 
@@ -400,12 +377,7 @@
 			background: transparent;
 			padding: 16px var(--chat-gutter) calc(18px + env(safe-area-inset-bottom, 0px));
 		}
-	}
-	@media (pointer: coarse) {
-		.clear-btn {
-			width: 44px;
-			height: 44px;
-		}
+		.chat-window.docked .input-dock { padding: 0; }
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.chat-window { transition: none; }

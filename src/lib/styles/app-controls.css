@@ -526,8 +526,24 @@ html:has(.app, .overlay-app) .ui-dialog.z-card {
 	background: transparent;
 	border-color: transparent;
 	box-shadow: none;
-	/* Shadow the painted silhouette, not the rectangular layout box. */
-	filter: drop-shadow(3px 3px 0 var(--z-shadow));
+	/* S19: V3 button geometry as separate clipped layers so the seam stays 1px outside bottom/right. */
+}
+.z-chat-bubble--modora .z-bubble-seam,
+.z-chat-bubble--modora .z-bubble-plate {
+	position: absolute;
+	inset: -2px;
+	pointer-events: none;
+	clip-path: polygon(0 0, calc(100% - var(--bubble-fold-size)) 0, 100% var(--bubble-fold-size), 100% 100%, 0 100%);
+}
+.z-chat-bubble--modora .z-bubble-seam {
+	z-index: -4;
+	background-color: var(--seam);
+	transform: translate(4px, 4px);
+}
+.z-chat-bubble--modora .z-bubble-plate {
+	z-index: -3;
+	background-color: var(--plate);
+	transform: translate(3px, 3px);
 }
 .z-chat-bubble--modora::before,
 .z-chat-bubble--modora::after {

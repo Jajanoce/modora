@@ -176,11 +176,12 @@ test('only settings switch between the persistent window and immersive bar', asy
 	await expect(page.getByRole('button', { name: 'Close chat', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Chat history', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /Dock on/ })).toHaveCount(0);
-	await expect(panel.locator('.window-header').getByRole('button')).toHaveCount(1);
+	await expect(panel.locator('.window-header').getByRole('button')).toHaveCount(0);
 	await page.evaluate(async () => {
 		const path = '/src/lib/stores/chat.svelte.ts';
 		(await import(/* @vite-ignore */ path)).chatStore.addMessage('user', 'A message to clear');
 	});
+	await expect(page.locator('.toolbar-right').getByRole('button', { name: 'Clear chat history', exact: true })).toBeEnabled();
 	page.once('dialog', (dialog) => dialog.dismiss());
 	await page.getByRole('button', { name: 'Clear chat history', exact: true }).click();
 	await expect(panel.locator('.message.user .bubble')).toHaveText('A message to clear');

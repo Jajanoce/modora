@@ -14,6 +14,9 @@ html:has(.app, .overlay-app) {
 	--in-edge: #161615;
 	--hairline: rgba(22,22,21,.16);
 	--arc-line: rgba(22,22,21,.26);
+	--z-menu-drop: rgba(0, 0, 0, 0.3);
+	--z-scrim-ink: 22, 22, 21;
+	--z-scrim-a: 0.3;
 	--z-grid: rgba(22,22,21,.06);
 	--z-grid-2: rgba(22,22,21,.11);
 	--plate: #B8B3A4;
@@ -105,6 +108,9 @@ html.dark:has(.app, .overlay-app) {
 	--in-edge: rgba(236,234,228,.16);
 	--hairline: rgba(236,234,228,.09);
 	--arc-line: rgba(236,234,228,.17);
+	--z-menu-drop: rgba(255, 244, 230, 0.16);
+	--z-scrim-ink: 255, 244, 230;
+	--z-scrim-a: 0.26;
 	--z-grid: rgba(236,234,228,.034);
 	--z-grid-2: rgba(236,234,228,.06);
 	--plate: #3A3933;

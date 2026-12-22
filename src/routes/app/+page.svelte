@@ -1,7 +1,6 @@
 <script lang="ts">
 	import WakeLockIndicator from '$lib/components/display/WakeLockIndicator.svelte';
 	import VrmScene from '$lib/components/vrm/VrmScene.svelte';
-	import ZHanko from '$lib/components/visual-identity/ZHanko.svelte';
 	import ZStageArcs from '$lib/components/visual-identity/ZStageArcs.svelte';
 	import FloatingStatIndicators from '$lib/components/ui/FloatingStatIndicators.svelte';
 	import { TopRightButtons, InfoModal, Icon } from '$lib/components/ui';
@@ -260,6 +259,16 @@
 	function handleBubbleHide() {
 		latestResponse = '';
 	}
+
+	// Clear lives in the docked top-right toolbar (S19), never in the panel.
+	function handleClearChat() {
+		if (!browser) return;
+		if (confirm('Delete all messages in this chat?')) {
+			chatStore.clearMessages();
+		}
+	}
+
+	const hasVisibleChatMessages = $derived(chatStore.messages.some((msg) => msg.role !== 'system'));
 </script>
 
 <svelte:head>
@@ -273,6 +282,8 @@
 			onOpenMemoryGraph={() => goto(localPath('app', '/settings/memory?view=graph'))}
 			onBoardClick={() => showBoard = true}
 			onInfoClick={() => showInfoModal = true}
+			onClearChat={dockedChat && displayStore.chatWindowSplit !== 'full' ? handleClearChat : undefined}
+			clearChatDisabled={!hasVisibleChatMessages}
 			upcomingReminders={reminderStore.upcoming}
 			onDeleteReminder={reminderStore.deleteReminder}
 			recentFired={reminderStore.recentFired}
@@ -299,7 +310,6 @@
 					{/if}
 					<ZStageArcs />
 				</div>
-				<div class="companion-stage-badge" aria-hidden="true"><ZHanko /></div>
 				{#if personaStore.activeCard.name?.trim()}
 					<p class="companion-stage-name">{personaStore.activeCard.name}</p>
 				{/if}
@@ -525,13 +535,8 @@
 		opacity: 0.7;
 	}
 
-	.companion-stage-badge {
-		position: absolute;
-		top: 14px;
-		right: 14px;
-		z-index: 6;
-		pointer-events: none;
-	}
+	/* S19: Immersive and full avatar keep only the toolbars, stage and composer. */
+	.app-container :global(.speech-bubble-container) { display: none; }
 
 	.custom-backdrop { background-color: transparent; }
 	@media (width > 760px) { .docked-chat .companion-stage-name { display: none; } }

@@ -159,10 +159,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '2px solid rgb(22, 22, 21)');
 	}
 	if (mode === 'bubble') {
-		const content = reply.locator('.speech-bubble-content');
-		await expect(content).toHaveCSS('max-height', '120px');
-		await expect(content).toHaveCSS('overflow-y', 'auto');
-		expect(await content.evaluate((el) => el.clientHeight <= 120 && el.scrollHeight > el.clientHeight)).toBe(true);
+		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
 	}
 	if (mode === 'sidebar') {
 		const panel = page.getByRole('region', { name: 'Chat window' });
@@ -174,8 +171,8 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			await expect(input).toBeVisible();
 		} else {
 			await expect(header).toBeVisible();
-			await expect(panel.getByRole('button', { name: 'Clear chat history' })).toBeEnabled();
-			const toolbar = (await page.locator('.top-toolbar').boundingBox())!;
+			await expect(page.locator('.toolbar-right').getByRole('button', { name: 'Clear chat history' })).toBeEnabled();
+			const toolbar = (await page.locator('.top-left-buttons').boundingBox())!;
 			const panelBox = (await panel.boundingBox())!;
 			expect.soft(toolbar).toMatchObject({ x: 14, y: 14 });
 			expect.soft(toolbar.x + toolbar.width).toBeLessThanOrEqual(panelBox.x);
@@ -195,10 +192,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		await expect.soft(caption).toBeHidden();
 		await expect(page.locator('.companion-avatar-plate')).toHaveCount(0);
 		await expect(layoutButton).toBeHidden();
-		await expect.poll(async () => {
-			const box = (await reply.boundingBox())!;
-			return box.x >= 0 && box.x + box.width + 3 <= 390;
-		}).toBe(true);
+		await expect(page.locator('.speech-bubble-container')).toBeHidden();
 	}
 	// Opt-in review captures use a fresh context and the mocked reply above.
 	{
@@ -230,7 +224,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 					const flap = reply.locator('.z-flap');
 					const edge = scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(207, 203, 194)';
 					const fill = scheme === 'light' ? 'rgb(64, 64, 64)' : 'rgb(0, 0, 0)';
-					await expect.soft(reply).toHaveCSS('filter', /drop-shadow\(rgb\([^)]+\) 3px 3px 0px\)/);
+					await expect.soft(reply).toHaveCSS('filter', 'none');
 					await expect.soft(reply).toHaveCSS('box-shadow', 'none');
 					await expect.soft(flap).toHaveCSS('background-color', fill);
 					await expect.soft(flap).toHaveCSS('border-left-color', edge);

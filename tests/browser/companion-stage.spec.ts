@@ -9,24 +9,6 @@ async function captureThemes(page: Page, dir: string, name: string) {
 		await page.screenshot({ path: `${dir}/companion-${theme}-${name}.png`, animations: 'disabled' });
 	}
 }
-async function badgeContainment(page: Page) {
-	return page.evaluate(() => {
-		const stage = document.querySelector('.stage-container')!.getBoundingClientRect();
-		const badge = document.querySelector('.companion-stage-badge .z-hanko')!.getBoundingClientRect();
-		const split = document.querySelector('.split-btn')?.getBoundingClientRect();
-		const round = (value: number) => Math.round(value * 100) / 100;
-		return {
-			width: round(badge.width),
-			height: round(badge.height),
-			top: round(badge.top - stage.top),
-			right: round(stage.right - badge.right),
-			inside: badge.left >= stage.left && badge.top >= stage.top &&
-				badge.right <= stage.right && badge.bottom <= stage.bottom,
-			overlapSplit: Boolean(split) && badge.left < split!.right && split!.left < badge.right &&
-				badge.top < split!.bottom && split!.top < badge.bottom
-		};
-	});
-}
 for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 	test(`T9g stage grid, arcs and badge match S13 in ${theme}`, async ({ page }) => {
 		const captureDir = process.env.MODORA_T9G_CAPTURES;
@@ -37,9 +19,6 @@ for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
 		const arcLine = scheme === 'light' ? 'rgba(22, 22, 21, 0.26)' : 'rgba(236, 234, 228, 0.17)';
 		const stageTone = scheme === 'light' ? 'rgb(243, 242, 238)' : 'rgb(26, 26, 24)';
-		const ink = scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(236, 234, 228)';
-		const plate = scheme === 'light' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)';
-		const seam = scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(10, 10, 9)';
 		const art = page.locator('.companion-stage-art');
 		await expect(art).toHaveAttribute('aria-hidden', 'true');
 		await expect(art).toHaveCSS('pointer-events', 'none');
@@ -127,52 +106,20 @@ for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 		await expect(orangeArc).toHaveCSS('stroke-opacity', '0.6');
 		await expect(orangeArc).toHaveCSS('stroke-width', '1.6px');
 
-		const badge = page.locator('.companion-stage-badge .z-hanko');
-		await expect(badge).toBeVisible();
-		await expect(badge).toHaveAttribute('aria-hidden', 'true');
-		await expect(badge).toHaveCSS('pointer-events', 'none');
-		await expect(badge.locator('button, a, [tabindex]')).toHaveCount(0);
-		await expect(badge).toHaveCSS('background-color', 'rgb(255, 90, 31)');
-		await expect(badge).toHaveCSS('border-top', `1px solid ${ink}`);
-		await expect(badge).toHaveCSS('outline-style', 'solid');
-		await expect(badge).toHaveCSS('outline-width', '1px');
-		await expect(badge).toHaveCSS('outline-color', 'rgb(255, 90, 31)');
-		await expect(badge).toHaveCSS('outline-offset', '-5px');
-		await expect(badge).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
-		const glyph = badge.locator('svg');
-		await expect(glyph).toHaveCount(1);
-		await expect(glyph).toHaveAttribute('viewBox', '0 0 24 24');
-		await expect(glyph).toHaveAttribute('aria-hidden', 'true');
-		await expect(glyph).toHaveAttribute('focusable', 'false');
-		await expect(glyph).toHaveCSS('width', '26px');
-		await expect(glyph).toHaveCSS('height', '26px');
-		await expect(glyph.locator('path')).toHaveAttribute('d', 'M3 8l3-5 3 4h6l3-4 3 5v10H3z');
-		await expect(glyph.locator('path')).toHaveAttribute('fill', '#111110');
-		await expect(glyph.locator('rect')).toHaveCount(3);
-		expect(await glyph.locator('rect').evaluateAll((els) => els.map((el) =>
-			[el.getAttribute('x'), el.getAttribute('y'), el.getAttribute('width'), el.getAttribute('height'), el.getAttribute('fill')]
-		))).toEqual([
-			['7', '11', '3', '3', '#FF5A1F'], ['14', '11', '3', '3', '#FF5A1F'], ['10', '16', '4', '2', '#ECEAE4']
-		]);
-		await expect(badge.locator('img')).toHaveCount(0);
-		await expect.poll(() => badgeContainment(page)).toEqual({
-			width: 42, height: 42, top: 14, right: 14, inside: true, overlapSplit: false
-		});
+		await expect(page.locator('.companion-stage-badge, .z-hanko')).toHaveCount(0);
 
 		const inert = await page.evaluate(() => {
 			const stage = document.querySelector('.stage-container')!.getBoundingClientRect();
-			const badge = document.querySelector('.companion-stage-badge .z-hanko')!.getBoundingClientRect();
 			const probes = [
 				{ x: stage.right - 150, y: stage.top + 140 },
-				{ x: stage.left + 150, y: stage.bottom - 140 },
-				{ x: badge.left + badge.width / 2, y: badge.top + badge.height / 2 }
+				{ x: stage.left + 150, y: stage.bottom - 140 }
 			];
 			return probes.map(({ x, y }) => {
 				const hit = document.elementFromPoint(x, y);
-				return Boolean(hit?.closest('.companion-stage-art, .companion-stage-badge, .z-hanko, .z-stage-arcs'));
+				return Boolean(hit?.closest('.companion-stage-art, .z-stage-arcs'));
 			});
 		});
-		expect(inert).toEqual([false, false, false]);
+		expect(inert).toEqual([false, false]);
 
 		const stageBox = (await page.locator('.stage-container').boundingBox())!;
 		const canvasBox = (await page.locator('.stage-container canvas').first().boundingBox())!;
@@ -183,35 +130,19 @@ for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 	});
 }
 
-test('T9g badge stays inside the avatar stage in every split and Immersive', async ({ page }) => {
-	const captureDir = process.env.MODORA_T9G_CAPTURES;
-	test.setTimeout(captureDir ? 300_000 : 120_000);
+test('S19 stage has no cat badge in any split and Immersive', async ({ page }) => {
 	await page.setViewportSize(VIEWPORT);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
-	const badge = page.locator('.companion-stage-badge .z-hanko');
-
-	for (const side of ['right', 'left'] as const) {
-		await openApp(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' });
-		const button = page.locator('.split-btn');
-		await expect(button).toBeVisible();
-		for (const split of ['full', '50-50', '70-30'] as const) {
-			if (split !== 'full') await button.click();
-			await expect(button).toHaveAttribute('data-state', split);
-			await expect.poll(() => badgeContainment(page)).toEqual({
-				width: 42, height: 42, top: 14, right: 14, inside: true, overlapSplit: false
-			});
-			if (captureDir && (side === 'right' || split === '70-30'))
-				await captureThemes(page, captureDir, `${split}-dock-${side}`);
-		}
+	await openApp(page, { chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: 'full' });
+	const button = page.locator('.split-btn');
+	for (const split of ['full', '50-50', '70-30'] as const) {
+		if (split !== 'full') await button.click();
+		await expect(button).toHaveAttribute('data-state', split);
+		await expect(page.locator('.companion-stage-badge, .z-hanko')).toHaveCount(0);
 	}
-
 	await openApp(page, { chatDisplayMode: 'bubble', sidebarPosition: 'right', chatWindowSplit: '50-50' });
 	await expect(page.locator('.split-btn')).toHaveCount(0);
-	await expect(badge).toBeVisible();
-	await expect.poll(() => badgeContainment(page)).toEqual({
-		width: 42, height: 42, top: 14, right: 14, inside: true, overlapSplit: false
-	});
-	if (captureDir) await captureThemes(page, captureDir, 'immersive');
+	await expect(page.locator('.companion-stage-badge, .z-hanko')).toHaveCount(0);
 });
 
 test('T9g non-default scene background still overrides the default stage grid', async ({ page }) => {
@@ -260,9 +191,7 @@ test('T9g non-default scene background still overrides the default stage grid', 
 	await expect(grid).toBeVisible();
 	await expect(layer).toHaveCount(0);
 
-	// Narrow companion keeps the badge inside the stage and inert.
+	// Narrow companion keeps the stage and has no cat badge.
 	await page.setViewportSize(VIEWPORT_SIZE);
-	await expect.poll(() => badgeContainment(page)).toEqual({
-		width: 42, height: 42, top: 14, right: 14, inside: true, overlapSplit: false
-	});
+	await expect(page.locator('.companion-stage-badge, .z-hanko')).toHaveCount(0);
 });

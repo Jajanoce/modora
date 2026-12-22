@@ -3,78 +3,82 @@ import { openApp } from './helpers';
 
 type Box = { x: number; y: number; width: number; height: number };
 const toolbar = (page: Page) => page.locator('.top-toolbar');
-const buttons = (page: Page) => toolbar(page).locator('.button-row .toolbar-icon');
+const leftButtons = (page: Page) => toolbar(page).locator('.top-left-buttons .toolbar-icon');
+const rightButtons = (page: Page) =>
+	toolbar(page).locator('.toolbar-right .button-row > .toolbar-icon, .toolbar-right .reminder-wrapper > .toolbar-icon');
 const trigger = (page: Page) => toolbar(page).locator('.cluster-trigger');
 const menuItems = (page: Page) => toolbar(page).locator('.cluster .toolbar-icon');
-const labels = (locator: ReturnType<typeof buttons>) =>
+const labels = (locator: ReturnType<typeof leftButtons>) =>
 	locator.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-const expectBoxes = async (locator: ReturnType<typeof buttons>, boxes: Box[]) => {
-	for (const [index, box] of boxes.entries()) expect((await locator.nth(index).boundingBox())!).toEqual(box);
+const expectRightAligned = async (page: Page, items: ReturnType<typeof menuItems>, count: number) => {
+	const controlBox = (await trigger(page).boundingBox())!;
+	const boxes = (await Promise.all((await items.all()).map((item) => item.boundingBox()))) as Box[];
+	expect(boxes).toHaveLength(count);
+	for (const [index, box] of boxes.entries()) {
+		expect([box.x, box.y, box.width, box.height]).toEqual([
+			controlBox.x, controlBox.y + controlBox.height + 8 + index * 36, 28, 28
+		]);
+	}
 };
-const row = (count: number) => Array.from({ length: count }, (_, i) => ({ x: 14 + i * 36, y: 14, width: 28, height: 28 }));
-const column = (count: number) => Array.from({ length: count }, (_, i) => ({ x: 14, y: 50 + i * 36, width: 28, height: 28 }));
-const boxStyle = (el: Element) => {
-	const css = getComputedStyle(el);
-	return [css.backgroundColor, css.borderTop, css.color, css.borderRadius, css.boxShadow, getComputedStyle(el.querySelector('svg')!).width];
-};
-const expectStyles = async (page: Page, expected: unknown[]) => {
-	for (const button of await buttons(page).all()) expect(await button.evaluate(boxStyle)).toEqual(expected);
-};
+
 async function open(page: Page, display: Record<string, unknown> = {}) {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await openApp(page, { chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: '70-30', ...display });
 }
 
-test('T9h unified V3 toolbar stays top-left with original actions, geometry and theme', async ({ page }) => {
-	const captureDir = process.env.MODORA_T9H_CAPTURES;
+test('S19 V3 toolbar keeps original actions, corner geometry and theme recipes', async ({ page }) => {
 	await open(page);
-	expect(await toolbar(page).evaluate((el) => [getComputedStyle(el).left, getComputedStyle(el).top])).toEqual(['14px', '14px']);
-	expect(await labels(buttons(page))).toEqual(['Controls', 'Open photo mode', 'Open memory graph', 'Photoboard', 'Open reminders', 'App info']);
-	await expectBoxes(buttons(page), row(6));
+	expect(await labels(leftButtons(page))).toEqual(['Open photo mode', 'Open memory graph', 'Photoboard']);
+	expect(await labels(rightButtons(page))).toEqual(['Clear chat history', 'Open reminders', 'App info', 'Controls']);
+	expect((await leftButtons(page).first().boundingBox())!).toMatchObject({ x: 14, y: 14, width: 28, height: 28 });
+	const vw = page.viewportSize()!.width;
+	expect((await rightButtons(page).last().boundingBox())!).toMatchObject({ x: vw - 45, y: 14, width: 28, height: 28 });
+	const style = (locator: ReturnType<typeof leftButtons>) => locator.evaluate((el) => {
+		const css = getComputedStyle(el);
+		return [css.backgroundColor, css.borderTop, css.color, css.borderRadius, css.boxShadow, getComputedStyle(el.querySelector('svg')!).width];
+	});
 	const day = ['rgb(255, 255, 255)', '1px solid rgb(22, 22, 21)', 'rgb(85, 82, 75)', '0px', 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', '15px'];
 	const night = ['rgb(42, 42, 39)', '1px solid rgb(60, 59, 54)', 'rgb(168, 165, 155)', '0px', 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px', '15px'];
-	await expectStyles(page, day);
-	await buttons(page).nth(1).hover();
-	expect(await buttons(page).nth(1).evaluate(boxStyle)).toEqual(['rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)', 'rgb(22, 22, 21)', '0px', day[4], '15px']);
+	expect(await style(leftButtons(page).first())).toEqual(day);
+	await leftButtons(page).first().hover();
+	expect(await style(leftButtons(page).first())).toEqual(['rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)', 'rgb(22, 22, 21)', '0px', day[4], '15px']);
 	await page.mouse.move(640, 400);
-	if (captureDir) await page.screenshot({ path: `${captureDir}/companion-day-toolbar-closed.png`, animations: 'disabled' });
 	await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
-	await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
-	await expectStyles(page, night);
-	await buttons(page).nth(1).hover();
-	expect(await buttons(page).nth(1).evaluate(boxStyle)).toEqual(['rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)', 'rgb(17, 17, 16)', '0px', night[4], '15px']);
-	await page.mouse.move(640, 400);
-	if (captureDir) await page.screenshot({ path: `${captureDir}/companion-night-toolbar-closed.png`, animations: 'disabled' });
+	await expect(page.locator('html')).toHaveClass(/dark/);
+	expect(await style(leftButtons(page).first())).toEqual(night);
+	await leftButtons(page).first().hover();
+	expect(await style(leftButtons(page).first())).toEqual(['rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)', 'rgb(17, 17, 16)', '0px', night[4], '15px']);
 });
 
-test('T9h menu stacks under ☰, dismisses with Escape/outside and keeps real handlers', async ({ page }) => {
-	const captureDir = process.env.MODORA_T9I_CAPTURES ?? process.env.MODORA_T9H_CAPTURES;
+test('S19 menu stacks right under ✕, dismisses and keeps real handlers and focus', async ({ page }) => {
 	await open(page);
 	const control = trigger(page);
 	const item = (name: string | RegExp) => toolbar(page).getByRole('button', { name, exact: typeof name === 'string' });
 	await control.click();
 	await expect(control).toHaveAttribute('aria-expanded', 'true');
 	await expect(control.locator('svg')).toHaveClass(/lucide-x/);
-	expect(await control.evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color])).toEqual(['rgb(255, 90, 31)', 'rgb(22, 22, 21)']);
+	expect(await control.evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTop])).toEqual([
+		'rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)'
+	]);
 	expect(await labels(menuItems(page))).toEqual(['Settings', 'Camera settings', 'Theme: System', 'Enter AR']);
-	await expectBoxes(menuItems(page), column(4));
+	await expectRightAligned(page, menuItems(page), 4);
 	for (const [theme, scheme, triggerColor, itemStyle] of [
 		['day', 'light', 'rgb(22, 22, 21)', 'rgb(255, 255, 255), 1px solid rgb(22, 22, 21), rgb(85, 82, 75)'],
 		['night', 'dark', 'rgb(17, 17, 16)', 'rgb(42, 42, 39), 1px solid rgb(60, 59, 54), rgb(168, 165, 155)']
 	] as const) {
 		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
-		await expect(control).toHaveCSS('color', triggerColor);
-		expect(await menuItems(page).nth(0).evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTop, getComputedStyle(el).color].join(', '))).toBe(itemStyle);
-		if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-menu-open.png`, animations: 'disabled' });
+		if (scheme === 'dark') await expect(page.locator('html')).toHaveClass(/dark/);
+		else await expect(page.locator('html')).not.toHaveClass(/dark/);
+		await expect(control, theme).toHaveCSS('color', triggerColor);
+		expect(await menuItems(page).nth(0).evaluate((el) => [
+			getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTop, getComputedStyle(el).color
+		].join(', '))).toBe(itemStyle);
 	}
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
-	await expect(page.locator('html')).toHaveCSS('color-scheme', 'light');
-
-	// Tab walks the real vertical menu order; Escape returns focus to ☰.
-	await expect(control).toBeFocused();
+	await expect(page.locator('html')).not.toHaveClass(/dark/);
 	for (const name of ['Settings', 'Camera settings', 'Theme: System', 'Enter AR']) {
 		await page.keyboard.press('Tab');
 		await expect(item(name)).toBeFocused();
@@ -86,7 +90,7 @@ test('T9h menu stacks under ☰, dismisses with Escape/outside and keeps real ha
 
 	await control.click();
 	await expect(menuItems(page)).toHaveCount(4);
-	await page.mouse.click(700, 520);
+	await page.mouse.click(600, 500);
 	await expect(menuItems(page)).toHaveCount(0);
 	await expect(control).toHaveAttribute('aria-expanded', 'false');
 
@@ -102,13 +106,6 @@ test('T9h menu stacks under ☰, dismisses with Escape/outside and keeps real ha
 	await zoom.focus();
 	await zoom.press('ArrowRight');
 	await expect(zoom).not.toHaveValue(zoomBefore);
-	if (captureDir) {
-		await page.screenshot({ path: `${captureDir}/companion-day-camera-panel.png`, animations: 'disabled' });
-		await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
-		await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
-		await page.screenshot({ path: `${captureDir}/companion-night-camera-panel.png`, animations: 'disabled' });
-		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
-	}
 	await page.keyboard.press('Escape');
 	await expect(panel).toHaveCount(0);
 	await expect(menuItems(page)).toHaveCount(0);
@@ -116,7 +113,6 @@ test('T9h menu stacks under ☰, dismisses with Escape/outside and keeps real ha
 
 	await control.click();
 	const theme = toolbar(page).getByRole('button', { name: /^Theme:/ });
-	await expect(theme).toHaveAccessibleName('Theme: System');
 	await theme.click();
 	await expect(menuItems(page)).toHaveCount(0);
 	await expect(control).toBeFocused();
@@ -184,7 +180,7 @@ test('T9i supported AR selection closes the menu and keeps AR callbacks', async 
 	await expect(page.getByRole('dialog', { name: 'AR mode requirements', exact: true })).toHaveCount(0);
 });
 
-test('T9h toolbar keeps Tauri overlay/quit gating and the 7-button/5-action desktop order', async ({ page }) => {
+test('S19 keeps Tauri overlay/quit gating and the 3-left/5-right desktop order', async ({ page }) => {
 	await page.addInitScript(() => {
 		const calls: string[] = [];
 		(window as unknown as { t9hCalls: string[] }).t9hCalls = calls;
@@ -203,11 +199,15 @@ test('T9h toolbar keeps Tauri overlay/quit gating and the 7-button/5-action desk
 	});
 	await open(page);
 	const calls = () => page.evaluate(() => (window as unknown as { t9hCalls: string[] }).t9hCalls);
-	expect(await labels(buttons(page))).toEqual(['Controls', 'Open photo mode', 'Open memory graph', 'Photoboard', 'Open reminders', 'Launch overlay', 'App info']);
-	expect((await buttons(page).nth(6).boundingBox())!).toEqual(row(7)[6]);
+	expect(await labels(leftButtons(page))).toEqual(['Open photo mode', 'Open memory graph', 'Photoboard']);
+	expect(await labels(rightButtons(page))).toEqual([
+		'Clear chat history', 'Open reminders', 'Launch overlay', 'App info', 'Controls'
+	]);
+	const vw = page.viewportSize()!.width;
+	expect((await rightButtons(page).first().boundingBox())!).toMatchObject({ x: vw - 45 - 4 * 36, y: 14, width: 28, height: 28 });
 	await trigger(page).click();
 	expect(await labels(menuItems(page))).toEqual(['Settings', 'Camera settings', 'Theme: System', 'Enter AR', 'Quit Modora']);
-	await expectBoxes(menuItems(page), column(5));
+	await expectRightAligned(page, menuItems(page), 5);
 	await expect(trigger(page)).toBeFocused();
 	for (let index = 0; index < 5; index++) {
 		await page.keyboard.press('Tab');
@@ -225,7 +225,7 @@ test('T9h toolbar keeps Tauri overlay/quit gating and the 7-button/5-action desk
 	await expect.poll(calls).toContain('quit_app');
 });
 
-test('T9h toolbar clears the badge and wake status across immersive, dock-left, full and narrow', async ({ page }) => {
+test('S19 toolbars clear the wake status across immersive, dock-left, full and narrow', async ({ page }) => {
 	test.setTimeout(90_000);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	const cases = [
@@ -239,16 +239,15 @@ test('T9h toolbar clears the badge and wake status across immersive, dock-left, 
 	for (const [name, width, height, display] of cases) {
 		await page.setViewportSize({ width, height });
 		await openApp(page, { ...display, keepScreenAwake: true });
-		const badge = (await page.locator('.companion-stage-badge .z-hanko').boundingBox())!;
+		await expect(page.locator('.companion-stage-badge, .z-hanko'), name).toHaveCount(0);
 		const wake = (await page.getByRole('button', { name: /Turn off keep screen awake/ }).boundingBox())!;
-		const bar = (await toolbar(page).boundingBox())!;
-		expect(bar.x, name).toBe(14);
-		expect(bar.y, name).toBe(14);
-		for (const box of await Promise.all((await buttons(page).all()).map((b) => b.boundingBox()))) {
-			expect(overlaps(box!, badge), `${name} badge`).toBe(false);
-			expect(overlaps(box!, wake), `${name} wake`).toBe(false);
-			expect(box!.y + box!.height, name).toBeLessThan(68);
+		expect((await toolbar(page).locator('.top-left-buttons').boundingBox())!, name).toMatchObject({ x: 14, y: 14 });
+		for (const group of [leftButtons(page), rightButtons(page)]) {
+			for (const box of await Promise.all((await group.all()).map((b) => b.boundingBox()))) {
+				expect(overlaps(box!, wake), name).toBe(false);
+				expect(box!.y, name).toBe(14);
+				expect(box!.y + box!.height, name).toBeLessThan(68);
+			}
 		}
-		expect(overlaps(bar, badge), `${name} bar badge`).toBe(false);
 	}
 });

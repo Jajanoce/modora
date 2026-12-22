@@ -15,6 +15,8 @@
 		onOpenMemoryGraph?: () => void;
 		onBoardClick?: () => void;
 		onInfoClick: () => void;
+		onClearChat?: () => void;
+		clearChatDisabled?: boolean;
 		upcomingReminders?: Reminder[];
 		onDeleteReminder?: (id: number) => void;
 		recentFired?: Reminder[];
@@ -25,6 +27,8 @@
 		onOpenMemoryGraph,
 		onBoardClick,
 		onInfoClick,
+		onClearChat,
+		clearChatDisabled = false,
 		upcomingReminders = [],
 		onDeleteReminder,
 		recentFired = [],
@@ -180,106 +184,121 @@
 </script>
 
 <div class="top-toolbar" bind:this={rootEl}>
-	<div class="button-row">
-		<button
-			class="toolbar-icon cluster-trigger"
-			aria-expanded={clusterOpen}
-			aria-label="Controls"
-			title="Controls"
-			onclick={toggleCluster}
-		>
-			<Icon name={clusterOpen ? 'x' : 'bars'} size={15} />
-		</button>
-		{#if clusterOpen}
-			<div class="cluster">
-				{#each menuItems() as item (item.key)}
-					<button
-						class="toolbar-icon cluster-item"
-						aria-expanded={item.expanded}
-						aria-pressed={item.pressed}
-						onclick={item.onclick}
-						aria-label={item.label}
-						title={item.title}
-					>
-						<Icon name={item.icon} size={15} />
-					</button>
-				{/each}
-			</div>
-		{/if}
-		<TopLeftButtons {onOpenMemoryGraph} {onBoardClick} />
-		<div class="reminder-wrapper">
-			<button
-				class="toolbar-icon reminder-trigger"
-				aria-expanded={remindersOpen}
-				onclick={() => (remindersOpen = !remindersOpen)}
-				aria-label={upcomingReminders.length > 0 ? `Open reminders, ${upcomingReminders.length} open` : 'Open reminders'}
-				title="Open reminders"
-			>
-				<Icon name="bell" size={16} />
-				{#if upcomingReminders.length > 0}
-					<span class="reminder-badge">{upcomingReminders.length}</span>
-				{/if}
-			</button>
-			{#if remindersOpen}
-				<div class="reminder-dropdown z-card">
-					<div class="reminder-header">Open tasks</div>
-					{#if upcomingReminders.length === 0}
-						<div class="reminder-empty">No open tasks or timers</div>
-					{:else}
-						<ul class="reminder-list">
-							{#each upcomingReminders as reminder (reminder.id)}
-								<li class="reminder-item">
-									<div class="reminder-text">
-										<span class="reminder-content">{reminder.content}</span>
-										<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
-									</div>
-									<button
-										class="reminder-delete z-btn"
-										onclick={() => deleteReminder(reminder.id)}
-										aria-label="Delete reminder"
-										title="Delete reminder"
-									>
-										<Icon name="trash" size={14} />
-									</button>
-								</li>
-							{/each}
-						</ul>
+	<TopLeftButtons {onOpenMemoryGraph} {onBoardClick} />
+	<div class="toolbar-right">
+		<div class="button-row">
+			{#if onClearChat}
+				<button
+					class="toolbar-icon clear-chat-btn"
+					disabled={clearChatDisabled}
+					onclick={(event) => { event.currentTarget.focus(); onClearChat(); }}
+					aria-label="Clear chat history"
+					title="Clear chat history"
+				>
+					<Icon name="trash" size={15} />
+				</button>
+			{/if}
+			<div class="reminder-wrapper">
+				<button
+					class="toolbar-icon reminder-trigger"
+					aria-expanded={remindersOpen}
+					onclick={() => (remindersOpen = !remindersOpen)}
+					aria-label={upcomingReminders.length > 0 ? `Open reminders, ${upcomingReminders.length} open` : 'Open reminders'}
+					title="Open reminders"
+				>
+					<Icon name="bell" size={15} />
+					{#if upcomingReminders.length > 0}
+						<span class="reminder-badge">{upcomingReminders.length}</span>
 					{/if}
+				</button>
+				{#if remindersOpen}
+					<div class="reminder-dropdown z-card">
+						<div class="reminder-header">Open tasks</div>
+						{#if upcomingReminders.length === 0}
+							<div class="reminder-empty">No open tasks or timers</div>
+						{:else}
+							<ul class="reminder-list">
+								{#each upcomingReminders as reminder (reminder.id)}
+									<li class="reminder-item">
+										<div class="reminder-text">
+											<span class="reminder-content">{reminder.content}</span>
+											<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
+										</div>
+										<button
+											class="reminder-delete z-btn"
+											onclick={() => deleteReminder(reminder.id)}
+											aria-label="Delete reminder"
+											title="Delete reminder"
+										>
+											<Icon name="trash" size={14} />
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
 
-					{#if recentFired.length > 0}
-						<div class="reminder-header reminder-header--fired">Fired or missed</div>
-						<ul class="reminder-list">
-							{#each recentFired as reminder (reminder.id)}
-								<li class="reminder-item reminder-item--fired">
-									<div class="reminder-text">
-										<span class="reminder-content">{reminder.content}</span>
-										<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
-									</div>
-									<button
-										class="reminder-delete z-btn"
-										onclick={() => dismissRecentFired(reminder.id)}
-										aria-label="Dismiss reminder"
-										title="Dismiss reminder"
-									>
-										<Icon name="check" size={14} />
-									</button>
-								</li>
-							{/each}
-						</ul>
-					{/if}
+						{#if recentFired.length > 0}
+							<div class="reminder-header reminder-header--fired">Fired or missed</div>
+							<ul class="reminder-list">
+								{#each recentFired as reminder (reminder.id)}
+									<li class="reminder-item reminder-item--fired">
+										<div class="reminder-text">
+											<span class="reminder-content">{reminder.content}</span>
+											<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
+										</div>
+										<button
+											class="reminder-delete z-btn"
+											onclick={() => dismissRecentFired(reminder.id)}
+											aria-label="Dismiss reminder"
+											title="Dismiss reminder"
+										>
+											<Icon name="check" size={14} />
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				{/if}
+			</div>
+			{#if showOverlayBtn}
+				<button class="toolbar-icon overlay-btn accent" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
+					<Icon name="monitor" size={15} />
+				</button>
+			{/if}
+			<button class="toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
+				<Icon name="info" size={15} />
+			</button>
+			<button
+				class="toolbar-icon cluster-trigger"
+				aria-expanded={clusterOpen}
+				aria-label="Controls"
+				title="Controls"
+				onclick={toggleCluster}
+			>
+				<Icon name={clusterOpen ? 'x' : 'bars'} size={15} />
+			</button>
+			{#if clusterOpen}
+				<div class="cluster">
+					{#each menuItems() as item (item.key)}
+						<button
+							class="toolbar-icon cluster-item"
+							aria-expanded={item.expanded}
+							aria-pressed={item.pressed}
+							onclick={item.onclick}
+							aria-label={item.label}
+							title={item.title}
+						>
+							<Icon name={item.icon} size={15} />
+						</button>
+					{/each}
 				</div>
 			{/if}
 		</div>
-		{#if showOverlayBtn}
-			<button class="toolbar-icon" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
-				<Icon name="monitor" size={16} />
-			</button>
-		{/if}
-		<button class="toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
-			<Icon name="info" size={16} />
-		</button>
 	</div>
-
+	{#if clusterOpen}
+		<div class="corner-scrim" aria-hidden="true"><div class="glow"></div></div>
+	{/if}
 	{#if showCamera}
 		<div class="camera-anchor">
 			<CameraSettingsPanel onclose={closeCamera} />
@@ -296,17 +315,30 @@
 		position: fixed;
 		top: 14px;
 		left: 14px;
+		right: 14px;
 		z-index: 50;
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		pointer-events: none;
+	}
+
+	.top-toolbar :global(.top-left-buttons),
+	.toolbar-right {
+		position: relative;
+		z-index: 2;
+		pointer-events: auto;
 	}
 
 	.button-row {
 		position: relative;
 		display: flex;
+		align-items: flex-start;
 		gap: 8px;
 		padding-right: 3px;
 	}
 
-	.button-row :global(.toolbar-icon) {
+	.top-toolbar :global(.toolbar-icon) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -322,40 +354,82 @@
 		transition: transform 80ms ease-out, background 100ms ease;
 	}
 
-	.button-row :global(.toolbar-icon svg) { width: 15px; height: 15px; }
+	.top-toolbar :global(.toolbar-icon svg) { width: 15px; height: 15px; }
 
-	.button-row :global(.toolbar-icon:hover),
-	.button-row :global(.cluster-trigger[aria-expanded="true"]) {
+	.top-toolbar :global(.toolbar-icon:hover),
+	.top-toolbar :global(.toolbar-icon.accent),
+	.top-toolbar :global(.cluster-trigger[aria-expanded="true"]) {
 		background: var(--color-signal);
 		border-color: var(--color-signal);
 		color: var(--color-on-signal);
 	}
 
-	.button-row :global(.toolbar-icon:active) {
+	.top-toolbar :global(.toolbar-icon:active) {
 		transform: translate(3px, 3px);
 		box-shadow: none;
 	}
 
+	.top-toolbar :global(.toolbar-icon:disabled) {
+		opacity: 0.4;
+		cursor: default;
+	}
+
+	.top-toolbar :global(.toolbar-icon:disabled:hover) {
+		background: var(--l2);
+		border-color: var(--edge);
+		color: var(--ink-2);
+	}
+
 	@media (prefers-reduced-motion: reduce) {
-		.button-row :global(.toolbar-icon) { transition: none; }
+		.top-toolbar :global(.toolbar-icon) { transition: none; }
 	}
 
 	.cluster {
 		position: absolute;
 		top: calc(100% + 8px);
-		left: 0;
+		right: 0;
+		left: auto;
 		z-index: 20;
 		display: flex;
 		flex-direction: column;
-		align-items: flex-start;
+		align-items: flex-end;
 		gap: 8px;
 		padding: 0 3px 3px 0;
+		background: none;
+		border: 0;
+		filter: drop-shadow(0 10px 14px var(--z-menu-drop, rgba(0, 0, 0, 0.3)));
+	}
+
+	.corner-scrim {
+		position: fixed;
+		top: 0;
+		right: 0;
+		width: 400px;
+		height: 400px;
+		z-index: 1;
+		pointer-events: none;
+		-webkit-mask-image: radial-gradient(circle 400px at 100% 0, #000 0, #000 45%, transparent 100%);
+		mask-image: radial-gradient(circle 400px at 100% 0, #000 0, #000 45%, transparent 100%);
+	}
+
+	.corner-scrim .glow {
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(
+			circle 400px at 100% 0,
+			rgba(var(--z-scrim-ink), var(--z-scrim-a)) 0,
+			rgba(var(--z-scrim-ink), calc(var(--z-scrim-a) * 0.62)) 28%,
+			rgba(var(--z-scrim-ink), calc(var(--z-scrim-a) * 0.22)) 58%,
+			rgba(var(--z-scrim-ink), 0) 100%
+		);
 	}
 
 	.camera-anchor {
-		position: absolute;
-		top: 36px;
-		left: 36px;
+		position: fixed;
+		top: 50px;
+		left: 50px;
+		z-index: 60;
+		pointer-events: auto;
 	}
 
 
@@ -385,7 +459,8 @@
 	.reminder-dropdown {
 		position: fixed;
 		top: 50px;
-		left: 14px;
+		right: 14px;
+		left: auto;
 		width: min(280px, calc(100vw - 28px));
 		max-height: 320px;
 		overflow-y: auto;

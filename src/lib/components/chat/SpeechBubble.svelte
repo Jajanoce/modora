@@ -84,7 +84,11 @@
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="speech-bubble" class:z-chat-bubble={!docked} class:z-chat-bubble--modora={!docked} onclick={handleClick}>
-			{#if !docked}<span class="z-flap" aria-hidden="true"></span>{/if}
+			{#if !docked}
+				<span class="z-bubble-seam" aria-hidden="true"></span>
+				<span class="z-bubble-plate" aria-hidden="true"></span>
+				<span class="z-flap" aria-hidden="true"></span>
+			{/if}
 			<!-- Keyed so consecutive replies fade in instead of hard-swapping text -->
 			{#key isTyping ? '::typing' : message}
 				<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
