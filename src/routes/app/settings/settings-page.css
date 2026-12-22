@@ -1,15 +1,7 @@
-/* Resting V3 prototype circle palette: its sRGB L1/L0 tints at medio intensity. */
+/* Shared V3.2 palette tokens come from app-theme.css; the canvas rings keep
+   the existing sb-line normalization until their own settings unit. */
 .settings-layout {
-	--sb1: #e9e6de; --sb2: #e5e1d7; --sb3: #e0dccf; --sb4: #dad5c5;
-	--cv1: #eeece6; --cv2: #e9e6dd; --cv3: #e3e0d4; --cv4: #dcd7c8; --cv5: #d4cebb;
-	--sb-line: rgba(22, 22, 21, .06); --cv-line: var(--sb-line);
-	--btn-edge: var(--edge); --act-edge: var(--ink);
-}
-html.dark .settings-layout {
-	--sb1: #252421; --sb2: #2a2a26; --sb3: #30302b; --sb4: #383731;
-	--cv1: #20201d; --cv2: #262622; --cv3: #2d2d28; --cv4: #36352f; --cv5: #403e37;
-	--sb-line: rgba(255, 255, 255, .04);
-	--act-edge: var(--color-signal);
+	--cv-line: var(--sb-line);
 }
 
 /* Keep sr-only labels anchored to the existing page scroller. */

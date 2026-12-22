@@ -124,14 +124,14 @@ test('S19 exact Companion buttons, square V3 style, and right corner placement',
 		const css = getComputedStyle(el);
 		return [css.backgroundColor, css.borderTop, css.color, css.borderRadius, css.boxShadow, getComputedStyle(el.querySelector('svg')!).width];
 	});
-	const day = ['rgb(255, 255, 255)', '1px solid rgb(22, 22, 21)', 'rgb(85, 82, 75)', '0px', 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', '15px'];
+	const day = ['rgb(255, 255, 255)', '1px solid rgb(22, 22, 21)', 'rgb(85, 82, 75)', '0px', 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px', '15px'];
 	expect(await buttonStyles(leftButtons(page).first())).toEqual(day);
 	expect(await buttonStyles(rightButtons(page).nth(3))).toEqual(day);
 	const overlay = rightButtons(page).nth(2);
 	expect(await overlay.evaluate((el) => {
 		const css = getComputedStyle(el);
 		return [css.backgroundColor, css.borderTop, css.color];
-	})).toEqual(['rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)', 'rgb(22, 22, 21)']);
+	})).toEqual(['rgb(255, 90, 31)', '1px solid rgb(22, 22, 21)', 'rgb(22, 22, 21)']);
 	await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
 	await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
 	expect(await overlay.evaluate((el) => getComputedStyle(el).color)).toBe('rgb(17, 17, 16)');
@@ -141,6 +141,62 @@ test('S19 exact Companion buttons, square V3 style, and right corner placement',
 		await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
 		await page.screenshot({ path: `${captureDir}/docked-70-30-night.png`, animations: 'disabled' });
 	}
+});
+
+test('V32-1 Companion toolbar chrome, arc mark and App info title in Día and Noche', async ({ page }) => {
+	const captureDir = process.env.MODORA_V32_1_CAPTURES;
+	await openCase(page, { chatWindowSplit: '70-30' }, { scheme: 'light' });
+	const info = page.locator('.top-toolbar').getByRole('button', { name: 'App info', exact: true });
+	await expect(info).toHaveAttribute('title', 'App info');
+	const chrome = (locator: ReturnType<typeof leftButtons>) => locator.evaluate((el) => {
+		const css = getComputedStyle(el);
+		return { width: css.width, height: css.height, bg: css.backgroundColor, border: css.borderTop, color: css.color, shadow: css.boxShadow };
+	});
+	const left = leftButtons(page).first();
+	const overlay = rightButtons(page).nth(2);
+	const control = trigger(page);
+	const day = {
+		width: '28px', height: '28px', bg: 'rgb(255, 255, 255)', border: '1px solid rgb(22, 22, 21)', color: 'rgb(85, 82, 75)',
+		shadow: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px'
+	};
+	const night = {
+		width: '28px', height: '28px', bg: 'rgb(42, 42, 39)', border: '1px solid rgb(60, 59, 54)', color: 'rgb(168, 165, 155)',
+		shadow: 'rgb(58, 57, 51) 2px 2px 0px 0px, rgb(10, 10, 9) 3px 3px 0px 0px'
+	};
+	const dayAccent = { ...day, bg: 'rgb(255, 90, 31)', border: '1px solid rgb(22, 22, 21)', color: 'rgb(22, 22, 21)' };
+	const nightAccent = { ...night, bg: 'rgb(255, 90, 31)', border: '1px solid rgb(255, 90, 31)', color: 'rgb(17, 17, 16)' };
+	const rect = page.locator('.z-stage-arcs--bl rect');
+	const rectChrome = () => rect.evaluate((el) => {
+		const css = getComputedStyle(el);
+		return { attrs: ['x', 'y', 'width', 'height', 'fill', 'fill-opacity'].map((name) => el.getAttribute(name)), fill: css.fill, opacity: css.fillOpacity };
+	});
+
+	expect(await chrome(left)).toEqual(day);
+	expect(await chrome(overlay)).toEqual(dayAccent);
+	await left.hover();
+	expect(await chrome(left)).toEqual(dayAccent);
+	await page.mouse.move(640, 400);
+	await control.click();
+	expect(await chrome(control)).toEqual(dayAccent);
+	expect(await chrome(menuItems(page).first())).toEqual(day);
+	await page.keyboard.press('Escape');
+	await expect(rect).toHaveCount(1);
+	expect(await rectChrome()).toEqual({ attrs: ['228', '296', '8', '4', '#FF5A1F', '.7'], fill: 'rgb(255, 90, 31)', opacity: '0.7' });
+	if (captureDir) await page.screenshot({ path: `${captureDir}/v32-1-toolbar-day.png`, animations: 'disabled' });
+
+	await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+	await expect(page.locator('html')).toHaveClass(/dark/);
+	expect(await chrome(left)).toEqual(night);
+	expect(await chrome(overlay)).toEqual(nightAccent);
+	await control.click();
+	expect(await chrome(control)).toEqual(nightAccent);
+	expect(await chrome(menuItems(page).first())).toEqual(night);
+	await page.keyboard.press('Escape');
+	await left.hover();
+	expect(await chrome(left)).toEqual(nightAccent);
+	await page.mouse.move(640, 400);
+	expect(await rectChrome()).toEqual({ attrs: ['228', '296', '8', '4', '#FF5A1F', '.7'], fill: 'rgb(255, 90, 31)', opacity: '0.7' });
+	if (captureDir) await page.screenshot({ path: `${captureDir}/v32-1-toolbar-night.png`, animations: 'disabled' });
 });
 
 test('S19 clear chat lives in the docked toolbar and works in 50/50 and 70/30', async ({ page }) => {

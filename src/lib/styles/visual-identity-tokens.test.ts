@@ -372,3 +372,83 @@ for (const [index, mode] of ['Día', 'Noche'].entries()) {
 		}
 	});
 }
+
+const compact = (value: string) => value.replace(/\s+/g, '').toUpperCase();
+const v32SharedTokens = [
+	['--signal', 'var(--color-signal)'], ['--signal-hi', '#FF6E38'],
+	['--on-signal', 'var(--color-on-signal)'], ['--signal-text', 'var(--color-signal-text)'],
+	['--focus', 'var(--color-focus)'], ['--sh-act', '3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam)'],
+	['--o-btn', '3px'], ['--o-card', '5px'], ['--chat-frame-color', 'var(--z-ink)'],
+	['--fs-page', '30px'], ['--fs-page-sub', '13.5px'], ['--fs-section', '12px'], ['--fs-label', '10px'],
+	['--fs-meta', '9.5px'], ['--fs-row', '13px'], ['--fs-desc', '12px'], ['--fs-body', '13px'],
+	['--sidebar-w', '236px'], ['--chat-col-max', '740px'], ['--chat-pad', '24px'], ['--sbw', '6px'],
+	['--companion-gutter', '1rem'], ['--chat-measure', '42rem'], ['--chat-gutter-divisor', '4'], ['--chat-dock-width', '50vw'],
+	['--grid', 'var(--z-grid)'], ['--grid-2', 'var(--z-grid-2)'], ['--menu-drop', 'var(--z-menu-drop)'],
+	['--scrim-ink', 'var(--z-scrim-ink)'], ['--scrim-a', 'var(--z-scrim-a)']
+] as const;
+const v32ThemeTokens = [
+	['--btn-edge', '#161615', '#3C3B36'], ['--act-edge', '#161615', '#FF5A1F'],
+	['--hover-tint', 'rgba(22,22,21,.06)', 'rgba(236,234,228,.06)'],
+	['--ok-bg', '#E3F3EB', 'rgba(52,211,153,.12)'], ['--error-surface', '#FCEBEC', '#301214'],
+	['--error-text', '#C10007', '#FF777A'], ['--thumb-edge', '#161615', '#070706'], ['--thumb-sh', '#161615', '#030302'],
+	['--sb1', '#E9E6DE', '#252421'], ['--sb2', '#E5E1D7', '#2A2A26'], ['--sb3', '#E0DCCF', '#30302B'], ['--sb4', '#DAD5C5', '#383731'],
+	['--sb-line', 'rgba(22,22,21,.06)', 'rgba(255,255,255,.04)'],
+	['--cv1', '#EEECE6', '#20201D'], ['--cv2', '#E9E6DD', '#262622'], ['--cv3', '#E3E0D4', '#2D2D28'],
+	['--cv4', '#DCD7C8', '#36352F'], ['--cv5', '#D4CEBB', '#403E37'],
+	['--cv-line', 'rgba(22,22,21,.07)', 'rgba(255,255,255,.045)']
+] as const;
+
+for (const [index, mode] of ['Día', 'Noche'].entries()) {
+	test(`V32-1 ${mode}: global V3.2 token matrix`, () => {
+		const active = new Map([...day, ...(index ? tokens(theme, darkSelector) : day)]);
+		for (const [name, value] of v32SharedTokens) {
+			assert.equal(compact(active.get(name) ?? ''), compact(value), name);
+		}
+		for (const [name, light, dark] of v32ThemeTokens) {
+			assert.equal(compact(active.get(name) ?? ''), compact(index ? dark : light), name);
+		}
+	});
+
+	test(`V32-1 ${mode}: shared aliases and approved Night contrast overrides resolve`, () => {
+		const active = new Map([...day, ...(index ? tokens(theme, darkSelector) : day)]);
+		function color(name: string): string {
+			const value = active.get(name);
+			assert.ok(value, `Missing ${name}`);
+			const alias = /^var\((--[\w-]+)\)$/.exec(value.trim());
+			return alias ? color(alias[1]) : value.toUpperCase();
+		}
+		assert.equal(color('--signal'), '#FF5A1F');
+		assert.equal(color('--signal-hi'), '#FF6E38');
+		assert.equal(color('--focus'), index ? '#FF6E38' : '#161615');
+		assert.equal(color('--on-signal'), index ? '#111110' : '#161615');
+		assert.equal(color('--signal-text'), index ? '#FF7A47' : '#C03A07');
+		assert.equal(color('--btn-edge'), index ? '#3C3B36' : '#161615');
+		assert.equal(color('--act-edge'), index ? '#FF5A1F' : '#161615');
+		assert.equal(color('--chat-frame-color'), index ? '#CFCBC2' : '#161615');
+	});
+}
+
+const settingsPage = readFileSync(new URL('../../routes/app/settings/settings-page.css', import.meta.url), 'utf8');
+test('V32-1 Settings consumes the shared V3.2 aliases without local duplicates', () => {
+	for (const token of ['--sb1', '--sb2', '--sb3', '--sb4', '--cv1', '--cv2', '--cv3', '--cv4', '--cv5', '--sb-line', '--btn-edge', '--act-edge']) {
+		assert.doesNotMatch(settingsPage, new RegExp(`(?:^|[\\s{;])${token}\\s*:`), `${token} should come from the shared theme`);
+	}
+	assert.match(settingsPage, /\.settings-layout\s*\{[^}]*--cv-line:\s*var\(--sb-line\);/);
+});
+
+const stageArcs = readFileSync(new URL('../components/visual-identity/ZStageArcs.svelte', import.meta.url), 'utf8');
+test('V32-1 stage arcs add the 8x4 orange mark at x228 y296', () => {
+	assert.match(stageArcs, /<rect class="orange-arc" x="228" y="296" width="8" height="4" fill="#FF5A1F" fill-opacity="\.7" \/>/);
+});
+
+const toolbarSource = readFileSync(new URL('../components/ui/TopRightButtons.svelte', import.meta.url), 'utf8');
+test('V32-1 Companion toolbar uses sh-seg relief and act-edge states', () => {
+	const style = toolbarSource.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
+	assert.match(style, /\.top-toolbar :global\(\.toolbar-icon\)\s*\{[^}]*border:\s*1px solid var\(--btn-edge\);[^}]*box-shadow:\s*var\(--sh-seg\);/);
+	assert.match(style, /\.top-toolbar :global\(\.toolbar-icon:hover\),[\s\S]*?border-color:\s*var\(--act-edge\);[\s\S]*?color:\s*var\(--on-signal\);/);
+});
+
+test('V32-1 App info toolbar control exposes its title', () => {
+	const button = /<button[^\n]*aria-label="App info"[^\n]*/.exec(toolbarSource)?.[0] ?? '';
+	assert.match(button, /title="App info"/);
+});

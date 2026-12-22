@@ -10,6 +10,7 @@
 	<circle cx="0" cy="300" r="156" fill="none" stroke="var(--arc-line)" stroke-width="1.2" />
 	<circle cx="0" cy="300" r="232" fill="none" stroke="var(--arc-line)" stroke-width="1.2" />
 	<path d="M 0 68 A 232 232 0 0 1 232 300" fill="none" stroke="#FF5A1F" stroke-opacity=".6" stroke-width="1.6" />
+	<rect class="orange-arc" x="228" y="296" width="8" height="4" fill="#FF5A1F" fill-opacity=".7" />
 </svg>
 
 <style>

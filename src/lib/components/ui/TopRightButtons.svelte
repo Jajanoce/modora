@@ -266,7 +266,7 @@
 					<Icon name="monitor" size={15} />
 				</button>
 			{/if}
-			<button class="toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
+			<button class="toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info" title="App info">
 				<Icon name="info" size={15} />
 			</button>
 			<button
@@ -347,11 +347,11 @@
 		height: 28px;
 		padding: 0;
 		background: var(--l2);
-		border: 1px solid var(--edge);
+		border: 1px solid var(--btn-edge);
 		color: var(--ink-2);
-		box-shadow: var(--sh-btn);
+		box-shadow: var(--sh-seg);
 		cursor: pointer;
-		transition: transform 80ms ease-out, background 100ms ease;
+		transition: transform 80ms ease-out, background 100ms ease, color 100ms ease, border-color 100ms ease;
 	}
 
 	.top-toolbar :global(.toolbar-icon svg) { width: 15px; height: 15px; }
@@ -359,13 +359,13 @@
 	.top-toolbar :global(.toolbar-icon:hover),
 	.top-toolbar :global(.toolbar-icon.accent),
 	.top-toolbar :global(.cluster-trigger[aria-expanded="true"]) {
-		background: var(--color-signal);
-		border-color: var(--color-signal);
-		color: var(--color-on-signal);
+		background: var(--signal);
+		border-color: var(--act-edge);
+		color: var(--on-signal);
 	}
 
 	.top-toolbar :global(.toolbar-icon:active) {
-		transform: translate(3px, 3px);
+		transform: translate(var(--o-btn), var(--o-btn));
 		box-shadow: none;
 	}
 
@@ -376,7 +376,7 @@
 
 	.top-toolbar :global(.toolbar-icon:disabled:hover) {
 		background: var(--l2);
-		border-color: var(--edge);
+		border-color: var(--btn-edge);
 		color: var(--ink-2);
 	}
 

@@ -949,12 +949,12 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 			await expect.soft.poll(() => control.evaluate(el => {
 				const css = getComputedStyle(el);
 				return [css.backgroundColor, css.borderTop, css.borderRadius, css.boxShadow];
-			})).toEqual([paper, `1px solid ${border}`, '0px', expect.stringMatching(/3px 3px 0px/)]);
+			})).toEqual([paper, `1px solid ${border}`, '0px', expect.stringMatching(/2px 2px 0px 0px, .* 3px 3px 0px 0px/)]);
 		}
 		await expect.soft.poll(() => controls.evaluate(el => {
 			const css = getComputedStyle(el);
 			return [css.backgroundColor, css.borderTop, css.color, css.boxShadow];
-		})).toEqual(['rgb(255, 90, 31)', '1px solid rgb(255, 90, 31)', onSignal, expect.stringMatching(/3px 3px 0px/)]);
+		})).toEqual(['rgb(255, 90, 31)', scheme === 'dark' ? '1px solid rgb(255, 90, 31)' : '1px solid rgb(22, 22, 21)', onSignal, expect.stringMatching(/2px 2px 0px 0px, .* 3px 3px 0px 0px/)]);
 		await expect.soft(theme).toHaveCSS('outline', `${ring} solid 3px`);
 		await expect.soft(theme).toHaveCSS('outline-offset', '3px');
 		if (captureDir && label !== 'System')
