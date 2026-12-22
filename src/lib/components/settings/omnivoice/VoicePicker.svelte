@@ -52,8 +52,7 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
-		margin-bottom: 1rem;
+		gap: 7px;
 	}
 
 	.omnivoice-field:last-child {
@@ -66,8 +65,10 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 0.375rem;
-		font: 700 11px/1.3 var(--font-display);
-		color: var(--color-text-muted);
+		font: 700 10px/1.3 var(--font-display);
+		letter-spacing: .15em;
+		text-transform: uppercase;
+		color: var(--ink-3);
 	}
 
 	.omnivoice-voice-row {

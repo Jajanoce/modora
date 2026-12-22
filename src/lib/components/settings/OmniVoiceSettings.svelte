@@ -256,25 +256,25 @@
 	</button>
 {/snippet}
 
-<div class="omnivoice-card z-card">
-	<div class="omnivoice-field">
-		<label class="omnivoice-label" for="omnivoice-base-url">
-			<span>OmniVoice Proxy</span>
-			<span class="omnivoice-proxy-status"><span class="omnivoice-dot {PROXY_STATUS[proxyStatus][0]}"></span> {PROXY_STATUS[proxyStatus][1]}</span>
-		</label>
-		<input id="omnivoice-base-url" type="text" class="z-field__input" placeholder={provider.defaultBaseUrl || 'http://localhost:8881/v1/'} value={settingsStore.getProviderConfig(provider.id).baseUrl ?? ''}
-			onchange={(e) => settingsStore.setProviderConfig(provider.id, { baseUrl: e.currentTarget.value })} />
-	</div>
-</div>
-
-{#if profileError || previewError}
-	<div class="omnivoice-error" role="alert">
-		{profileError || previewError}
-		<button class="omnivoice-error-close btn btn-ghost btn-sm" onclick={() => { profileError = ''; previewError = ''; }} aria-label="Dismiss error"><Icon name="x" size={14} /></button>
-	</div>
-{/if}
-
 <SettingsSection title="Primary voice" outlined>
+	{#snippet actions()}
+		<span class="section-meta">{isClone ? 'CLONED' : 'SYNTHETIC'} · {isClone ? activeVoiceId.replace('clone:', '') : activeVoiceId || DEFAULT_PRESET_VOICE}</span>
+	{/snippet}
+	<div class="card-stack">
+	<div class="omnivoice-field">
+		<label class="omnivoice-label" for="omnivoice-base-url">OmniVoice Proxy</label>
+		<div class="proxy-row">
+			<input id="omnivoice-base-url" type="text" class="z-field__input" placeholder={provider.defaultBaseUrl || 'http://localhost:8881/v1/'} value={settingsStore.getProviderConfig(provider.id).baseUrl ?? ''}
+				onchange={(e) => settingsStore.setProviderConfig(provider.id, { baseUrl: e.currentTarget.value })} />
+			<span class="omnivoice-proxy-status" title="Active endpoint"><span class="omnivoice-dot {PROXY_STATUS[proxyStatus][0]}"></span> {PROXY_STATUS[proxyStatus][1]}</span>
+		</div>
+	</div>
+	{#if profileError || previewError}
+		<div class="omnivoice-error" role="alert">
+			{profileError || previewError}
+			<button class="omnivoice-error-close btn btn-ghost btn-sm" onclick={() => { profileError = ''; previewError = ''; }} aria-label="Dismiss error"><Icon name="x" size={14} /></button>
+		</div>
+	{/if}
 	<div class="omnivoice-design-grid-2">
 		<div class="omnivoice-field">
 			<label class="omnivoice-label" for="omnivoice-language">Language</label>
@@ -296,10 +296,16 @@
 		{@render testButton(false)}
 	</div>
 
-	{@render params(false)}
+	<hr class="card-divider" />
+	<div class="params-block">
+		<div class="params-header"><span class="omnivoice-label">Synthesis Parameters</span><span class="section-meta">4 CHANNELS</span></div>
+		{@render params(false)}
+	</div>
+	</div>
 </SettingsSection>
 
-<SettingsSection title="Alternative voice" outlined>
+<SettingsSection title="Alternative voice" outlined full>
+	<div class="card-stack">
 	<div class="omnivoice-voice-row">
 		<label class="omnivoice-radio">
 			<input type="checkbox" checked={altEnabled} onchange={(e) => settings.setSpeech('enableAltLanguage', e.currentTarget.checked)} />
@@ -328,8 +334,10 @@
 
 		<div class="omnivoice-voice-row">{@render modeRadios(true)}</div>
 
+		<hr class="card-divider" />
 		{@render params(true)}
 	{/if}
+	</div>
 </SettingsSection>
 
 {#if showCloneModal}
@@ -337,26 +345,25 @@
 {/if}
 
 <style>
-	.omnivoice-card { margin: 4px 0 16px; }
-	.omnivoice-card ~ :global(.settings-section) { margin-bottom: 16px; }
-	.omnivoice-card ~ :global(.settings-section:last-child) { margin-bottom: 0; }
-	.omnivoice-field { min-width: 0; display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem; }
-	.omnivoice-field:last-child { margin-bottom: 0; }
-	.omnivoice-label {
+	.omnivoice-field { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+	.omnivoice-label,
+	.omnivoice-design-label,
+	.omnivoice-advanced-label {
 		display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.375rem;
-		font: 700 11px/1.3 var(--font-display); color: var(--color-text-muted);
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .15em; text-transform: uppercase; color: var(--ink-3);
 	}
+	.proxy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+	.proxy-row input { flex: 1 1 240px; min-width: 0; }
 	.omnivoice-proxy-status {
-		display: flex; align-items: center; gap: 0.3rem; white-space: nowrap;
-		font-size: 0.8125rem; font-weight: 500; color: var(--text-tertiary);
+		display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap;
+		padding: 6px 11px; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink-2);
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .12em; text-transform: uppercase;
 	}
-	.omnivoice-dot { width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--text-tertiary); flex-shrink: 0; }
-	.omnivoice-dot-ok { background: var(--color-success); }
+	.omnivoice-dot { width: 7px; height: 7px; background: var(--ink-3); flex-shrink: 0; }
+	.omnivoice-dot-ok { background: var(--ok); }
 	.omnivoice-dot-warn { background: var(--color-warning); }
 	.omnivoice-dot-err { background: var(--color-error); }
-
-	.omnivoice-voice-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-bottom: 0.5rem; }
-	.omnivoice-voice-row:last-child { margin-bottom: 0; }
+	.omnivoice-voice-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 	.omnivoice-voice-row .z-btn { white-space: nowrap; flex-shrink: 0; }
 	.omnivoice-radio {
 		display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
@@ -368,14 +375,32 @@
 	.omnivoice-radio input { accent-color: var(--color-action); margin: 0; }
 
 	.omnivoice-design-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 0.75rem; }
-	.omnivoice-design-grid-2 + .omnivoice-design-grid-2 { margin-top: 0.4rem; padding-top: 0.5rem; border-top: 1px solid var(--border-subtle); }
-	.omnivoice-design-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; min-width: 0; }
-	.omnivoice-design-label { font: 700 11px/1.3 var(--font-display); color: var(--color-text-muted); flex-shrink: 0; text-align: left; }
-	.omnivoice-advanced-slider { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
-	.omnivoice-advanced-label { font: 700 11px/1.3 var(--font-display); color: var(--color-text-muted); }
-	.omnivoice-advanced-row { display: flex; align-items: center; gap: 0.3rem; min-width: 0; }
+	.omnivoice-design-row,
+	.omnivoice-advanced-slider {
+		display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+		gap: 7px 8px; min-width: 0;
+	}
+	.omnivoice-design-row > label,
+	.omnivoice-advanced-slider > label { grid-area: 1 / 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.omnivoice-design-row .omnivoice-slider-val,
+	.omnivoice-advanced-slider .omnivoice-slider-val { grid-area: 1 / 2; }
+	.omnivoice-design-row .omnivoice-slider,
+	.omnivoice-advanced-slider .omnivoice-slider { grid-area: 2 / 1 / 3 / 3; }
+	.omnivoice-advanced-row { display: contents; }
 	.omnivoice-slider { flex: 1; min-width: 0; accent-color: var(--accent); cursor: pointer; }
-	.omnivoice-slider-val { font-size: 0.8125rem; color: var(--text-secondary); width: 2.2em; text-align: center; font-family: var(--font-mono); }
+	.omnivoice-slider-val {
+		min-width: 42px; padding: 2px 9px; text-align: right;
+		border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink);
+		font: 700 11.5px/1.3 var(--font-display); font-variant-numeric: tabular-nums;
+	}
+	.card-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+	.card-divider { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--hairline); }
+	.params-block { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+	.params-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+	.section-meta {
+		font: 400 9.5px/1.3 var(--font-display); letter-spacing: .14em;
+		color: var(--ink-3); text-transform: uppercase; white-space: nowrap;
+	}
 
 	.omnivoice-spinner {
 		display: inline-block; width: 12px; height: 12px; vertical-align: middle; margin-right: 0.25rem;
