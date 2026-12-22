@@ -365,6 +365,9 @@
 			<!-- Floating Stat Indicators -->
 			<FloatingStatIndicators />
 
+		<!-- Floating Speech Bubble. S19/T9l: never visible in Immersive or Avatar
+		     completo; kept mounted so the shared SpeechBubble and the Mod Host
+		     bubble projection contract stay intact on this route. -->
 		<!-- Speech Bubble (shows latest response, click to dismiss) -->
 			{#if showBubble && (latestResponse || (isTyping && typingDotsVisible))}
 			<SpeechBubble
@@ -535,7 +538,9 @@
 		opacity: 0.7;
 	}
 
-	/* S19: Immersive and full avatar keep only the toolbars, stage and composer. */
+	/* S19/T9l: Immersive and full avatar keep only the toolbars, stage and composer.
+	   The Companion floating bubble is hidden here rather than unmounted; the
+	   shared SpeechBubble and Mod Host bubble projection contract use this route. */
 	.app-container :global(.speech-bubble-container) { display: none; }
 
 	.custom-backdrop { background-color: transparent; }

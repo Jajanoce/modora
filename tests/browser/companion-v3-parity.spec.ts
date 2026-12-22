@@ -348,3 +348,207 @@ test('S19 Modora Day bubble shadow is a 3px plate plus exactly 1px seam on right
 		boxShadow: getComputedStyle(el).boxShadow
 	}))).toEqual({ filter: 'none', boxShadow: 'none' });
 });
+
+async function captureThemes(page: Page, prefix: string) {
+	for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
+		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
+		await page.screenshot({ path: `${prefix}-${theme}.png`, animations: 'disabled' });
+	}
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+}
+
+async function recordTransition(
+	page: Page,
+	action: 'split' | { mode: 'bubble' | 'sidebar' },
+	frames = 4
+) {
+	return page.evaluate(async ({ action, frames }) => {
+		let apply: () => void;
+		if (typeof action === 'string') {
+			apply = () => document.querySelector<HTMLElement>('.split-btn')!.click();
+		} else {
+			const path = '/src/lib/stores/display.svelte.ts';
+			const { displayStore } = await import(/* @vite-ignore */ path);
+			apply = () => displayStore.setChatDisplayMode(action.mode);
+		}
+		const count = () =>
+			[...document.querySelectorAll('.message, .speech-bubble-container')].filter((el) => {
+				const node = el as HTMLElement & { checkVisibility?: (options?: object) => boolean };
+				return node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? false;
+			}).length;
+		apply();
+		await Promise.resolve();
+		return new Promise<number[]>((resolve) => {
+			const out: number[] = [];
+			let remaining = frames;
+			const tick = () => {
+				out.push(count());
+				if (--remaining > 0) {
+					requestAnimationFrame(tick);
+					return;
+				}
+				resolve(out);
+			};
+			requestAnimationFrame(tick);
+		});
+	}, { action, frames });
+}
+
+async function prepareChat(page: Page) {
+	await page.evaluate(async () => {
+		const modulesPath = '/src/lib/stores/modules.svelte.ts';
+		const settingsPath = '/src/lib/stores/settings.svelte.ts';
+		const eventsPath = '/src/lib/engine/events.ts';
+		const dataPath = '/src/lib/data/events/index.ts';
+		const { modulesStore } = await import(/* @vite-ignore */ modulesPath);
+		const { settingsStore } = await import(/* @vite-ignore */ settingsPath);
+		settingsStore.setProviderConfig('openai', { apiKey: 'browser-test-only' });
+		await modulesStore.setModuleSettings('consciousness', {
+			activeProvider: 'openai',
+			activeModel: 'gpt-4o-mini'
+		});
+		await modulesStore.setModuleEnabled('consciousness', true);
+		const { eventsApi } = await import(/* @vite-ignore */ eventsPath);
+		const { allEvents } = await import(/* @vite-ignore */ dataPath);
+		await eventsApi.recordCompletedEvent(
+			allEvents.find((event: { id: string }) => event.id === 'first_conversation')
+		);
+	});
+}
+
+async function holdChatReply(page: Page, reply: string) {
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/chat', async (route) => {
+		await gate;
+		await route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify(reply)}\n` });
+	});
+	return () => release();
+}
+
+async function sendFromComposer(page: Page, text: string) {
+	const input = page.getByRole('textbox', { name: 'Message', exact: true });
+	await input.fill(text);
+	await page.getByRole('button', { name: 'Send message', exact: true }).click();
+	await expect(input).toHaveAttribute('readonly', '');
+	return input;
+}
+
+for (const side of ['left', 'right'] as const) {
+	test(`T9l split cycle keeps 0 messages in full avatar and restores full history in 50/50 and 70/30 (dock ${side})`, async ({ page }) => {
+		const captureDir = process.env.MODORA_T9L_CAPTURES;
+		await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' });
+		await addMessages(page, 6);
+		const panel = page.getByRole('region', { name: 'Chat window' });
+		await expect(panel.locator('.message')).toHaveCount(6);
+	expect(await visibleMessages(page), 'full avatar').toBe(0);
+		await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible();
+		const history = await panel.locator('.message').allTextContents();
+		if (captureDir) await captureThemes(page, `${captureDir}/full-${side}`);
+
+		expect(await recordTransition(page, 'split')).toEqual([6, 6, 6, 6]);
+		await expect(page.locator('.split-btn')).toHaveAttribute('data-state', '50-50');
+		expect(await visibleMessages(page), '50/50').toBe(6);
+		expect(await panel.locator('.message').allTextContents()).toEqual(history);
+		if (captureDir) await captureThemes(page, `${captureDir}/docked-50-50-${side}`);
+
+		expect(await recordTransition(page, 'split')).toEqual([6, 6, 6, 6]);
+		await expect(page.locator('.split-btn')).toHaveAttribute('data-state', '70-30');
+		expect(await visibleMessages(page), '70/30').toBe(6);
+		expect(await panel.locator('.message').allTextContents()).toEqual(history);
+		if (captureDir) await captureThemes(page, `${captureDir}/docked-70-30-${side}`);
+
+		expect(await recordTransition(page, 'split')).toEqual([0, 0, 0, 0]);
+		await expect(page.locator('.split-btn')).toHaveAttribute('data-state', 'full');
+		expect(await visibleMessages(page), 'full avatar again').toBe(0);
+		expect(await panel.locator('.message').allTextContents()).toEqual(history);
+	});
+
+	test(`T9l docked and Immersive transition never shows a floating message and restores history (dock ${side})`, async ({ page }) => {
+		await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: '50-50' });
+		await addMessages(page, 5);
+		const panel = page.getByRole('region', { name: 'Chat window' });
+		await expect(panel.locator('.message')).toHaveCount(5);
+		expect(await visibleMessages(page), '50/50').toBe(5);
+		const history = await panel.locator('.message').allTextContents();
+
+		expect(await recordTransition(page, { mode: 'bubble' })).toEqual([0, 0, 0, 0]);
+		expect(await visibleMessages(page), 'immersive').toBe(0);
+		await expect(page.locator('.chat-window')).toHaveAttribute('aria-hidden', 'true');
+
+		const restored = await recordTransition(page, { mode: 'sidebar' });
+		expect(restored.at(-1), 'docked restored frames').toBe(5);
+		expect(restored.every((n) => n === 0 || n === 5), `docked restored frames: ${JSON.stringify(restored)}`).toBe(true);
+		expect(await visibleMessages(page), 'docked restored').toBe(5);
+		expect(await panel.locator('.message').allTextContents()).toEqual(history);
+	});
+
+	test(`T9l Immersive stays message-free while typing, sending and receiving and restores history when docked (dock ${side})`, async ({ page }) => {
+		const captureDir = process.env.MODORA_T9L_CAPTURES;
+		const reply = 'T9l immersive reply';
+		await openCase(page, { chatDisplayMode: 'bubble', sidebarPosition: side, chatWindowSplit: '50-50' }, { tauri: false });
+		await prepareChat(page);
+		await addMessages(page, 2);
+		expect(await visibleMessages(page), 'immersive before send').toBe(0);
+		const finish = await holdChatReply(page, reply);
+		const input = await sendFromComposer(page, 'T9l question from immersive');
+		await expect(page.locator('.speech-bubble-container .z-typing-dots')).toHaveCount(1);
+		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
+		expect(await visibleMessages(page), 'immersive while typing').toBe(0);
+		finish();
+		await expect(input).not.toHaveAttribute('readonly', '');
+		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
+		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
+		expect(await visibleMessages(page), 'immersive after reply').toBe(0);
+		if (captureDir && side === 'right') await captureThemes(page, `${captureDir}/immersive`);
+
+		const restored = await recordTransition(page, { mode: 'sidebar' });
+		expect(restored.at(-1), 'immersive return frames').toBe(4);
+		expect(restored.every((n) => n === 0 || n === 4), `immersive return frames: ${JSON.stringify(restored)}`).toBe(true);
+		const panel = page.getByRole('region', { name: 'Chat window' });
+		await expect(panel.locator('.message')).toHaveCount(4);
+		await expect(panel.locator('.message.assistant').last()).toContainText(reply);
+	});
+
+	test(`T9l full avatar stays message-free while typing, sending and receiving and restores history at 50/50 (dock ${side})`, async ({ page }) => {
+		const reply = 'T9l full avatar reply';
+		await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' }, { tauri: false });
+		await prepareChat(page);
+		await addMessages(page, 2);
+		expect(await visibleMessages(page), 'full before send').toBe(0);
+		const finish = await holdChatReply(page, reply);
+		const input = await sendFromComposer(page, 'T9l question from full');
+		await expect(page.locator('.chat-window .message.assistant.typing')).toHaveCount(1);
+		expect(await visibleMessages(page), 'full while typing').toBe(0);
+		finish();
+		await expect(input).not.toHaveAttribute('readonly', '');
+		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
+		expect(await visibleMessages(page), 'full after reply').toBe(0);
+
+		expect(await recordTransition(page, 'split')).toEqual([4, 4, 4, 4]);
+		await expect(page.locator('.split-btn')).toHaveAttribute('data-state', '50-50');
+		const panel = page.getByRole('region', { name: 'Chat window' });
+		await expect(panel.locator('.message')).toHaveCount(4);
+		await expect(panel.locator('.message.assistant').last()).toContainText(reply);
+	});
+
+	test(`T9l narrow fallback (≤760) keeps 0 messages in full avatar and Immersive with the composer reachable (dock ${side})`, async ({ page }) => {
+		await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' }, { viewport: { width: 700, height: 800 } });
+		await addMessages(page, 4);
+		expect(await visibleMessages(page), 'narrow full').toBe(0);
+		await expect(page.locator('.split-btn')).toHaveCSS('display', 'none');
+		const input = page.getByRole('textbox', { name: 'Message', exact: true });
+		await expect(input).toBeVisible();
+
+		expect(await recordTransition(page, { mode: 'bubble' })).toEqual([0, 0, 0, 0]);
+		expect(await visibleMessages(page), 'narrow immersive').toBe(0);
+		await expect(input).toBeVisible();
+
+		expect(await recordTransition(page, { mode: 'sidebar' })).toEqual([0, 0, 0, 0]);
+		expect(await visibleMessages(page), 'narrow full restored').toBe(0);
+		await expect(input).toBeVisible();
+	});
+}
