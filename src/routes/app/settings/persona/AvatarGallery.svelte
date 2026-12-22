@@ -11,14 +11,6 @@
 <Dialog.Root bind:open={page.uploadModalOpen}>
 <!-- Model Gallery (inline) -->
 <div class="model-gallery">
-	<div class="gallery-header">
-		<span class="settings-label">Avatar</span>
-		<Dialog.Trigger class="btn btn-secondary btn-sm" onclick={(event) => event.currentTarget.focus()}>
-			<Icon name="upload" size={14} />
-			<span>Add Custom</span>
-		</Dialog.Trigger>
-	</div>
-
 	<div class="gallery-grid">
 		{#each vrmGalleryStore.models as model (model.id)}
 			<button
@@ -42,6 +34,10 @@
 				<span class="model-name">{model.name}</span>
 			</button>
 		{/each}
+		<Dialog.Trigger class="model-card model-card-add" onclick={(event) => event.currentTarget.focus()}>
+			<div class="model-preview add-thumb"><Icon name="plus" size={24} /></div>
+			<span class="model-name add-name">Add Custom</span>
+		</Dialog.Trigger>
 	</div>
 </div>
 
@@ -61,67 +57,46 @@
 <style>
 	:global(.upload-content) { --dialog-width: 400px; }
 	:global(.upload-title) { margin: 0; font-size: 16px; font-weight: 500; color: var(--text-primary); }
-	/* Model Gallery */
-	.model-gallery {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	.gallery-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-	}
+	/* Model Gallery: V3 selection cards; the shell owns the card frame, ink edge and radius. */
+	.model-gallery { display: flex; flex-direction: column; }
 
 	.gallery-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-		gap: 0.75rem;
+		grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+		gap: 12px;
+		padding-right: 3px;
+		padding-bottom: 3px;
 	}
 
 	.model-card {
 		display: flex;
 		flex-direction: column;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.75rem;
-		background: var(--control-bg);
-		border-radius: var(--radius-lg);
+		align-items: stretch;
+		gap: 8px;
+		padding: 8px;
+		background: var(--l3);
+		color: var(--ink);
 		cursor: pointer;
-		transition: background 0.15s ease, box-shadow 0.15s ease;
-		border: 1px solid var(--border-light);
+		text-align: left;
+		transition: background 0.1s ease;
 	}
 
-	.model-card:hover {
-		background: var(--control-hover);
-	}
+	.model-card:hover { background: var(--l4); }
 
-	.model-card.active {
-		background: var(--control-selected);
-		border-color: transparent;
-	}
-
-	.model-card.active .model-name {
-		color: var(--accent-text);
-	}
-
-	.model-card.active .model-preview {
-		background: var(--control-bg);
-		color: var(--color-signal-text);
-	}
+	/* Beats the shell's signal-text active edge: the prototype uses the active edge role. */
+	.model-gallery button.model-card.active { border-color: var(--act-edge); box-shadow: var(--sh-seg); }
+	.model-gallery button.model-card.active .model-preview { background: var(--l1); }
 
 	.model-preview {
 		position: relative;
 		width: 100%;
-		aspect-ratio: 1;
-		background: var(--control-selected);
-		border-radius: var(--radius-md);
+		height: 92px;
+		background: var(--l1);
 		overflow: hidden;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		color: var(--text-tertiary);
+		color: var(--ink-3);
 	}
 
 	.model-preview img {
@@ -130,30 +105,36 @@
 		object-fit: cover;
 	}
 
+	.add-thumb { background: transparent; border: 1px dashed var(--in-edge); }
+
 	.active-check {
 		position: absolute;
-		top: 0.375rem;
-		right: 0.375rem;
+		top: 6px;
+		right: 6px;
 		width: 22px;
 		height: 22px;
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		background: var(--accent);
-		color: var(--accent-contrast);
-		border-radius: var(--radius-full);
-		box-shadow: var(--shadow-sm);
+		background: var(--color-signal);
+		color: var(--color-on-signal);
 	}
 
 	.model-name {
-		font-size: 0.75rem;
-		font-weight: 500;
-		color: var(--text-secondary);
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--ink);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		max-width: 100%;
 	}
+
+	.model-card.active .model-name::after { content: '■' / ''; color: var(--color-signal-text); font-size: 10px; }
+	.add-name { color: var(--ink-2); font-weight: 500; }
 
 	/* Upload Modal */
 
@@ -174,22 +155,22 @@
 	/* Mobile */
 	@media (max-width: 900px) {
 		.gallery-grid {
-			grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+			grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
 		}
 	}
 
 	@media (max-width: 480px) {
 		.gallery-grid {
-			grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
-			gap: 0.5rem;
+			grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+			gap: 8px;
 		}
 
 		.model-card {
-			padding: 0.5rem;
+			padding: 6px;
 		}
 
 		.model-name {
-			font-size: 0.7rem;
+			font-size: 11.5px;
 		}
 	}
 </style>
