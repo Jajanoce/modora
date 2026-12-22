@@ -206,7 +206,7 @@
 	});
 </script>
 
-<div class="memory-graph" class:expanded>
+<div class="memory-graph-shell" class:expanded>
 	<div class="controls">
 		<div class="category-toggles" role="group" aria-label="Graph categories">
 			{#each categoryOptions as category}<Button
@@ -219,7 +219,7 @@
 				>{/each}
 		</div>
 		<Button
-			variant="ghost"
+			variant="secondary"
 			size="sm"
 			onclick={() => {
 				selectedId = null;
@@ -228,186 +228,150 @@
 			disabled={loading || !data.nodes.length}><Icon name="refresh" size={14} />Reset view</Button
 		>
 	</div>
-	<label class="memory-picker"
-		>Inspect a memory
-		<Select label="Inspect a memory" value={selected ? String(selected.id) : ''} onchange={(value) => selectedId = value ? Number(value) : null} disabled={!data.nodes.length} options={[{ value: '', label: 'Select a memory' }, ...data.nodes.map(node => ({ value: String(node.id), label: node.content.length > 90 ? `${node.content.slice(0, 90)}…` : node.content }))]} />
-	</label>
 	<div class="graph-layout" class:has-selection={!!selected}>
-		<div class="graph-container" bind:this={container}>
-			{#if loading}<div class="graph-message" role="status">Loading graph...</div>
-			{:else if error}<div class="graph-message" role="alert">
-					<p>{error}</p>
-					<Button variant="secondary" onclick={load}>Retry graph</Button>
+		<section class="graph-section">
+			<header class="section-header-outside">
+				<div class="section-title-group">
+					<span class="section-index">01</span>
+					<h2 class="section-label">Memory graph</h2>
 				</div>
-			{:else if !fullData.nodes.length}<div class="graph-message">
-					<Icon name="brain" size={28} />
-					<h3>No connected memories yet</h3>
-					<p>
-						The graph shows memories once their connections are ready. You can still read and manage
-						all saved memories in Facts.
+				<span class="section-meta">{data.nodes.length} {data.nodes.length === 1 ? 'NODE' : 'NODES'}</span>
+			</header>
+			<div class="memory-graph graph-card">
+				<div class="graph-container" bind:this={container}>
+					{#if loading}<div class="graph-message" role="status">Loading graph...</div>
+					{:else if error}<div class="graph-message" role="alert">
+							<p>{error}</p>
+							<Button variant="secondary" onclick={load}>Retry graph</Button>
+						</div>
+					{:else if !fullData.nodes.length}<div class="graph-message">
+							<Icon name="brain" size={28} />
+							<h3>No connected memories yet</h3>
+							<p>
+								The graph shows memories once their connections are ready. You can still read and manage
+								all saved memories in Facts.
+							</p>
+							<Button variant="secondary" onclick={onOpenFacts}>View facts</Button>
+						</div>
+					{:else if !data.nodes.length}<div class="graph-message">
+							<p>No memories match these categories.</p>
+							<Button
+								variant="secondary"
+								onclick={() => (categories = ['user', 'relationship', 'shared_experience'])}
+								>Show all categories</Button
+							>
+						</div>{/if}
+				</div>
+				<div class="graph-foot">
+					<p class="graph-stats">
+						{data.nodes.length}
+						{data.nodes.length === 1 ? 'memory' : 'memories'} · {data.links.length}
+						{data.links.length === 1 ? 'connection' : 'connections'}
 					</p>
-					<Button variant="secondary" onclick={onOpenFacts}>View facts</Button>
-				</div>
-			{:else if !data.nodes.length}<div class="graph-message">
-					<p>No memories match these categories.</p>
-					<Button
-						variant="secondary"
-						onclick={() => (categories = ['user', 'relationship', 'shared_experience'])}
-						>Show all categories</Button
-					>
-				</div>{/if}
-		</div>
-		{#if selected}<aside class="selected-detail" aria-label="Memory details">
-				<div class="detail-heading">
-					<h3>Memory details</h3>
-					<Button
-						variant="ghost"
-						size="sm"
-						aria-label="Close memory details"
-						onclick={() => (selectedId = null)}><Icon name="x" size={14} /></Button
+					<span class="graph-hint"
+						>Connections show similarities between memories. Select a memory to see its details.</span
 					>
 				</div>
-				<MemoryFactSummary fact={selected} />
-				<dl>
-					<dt>Referenced</dt>
-					<dd>{selected.referenceCount} times</dd>
-					<dt>Created</dt>
-					<dd>{new Date(selected.createdAt).toLocaleString()}</dd>
-				</dl>
-				<Button variant="secondary" size="sm" onclick={() => onInspect(selected!.id)}
-					>Open in Facts<Icon name="arrow-right" size={14} /></Button
-				>
-			</aside>{/if}
+			</div>
+		</section>
+		<section class="inspector-section">
+			<header class="section-header-outside">
+				<div class="section-title-group">
+					<span class="section-index">02</span>
+					<h2 class="section-label">Inspect a memory</h2>
+				</div>
+			</header>
+			<div class="flat-card inspector-card">
+				<label class="memory-picker"
+					>Inspect a memory
+					<Select label="Inspect a memory" value={selected ? String(selected.id) : ''} onchange={(value) => selectedId = value ? Number(value) : null} disabled={!data.nodes.length} options={[{ value: '', label: 'Select a memory' }, ...data.nodes.map(node => ({ value: String(node.id), label: node.content.length > 90 ? `${node.content.slice(0, 90)}…` : node.content }))]} />
+				</label>
+				{#if selected}<aside class="selected-detail" aria-label="Memory details">
+						<div class="detail-heading">
+							<h3>Memory details</h3>
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-label="Close memory details"
+								onclick={() => (selectedId = null)}><Icon name="x" size={14} /></Button
+							>
+						</div>
+						<MemoryFactSummary fact={selected} />
+						<dl>
+							<dt>Referenced</dt>
+							<dd>{selected.referenceCount} times</dd>
+							<dt>Created</dt>
+							<dd>{new Date(selected.createdAt).toLocaleString()}</dd>
+						</dl>
+						<Button variant="secondary" size="sm" onclick={() => onInspect(selected!.id)}
+							>Open in Facts<Icon name="arrow-right" size={14} /></Button
+						>
+					</aside>{:else}<div class="empty inspect-empty">
+						<b>Inspect a memory</b>
+						Select a node in the graph to see what your companion knows and when it learned it.
+					</div>{/if}
+			</div>
+		</section>
 	</div>
-	<p class="graph-stats">
-		{data.nodes.length}
-		{data.nodes.length === 1 ? 'memory' : 'memories'} · {data.links.length}
-		{data.links.length === 1 ? 'connection' : 'connections'}
-	</p>
 </div>
 
 <style>
-	.memory-graph {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		min-width: 0;
+	.memory-graph-shell { display: contents; }
+	.controls, .category-toggles { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+	.controls { justify-content: space-between; gap: 10px; min-width: 0; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail .memory-graph-shell .controls .category-toggles .btn) {
+		display: inline-flex; align-items: center; gap: 8px; height: 30px; min-height: 30px; padding: 0 12px;
+		border: 1px solid var(--edge); border-radius: 0; background: var(--l3); color: var(--ink-3);
+		font: 600 12px/1.2 var(--font-ui); box-shadow: var(--sh-btn);
 	}
-	.controls,
-	.category-toggles {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 0.5rem;
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail .memory-graph-shell .controls .category-toggles .btn:hover:not(:disabled)) { background: var(--l4); color: var(--ink); }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail .memory-graph-shell .controls .category-toggles .btn[aria-pressed='true']) { color: var(--ink); }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail .memory-graph-shell .controls .category-toggles .btn:active:not(:disabled)) { transform: translate(3px, 3px); box-shadow: none; }
+	.memory-graph-shell .controls .category-toggles :global(.btn) {
+		display: inline-flex; align-items: center; gap: 8px; height: 30px; min-height: 30px; padding: 0 12px;
+		border: 1px solid var(--edge); border-radius: 0; background: var(--l3); color: var(--ink-3);
+		font: 600 12px/1.2 var(--font-ui); box-shadow: var(--sh-btn);
 	}
-	.controls {
-		justify-content: space-between;
+	.memory-graph-shell .controls .category-toggles :global(.btn[aria-pressed='true']) { color: var(--ink); }
+	.category-dot { width: 8px; height: 8px; border-radius: 0; flex-shrink: 0; opacity: 0.35; }
+	:global(.category-toggles .btn[aria-pressed='true'] .category-dot) { opacity: 1; }
+	.memory-picker { display: flex; flex-direction: column; gap: 7px; margin: 0; color: var(--ink-3); font: 400 10px/1.3 var(--font-display); letter-spacing: 0.15em; text-transform: uppercase; }
+	.graph-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 30px 28px; align-items: start; min-width: 0; }
+	@media (min-width: 1040px) { .graph-layout { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); } }
+	.graph-section, .inspector-section { min-width: 0; }
+	.section-header-outside { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; margin-bottom: 12px; padding-right: 5px; }
+	.section-title-group { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+	.section-index { color: var(--color-signal-text); font: 700 11px/1.3 var(--font-display); letter-spacing: 0.08em; }
+	.section-label { margin: 0; color: var(--ink); font: 700 12px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; }
+	.section-meta { color: var(--ink-3); font: 400 9.5px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap; }
+	.memory-graph.graph-card {
+		display: flex; flex-direction: column; min-width: 0; padding: 0; gap: 0; overflow: hidden;
+		border: var(--z-stroke-width) solid var(--edge); border-radius: var(--z-radius);
+		background: var(--l2); box-shadow: var(--sh-card); margin: 0 5px 5px 0;
 	}
-	.category-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		flex-shrink: 0;
+	.graph-container { position: relative; height: 340px; min-width: 0; overflow: hidden; background: var(--l1); border: 0; border-radius: 0; }
+	.graph-container :global(canvas) { display: block; transition: none; }
+	.graph-message { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem; padding: 1.5rem; color: var(--ink-2); text-align: center; }
+	.graph-message p { max-width: 380px; margin: 0; font-size: 0.875rem; }
+	.graph-message h3 { margin: 0; font-size: 0.9375rem; font-weight: 600; color: var(--ink); }
+	.graph-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--hairline); color: var(--ink-3); font-size: 12px; }
+	.graph-stats { margin: 0; color: var(--ink-3); font: 400 11.5px/1.45 var(--font-display); }
+	.graph-hint { flex: 1 1 200px; text-align: right; font-size: 12px; line-height: 1.45; color: var(--ink-3); }
+	.inspector-card {
+		display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 18px;
+		border: var(--z-stroke-width) solid var(--edge); border-radius: var(--z-radius);
+		background: var(--l2); box-shadow: var(--sh-card); margin: 0 5px 5px 0;
 	}
-	.memory-picker {
-		display: flex;
-		flex-direction: column;
-		gap: 0.375rem;
-		font-size: 0.8125rem;
-		color: var(--text-secondary);
-	}
-	.graph-layout {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 1rem;
-	}
-	.graph-layout.has-selection {
-		grid-template-columns: minmax(0, 1fr) 280px;
-	}
-	.graph-container {
-		position: relative;
-		height: clamp(300px, 55dvh, 620px);
-		min-width: 0;
-		overflow: hidden;
-		background: var(--bg-primary);
-		border: 1px solid var(--border-subtle);
-		border-radius: var(--radius-lg);
-	}
-	.graph-container :global(canvas) {
-		display: block;
-		/* Canvas dimensions must match the graph's hit coordinates immediately. */
-		transition: none;
-	}
-	.graph-message {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 0.75rem;
-		padding: 1.5rem;
-		color: var(--text-secondary);
-		text-align: center;
-	}
-	.graph-message p {
-		max-width: 380px;
-		margin: 0;
-		font-size: 0.875rem;
-	}
-	h3 {
-		margin: 0;
-		font-size: 0.9375rem;
-		font-weight: 600;
-		color: var(--text-primary);
-	}
-	.selected-detail {
-		padding: 1rem;
-		min-width: 0;
-		align-self: start;
-		background: var(--bg-primary);
-		border: 1px solid var(--border-subtle);
-		border-radius: var(--radius-lg);
-		font-size: 0.875rem;
-	}
-	.detail-heading {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		margin-bottom: 0.75rem;
-	}
-	dl {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		gap: 0.5rem 0.75rem;
-		font-size: 0.75rem;
-		margin: 1rem 0;
-	}
-	dt {
-		color: var(--text-secondary);
-	}
-	dd {
-		margin: 0;
-		overflow-wrap: anywhere;
-	}
-	.graph-stats {
-		margin: 0;
-		color: var(--text-secondary);
-		font-size: 0.75rem;
-	}
-	.expanded .graph-container {
-		height: max(320px, calc(100dvh - 245px));
-	}
-	@media (max-width: 1100px) {
-		.graph-layout.has-selection {
-			grid-template-columns: minmax(0, 1fr);
-		}
-	}
-	@media (pointer: coarse) {
-		.controls :global(button),
-		.selected-detail :global(button) {
-			min-height: 44px;
-		}
-	}
+	.selected-detail { align-self: stretch; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 0.875rem; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail .memory-graph-shell .inspector-section .selected-detail) { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+	.detail-heading { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.75rem; }
+	.detail-heading h3 { margin: 0; color: var(--ink); font: 600 14px/1.35 var(--font-ui); }
+	dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 18px; margin: 14px 0; font-size: 12.5px; }
+	dt { padding-top: 2px; color: var(--ink-3); font: 400 10px/1.4 var(--font-display); letter-spacing: 0.12em; text-transform: uppercase; }
+	dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+	.inspector-card .empty { padding: 22px 16px; border: 1px dashed var(--in-edge); border-radius: 0; color: var(--ink-3); font: 400 12.5px/1.5 var(--font-ui); text-align: center; }
+	.inspector-card .empty b { display: block; margin-bottom: 3px; color: var(--ink-2); font-size: 13px; font-weight: 600; }
+	.expanded .graph-container { height: max(320px, calc(100dvh - 245px)); }
+	@media (max-width: 640px) { .graph-hint { text-align: left; } }
+	@media (pointer: coarse) { .controls :global(button), .selected-detail :global(button) { min-height: 44px; } }
 </style>
