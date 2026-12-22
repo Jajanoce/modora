@@ -10,6 +10,12 @@
 
 	let { entry }: { entry: AnimationEntry } = $props();
 
+	const meta = $derived(
+		[entry.kind === 'emote' ? entry.id : null, entry.durationSec !== undefined ? `${entry.durationSec.toFixed(1)} s` : null]
+			.filter(Boolean)
+			.join(' · ')
+	);
+
 	// Settings has no avatar, so preview on the companion page
 	function play() {
 		vrmStore.setCurrentAnimation(entry.url);
@@ -30,18 +36,20 @@
 
 <div class="anim-row">
 	<div class="anim-head">
-		{#if entry.kind === 'custom'}
-			<input
-				class="settings-field anim-name"
-				aria-label="Animation name"
-				maxlength={MAX_NAME_LENGTH}
-				value={entry.name}
-				onchange={(e) => rename(e.currentTarget)}
-			/>
-		{:else}
-			<span class="setting-label">{entry.name}</span>
-		{/if}
-		{#if entry.durationSec !== undefined}<span class="duration">{entry.durationSec.toFixed(1)} s</span>{/if}
+		<div class="anim-main">
+			{#if entry.kind === 'custom'}
+				<input
+					class="settings-field anim-name"
+					aria-label="Animation name"
+					maxlength={MAX_NAME_LENGTH}
+					value={entry.name}
+					onchange={(e) => rename(e.currentTarget)}
+				/>
+			{:else}
+				<span class="anim-title">{entry.name}</span>
+			{/if}
+			{#if meta}<span class="duration">{meta}</span>{/if}
+		</div>
 		<div class="anim-actions">
 			<Button variant="secondary" size="sm" onclick={play} aria-label="Play {entry.name}">
 				<Icon name="play" size={14} />Play
@@ -63,7 +71,7 @@
 		onchange={(e) => animationLibraryStore.update(entry.id, { description: e.currentTarget.value })}
 	></textarea>
 	<div class="anim-foot">
-		<span class="setting-desc">Companion can use</span>
+		<span class="anim-hint">Companion can use</span>
 		<Switch
 			label="Companion can use {entry.name}"
 			checked={entry.llmEnabled}
@@ -73,18 +81,22 @@
 </div>
 
 <style>
-	.anim-row { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; min-width: 0; }
+	.anim-row { display: flex; flex-direction: column; gap: 8px; padding: 11px 0; min-width: 0; }
 	.anim-row:first-child { padding-top: 0; }
 	.anim-row:last-child { padding-bottom: 0; }
-	:global(.z-settings-detail .anim-row) + .anim-row { border-top: var(--detail-rule); }
+	:global(.z-settings-detail .anim-row) + .anim-row { border-top: 1px solid var(--hairline); }
 	.anim-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+	.anim-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+	.anim-title { font: 500 13px/1.35 var(--font-ui); color: var(--ink); overflow-wrap: anywhere; }
 	.anim-name { flex: 1; min-width: 0; max-width: 320px; }
-	.duration { font: 600 11px/1.3 var(--font-display); color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
-	.anim-actions { display: flex; gap: 4px; margin-left: auto; flex-shrink: 0; }
-	.anim-actions :global(.btn) { display: inline-flex; align-items: center; gap: 6px; }
+	.duration { font: 400 11.5px/1.35 var(--font-display); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.anim-actions { display: flex; gap: 8px; margin-left: auto; flex-shrink: 0; }
+	.anim-actions :global(.btn) { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; font-size: 11.5px; }
 	.anim-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+	.anim-hint { font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
 	@media (max-width: 480px) {
 		.anim-head { flex-wrap: wrap; }
-		.anim-name { flex-basis: 100%; max-width: none; }
+		.anim-main { flex-basis: 100%; }
+		.anim-name { max-width: none; }
 	}
 </style>
