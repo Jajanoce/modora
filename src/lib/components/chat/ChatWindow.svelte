@@ -348,6 +348,14 @@
 		min-height: 0;
 		overscroll-behavior: contain;
 	}
+	/* S15/T9m: Avatar completo keeps the floating composer width formula at every
+	   width; the full-width panel owns the 24px side gutters. */
+	:global(.layout-full) .chat-window.docked .input-dock {
+		width: 100%;
+		max-width: 600px;
+		margin-inline: auto;
+		padding: 0;
+	}
 	@media (width > 760px) {
 		.chat-window.docked, .chat-window.docked.pin-left { border-inline: 0; }
 		/* Pinned left, mirror the same 18px inset from the divider on the panel's edge. */
@@ -363,12 +371,6 @@
 			width: 100%;
 			background: transparent;
 			padding: 16px 16px 18px;
-		}
-		:global(.layout-full) .chat-window.docked .input-dock {
-			width: 100%;
-			max-width: 600px;
-			margin-inline: auto;
-			padding: 0;
 		}
 	}
 

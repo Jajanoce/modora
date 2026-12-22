@@ -509,6 +509,10 @@
 	.layout-full .split-btn { left: auto; right: 10px; margin-left: 0; }
 	.layout-full.dock-left .split-btn { left: 10px; right: auto; margin-left: 0; }
 
+	/* S15/T9m: Avatar completo uses the floating composer geometry: bottom 20px,
+	   width min(600px, calc(100% - 48px)), centered inside the full-width panel. */
+	.main-content.layout-full :global(.chat-window.docked) { padding: 16px 24px 20px; }
+
 	.companion-stage-art {
 		position: absolute;
 		inset: 0;
@@ -544,6 +548,9 @@
 	.app-container :global(.speech-bubble-container) { display: none; }
 
 	.custom-backdrop { background-color: transparent; }
+	/* S19/T9l + T9m: Immersive and Avatar completo have no stage name label; it
+	   stays only in the narrow ≤760 docked fallback. */
+	.main-content:not(.docked-chat) .companion-stage-name { display: none; }
 	@media (width > 760px) { .docked-chat .companion-stage-name { display: none; } }
 	.companion-stage .vrm-stage { z-index: 3; }
 
@@ -657,7 +664,6 @@
 			top: var(--portrait-clearance);
 			height: calc(100% - 2 * var(--portrait-clearance));
 		}
-		.main-content:not(.docked-chat) .companion-stage-name { display: none; }
 	}
 
 	.wake-status { position: fixed; top: 68px; left: var(--companion-gutter); z-index: 46; }

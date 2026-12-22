@@ -91,6 +91,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await openApp(page, { chatDisplayMode: mode, ...(layout ? { chatWindowSplit: LAYOUT_SPLIT[layout] } : {}) });
 	const layoutButton = page.locator('.split-btn');
+	const floating = mode === 'bubble' || layout === 'full';
 	let finishReply!: () => void;
 	const replyReady = new Promise<void>((resolve) => {
 		finishReply = resolve;
@@ -146,17 +147,23 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	await expect(input).toHaveCSS('font-size', '16px');
 	await expect(input).toHaveCSS('font-family', /^Rubik/);
 	const frame = page.locator(mode === 'sidebar' ? '.chat-window .input-wrapper' : '.bottom-chat-bar .input-wrapper');
-	await expect(frame).toHaveCSS('box-shadow', /3px 3px 0px/);
+	await expect(frame).toHaveCSS('box-shadow', floating ? /5px 5px 0px/ : /3px 3px 0px/);
 	const send = page.getByRole('button', { name: 'Send message', exact: true });
 	await page.mouse.move(1, 400); // the pointer still rests on Send after clicking it
-	await expect(send).toHaveCSS('width', '54px');
-	await expect.poll(() => send.evaluate(el => {
-		const css = getComputedStyle(el, '::before');
-		return [css.clipPath, css.backgroundColor];
-	})).toEqual(['polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))', 'rgb(255, 90, 31)']);
+	await expect(send).toHaveCSS('width', floating ? '34px' : '54px');
+	if (floating) {
+		await expect(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+		await expect(send).toHaveCSS('clip-path', 'none');
+		expect(await send.evaluate(el => getComputedStyle(el, '::before').display)).toBe('none');
+	} else {
+		await expect.poll(() => send.evaluate(el => {
+			const css = getComputedStyle(el, '::before');
+			return [css.clipPath, css.backgroundColor];
+		})).toEqual(['polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))', 'rgb(255, 90, 31)']);
+	}
 	await expect(send).toHaveCSS('color', 'rgb(22, 22, 21)');
 	for (const name of ['Attach an image', 'Voice input']) {
-		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '2px solid rgb(22, 22, 21)');
+		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', floating ? '1px solid rgb(22, 22, 21)' : '2px solid rgb(22, 22, 21)');
 	}
 	if (mode === 'bubble') {
 		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
@@ -177,7 +184,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			expect.soft(toolbar).toMatchObject({ x: 14, y: 14 });
 			expect.soft(toolbar.x + toolbar.width).toBeLessThanOrEqual(panelBox.x);
 		}
-		await expect.soft(panel).toHaveCSS('padding-inline-start', `${layout === 'full' ? 16 : 24}px`);
+		await expect.soft(panel).toHaveCSS('padding-inline-start', '24px');
 		await expect(panel.locator('.z-rings.z-deco--br circle')).toHaveCount(3);
 		await expect(panel.locator('.z-rings.z-deco--tl circle')).toHaveCount(2);
 		const user = panel.locator('.message.user');
@@ -186,7 +193,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	}
 	if (mode === 'bubble') {
 		const caption = page.locator('.companion-stage-name');
-		await expect(caption).toBeVisible();
+		await expect(caption).toBeHidden();
 		await page.setViewportSize({ width: 390, height: 844 });
 		await expect(page.locator('.bottom-chat-bar')).toBeVisible();
 		await expect.soft(caption).toBeHidden();
@@ -209,10 +216,14 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 				await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 				await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
-				await expect.soft(composer).toHaveCSS('border-top', `2px solid ${scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 90, 31)'}`);
+				await expect.soft(composer).toHaveCSS('border-top', floating ? '1px solid rgb(255, 90, 31)' : `2px solid ${scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 90, 31)'}`);
 				await expect.soft(composer).toHaveCSS('border-radius', '0px');
-				// L22-5: the draft, mood selector and tool icons keep clear of the frame's inner edges.
-				expect.soft(await composerInset(composer), `${shot} ${theme} composer inset`).toBeGreaterThanOrEqual(COMPOSER_INSET);
+				if (floating) {
+					await expect.soft(composer).toHaveCSS('padding', '0px 8px 8px 10px');
+				} else {
+					// L22-5: the draft, mood selector and tool icons keep clear of the frame's inner edges.
+					expect.soft(await composerInset(composer), `${shot} ${theme} composer inset`).toBeGreaterThanOrEqual(COMPOSER_INSET);
+				}
 				if (layout && layout !== 'full' && shot === layout) {
 					const divider = page.locator('.layout-divider');
 					await expect.soft(divider).toHaveCSS('background-color', scheme === 'light' ? 'rgb(85, 82, 75)' : 'rgb(168, 165, 155)');
@@ -240,7 +251,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	}
 });
 
-test('T6c: keyboard focus clears the send chamfer and immersive privacy uses the button recipe', async ({ page }) => {
+test('T9m: keyboard focus keeps the floating send square and immersive privacy uses the button recipe', async ({ page }) => {
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await openApp(page, { chatDisplayMode: 'bubble' });
 	const bar = page.locator('.bottom-chat-bar');
@@ -253,7 +264,8 @@ test('T6c: keyboard focus clears the send chamfer and immersive privacy uses the
 	await expect(send).toHaveCSS('outline', 'rgb(22, 22, 21) solid 3px');
 	await expect(send).toHaveCSS('outline-offset', '3px');
 	await expect.soft(send).toHaveCSS('clip-path', 'none');
-	expect.soft(await send.evaluate(el => getComputedStyle(el, '::before').clipPath)).toMatch(/^polygon\(/);
+	await expect.soft(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+	expect.soft(await send.evaluate(el => getComputedStyle(el, '::before').display)).toBe('none');
 	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
 	if (captureDir) for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 		await page.emulateMedia({ colorScheme: scheme });
@@ -275,15 +287,16 @@ test('T6c: keyboard focus clears the send chamfer and immersive privacy uses the
 	await expect(input).toHaveValue('Keyboard draft');
 });
 
-test('T6c: send hover keeps the chamfer in the paint layer', async ({ page }) => {
+test('T9m: floating send hover swaps the signal fill without a chamfer', async ({ page }) => {
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await openApp(page, { chatDisplayMode: 'bubble' });
 	const bar = page.locator('.bottom-chat-bar');
 	await bar.getByRole('textbox', { name: 'Message' }).fill('Hover draft');
 	const send = bar.getByRole('button', { name: 'Send message' });
+	await expect(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 	await send.hover();
-	await expect(send).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-	expect(await send.evaluate(el => getComputedStyle(el, '::before').clipPath)).toMatch(/^polygon\(/);
+	await expect.poll(() => send.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgb(255, 90, 31)');
+	expect(await send.evaluate(el => getComputedStyle(el, '::before').display)).toBe('none');
 });
 
 test('recording keeps a visible composer state beyond colour in both themes', async ({ page }) => {

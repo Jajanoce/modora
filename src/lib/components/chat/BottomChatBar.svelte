@@ -289,6 +289,15 @@
 		z-index: 40;
 	}
 
+	/* S15/T9m: Companion Immersive floating composer geometry. The overlay bar
+	   keeps its own fixed placement and recipe. */
+	.bottom-chat-bar:not(.overlay) {
+		bottom: 20px;
+		width: min(600px, calc(100% - 48px));
+		max-width: none;
+		padding: 0;
+	}
+
 	.bottom-chat-bar.overlay {
 		position: fixed;
 	}
@@ -303,6 +312,15 @@
 		left: auto;
 		right: 0;
 		transform: none;
+	}
+
+	.bottom-chat-bar:not(.overlay).align-left {
+		left: 24px;
+	}
+
+	.bottom-chat-bar:not(.overlay).align-right {
+		left: auto;
+		right: 24px;
 	}
 
 	/* The same composer serves both main chat layouts. */

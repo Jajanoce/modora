@@ -376,6 +376,98 @@
 		padding: 0 0.25rem;
 	}
 
+	/* S15/T9m: floating V3 composer for Companion Immersive and Avatar completo only.
+	   Docked 50/50, 70/30 and the overlay keep their own composer recipes. */
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper,
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper {
+		border: 1px solid var(--color-signal);
+		border-radius: 0;
+		background: var(--l1);
+		box-shadow: var(--sh-card);
+		min-height: 0;
+		padding: 0 8px 8px 10px;
+		gap: 6px 8px;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper.recording,
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper.transcribing,
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper.recording,
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper.transcribing {
+		border-color: var(--color-signal);
+		border-style: dashed;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked textarea,
+	:global(.layout-full) :global(.chat-window) .stacked textarea {
+		padding: 12px 6px 4px 4px;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn),
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn) {
+		width: 28px;
+		height: 28px;
+		border: 1px solid var(--in-edge);
+		background: transparent;
+		color: var(--ink-2);
+		box-shadow: none;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled),
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled) {
+		background: var(--l3);
+		color: var(--ink);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled),
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled) {
+		box-shadow: none;
+		transform: none;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .mic-btn.send-btn,
+	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn {
+		width: 34px;
+		height: 28px;
+		border: 1px solid var(--color-signal);
+		background: var(--color-signal);
+		color: var(--color-on-signal);
+		box-shadow: none;
+		isolation: auto;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .send-btn::before,
+	:global(.layout-full) :global(.chat-window) .stacked .send-btn::before {
+		display: none;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled),
+	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
+		background: var(--accent-hover);
+		color: var(--color-on-signal);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger) {
+		height: 26px;
+		min-height: 26px;
+		padding: 0 8px;
+		border: 1px solid var(--in-edge);
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
+		color: var(--ink-2);
+		font: 700 10.5px/1 var(--font-display);
+		letter-spacing: 0.04em;
+		gap: 8px;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger:hover),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger:hover) {
+		background: var(--l3);
+		color: var(--ink);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger .z-chip__indicator),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger .z-chip__indicator) {
+		width: 8px;
+		height: 8px;
+		border: 1px solid var(--ink-2);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger > svg),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger > svg) {
+		width: 11px;
+		height: 11px;
+	}
+
 	.transcribing-label {
 		flex: 1;
 		padding: 0.625rem 0.5rem;

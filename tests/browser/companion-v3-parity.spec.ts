@@ -437,6 +437,175 @@ async function sendFromComposer(page: Page, text: string) {
 	return input;
 }
 
+const T9M_CASES = [
+	{
+		name: 'immersive',
+		root: '.bottom-chat-bar',
+		composer: '.bottom-chat-bar .input-wrapper',
+		positioner: '.bottom-chat-bar',
+		display: (side: 'left' | 'right') => ({ chatDisplayMode: 'bubble', sidebarPosition: side })
+	},
+	{
+		name: 'full',
+		root: '.layout-full .chat-window',
+		composer: '.layout-full .chat-window .input-dock .input-wrapper',
+		positioner: '.layout-full .chat-window .input-dock',
+		display: (side: 'left' | 'right') => ({ chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' })
+	}
+] as const;
+
+for (const [width, height] of [[1280, 800], [700, 800], [390, 844]] as const) {
+	test(`T9m floating composer centers bottom 20px at width min(600, 100% - 48) in Immersive and Avatar completo at ${width}`, async ({ page }) => {
+		test.setTimeout(120_000);
+		const expectedWidth = Math.min(600, width - 48);
+		for (const mode of T9M_CASES) {
+			for (const side of ['left', 'right'] as const) {
+				await openCase(page, mode.display(side), { viewport: { width, height } });
+				for (const selector of [mode.positioner, mode.composer]) {
+					const box = (await page.locator(selector).boundingBox())!;
+					const label = `${mode.name} ${side} ${selector}`;
+					expect(Math.abs(box.width - expectedWidth), `${label} width`).toBeLessThanOrEqual(1);
+					expect(Math.abs(box.x + box.width / 2 - width / 2), `${label} center`).toBeLessThanOrEqual(1);
+					expect(Math.abs(height - (box.y + box.height) - 20), `${label} bottom`).toBeLessThanOrEqual(1);
+				}
+			}
+		}
+	});
+}
+
+for (const theme of ['day', 'night'] as const) {
+	test(`T9m floating composer uses L1, orange border, card relief and grouped actions in ${theme}`, async ({ page }) => {
+		test.setTimeout(120_000);
+		const captureDir = process.env.MODORA_T9M_CAPTURES;
+		const scheme = theme === 'day' ? 'light' : 'dark';
+		const l1 = theme === 'day' ? 'rgb(237, 235, 229)' : 'rgb(31, 31, 29)';
+		const plate = theme === 'day' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)';
+		const seam = theme === 'day' ? 'rgb(22, 22, 21)' : 'rgb(10, 10, 9)';
+		const inEdge = theme === 'day' ? '1px solid rgb(22, 22, 21)' : '1px solid rgba(236, 234, 228, 0.16)';
+		const ink2 = theme === 'day' ? 'rgb(85, 82, 75)' : 'rgb(168, 165, 155)';
+		const onSignal = theme === 'day' ? 'rgb(22, 22, 21)' : 'rgb(17, 17, 16)';
+		for (const mode of T9M_CASES) {
+			for (const side of ['left', 'right'] as const) {
+				await openCase(page, mode.display(side), { scheme });
+				const composer = page.locator(mode.composer);
+				const frame = await composer.evaluate((el) => {
+					const css = getComputedStyle(el);
+					return { bg: css.backgroundColor, border: css.borderTop, radius: css.borderRadius, shadow: css.boxShadow, padding: css.padding };
+				});
+				const label = `${mode.name} ${side}`;
+				expect(frame.bg, `${label} background`).toBe(l1);
+				expect(frame.border, `${label} border`).toBe('1px solid rgb(255, 90, 31)');
+				expect(frame.radius).toBe('0px');
+				expect(frame.shadow).toBe(`${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);
+				expect(frame.padding).toBe('0px 8px 8px 10px');
+				const cardBox = (await composer.boundingBox())!;
+				const root = page.locator(mode.root);
+				const stats = root.locator('.companion-stats-trigger');
+				const attach = root.getByRole('button', { name: 'Attach an image', exact: true });
+				const voice = root.getByRole('button', { name: 'Voice input', exact: true });
+				const send = root.getByRole('button', { name: 'Send message', exact: true });
+				const [statsBox, attachBox, voiceBox, sendBox] = (await Promise.all([stats, attach, voice, send].map((loc) => loc.boundingBox()))) as Box[];
+				expect(Math.abs(statsBox.x - (cardBox.x + 11)), `${label} selector left inset`).toBeLessThanOrEqual(1.5);
+				expect(statsBox.x).toBeLessThan(attachBox.x);
+				expect(Math.abs(voiceBox.x - (attachBox.x + 28 + 8)), `${label} attach gap`).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(sendBox.x - (voiceBox.x + 28 + 8)), `${label} voice gap`).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(cardBox.x + cardBox.width - (sendBox.x + sendBox.width) - 9), `${label} actions right inset`).toBeLessThanOrEqual(1.5);
+				const center = attachBox.y + attachBox.height / 2;
+				for (const box of [statsBox, attachBox, voiceBox, sendBox]) {
+					expect(Math.abs(box.y + box.height / 2 - center), `${label} row center`).toBeLessThanOrEqual(1);
+				}
+				expect([attachBox.width, attachBox.height]).toEqual([28, 28]);
+				expect([voiceBox.width, voiceBox.height]).toEqual([28, 28]);
+				expect([sendBox.width, sendBox.height]).toEqual([34, 28]);
+				expect(statsBox.height).toBeCloseTo(26, 1);
+				const styleOf = (locator: typeof attach) => locator.evaluate((el) => {
+					const css = getComputedStyle(el);
+					return {
+						width: css.width, height: css.height, bg: css.backgroundColor, border: css.borderTop,
+						color: css.color, shadow: css.boxShadow, radius: css.borderRadius,
+						family: css.fontFamily, size: css.fontSize, weight: css.fontWeight
+					};
+				});
+				const iconRecipe = { width: '28px', height: '28px', bg: 'rgba(0, 0, 0, 0)', border: inEdge, color: ink2, shadow: 'none', radius: '0px' };
+				expect(await styleOf(attach), `${label} attach`).toMatchObject(iconRecipe);
+				expect(await styleOf(voice), `${label} voice`).toMatchObject(iconRecipe);
+				expect(await styleOf(send), `${label} send`).toMatchObject({
+					width: '34px', height: '28px', bg: 'rgb(255, 90, 31)', border: '1px solid rgb(255, 90, 31)',
+					color: onSignal, shadow: 'none', radius: '0px'
+				});
+				expect(await send.evaluate((el) => {
+					const css = getComputedStyle(el);
+					return [css.clipPath, getComputedStyle(el, '::before').display];
+				})).toEqual(['none', 'none']);
+				const statsStyle = await styleOf(stats);
+				expect(statsStyle).toMatchObject({ height: '26px', bg: 'rgba(0, 0, 0, 0)', border: inEdge, color: ink2, shadow: 'none', radius: '0px', size: '10.5px', weight: '700' });
+				expect(statsStyle.family).toContain('JetBrains Mono');
+				if (captureDir) await page.screenshot({ path: `${captureDir}/floating-${mode.name}-${side}-${theme}.png`, animations: 'disabled' });
+			}
+		}
+		if (captureDir && theme === 'day') {
+			await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: '50-50' }, { scheme: 'light' });
+			await page.screenshot({ path: `${captureDir}/docked-50-50-day.png`, animations: 'disabled' });
+		}
+	});
+}
+
+test('T9m hides the stage name label in Immersive and Avatar completo above 760px', async ({ page }) => {
+	test.setTimeout(90_000);
+	for (const mode of T9M_CASES) {
+		for (const side of ['left', 'right'] as const) {
+			await openCase(page, mode.display(side), { viewport: { width: 1280, height: 800 } });
+			await expect(page.locator('.companion-stage-name'), `${mode.name} ${side}`).toBeHidden();
+		}
+	}
+});
+
+test('T9m keeps the stage name label only in the narrow docked fallback', async ({ page }) => {
+	test.setTimeout(90_000);
+	for (const display of [
+		{ chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: '70-30' },
+		{ chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: 'full' }
+	] as const) {
+		await openCase(page, display, { viewport: { width: 390, height: 844 } });
+		await expect(page.locator('.companion-stage-name')).toBeVisible();
+	}
+	await openCase(page, { chatDisplayMode: 'bubble', sidebarPosition: 'right' }, { viewport: { width: 390, height: 844 } });
+	await expect(page.locator('.companion-stage-name')).toBeHidden();
+});
+
+test('T9m floating composer keeps the stats selector, IME guard, voice state and send control', async ({ page }) => {
+	test.setTimeout(90_000);
+	await page.addInitScript(() => {
+		class FakeRecognition extends EventTarget {
+			onstart: (() => void) | null = null;
+			onend: (() => void) | null = null;
+			start() { this.onstart?.(); }
+			stop() { this.onend?.(); }
+			abort() { this.onend?.(); }
+		}
+		Object.assign(window, { SpeechRecognition: FakeRecognition, webkitSpeechRecognition: FakeRecognition });
+	});
+	for (const mode of T9M_CASES) {
+		await openCase(page, mode.display('right'), { tauri: false });
+		const root = page.locator(mode.root);
+		await root.getByRole('button', { name: 'Companion stats', exact: true }).click();
+		await expect(page.getByRole('dialog', { name: 'Companion stats' })).toBeVisible();
+		await page.keyboard.press('Escape');
+		const input = root.getByRole('textbox', { name: 'Message', exact: true });
+		await input.fill('こんにちは');
+		await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+		await expect(input).toHaveValue('こんにちは');
+		await expect(root.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled();
+		await root.getByRole('button', { name: 'Voice input', exact: true }).click();
+		const wrapper = root.locator('.input-wrapper');
+		await expect(wrapper).toHaveClass(/recording/);
+		await expect(wrapper).toHaveCSS('border-top-style', 'dashed');
+		await root.getByRole('button', { name: 'Stop recording', exact: true }).click();
+		await expect(wrapper).not.toHaveClass(/recording/);
+		await expect(root.getByRole('button', { name: 'Send message', exact: true })).toBeVisible();
+	}
+});
+
 for (const side of ['left', 'right'] as const) {
 	test(`T9l split cycle keeps 0 messages in full avatar and restores full history in 50/50 and 70/30 (dock ${side})`, async ({ page }) => {
 		const captureDir = process.env.MODORA_T9L_CAPTURES;
