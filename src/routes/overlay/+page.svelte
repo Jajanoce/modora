@@ -53,6 +53,7 @@
 	let showCamera = $state(false);
 	let windowError = $state('');
 	let positionLocked = $state(false);
+	let railCollapsed = $state(false);
 
 	const chatExpanded = $derived(overlayStore.chatExpanded);
 
@@ -299,49 +300,61 @@
 	{/if}
 
 	<!-- Control rail (revealed on hover) -->
-	<div class="overlay-rail">
-		<button class="z-btn rail-btn" onclick={() => exitToMain()} aria-label="Exit to main app" title="Back to app">
-			<Icon name="chevron-left" size={15} />
-		</button>
+	<div class="overlay-rail" class:overlay-rail-collapsed={railCollapsed}>
 		<button
-			class="z-btn rail-btn"
-			onclick={() => openSettingsKeepOverlay()}
-			aria-label="Open Settings, keep avatar visible"
-			title="Settings (avatar stays)"
+			class="z-btn rail-btn rail-toggle"
+			onclick={() => (railCollapsed = !railCollapsed)}
+			aria-controls="overlay-rail-group"
+			aria-expanded={!railCollapsed}
+			aria-label={railCollapsed ? 'Expand bar' : 'Collapse bar'}
+			title={railCollapsed ? 'Expand bar' : 'Collapse bar'}
 		>
-			<Icon name="settings" size={15} />
+			<Icon name={railCollapsed ? 'chevron-right' : 'chevron-left'} size={16} />
 		</button>
-		<button
-			class="z-btn rail-btn"
-			class:rail-btn-active={showCamera}
-			onclick={() => (showCamera = !showCamera)}
-			aria-label="Camera settings" aria-expanded={showCamera}
-			title="Camera"
-		>
-			<Icon name="video" size={15} />
-		</button>
-		<button
-			class="z-btn rail-btn"
-			class:rail-btn-active={positionLocked}
-			onclick={toggleLock}
-			aria-pressed={positionLocked}
-			aria-label={positionLocked ? 'Unlock position' : 'Lock position'}
-			title={positionLocked ? 'Position locked' : 'Lock position'}
-		>
-			<Icon name={positionLocked ? 'lock' : 'lock-open'} size={15} />
-		</button>
-		{#if isTauri()}
+		<div class="overlay-rail-group" id="overlay-rail-group">
+			<button class="z-btn rail-btn" onclick={() => exitToMain()} aria-label="Exit to main app" title="Back to app">
+				<Icon name="external-link" size={16} />
+			</button>
 			<button
 				class="z-btn rail-btn"
-				class:rail-btn-danger={quitArmed}
-				onclick={() => quitConfirm.request()}
-				onblur={() => quitConfirm.cancel()}
-				aria-label={quitArmed ? 'Click again to quit Modora' : 'Quit Modora'}
-				title={quitArmed ? 'Click again to quit' : 'Quit Modora'}
+				onclick={() => openSettingsKeepOverlay()}
+				aria-label="Open Settings, keep avatar visible"
+				title="Settings (avatar stays)"
 			>
-				<Icon name="power" size={15} />
+				<Icon name="settings" size={16} />
 			</button>
-		{/if}
+			<button
+				class="z-btn rail-btn"
+				class:rail-btn-active={showCamera}
+				onclick={() => (showCamera = !showCamera)}
+				aria-label="Camera settings" aria-expanded={showCamera}
+				title="Camera"
+			>
+				<Icon name="video" size={16} />
+			</button>
+			<button
+				class="z-btn rail-btn"
+				class:rail-btn-active={positionLocked}
+				onclick={toggleLock}
+				aria-pressed={positionLocked}
+				aria-label={positionLocked ? 'Unlock position' : 'Lock position'}
+				title={positionLocked ? 'Position locked' : 'Lock position'}
+			>
+				<Icon name={positionLocked ? 'lock' : 'lock-open'} size={16} />
+			</button>
+			{#if isTauri()}
+				<button
+					class="z-btn rail-btn"
+					class:rail-btn-danger={quitArmed}
+					onclick={() => quitConfirm.request()}
+					onblur={() => quitConfirm.cancel()}
+					aria-label={quitArmed ? 'Click again to quit Modora' : 'Quit Modora'}
+					title={quitArmed ? 'Click again to quit' : 'Quit Modora'}
+				>
+					<Icon name="power" size={16} />
+				</button>
+			{/if}
+		</div>
 	</div>
 
 	{#if showCamera}
@@ -472,24 +485,42 @@
 		background: var(--z-hi);
 	}
 
-	/* Control rail: exit / camera / lock, revealed on hover */
+	/* Control rail: collapse + exit / settings / camera / lock / quit, revealed on hover */
 	.overlay-rail {
 		position: fixed;
-		top: 0.875rem;
-		right: 0.875rem;
+		top: 12px;
+		right: 14px;
 		z-index: 50;
 		display: flex;
 		flex-direction: column;
-		gap: 0.375rem;
+		align-items: flex-end;
+		gap: 8px;
+		padding: 0 3px 3px 0;
+	}
+
+	.overlay-rail-group {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 8px;
+	}
+
+	.overlay-rail-collapsed .overlay-rail-group {
+		display: none;
 	}
 
 	.rail-btn {
-		width: 32px;
-		height: 32px;
+		width: 30px;
+		height: 30px;
 		padding: 0;
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 0.15s ease, transform 80ms ease-out, box-shadow 80ms ease-out;
+	}
+
+	.rail-btn :global(svg) {
+		width: 16px;
+		height: 16px;
 	}
 
 	.overlay-container:hover .rail-btn,
@@ -497,10 +528,6 @@
 	.rail-btn:focus-visible {
 		opacity: 1;
 		pointer-events: auto;
-	}
-
-	.rail-btn:hover:not(.rail-btn-active, .rail-btn-danger) {
-		background: var(--z-hi);
 	}
 
 	/* Armed quit confirmation stays visible until it expires or is confirmed */
@@ -520,6 +547,12 @@
 		pointer-events: auto;
 		background: var(--z-hi);
 		color: var(--color-signal-text);
+	}
+
+	.rail-btn:hover:not(.rail-btn-danger) {
+		background: var(--color-signal);
+		border-color: var(--color-signal);
+		color: var(--color-on-signal);
 	}
 
 	.overlay-camera-anchor {
