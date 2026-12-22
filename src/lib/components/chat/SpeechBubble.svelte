@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { displayStore, REVEAL_SPEED_MS } from '$lib/stores/display.svelte';
-	import { ShimmerLabel, StreamingText } from '$lib/components/ui';
+	import { StreamingText } from '$lib/components/ui';
 	import { phaseLabel, type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import { pop, fadeFast } from '$lib/utils/motion';
 	import ZChatLabel from '$lib/components/visual-identity/ZChatLabel.svelte';
@@ -94,7 +94,9 @@
 				<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
 					{#if isTyping}
 						<div class="thinking-row">
-							<ShimmerLabel label={phaseLabel(phase)} />
+							<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
+								<span></span><span></span><span></span>
+							</span>
 						</div>
 					{:else}
 						<p class="message"><StreamingText text={message} speedMs={revealSpeedMs} /></p>
@@ -138,7 +140,7 @@
 
 	/* Keep the original scroll area; the shared recipe sets the insets. */
 	.z-chat-bubble { max-height: none; padding: 0; }
-	.z-chat-bubble .speech-bubble-content { padding: 10px 36px 12px 14px; }
+	.z-chat-bubble .speech-bubble-content { padding: 10px 20px 10px 14px; }
 	.z-chat-bubble .message { font: inherit; color: inherit; }
 	.z-chat-bubble .bubble-tail { display: none; }
 

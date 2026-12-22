@@ -187,10 +187,15 @@ test('ZBtn has three tones, two sizes, and enabled-only hover and press', () => 
 });
 
 test('chat bubbles share a neutral paper frame; only the user modifier paints signal', () => {
-	recipe('.z-chat-bubble', { border: '2px solid var(--z-ink)', 'border-radius': '0', background: 'var(--z-paper)',
-		color: 'var(--color-text)', 'box-shadow': '3px 3px 0 var(--z-shadow)', font: '500 16px/1.5 var(--font-ui)' });
-	recipe('.z-chat-bubble--user', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
-	recipe('.z-chat-bubble--modora', { 'padding-right': '36px' });
+	recipe('.z-chat-bubble', { padding: '10px 14px', border: '1px solid var(--z-ink)', 'border-radius': '0',
+		background: 'var(--z-paper)', color: 'var(--color-text)', font: '400 13.5px/1.5 var(--font-ui)' });
+	const base = new Map(controlRules.filter(({ selector }) => selector === '.z-chat-bubble')
+		.flatMap(({ declarations }) => [...declarations]));
+	assert.equal(base.get('box-shadow'), undefined);
+	recipe('.z-chat-bubble--user', { background: 'var(--color-signal)', 'border-color': '#ECEAE4', color: '#161615',
+		'font-weight': '700', 'box-shadow': 'var(--sh-btn)' });
+	recipe('.z-chat-bubble--modora', { '--bubble-fold-size': '14px', 'padding-right': '20px',
+		background: 'transparent', 'border-color': 'transparent', 'box-shadow': 'none' });
 });
 
 test('fields, numbers, chips and numbered cards have their own square ink frames', () => {

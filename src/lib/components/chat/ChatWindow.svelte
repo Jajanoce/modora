@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { chatStore } from '$lib/stores/chat.svelte';
 	import { displayStore, REVEAL_SPEED_MS } from '$lib/stores/display.svelte';
-	import { Icon, ShimmerLabel } from '$lib/components/ui';
+	import { Icon } from '$lib/components/ui';
 	import { renderMarkdown } from './render-markdown';
 	import { wrapWordsInHtml } from './reveal-markup';
 	import { phaseLabel, type ThinkingPhase } from '$lib/services/chat/chat-phase';
@@ -119,13 +119,15 @@
 				{/if}
 			{/each}
 			{#if isTyping}
-				<div class="message assistant">
+				<div class="message assistant typing">
 					<ZChatLabel kind="assistant" />
 					<div class="bubble z-chat-bubble z-chat-bubble--modora">
 						<span class="z-bubble-seam" aria-hidden="true"></span>
 						<span class="z-bubble-plate" aria-hidden="true"></span>
 						<span class="z-flap" aria-hidden="true"></span>
-						<ShimmerLabel label={phaseLabel(phase)} />
+						<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
+							<span></span><span></span><span></span>
+						</span>
 					</div>
 				</div>
 			{/if}

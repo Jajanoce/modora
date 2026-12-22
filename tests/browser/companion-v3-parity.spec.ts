@@ -322,6 +322,8 @@ test('S19 Modora Day bubble shadow is a 3px plate plus exactly 1px seam on right
 		const node = el as HTMLElement;
 		node.style.width = '240px';
 		node.style.maxWidth = 'none';
+		// Keep the probe box on whole pixels so the 3px plate/1px seam rasterizes without subpixel antialias.
+		node.style.lineHeight = '20px';
 	});
 	const box = (await bubble.boundingBox())!;
 	const rightRuns = await pixelRuns(page, {
