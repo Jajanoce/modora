@@ -263,7 +263,7 @@
 			</div>
 			{#if showOverlayBtn}
 				<button class="toolbar-icon overlay-btn accent" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
-					<Icon name="monitor" size={15} />
+					<Icon name="overlay" size={15} />
 				</button>
 			{/if}
 			<button class="toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info" title="App info">

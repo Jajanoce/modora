@@ -12,7 +12,7 @@
 
 <div class="top-left-buttons">
 	<button class="toolbar-icon" onclick={() => photomodeStore.enter()} aria-label="Open photo mode">
-		<Icon name="camera" size={16} />
+		<Icon name="photo" size={16} />
 	</button>
 	{#if onOpenMemoryGraph}
 		<button class="toolbar-icon" onclick={onOpenMemoryGraph} aria-label="Open memory graph">

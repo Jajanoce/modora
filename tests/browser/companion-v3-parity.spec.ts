@@ -237,7 +237,7 @@ test('S19 menu floats right-aligned without a box and lights the corner with a r
 	await expect(scrim(page)).toHaveCount(0);
 	await control.click();
 	await expect(control).toHaveAttribute('aria-expanded', 'true');
-	await expect(control.locator('svg')).toHaveClass(/lucide-x/);
+	await expect(control.locator('svg')).toHaveAttribute('data-icon', 'x');
 	expect(await labels(menuItems(page))).toEqual(['Settings', 'Camera settings', 'Theme: System', 'Enter AR', 'Quit Modora']);
 	const menuBoxes = (await Promise.all((await menuItems(page).all()).map((b) => b.boundingBox()))) as Box[];
 	const triggerBox = (await control.boundingBox())!;

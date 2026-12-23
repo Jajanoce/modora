@@ -58,7 +58,7 @@ test('S19 menu stacks right under ✕, dismisses and keeps real handlers and foc
 	const item = (name: string | RegExp) => toolbar(page).getByRole('button', { name, exact: typeof name === 'string' });
 	await control.click();
 	await expect(control).toHaveAttribute('aria-expanded', 'true');
-	await expect(control.locator('svg')).toHaveClass(/lucide-x/);
+	await expect(control.locator('svg')).toHaveAttribute('data-icon', 'x');
 	expect(await control.evaluate((el) => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderTop])).toEqual([
 		'rgb(255, 90, 31)', '1px solid rgb(22, 22, 21)'
 	]);

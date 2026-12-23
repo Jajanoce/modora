@@ -20,7 +20,7 @@
 		{#if isExpanded}
 			<Icon name="x" size={20} />
 		{:else}
-			<Icon name="message-circle" size={20} />
+			<Icon name="chat" size={20} />
 		{/if}
 	</span>
 </button>
