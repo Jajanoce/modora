@@ -245,18 +245,21 @@ test('V32-4 Companion menu keeps real actions, adds Quit-only separator and no S
 	await expect.poll(calls).toContain('quit_app');
 });
 
-test('PRESERVE V32-4 overlay wake stays legacy and non-Tauri menu keeps four items without separator', async ({ page }) => {
+test('PRESERVE V32-4 overlay wake uses the V3.2 recipe and non-Tauri menu keeps four items without separator', async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await openApp(page, { keepScreenAwake: true });
 	await page.goto('/overlay');
 	await waitForHydration(page);
-	const overlayWake = page.locator('.wake-indicator');
+	const overlayWake = page.locator('.overlay-wake-status .wake-indicator');
 	await expect(overlayWake).toBeVisible();
-	const overlayClass = await overlayWake.getAttribute('class');
-	expect(overlayClass).toContain('btn btn-secondary btn-sm');
-	expect(overlayClass).not.toContain('wake-indicator--companion');
-	expect(await read(overlayWake, ['font-size', 'padding', 'background-color'])).toEqual({ fontSize: '13px', padding: '3px 9px', backgroundColor: 'rgb(243, 242, 238)' });
+	expect(await overlayWake.getAttribute('class')).toContain('wake-indicator--companion');
+	expect(await read(overlayWake, ['font-size', 'padding', 'background-color', 'color', 'border-top', 'box-shadow'])).toEqual({
+		fontSize: '9.5px', padding: '5px 8px', backgroundColor: 'rgb(255, 255, 255)', color: 'rgb(127, 123, 114)', borderTop: '1px solid rgb(22, 22, 21)',
+		boxShadow: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px'
+	});
+	const overlayWakeBox = (await overlayWake.boundingBox())!;
+	expect([overlayWakeBox.x, overlayWakeBox.y]).toEqual([16, 46]);
 
 	await page.goto('/app');
 	await waitForHydration(page);

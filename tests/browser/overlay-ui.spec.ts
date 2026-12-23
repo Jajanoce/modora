@@ -53,8 +53,8 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 });
 
 for (const theme of [
-	{ mode: 'light', paper: 'rgb(255, 255, 255)', field: 'rgb(243, 242, 238)', ink: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', focus: 'rgb(22, 22, 21)' },
-	{ mode: 'dark', paper: 'rgb(42, 42, 39)', field: 'rgb(53, 53, 48)', ink: 'rgb(207, 203, 194)', shadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px', focus: 'rgb(255, 110, 56)' }
+	{ mode: 'light', paper: 'rgb(255, 255, 255)', field: 'rgb(243, 242, 238)', ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset', focus: 'rgb(22, 22, 21)' },
+	{ mode: 'dark', paper: 'rgb(42, 42, 39)', field: 'rgb(53, 53, 48)', ink: 'rgb(207, 203, 194)', edge: 'rgb(60, 59, 54)', zInk: 'rgb(207, 203, 194)', shadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px', cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset', focus: 'rgb(255, 110, 56)' }
 ]) {
 	test(`overlay chrome uses Modora recipes in ${theme.mode}`, async ({ page }) => {
 		await page.addInitScript(({ mode, withoutAvatar }) => {
@@ -82,7 +82,10 @@ for (const theme of [
 		await expect(camera).toHaveCSS('outline-offset', '3px');
 		await camera.press('Enter');
 		const panel = page.getByRole('dialog', { name: 'Camera settings' });
-		await expectFrame(panel, theme.paper);
+		await expect(panel).toHaveCSS('border-radius', '0px');
+		await expect(panel).toHaveCSS('border-top', `1px solid ${theme.edge}`);
+		await expect(panel).toHaveCSS('background-color', theme.paper);
+		await expect(panel).toHaveCSS('box-shadow', theme.cardShadow);
 		await expect(panel).toHaveCSS('backdrop-filter', 'none');
 		await expect(panel.getByRole('button', { name: 'Reset camera' })).toBeDisabled();
 		const zoom = panel.getByRole('slider', { name: /Zoom/ });
@@ -574,6 +577,7 @@ type DockTheme = {
 	l3: string;
 	l4: string;
 	edge: string;
+	zInk: string;
 	inEdge: string;
 	ink: string;
 	ink2: string;
@@ -583,13 +587,13 @@ type DockTheme = {
 const dockThemes: DockTheme[] = [
 	{
 		mode: 'light', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', l4: 'rgb(228, 225, 216)',
-		edge: 'rgb(22, 22, 21)', inEdge: '1px solid rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)',
+		edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', inEdge: '1px solid rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)',
 		ink2: 'rgb(85, 82, 75)', onSignal: 'rgb(22, 22, 21)',
 		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset'
 	},
 	{
 		mode: 'dark', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', l4: 'rgb(69, 68, 63)',
-		edge: 'rgb(60, 59, 54)', inEdge: '1px solid rgba(236, 234, 228, 0.16)', ink: 'rgb(236, 234, 228)',
+		edge: 'rgb(60, 59, 54)', zInk: 'rgb(207, 203, 194)', inEdge: '1px solid rgba(236, 234, 228, 0.16)', ink: 'rgb(236, 234, 228)',
 		ink2: 'rgb(168, 165, 155)', onSignal: 'rgb(17, 17, 16)',
 		shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset'
 	}
@@ -684,7 +688,7 @@ for (const theme of dockThemes) {
 		expect(Math.abs(popBox.x + popBox.width / 2 - 640)).toBeLessThanOrEqual(1);
 		expect(Math.abs(popBox.y + popBox.height - (800 - 82))).toBeLessThanOrEqual(1);
 		await expect(pop).toHaveCSS('background-color', theme.l2);
-		await expect(pop).toHaveCSS('border-top', `1px solid ${theme.edge}`);
+		await expect(pop).toHaveCSS('border-top', `1px solid ${theme.zInk}`);
 		await expect(pop).toHaveCSS('box-shadow', theme.shadow);
 		await expect(pop).toHaveCSS('border-radius', '0px');
 		await expect(pop.getByText('Say something to Modora.', { exact: true })).toBeVisible();
@@ -708,7 +712,7 @@ for (const theme of dockThemes) {
 		await expect(pop).toBeVisible();
 		await page.setViewportSize({ width: 390, height: 800 });
 		const narrowBox = (await pop.boundingBox())!;
-		expect(Math.abs(narrowBox.width - 342)).toBeLessThanOrEqual(1);
+		expect(Math.abs(narrowBox.width - 350)).toBeLessThanOrEqual(1);
 		expect(Math.abs(narrowBox.x + narrowBox.width / 2 - 195)).toBeLessThanOrEqual(1);
 		expect(Math.abs(narrowBox.y + narrowBox.height - (800 - 82))).toBeLessThanOrEqual(1);
 		await page.getByRole('button', { name: 'Collapse chat', exact: true }).click();

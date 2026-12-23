@@ -53,7 +53,7 @@ async function addMessages(page: Page, count = 3) {
 }
 
 async function visibleMessages(page: Page) {
-	return page.locator('.message, .speech-bubble-container').evaluateAll((els) =>
+	return page.locator('.chat-window .message').evaluateAll((els) =>
 		els.filter((el) => {
 			const check = (el as HTMLElement & { checkVisibility?: (o?: object) => boolean }).checkVisibility;
 			if (check) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
@@ -722,14 +722,16 @@ for (const side of ['left', 'right'] as const) {
 		expect(await visibleMessages(page), 'immersive before send').toBe(0);
 		const finish = await holdChatReply(page, reply);
 		const input = await sendFromComposer(page, 'T9l question from immersive');
-		await expect(page.locator('.speech-bubble-container .z-typing-dots')).toHaveCount(1);
-		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
-		expect(await visibleMessages(page), 'immersive while typing').toBe(0);
+		const latest = page.locator('.speech-bubble-container');
+		await expect(latest.locator('.z-typing-dots')).toHaveCount(1);
+		await expect(latest).toBeVisible();
+		expect(await visibleMessages(page), 'immersive while typing history').toBe(0);
 		finish();
 		await expect(input).not.toHaveAttribute('readonly', '');
 		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
-		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
-		expect(await visibleMessages(page), 'immersive after reply').toBe(0);
+		await expect(latest.locator('.message')).toContainText(reply);
+		await expect(latest).toBeVisible();
+		expect(await visibleMessages(page), 'immersive after reply history').toBe(0);
 		if (captureDir && side === 'right') await captureThemes(page, `${captureDir}/immersive`);
 
 		const restored = await recordTransition(page, { mode: 'sidebar' });
@@ -749,11 +751,14 @@ for (const side of ['left', 'right'] as const) {
 		const finish = await holdChatReply(page, reply);
 		const input = await sendFromComposer(page, 'T9l question from full');
 		await expect(page.locator('.chat-window .message.assistant.typing')).toHaveCount(1);
-		expect(await visibleMessages(page), 'full while typing').toBe(0);
+		await expect(page.locator('.speech-bubble-container .z-typing-dots')).toHaveCount(1);
+		await expect(page.locator('.speech-bubble-container')).toBeVisible();
+		expect(await visibleMessages(page), 'full while typing history').toBe(0);
 		finish();
 		await expect(input).not.toHaveAttribute('readonly', '');
 		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
-		expect(await visibleMessages(page), 'full after reply').toBe(0);
+		await expect(page.locator('.speech-bubble-container .message')).toContainText(reply);
+		expect(await visibleMessages(page), 'full after reply history').toBe(0);
 
 		expect(await recordTransition(page, 'split')).toEqual([4, 4, 4, 4]);
 		await expect(page.locator('.split-btn')).toHaveAttribute('data-state', '50-50');

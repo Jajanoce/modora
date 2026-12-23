@@ -274,6 +274,8 @@
 	function handleCharacterClick() {
 		overlayStore.activate();
 	}
+
+	async function closeQuickChat() { overlayStore.setChatExpanded(false); await tick(); document.querySelector<HTMLButtonElement>('button[aria-label="Open chat"]')?.focus(); }
 </script>
 
 <svelte:window onkeydown={async event => {
@@ -284,7 +286,7 @@
 }} />
 <ScreenWakeLock />
 <McpConfirmDialog />
-<div class="overlay-wake-status"><WakeLockIndicator /></div>
+<div class="overlay-wake-status"><WakeLockIndicator companion /></div>
 <div class="overlay-container">
 	<!-- VRM Scene (fills the overlay) - locked to prevent rotation when dragging -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -395,7 +397,7 @@
 	<!-- Quick chat popover above the dock -->
 	{#if chatExpanded}
 		<div class="chat-bar-container" out:pop={{ base: 'translateX(-50%)', y: 10, duration: 180 }}>
-			<QuickChatPopover onSend={handleSend} disabled={chatStore.isLoading} />
+			<QuickChatPopover onSend={handleSend} disabled={chatStore.isLoading} onClose={closeQuickChat} />
 		</div>
 	{/if}
 
@@ -561,12 +563,7 @@
 		color: var(--color-on-signal);
 	}
 
-	.overlay-camera-anchor {
-		position: fixed;
-		top: 0.875rem;
-		right: 3.5rem;
-		z-index: 60;
-	}
+	.overlay-camera-anchor { position: fixed; top: 14px; right: 56px; z-index: 62; width: min(296px, calc(100vw - 80px)); max-height: calc(100vh - 28px); overflow: auto; }
 
 	.chat-controls {
 		position: fixed;
@@ -623,34 +620,19 @@
 		bottom: 82px;
 		left: 50%;
 		transform: translateX(-50%);
-		width: min(380px, calc(100% - 48px));
+		width: min(380px, calc(100% - 40px));
 		z-index: 35;
 		animation: slideUp 0.2s ease-out;
 	}
 
-	/* Shared children keep their markup; these treatments only apply in the overlay. */
-	.overlay-container .overlay-camera-anchor :global(.camera-panel) {
-		width: min(300px, calc(100vw - 6rem));
-		border: var(--z-stroke-width) solid var(--z-ink);
-		border-radius: var(--z-radius);
-		background: var(--z-paper);
-		box-shadow: var(--z-shadow-raised);
-		backdrop-filter: none;
-	}
-	.overlay-camera-anchor :global(:is(.panel-title, .group-label, .control-value)) {
-		font: 800 12px/1.3 var(--font-display);
-	}
-	.overlay-camera-anchor :global(.camera-panel .btn) {
-		border: var(--z-stroke-width) solid var(--z-ink);
-		border-radius: var(--z-radius);
-		background: var(--z-hi);
-		color: var(--color-text);
-		box-shadow: var(--z-shadow-raised);
-	}
-	.overlay-camera-anchor :global(.camera-panel .btn:active:not(:disabled)) {
-		box-shadow: 1px 1px 0 var(--z-shadow);
-		transform: translate(2px, 2px);
-	}
+	/* V3.2 paper card inside the overlay anchor; shared component keeps its markup. */
+	:global(html:has(.overlay-app) .overlay-container .overlay-camera-anchor .camera-panel) { width: 100%; max-height: none; overflow: visible; border: 1px solid var(--edge); border-radius: 0; background: var(--l2); box-shadow: var(--sh-card); backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+	/* V3.2 docked speech bubble: centered above the dock with a square tail. */
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked) { bottom: 112px; max-width: min(340px, 86vw); }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble) { padding: 10px 14px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); font-size: 13px; line-height: 1.5; color: var(--ink); text-align: center; }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble-content) { padding: 0; max-height: 150px; }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .bubble-tail-down) { left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border: 0; border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
 
 	@keyframes slideUp {
 		from {
@@ -663,12 +645,11 @@
 		}
 	}
 
-	.overlay-wake-status { position: fixed; top: 48px; right: 12px; z-index: 70; }
+	.overlay-wake-status { position: fixed; top: 46px; left: 16px; z-index: 5; }
 	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--color-error-bg); border: var(--z-stroke-width) solid var(--color-error-text); color: var(--color-error-text); box-shadow: var(--z-shadow-raised); font-size: 13px; z-index: 100; }
 	@media (hover: none), (pointer: coarse) { .rail-btn { opacity: 1; pointer-events: auto; width: 44px; height: 44px; } .overlay-camera-anchor { right: 68px; } }
 	@media (prefers-reduced-motion: reduce) {
-		.rail-btn, .overlay-frame, .resize-tab,
-		.overlay-camera-anchor :global(.camera-panel .btn) { transition: none; }
+		.rail-btn, .overlay-frame, .resize-tab { transition: none; }
 		.chat-bar-container, .overlay-container .overlay-camera-anchor :global(.camera-panel) { animation: none; }
 	}
 </style>

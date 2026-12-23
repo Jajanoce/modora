@@ -142,8 +142,10 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	for (const name of ['Attach an image', 'Voice input']) {
 		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '1px solid rgb(22, 22, 21)');
 	}
-	if (mode === 'bubble') {
-		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
+	if (floating) {
+		const latest = page.locator('.speech-bubble-container');
+		await expect(latest).toBeVisible();
+		await expect(latest.locator('.message')).toContainText('Hello again!');
 	}
 	if (mode === 'sidebar') {
 		const panel = page.getByRole('region', { name: 'Chat window' });
@@ -176,7 +178,9 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		await expect.soft(caption).toBeHidden();
 		await expect(page.locator('.companion-avatar-plate')).toHaveCount(0);
 		await expect(layoutButton).toBeHidden();
-		await expect(page.locator('.speech-bubble-container')).toBeHidden();
+		const narrowBubble = page.locator('.speech-bubble-container');
+		await expect(narrowBubble).toBeVisible();
+		await expect(narrowBubble).toHaveCSS('bottom', '152px');
 	}
 	// Opt-in review captures use a fresh context and the mocked reply above.
 	{

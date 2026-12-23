@@ -126,7 +126,12 @@
 		}
 	});
 
-	const showBubble = $derived(displayStore.chatDisplayMode === 'bubble');
+	// D1: latest-response bubble is eligible in Immersive and full avatar only;
+	// docked layouts keep their history panel. The projection can only hide it.
+	const showBubble = $derived(
+		displayStore.chatDisplayMode === 'bubble' ||
+			(displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full')
+	);
 	// A bubble with real content: non-empty text or a visible typing indicator, the
 	// same condition that renders it natively. The projection can only hide one.
 	const hasRealContent = $derived(Boolean(latestResponse || (isTyping && typingDotsVisible)));
@@ -368,9 +373,8 @@
 			<!-- Floating Stat Indicators -->
 			<FloatingStatIndicators />
 
-		<!-- Floating Speech Bubble. S19/T9l: never visible in Immersive or Avatar
-		     completo; kept mounted so the shared SpeechBubble and the Mod Host
-		     bubble projection contract stay intact on this route. -->
+		<!-- Floating Speech Bubble. D1: shown as the latest response in Immersive and
+		     full avatar, never as message history; kept gated by the Mod Host projection. -->
 		<!-- Speech Bubble (shows latest response, click to dismiss) -->
 			{#if showBubble && (latestResponse || (isTyping && typingDotsVisible))}
 			<SpeechBubble
@@ -546,10 +550,20 @@
 		opacity: 0.7;
 	}
 
-	/* S19/T9l: Immersive and full avatar keep only the toolbars, stage and composer.
-	   The Companion floating bubble is hidden here rather than unmounted; the
-	   shared SpeechBubble and Mod Host bubble projection contract use this route. */
-	.app-container :global(.speech-bubble-container) { display: none; }
+	/* D1: the latest-response bubble follows the V3.2 centered card over the composer in Immersive/full. */
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: 50% !important; right: auto !important; bottom: 160px; transform: translateX(-50%); z-index: 10; width: max-content; max-width: min(440px, calc(100% - 48px)); pointer-events: auto; text-align: left; }
+	.app-container :global(.speech-bubble-container:not(.docked)::after) { content: ''; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
+	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: 12px; left: 16px; z-index: 1; pointer-events: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px 16px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: left; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble:hover) { transform: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble-content) { max-height: none; overflow: visible; padding: 16px 0 0; }
+	.app-container :global(.speech-bubble-container:not(.docked) .message) { font: inherit; color: inherit; }
+	.app-container :global(.speech-bubble-container:not(.docked) :is(.z-bubble-seam, .z-bubble-plate, .z-flap, .bubble-tail)) { display: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::before), .app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::after) { display: none; }
+	@media (max-width: 760px) {
+		.app-container :global(.speech-bubble-container:not(.docked)) { bottom: 152px; }
+		.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { max-height: 130px; }
+	}
 
 	.custom-backdrop { background-color: transparent; }
 	/* S19/T9l + T9m: Immersive and Avatar completo have no stage name label; it
