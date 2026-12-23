@@ -149,17 +149,17 @@
 }
 
 /* V32-22b V3.2 onboarding steps: Welcome, Mode, Character (docs/design/modora-v3.2.html). */
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) { padding: 0; gap: 14px; align-items: stretch; }
-.onboarding-modal :is(.mode-step, .character-step) .ob-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; color: var(--ink); }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .ob-lead { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .ob-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 0; }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .ob-actions .right { margin-left: auto; display: flex; gap: 10px; align-items: center; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) :is(.btn-primary, .btn-secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; min-height: 36px; padding: 0 14px; font-family: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--btn-edge); border-radius: 0; cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-primary { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); font-weight: 700; box-shadow: var(--sh-act); }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-secondary { background: var(--l3); border-color: var(--btn-edge); color: var(--ink); box-shadow: var(--sh-btn); }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-primary:hover:not(:disabled) { background: var(--signal-hi, #FF6E38); }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-secondary:hover:not(:disabled) { background: var(--l4); }
-.onboarding-modal :is(.welcome-step, .mode-step, .character-step) :is(.btn-primary, .btn-secondary):active:not(:disabled) { transform: translate(3px, 3px); box-shadow: none; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) { padding: 0; gap: 14px; align-items: stretch; }
+.onboarding-modal :is(.mode-step, .character-step, .avatar-step, .complete-step) .ob-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; color: var(--ink); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .ob-lead { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .ob-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 0; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .ob-actions .right { margin-left: auto; display: flex; gap: 10px; align-items: center; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) :is(.btn-primary, .btn-secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; min-height: 36px; padding: 0 14px; font-family: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--btn-edge); border-radius: 0; cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-primary { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); font-weight: 700; box-shadow: var(--sh-act); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-secondary { background: var(--l3); border-color: var(--btn-edge); color: var(--ink); box-shadow: var(--sh-btn); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-primary:hover:not(:disabled) { background: var(--signal-hi, #FF6E38); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-secondary:hover:not(:disabled) { background: var(--l4); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) :is(.btn-primary, .btn-secondary):active:not(:disabled) { transform: translate(3px, 3px); box-shadow: none; }
 .onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-primary:disabled { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
 .onboarding-modal .welcome-step .ob-hero { display: flex; align-items: flex-end; gap: 18px; background: var(--l1); border: 1px solid var(--hairline); padding: 14px 18px 0; overflow: hidden; min-height: 150px; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; position: relative; }
 .onboarding-modal .welcome-step .ob-hero-logo { flex: none; padding-bottom: 16px; }
@@ -196,3 +196,32 @@ html.dark .onboarding-modal .welcome-step .ob-hero-logo .ob-logo-night { display
 .onboarding-modal .character-step details.adv-details[open] > summary::after { content: "−"; }
 .onboarding-modal .character-step details.adv-details .adv-body { padding: 4px 0 14px; display: flex; flex-direction: column; gap: 14px; }
 @media (max-width: 620px) { .onboarding-modal .mode-step .ob-mode-cards { grid-template-columns: minmax(0, 1fr); } }
+
+/* V32-22c V3.2 onboarding steps: Avatar (+ uploader) and Complete (docs/design/modora-v3.2.html). */
+.onboarding-modal .avatar-step .sel-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal .avatar-step .sel-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 8px; background: var(--l3); border: 1px solid var(--btn-edge); padding: 8px; cursor: pointer; text-align: left; color: var(--ink); box-shadow: var(--sh-btn); transition: transform .08s ease, background .1s ease; }
+.onboarding-modal .avatar-step .sel-card:hover { background: var(--l4); }
+.onboarding-modal .avatar-step .sel-card:active { transform: translate(var(--o-btn), var(--o-btn)); box-shadow: none; }
+.onboarding-modal .avatar-step .sel-card.active { border-color: var(--act-edge); box-shadow: var(--sh-act); }
+.onboarding-modal .avatar-step .sel-card .thumb { height: 92px; background: var(--l1); display: flex; align-items: flex-end; justify-content: center; overflow: hidden; position: relative; color: var(--ink-3); }
+.onboarding-modal .avatar-step .sel-card .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.onboarding-modal .avatar-step .sel-card .nm { font-size: 12.5px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px; color: var(--ink); }
+.onboarding-modal .avatar-step .sel-card .nm small { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .1em; color: var(--ink-3); font-weight: 400; }
+.onboarding-modal .avatar-step .sel-card.add { grid-column: 1 / -1; }
+.onboarding-modal .avatar-step .sel-card.add .thumb { height: 56px; background: transparent; border: 1px dashed var(--in-edge); align-items: center; color: var(--ink-3); }
+.onboarding-modal .avatar-step .ob-uploader-layer { position: absolute; inset: 0; z-index: 2; background: rgba(var(--scrim-ink), .34); display: flex; align-items: center; justify-content: center; padding: 18px; }
+.onboarding-modal .avatar-step .ob-uploader { width: min(420px, 100%); background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-card); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.onboarding-modal .avatar-step .ob-uploader .ou-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; font-weight: 700; color: var(--ink); }
+.onboarding-modal .avatar-step .ob-uploader .ou-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; background: transparent; border: 1px solid transparent; color: var(--ink-3); cursor: pointer; flex-shrink: 0; }
+.onboarding-modal .avatar-step .ob-uploader .ou-close:hover { background: var(--l3); color: var(--ink); }
+.onboarding-modal .avatar-step .ob-uploader .uploader { margin: 0; }
+.onboarding-modal .complete-step .ob-title { font-size: 24px; line-height: 1.15; margin: 0 0 6px; }
+.onboarding-modal .complete-step .ob-hero { display: flex; align-items: flex-end; gap: 18px; background: var(--l1); border: 1px solid var(--hairline); padding: 14px 18px 0; overflow: hidden; min-height: 120px; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; position: relative; }
+.onboarding-modal .complete-step .ob-hero-avatar { flex: none; width: 104px; height: 104px; overflow: hidden; display: flex; align-items: flex-end; justify-content: center; background: var(--l3); color: var(--ink-3); }
+.onboarding-modal .complete-step .ob-hero-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.onboarding-modal .complete-step .ob-hero-copy { padding-bottom: 16px; min-width: 0; }
+.onboarding-modal .complete-step .ob-subtitle { margin: 0; max-width: 360px; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); }
+.onboarding-modal .complete-step .btn-primary { width: 100%; height: 42px; min-height: 42px; }
+.onboarding-modal .complete-step .btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 34px; padding: 0 14px; background: transparent; border: 1px solid transparent; color: var(--ink-2); font-family: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.onboarding-modal .complete-step .btn-ghost:hover:not(:disabled) { background: var(--l3); color: var(--ink); }
+@media (max-width: 767px) { .onboarding-modal .avatar-step .sel-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
