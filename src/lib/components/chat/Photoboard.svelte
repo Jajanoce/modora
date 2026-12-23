@@ -175,159 +175,79 @@
 {#if selected}
  {@const photo = selected}
  <Dialog.Root open={true} onOpenChange={(open) => { if (!open) closeLightbox(); }}>
- <Dialog.Portal><Dialog.Content>
- {#snippet child({ props })}
- <div {...props} class="lightbox">
-  <Dialog.Title class="sr-only">Photo</Dialog.Title>
-  <Dialog.Description class="sr-only">Flip the photo to see its note.</Dialog.Description>
-		<button class="lb-close btn btn-secondary btn-icon" onclick={closeLightbox} aria-label="Close">
-			<Icon name="x" size={18} />
-		</button>
-		<button class="flip-card" class:flipped onclick={() => (flipped = !flipped)} aria-label="Flip photo">
-			<div class="flip-inner">
-				<div class="flip-front">
-					{#if selectedFullUrl}<img src={selectedFullUrl} alt="" />{/if}
-				</div>
-				<div class="flip-back">
-					<div class="back-content">
-						<div class="back-date">{fullDate(photo.createdAt)}</div>
-						{#if photo.note}
-							<p class="back-note">“{photo.note}”</p>
-						{:else}
-							<p class="back-empty">She hasn't said much about this one… yet.</p>
-						{/if}
-					</div>
-				</div>
-			</div>
-		</button>
-		<div class="lb-hint">Click the photo to flip it over</div>
-	</div>
- {/snippet}</Dialog.Content></Dialog.Portal>
+ <Dialog.Portal>
+  <div class="modal-layer lightbox-layer">
+   <Dialog.Overlay class="modal-scrim" />
+   <Dialog.Content>
+    {#snippet child({ props })}
+    <div {...props} class="modal sm lightbox-modal">
+     <Dialog.Title class="sr-only">Photo</Dialog.Title>
+     <Dialog.Description class="sr-only">Flip the photo to see its note.</Dialog.Description>
+     <div class="modal-head">
+      <div>
+       <div class="modal-kicker"><span class="sq"></span><span>Photo</span></div>
+       <h2 class="modal-title">Keepsake · {shortDate(photo.createdAt)}</h2>
+      </div>
+      <button type="button" class="modal-close" onclick={closeLightbox} aria-label="Close"><Icon name="x" size={14} /></button>
+     </div>
+     <div class="modal-body">
+      <button class="lb-card" class:flipped onclick={() => (flipped = !flipped)} aria-label="Flip photo">
+       <div class="flip-inner">
+        <div class="flip-front">
+         <div class="lb-photo">{#if selectedFullUrl}<img src={selectedFullUrl} alt="" />{/if}</div>
+         <span class="lb-date">{fullDate(photo.createdAt)}</span>
+        </div>
+        <div class="flip-back">
+         <span class="lb-date">{fullDate(photo.createdAt)}</span>
+         {#if photo.note}
+          <span class="lb-note">“{photo.note}”</span>
+         {:else}
+          <span class="lb-empty">She hasn't said much about this one… yet.</span>
+         {/if}
+        </div>
+       </div>
+      </button>
+     </div>
+     <div class="modal-foot">
+      <span class="field-hint">Click the photo to flip it over</span>
+      <div class="right">
+       <button type="button" class="btn btn-secondary btn-sm" onclick={() => { void forget(photo.id); closeLightbox(); }}><Icon name="trash" size={13} /><span>Forget this</span></button>
+       <button type="button" class="btn btn-primary btn-sm" onclick={closeLightbox}>Done</button>
+      </div>
+     </div>
+    </div>
+    {/snippet}
+   </Dialog.Content>
+  </div>
+ </Dialog.Portal>
  </Dialog.Root>
 {/if}
 </Dialog.Root>
 
 <style>
-
-	/* Lightbox */
-	.lightbox {
-		position: fixed;
-		inset: 0;
-		background: var(--dialog-backdrop);
-		backdrop-filter: blur(6px);
-		-webkit-backdrop-filter: blur(6px);
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 1rem;
-		z-index: 1100;
-		padding: 2rem;
-		animation: fadeIn 0.2s ease-out;
+	/* Lightbox (V32-20b, docs/design/modora-v3.2.html) */
+	.lightbox-modal .field-hint { margin: 0; font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
+	.lb-card {
+		width: 100%; aspect-ratio: 4 / 3; background: var(--l1); border: 1px solid var(--in-edge);
+		display: flex; align-items: center; justify-content: center; gap: 10px; padding: 18px;
+		text-align: center; cursor: pointer; color: var(--ink); box-shadow: var(--sh-seg);
+		perspective: 1400px; transition: transform .12s ease;
 	}
-
-	@keyframes fadeIn {
-		from { opacity: 0; }
-		to { opacity: 1; }
+	.lb-card:hover { transform: translateY(-2px); }
+	.lb-card.flipped { background: var(--l2); border-color: var(--signal); }
+	.flip-inner { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform .55s cubic-bezier(.4, .15, .2, 1); }
+	.lb-card.flipped .flip-inner { transform: rotateY(180deg); }
+	.flip-front, .flip-back {
+		position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+		display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center;
 	}
-
-	.lb-close {
-		position: absolute;
-		top: 1.25rem;
-		right: 1.25rem;
-	}
-
-	.flip-card {
-		width: min(82vw, 520px);
-		height: min(72vh, 520px);
-		perspective: 1400px;
-		background: none;
-		border: none;
-		padding: 0;
-		cursor: pointer;
-		animation: pop 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-	}
-
-	.flip-inner {
-		position: relative;
-		width: 100%;
-		height: 100%;
-		transform-style: preserve-3d;
-		transition: transform 0.55s cubic-bezier(0.4, 0.15, 0.2, 1);
-	}
-
-	.flip-card.flipped .flip-inner {
-		transform: rotateY(180deg);
-	}
-
-	.flip-front,
-	.flip-back {
-		position: absolute;
-		inset: 0;
-		backface-visibility: hidden;
-		-webkit-backface-visibility: hidden;
-		border-radius: var(--radius-lg);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		overflow: hidden;
-	}
-
-	.flip-front {
-		background: var(--bg-primary);
-		box-shadow: var(--shadow-xl);
-	}
-
-	.flip-front img {
-		max-width: 100%;
-		max-height: 100%;
-		object-fit: contain;
-	}
-
-	.flip-back {
-		transform: rotateY(180deg);
-		background: var(--bg-primary);
-		box-shadow: var(--shadow-xl);
-		padding: 2rem;
-	}
-
-	.back-content {
-		text-align: center;
-		max-width: 90%;
-	}
-
-	.back-date {
-		font-size: 0.85rem;
-		font-weight: 600;
-		color: var(--text-secondary);
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		margin-bottom: 1.25rem;
-	}
-
-	.back-note {
-		font-size: 1.15rem;
-		line-height: 1.6;
-		color: var(--text-primary);
-		font-style: italic;
-		margin: 0;
-	}
-
-	.back-empty {
-		font-size: 1rem;
-		color: var(--text-tertiary);
-		font-style: italic;
-		margin: 0;
-	}
-
-	.lb-hint {
-		color: var(--text-secondary);
-		font-size: 13px;
-	}
-
+	.flip-back { transform: rotateY(180deg); }
+	.lb-photo { flex: 1 1 auto; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; }
+	.lb-photo img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+	.lb-date { font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+	.lb-note { font-size: 13.5px; line-height: 1.5; color: var(--ink); }
+	.lb-empty { font-size: 12.5px; color: var(--ink-3); font-style: italic; }
 	@media (prefers-reduced-motion: reduce) {
-		.flip-inner {
-			transition: none;
-		}
+		.lb-card, .flip-inner { transition: none; }
 	}
 </style>
