@@ -1256,11 +1256,14 @@ for (const theme of ['light', 'dark'] as const) {
 		});
 		await expect(card).toHaveCSS('background-color', paper);
 		await expect(card).toHaveCSS('box-shadow', shadow);
-		await expect(file).toHaveCSS('border-top-width', '2px');
-		await file.focus();
-		await expect(file).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);
-		await expect(file).toHaveCSS('outline-offset', '3px');
-		await file.blur();
+		const drop = page.locator('.data-management .drop');
+		await expect(drop).toHaveCSS('border-top-width', '1px');
+		await expect(drop).toHaveCSS('border-top-style', 'dashed');
+		const choose = page.getByRole('button', { name: /Choose file/ });
+		await choose.focus();
+		await expect(choose).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);
+		await expect(choose).toHaveCSS('outline-offset', '3px');
+		await choose.blur();
 		await snap(page, `T7c-data-${dark ? 'night' : 'day'}.png`);
 	});
 
