@@ -463,39 +463,39 @@ for (const theme of ['light', 'dark'] as const) {
 		await page.getByRole('tab', { name: 'Sessions', exact: true }).focus();
 		await page.keyboard.press('Enter');
 		const sessionTabs = page.getByRole('tablist', { name: 'Session views' });
-		await expect(sessionTabs).toHaveCSS('border-top-width', '2px');
-		await expect(sessionTabs).toHaveCSS('border-top-color', dark ? 'rgb(207, 203, 194)' : 'rgb(22, 22, 21)');
-		await expect(sessionTabs).toHaveCSS('background-color', l3);
+		await expect(sessionTabs).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(sessionTabs).toHaveCSS('padding', '0px');
+		await expect(sessionTabs).toHaveCSS('border-bottom-color', hairline);
 		const currentTab = page.getByRole('tab', { name: 'Current', exact: true });
 		await expect(currentTab).toHaveAttribute('aria-selected', 'true');
-		await expect(currentTab).toHaveCSS('background-color', 'rgb(255, 90, 31)');
-		await expect(currentTab).toHaveCSS('box-shadow', `${seam} 2px 2px 0px 0px`);
+		await expect(currentTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(currentTab).toHaveCSS('color', ink);
 		await currentTab.focus();
 		await expect(currentTab).toHaveCSS(
 			'outline',
 			`${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`
 		);
 		await expect(currentTab).toHaveCSS('outline-offset', '3px');
-		const sessionSections = page.locator('.memory-inspector .settings-section');
+		const sessionSections = page.locator('.sessions-view .settings-section');
 		await expect(sessionSections).toHaveCount(1);
 		const currentSection = sessionSections.first();
 		await expect(currentSection.getByRole('heading', { name: 'Current session', exact: true })).toBeVisible();
-		const turns = currentSection.locator('.records li');
+		const turns = currentSection.locator('.turn-list .turn-item');
 		await expect(turns).toHaveCount(1);
 		await expect(turns.first()).toContainText('A saved turn');
-		const turnMeta = turns.first().locator('.metadata');
+		const turnMeta = turns.first().locator('.tn-meta');
 		await expect(turnMeta).toHaveCSS('font-family', /JetBrains Mono/);
-		await expect(turnMeta).toHaveCSS('font-size', '11.5px');
+		await expect(turnMeta).toHaveCSS('font-size', '10px');
 		await expect(turnMeta).toHaveCSS('color', ink3);
-		await expect(turns.first()).toHaveCSS('border-bottom-width', '0px');
+		await expect(turns.first()).toHaveCSS('border-top-width', '1px');
 		await capture(page, `memory-sessions-${theme}`);
 		await page.getByRole('tab', { name: 'Saved', exact: true }).click();
 		await expect(currentSection.getByRole('heading', { name: 'Saved sessions', exact: true })).toBeVisible();
-		const savedRows = currentSection.locator('.records li');
+		const savedRows = currentSection.locator('.session-list .session-item');
 		await expect(savedRows).toHaveCount(1);
 		await expect(savedRows.first()).toContainText('We talked about tea.');
 		await expect(savedRows.first().locator('h4')).toHaveCSS('font-size', '13px');
-		await expect(savedRows.first().locator('h4')).toHaveCSS('font-weight', '500');
+		await expect(savedRows.first().locator('h4')).toHaveCSS('font-weight', '600');
 		await expect(savedRows.first().locator('h4')).toHaveCSS('color', ink);
 		const topicChips = savedRows.first().locator('.tagchip');
 		await expect(topicChips).toHaveText('tea');
@@ -505,7 +505,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(topicChips).toHaveCSS('border-radius', '0px');
 		await expect(topicChips).toHaveCSS('background-color', l3);
 		await expect(topicChips).toHaveCSS('border-top-color', inEdge);
-		await expect(savedRows.first().locator('.metadata')).toContainText('1 messages');
+		await expect(savedRows.first().locator('.sm-meta')).toContainText('1 messages');
 		await capture(page, `memory-sessions-saved-${theme}`);
 		await page.setViewportSize({ width: 390, height: 844 });
 		expect(await outsideContent(page)).toEqual([]);
@@ -540,21 +540,19 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(advanced).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 		await expect(advanced).toHaveCSS('box-shadow', 'none');
 		const summary = advanced.locator('summary');
-		await expect(summary).toHaveCSS('background-color', l1);
-		await expect(summary).toHaveCSS('border-top-width', '1px');
-		await expect(summary).toHaveCSS('border-top-color', hairline);
-		await expect(summary).toHaveCSS('border-left-width', '3px');
-		await expect(summary).toHaveCSS('border-left-color', 'rgb(255, 90, 31)');
+		await expect(summary).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(summary).toHaveCSS('border-top-width', '0px');
+		await expect(summary).toHaveCSS('border-left-width', '0px');
 		await expect(summary).toHaveCSS('font-family', /JetBrains Mono/);
 		await expect(summary).toHaveCSS('font-size', '11px');
 		await expect(summary).toHaveCSS('font-weight', '700');
 		await expect(summary).toHaveCSS('text-transform', 'uppercase');
 		await expect(summary).toHaveCSS('color', ink);
-		await expect(advanced.locator(':scope > p')).toHaveCSS('font-size', '12.5px');
-		await expect(advanced.locator(':scope > p')).toHaveCSS('color', ink2);
+		await expect(advanced.locator(':scope > p')).toHaveCSS('font-size', '12px');
+		await expect(advanced.locator(':scope > p')).toHaveCSS('color', ink3);
 		await summary.click();
 		await expect(advanced).toHaveAttribute('open', '');
-		const stateSection = page.locator('.settings-section').filter({
+		const stateSection = page.locator('.adv-panel').filter({
 			has: page.getByRole('heading', { name: 'Character state', exact: true })
 		});
 		await expect(stateSection.getByRole('heading', { name: 'Character state', exact: true })).toBeVisible();
@@ -566,7 +564,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(stateSection.locator('dd').first()).toHaveCSS('color', ink);
 		await capture(page, `memory-settings-${theme}`);
 		await page.getByRole('tab', { name: 'Parser test', exact: true }).click();
-		const parserSection = page.locator('.settings-section').filter({
+		const parserSection = page.locator('.adv-panel').filter({
 			has: page.getByRole('heading', { name: 'Response parser', exact: true })
 		});
 		await expect(parserSection.getByRole('heading', { name: 'Response parser', exact: true })).toBeVisible();
@@ -576,22 +574,22 @@ for (const theme of ['light', 'dark'] as const) {
 		for (const label of await parser.locator('label').all()) {
 			await expect(label).toHaveCSS('font-family', /JetBrains Mono/);
 			await expect(label).toHaveCSS('font-size', '10px');
-			await expect(label).toHaveCSS('letter-spacing', '1.5px');
+			await expect(label).toHaveCSS('letter-spacing', '1.4px');
 			await expect(label).toHaveCSS('text-transform', 'uppercase');
 			await expect(label).toHaveCSS('color', ink3);
 		}
-		await expect(parser.locator('.hint')).toHaveCSS('font-size', '12.5px');
+		await expect(parser.locator('.hint')).toHaveCSS('font-size', '12px');
 		await expect(parser.locator('.hint')).toHaveCSS('color', ink3);
 		await parser.getByRole('button', { name: 'Parse sample', exact: true }).click();
 		const pre = parser.locator('pre');
 		await expect(pre).toBeVisible();
 		await expect(pre).toHaveCSS('background-color', l1);
-		await expect(pre).toHaveCSS('border-left-width', '3px');
-		await expect(pre).toHaveCSS('border-left-color', 'rgb(255, 90, 31)');
+		await expect(pre).toHaveCSS('border-left-width', '1px');
+		await expect(pre).toHaveCSS('border-left-color', inEdge);
 		await expect(pre).toHaveCSS('border-radius', '0px');
 		await expect(pre).toHaveCSS('font-family', /JetBrains Mono/);
 		await expect(pre).toHaveCSS('font-size', '11.5px');
-		await expect(pre).toHaveCSS('color', ink);
+		await expect(pre).toHaveCSS('color', ink2);
 		await page.setViewportSize({ width: 390, height: 844 });
 		expect(await outsideContent(page)).toEqual([]);
 		await capture(page, `memory-settings-narrow-${theme}`);
@@ -663,9 +661,9 @@ test('T9v Memory V3 overrides are independent of Vite style-tag order', async ({
 	for (const theme of ['light', 'dark'] as const) {
 		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 		await expect(page.locator('html')).toHaveCSS('color-scheme', theme);
-		await expect(page.locator('details.advanced > summary')).toHaveCSS('background-color', theme === 'dark' ? 'rgb(31, 31, 29)' : 'rgb(237, 235, 229)');
+		await expect(page.locator('details.advanced > summary')).toHaveCSS('color', theme === 'dark' ? 'rgb(236, 234, 228)' : 'rgb(22, 22, 21)');
 		const probe = await styleOrderProbe(page, settingsProps);
 		expect(probe.beforeOthers).toEqual(probe.afterOthers);
-		expect(probe.afterOthers['details.advanced > summary']![2]).toBe('rgb(255, 90, 31)');
+		expect(probe.afterOthers['details.advanced > summary']![7]).toBe(theme === 'dark' ? 'rgb(236, 234, 228)' : 'rgb(22, 22, 21)');
 	}
 });

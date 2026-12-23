@@ -48,7 +48,7 @@
 	>
 	<label
 		>Raw model response<textarea
-			class="settings-field"
+			class="settings-field mono"
 			bind:value={response}
 			maxlength={20000}
 			rows={7}></textarea></label
@@ -59,13 +59,16 @@
 
 <style>
 	.parser-test { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-	.hint { margin: 0; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; }
-	.samples { display: flex; flex-wrap: wrap; gap: 8px; }
-	.parser-test label { display: flex; flex-direction: column; gap: 7px; margin: 0; color: var(--ink-3); font: 400 10px/1.3 var(--font-display); letter-spacing: 0.15em; text-transform: uppercase; }
+	.hint { margin: 0; color: var(--ink-3); font-size: 12px; line-height: 1.45; }
+	.samples { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 3px 3px 0; }
+	.parser-test label { display: flex; flex-direction: column; gap: 7px; margin: 0; color: var(--ink-3); font: 700 10px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; }
+	.parser-test textarea.settings-field { width: 100%; min-height: 110px; padding: 10px 11px; border: 1px solid var(--in-edge); border-radius: 0; background: var(--l3); color: var(--ink); font: 400 13px/1.5 var(--font-ui); resize: vertical; }
+	.parser-test textarea.settings-field.mono { min-height: 160px; font: 400 12px/1.55 var(--font-display); }
 	.parser-test > :global(.btn) { align-self: flex-start; }
+	.parser-test > :global(.btn-primary) { height: 36px; min-height: 36px; padding: 0 14px; font-size: 12.5px; font-weight: 700; }
 	.parser-test pre {
-		margin: 0; padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 320px;
-		border: 1px solid var(--hairline); border-left: 3px solid var(--color-signal); border-radius: 0;
-		background: var(--l1); color: var(--ink); font: 400 11.5px/1.5 var(--font-display);
+		margin: 0; padding: 11px 12px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 240px;
+		border: 1px solid var(--in-edge); border-radius: 0;
+		background: var(--l1); color: var(--ink-2); font: 400 11.5px/1.6 var(--font-display);
 	}
 </style>

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Fact, FactCategory } from '$lib/types/memory';
+	import type { ConversationTurn, Fact, FactCategory, SessionSummary } from '$lib/types/memory';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { Button, Icon } from '$lib/components/ui';
@@ -7,14 +7,16 @@
 	import Tabs from '$lib/components/ui/Tabs.svelte';
 	import SettingsSection from '$lib/components/settings/SettingsSection.svelte';
 	import MemoryFactSummary from '$lib/components/memory/MemoryFactSummary.svelte';
-	import MemoryInspector from '$lib/components/memory/MemoryInspector.svelte';
 	import MemoryGraph from '$lib/components/memory/MemoryGraph.svelte';
 	import MemoryGraphModal from '$lib/components/memory/MemoryGraphModal.svelte';
+	import ParserTest from '$lib/components/memory/ParserTest.svelte';
 	import { Tabs as PrimitiveTabs } from 'bits-ui';
 	import { liveQuery } from 'dexie';
 	import { db } from '$lib/db';
 	import { memoryApi } from '$lib/engine/memory';
 	import { deleteFact } from '$lib/services/storage/memory';
+	import { getWorkingMemory } from '$lib/engine/memory-session';
+	import { characterStore } from '$lib/stores/character.svelte';
 	import { rangeProgress } from '$lib/utils/range-progress';
 	import { localPath } from '$lib/config/links';
 	import '../settings-page.css';
@@ -40,6 +42,26 @@
 	let memoryImportance = $state(50);
 	let sessionView = $state('session');
 	let advancedView = $state('state');
+	let sessionTurns = $state<ConversationTurn[]>([]);
+	let sessions = $state<SessionSummary[]>([]);
+	let sessionTotal = $state(0);
+	let sessionPage = $state(0);
+	let sessionLoading = $state(true);
+	let sessionError = $state('');
+	let sessionRetry = $state(0);
+	const charState = $derived(characterStore.state);
+	const stateRows = $derived.by(() => {
+		const rows: [string, string | number][] = [
+			['Name', charState.name],
+			['Mode', charState.appMode === 'companion' ? 'Companion' : 'Dating sim'],
+			['Mood', `${charState.mood.primary} · ${charState.mood.intensity}%`],
+			['Stage', characterStore.stageInfo.name],
+			['Energy', charState.energy],
+			['Conversations', charState.totalInteractions]
+		];
+		if (charState.appMode !== 'companion') rows.push(['Affection', charState.affection], ['Trust', charState.trust], ['Intimacy', charState.intimacy], ['Comfort', charState.comfort], ['Respect', charState.respect]);
+		return rows;
+	});
 	let expanded = $state(false);
 	let selectedId = $state<number | null>(null);
 	let categories = $state<FactCategory[]>(['user', 'relationship', 'shared_experience']);
@@ -101,6 +123,41 @@
 			error: () => {
 				factError = 'Could not load memories from this device.';
 				factLoading = false;
+			}
+		});
+		return () => subscription.unsubscribe();
+	});
+	$effect(() => {
+		void tab;
+		void sessionView;
+		sessionPage = 0;
+	});
+	$effect(() => {
+		if (tab !== 'sessions') return;
+		const saved = sessionView === 'sessions', offset = sessionPage * PAGE_SIZE;
+		void sessionRetry;
+		sessionLoading = true;
+		sessionError = '';
+		const subscription = liveQuery(async () => {
+			if (saved) {
+				const collection = db.sessions.orderBy('startedAt').reverse();
+				return { sessions: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(), total: await collection.count() };
+			}
+			const activeId = getWorkingMemory().currentSessionId ?? (await db.sessions.orderBy('startedAt').reverse().first())?.id;
+			if (activeId === undefined) return { turns: [], total: 0 };
+			const collection = db.conversationTurns.where('sessionId').equals(activeId);
+			return { turns: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(), total: await collection.count() };
+		}).subscribe({
+			next: (data) => {
+				sessionTurns = 'turns' in data ? (data.turns ?? []) : [];
+				sessions = 'sessions' in data ? (data.sessions ?? []) : [];
+				sessionTotal = data.total;
+				sessionLoading = false;
+				if (offset >= data.total && sessionPage > 0) sessionPage = Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1);
+			},
+			error: () => {
+				sessionError = 'Could not load memories from this device.';
+				sessionLoading = false;
 			}
 		});
 		return () => subscription.unsubscribe();
@@ -249,54 +306,53 @@
 				</div>
 			{:else if view === 'sessions'}
 				<div class="sessions-view">
-					<Tabs
-						bind:value={sessionView}
-						items={[
-							{ value: 'session', label: 'Current' },
-							{ value: 'sessions', label: 'Saved' }
-						]}
-						label="Session views"
-					>
-						{#snippet children(session)}<MemoryInspector
-								view={session === 'session' ? 'session' : 'sessions'}
-							/>{/snippet}
-					</Tabs>
+					<div class="inner-tabs">
+						<Tabs bind:value={sessionView} items={[{ value: 'session', label: 'Current' }, { value: 'sessions', label: 'Saved' }]} label="Session views">
+							{#snippet children(sessionTab)}
+								<SettingsSection title={sessionTab === 'session' ? 'Current session' : 'Saved sessions'}>
+									{#snippet actions()}<span class="section-meta">{sessionTotal} {sessionTab === 'session' ? (sessionTotal === 1 ? 'TURN' : 'TURNS') : 'RECORDED'}</span>{/snippet}
+									<p class="field-hint">{sessionTab === 'session' ? 'Saved turns from this run, or the latest saved session after a reload.' : 'Conversation summaries already recorded by the memory engine.'}</p>
+									{#if sessionError}<div role="alert" class="error">{sessionError}<Button size="sm" variant="secondary" onclick={() => sessionRetry++}>Retry</Button></div>
+									{:else if sessionLoading}<p role="status">Loading memories...</p>
+									{:else if sessionTab === 'session'}
+										{#if !sessionTurns.length}<div class="empty"><b>No saved turns in the current session</b>Send a message and the turn will be recorded here.</div>
+										{:else}<ul class="turn-list">{#each sessionTurns as turn (turn.id)}<li class="turn-item"><p class="tn-meta">{turn.role === 'user' ? 'You' : characterStore.name} · {date(turn.createdAt)}</p><p class="tn-content">{turn.content}</p></li>{/each}</ul>{/if}
+									{:else if !sessions.length}<div class="empty"><b>No sessions saved yet.</b></div>
+									{:else}<ul class="session-list">{#each sessions as item (item.id)}<li class="session-item"><h4>{date(item.startedAt)}</h4><p class="sm-summary">{item.summary || 'No summary recorded yet.'}</p><p class="sm-meta">{item.messageCount} messages · {item.endedAt ? `Last turn ${date(item.endedAt)}` : 'No turns recorded'}</p>{#if item.keyTopics.length}<div class="sm-topics">{#each item.keyTopics as topic}<span class="tagchip">{topic}</span>{/each}</div>{/if}{#if item.emotionalArc}<p class="sm-arc">{item.emotionalArc}</p>{/if}</li>{/each}</ul>{/if}
+									{#if !sessionError && !sessionLoading}<nav class="mem-pager" aria-label="Memory pages"><span>{sessionTotal} {sessionTab === 'session' ? (sessionTotal === 1 ? 'turn' : 'turns') : (sessionTotal === 1 ? 'session' : 'sessions')} · Page {sessionPage + 1} of {Math.max(1, Math.ceil(sessionTotal / PAGE_SIZE))}</span><div class="mp-actions"><Button variant="secondary" size="sm" disabled={sessionPage === 0} onclick={() => sessionPage--}>Previous</Button><Button variant="secondary" size="sm" disabled={(sessionPage + 1) * PAGE_SIZE >= sessionTotal} onclick={() => sessionPage++}>Next</Button></div></nav>{/if}
+								</SettingsSection>
+							{/snippet}
+						</Tabs>
+					</div>
 				</div>
 			{:else}
 				<div class="settings-view">
-					<SettingsSection
-						title="Memory storage"
-						description="Memories are saved on this device and used in future conversations."
-					>
-						<p class="storage-copy">
-							Use Facts to add or remove a memory. Back up or restore your saved data from Data
-							settings.
-						</p>
-						<div class="btn-row">
-							<Button variant="secondary" href={localPath('app', '/settings/data')}
-								>Data settings<Icon name="arrow-right" size={16} /></Button
-							>
-						</div>
+					<SettingsSection title="Memory storage">
+						<p class="field-hint">Memories are saved on this device and used in future conversations.</p>
+						<p class="storage-copy">Use <b>Facts</b> to add or remove a memory. Back up or restore your saved data from Data settings.</p>
+						<div class="btn-row"><Button variant="secondary" href={localPath('app', '/settings/data')}>Data settings<Icon name="arrow-right" size={16} /></Button></div>
 					</SettingsSection>
-					<details class="advanced">
-						<summary>Advanced</summary>
-						<p>
-							Inspect character state or test how a response is parsed. These tools do not change your
-							saved state.
-						</p>
-						<Tabs
-							bind:value={advancedView}
-							items={[
-								{ value: 'state', label: 'State' },
-								{ value: 'test', label: 'Parser test' }
-							]}
-							label="Advanced memory tools"
-						>
-							{#snippet children(tool)}<MemoryInspector
-									view={tool === 'state' ? 'state' : 'test'}
-								/>{/snippet}
-						</Tabs>
-					</details>
+					<div class="advanced-card">
+						<details class="advanced">
+							<summary>Advanced</summary>
+							<p class="field-hint">Inspect character state or test how a response is parsed. These tools do not change your saved state.</p>
+							<div class="inner-tabs advanced-tabs">
+								<Tabs bind:value={advancedView} items={[{ value: 'state', label: 'State' }, { value: 'test', label: 'Parser test' }]} label="Advanced memory tools">
+									{#snippet children(tool)}
+										<div class="adv-panel">
+											<div class="section-header-outside">
+												<div class="section-title-group"><span class="section-index">01</span><h3 class="section-label">{tool === 'state' ? 'Character state' : 'Response parser'}</h3></div>
+												{#if tool === 'state'}<span class="section-meta">READ ONLY</span>{/if}
+											</div>
+											<p class="field-hint">{tool === 'state' ? "A read-only view of your companion's current state." : 'Inspect the tags and state changes a sample response would produce.'}</p>
+											{#if tool === 'state'}<dl class="kv">{#each stateRows as [label, value] (label)}<dt>{label}</dt><dd>{value}</dd>{/each}</dl>
+											{:else}<ParserTest />{/if}
+										</div>
+									{/snippet}
+								</Tabs>
+							</div>
+						</details>
+					</div>
 				</div>
 			{/if}
 		{/snippet}
@@ -328,20 +384,20 @@
 		font: 400 13.5px/1.45 var(--font-ui);
 		color: var(--ink-2);
 	}
-	.memory-page .memory-tabs :global(.memory-tabs-list) {
+	.memory-page .memory-tabs :global(.memory-tabs-list), .memory-page :global(.inner-tabs .ui-tabs-list) {
 		display: flex; gap: 4px; margin: 4px 0 26px; padding: 0; flex-wrap: wrap;
 		border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; overflow: visible;
 	}
-	.memory-page .memory-tabs :global(.memory-tab) {
+	.memory-page .memory-tabs :global(.memory-tab), .memory-page :global(.inner-tabs .ui-tab) {
 		flex: none; display: inline-flex; align-items: center; gap: 7px; margin-bottom: -1px; padding: 10px 16px;
 		border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
 		color: var(--ink-3); font: 500 13px/1.45 var(--font-ui); transition: none;
 	}
-	.memory-page .memory-tabs :global(.memory-tab:hover:not([data-state='active'])) { color: var(--ink); background: var(--l1); }
-	.memory-page .memory-tabs :global(.memory-tab[data-state='active']) {
+	.memory-page .memory-tabs :global(.memory-tab:hover:not([data-state='active'])), .memory-page :global(.inner-tabs .ui-tab:hover:not([data-state='active'])) { color: var(--ink); background: var(--l1); }
+	.memory-page .memory-tabs :global(.memory-tab[data-state='active']), .memory-page :global(.inner-tabs .ui-tab[data-state='active']) {
 		color: var(--ink); background: transparent; font-weight: 700; border-bottom-color: var(--signal); box-shadow: none;
 	}
-	.memory-page .memory-tabs :global(.memory-tab:focus-visible) { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+	.memory-page .memory-tabs :global(.memory-tab:focus-visible), .memory-page :global(.inner-tabs .ui-tab:focus-visible) { outline: 3px solid var(--color-focus); outline-offset: 3px; }
 	.memory-page .memory-tabs :global(.memory-tab .count) { font: 600 9.5px/1.3 var(--font-display); color: var(--ink-3); }
 	.memory-page > :global(*) {
 		flex-shrink: 0;
@@ -352,9 +408,6 @@
 	.memory-page :global(.ui-tab-panel) {
 		margin-top: 0;
 		min-width: 0;
-	}
-	.memory-page :global(.ui-tabs-list) {
-		margin: 0 0 22px;
 	}
 	.graph-view {
 		display: grid;
@@ -403,6 +456,18 @@
 		line-height: 1.55;
 		color: var(--ink-2);
 	}
+	.storage-copy b { color: var(--ink); }
+	.turn-list, .session-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+	.turn-item, .session-item { padding: 10px 12px; border: 1px solid var(--in-edge); background: var(--l3); min-width: 0; }
+	.session-list { gap: 12px; }
+	.session-item { display: flex; flex-direction: column; gap: 6px; padding: 12px 13px; }
+	.tn-meta, .sm-meta { margin: 0; color: var(--ink-3); font: 400 10px/1.45 var(--font-display); letter-spacing: 0.06em; }
+	.tn-meta { margin-bottom: 5px; }
+	.tn-content, .sm-summary { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+	.sm-summary { color: var(--ink-2); line-height: 1.55; }
+	.session-item h4 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 600; line-height: 1.35; }
+	.sm-topics { display: flex; flex-wrap: wrap; gap: 6px; }
+	.sm-arc { margin: 0; color: var(--ink-2); font-size: 12px; line-height: 1.45; font-style: italic; }
 	.btn-row {
 		display: flex;
 		flex-wrap: wrap;
@@ -412,8 +477,8 @@
 	}
 	.facts-view { display: flex; flex-direction: column; position: relative; min-width: 0; }
 	.facts-view :global(.settings-group) { display: flex; flex-direction: column; gap: 16px; }
-	.facts-view :global(.section-meta) { color: var(--ink-3); font: 700 9.5px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap; }
-	.facts-view .field-hint { margin: 0; color: var(--ink-3); font: 400 12px/1.45 var(--font-ui); }
+	.facts-view :global(.section-meta), .sessions-view :global(.section-meta), .settings-view :global(.section-meta) { color: var(--ink-3); font: 700 9.5px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap; }
+	.facts-view .field-hint, .sessions-view .field-hint, .settings-view .field-hint { margin: 0; color: var(--ink-3); font: 400 12px/1.45 var(--font-ui); }
 	.facts-view .field-hint.error-text { color: var(--color-error-text); }
 	.selection-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 3px 3px 0; margin-bottom: 14px; }
 	.tagchip { display: inline-block; padding: 3px 7px; border: 1px solid var(--in-edge); border-radius: 0; background: var(--l3); color: var(--ink-2); font: 400 9.5px/1.2 var(--font-display); letter-spacing: 0.1em; text-transform: uppercase; white-space: nowrap; }
@@ -438,16 +503,16 @@
 	.facts-view .react-ghost { display: inline-flex; align-items: center; gap: 5px; padding: 4px 2px; border: 0; border-radius: 0; background: transparent; color: var(--ink-3); font: 400 10px/1.3 var(--font-display); letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; }
 	.facts-view .react-ghost:hover:not(:disabled) { color: var(--color-error-text); }
 	.facts-view .react-ghost:disabled { opacity: 0.64; cursor: not-allowed; }
-	.facts-view .empty { padding: 22px 16px; border: 1px dashed var(--in-edge); border-radius: 0; color: var(--ink-3); font: 400 12.5px/1.5 var(--font-ui); text-align: center; }
-	.facts-view .empty b { display: block; margin-bottom: 3px; color: var(--ink); font-size: 13px; font-weight: 600; }
+	.facts-view .empty, .sessions-view .empty { padding: 22px 16px; border: 1px dashed var(--in-edge); border-radius: 0; color: var(--ink-3); font: 400 12.5px/1.5 var(--font-ui); text-align: center; }
+	.facts-view .empty b, .sessions-view .empty b { display: block; margin-bottom: 3px; color: var(--ink); font-size: 13px; font-weight: 600; }
 	.facts-view .error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 10px 14px; border: 1px solid var(--hairline); border-left: 3px solid var(--danger); border-radius: 0; background: var(--color-error-bg); color: var(--color-error-text); font: 600 12px/1.45 var(--font-ui); }
-	.facts-view .pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); color: var(--ink-3); font-size: 12px; }
-	.facts-view .mp-actions { display: flex; gap: 8px; }
-	.facts-view :global(.btn) { font-size: 12.5px; }
-	.facts-view :global(.btn-sm) { height: 30px; min-height: 30px; padding: 0 10px; font-size: 11.5px; }
+	.facts-view .pagination, .sessions-view .mem-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); color: var(--ink-3); font-size: 12px; }
+	.facts-view .mp-actions, .sessions-view .mp-actions { display: flex; gap: 8px; }
+	.facts-view :global(.btn), .sessions-view :global(.btn), .settings-view :global(.btn) { font-size: 12.5px; }
+	.facts-view :global(.btn-sm), .sessions-view :global(.btn-sm), .settings-view :global(.btn-sm) { height: 30px; min-height: 30px; padding: 0 10px; font-size: 11.5px; }
 	.facts-view .btn-row :global(.btn-primary) { height: 36px; min-height: 36px; padding: 0 14px; font-size: 12.5px; font-weight: 700; }
-	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.memory-page .facts-view .btn-secondary) { background: var(--l3); color: var(--ink); font-weight: 600; }
-	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.memory-page .facts-view .btn-secondary:hover:not(:disabled)) { background: var(--l4); }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.memory-page :is(.facts-view, .sessions-view, .settings-view) .btn-secondary) { background: var(--l3); color: var(--ink); font-weight: 600; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.memory-page :is(.facts-view, .sessions-view, .settings-view) .btn-secondary:hover:not(:disabled)) { background: var(--l4); }
 	.facts-view .sq-range { width: 100%; height: 20px; margin: 0; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; outline: none; }
 	.facts-view .sq-range::-webkit-slider-runnable-track { height: 4px; border-radius: 0; box-shadow: none; background: linear-gradient(to right, var(--signal) var(--settings-slider-progress), var(--l4) var(--settings-slider-progress)); }
 	.facts-view .sq-range::-moz-range-track { height: 4px; border-radius: 0; background: var(--l4); }
@@ -457,39 +522,22 @@
 	.facts-view .sq-range:focus-visible { outline: none; }
 	.facts-view .sq-range:focus-visible::-webkit-slider-thumb, .facts-view .sq-range:focus-visible::-moz-range-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 	@media (max-width: 640px) { .facts-view .filters { grid-template-columns: minmax(0, 1fr); } }
-	.memory-page .advanced {
-		display: block;
-		margin: 0;
-		padding: 0;
-		border: 0;
-		border-radius: 0;
-		background: transparent;
-		box-shadow: none;
-	}
-	.memory-page .advanced > summary {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		min-height: 44px;
-		padding: 10px 14px;
-		border: 1px solid var(--hairline);
-		border-left: 3px solid var(--color-signal);
-		background: var(--l1);
-		color: var(--ink);
-		font: 700 11px/1.3 var(--font-display);
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		cursor: pointer;
-	}
-	.memory-page .advanced > p {
-		margin: 14px 0 0;
-		font-size: 12.5px;
-		line-height: 1.5;
-		color: var(--ink-2);
-	}
-	.memory-page .advanced[open] > summary {
-		margin-bottom: 14px;
-	}
+	.advanced-card { min-width: 0; margin: 0 5px 5px 0; padding: 18px; border: var(--z-stroke-width) solid var(--edge); border-radius: 0; background: var(--l2); box-shadow: var(--sh-card); }
+	.memory-page .advanced { display: block; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+	.memory-page .advanced > summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; color: var(--ink); font: 700 11px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; }
+	.memory-page .advanced > summary::-webkit-details-marker { display: none; }
+	.memory-page .advanced > summary::before { content: '+'; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: none; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink-2); font-size: 12px; }
+	.memory-page .advanced[open] > summary::before { content: '−'; }
+	.settings-view .advanced > .field-hint { margin: 8px 0 0; }
+	.advanced-tabs { margin-top: 14px; }
+	.section-header-outside { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-height: 28px; margin-bottom: 12px; padding-right: 5px; }
+	.section-title-group { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+	.section-index { flex: none; color: var(--color-signal-text); font: 700 11px/1.3 var(--font-display); letter-spacing: 0.08em; }
+	.section-label { margin: 0; color: var(--ink); font: 700 12px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; }
+	.settings-view .adv-panel > .field-hint { margin: 0 0 12px; }
+	.settings-view .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 18px; margin: 0; font-size: 13px; }
+	.settings-view .kv dt { padding-top: 2px; color: var(--ink-3); font: 700 10px/1.4 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; }
+	.settings-view .kv dd { margin: 0; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
 	@media (max-width: 640px) {
 		.graph-view {
 			grid-template-columns: minmax(0, 1fr);
