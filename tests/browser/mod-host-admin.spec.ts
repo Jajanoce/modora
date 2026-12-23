@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, snap, waitForHydration } from './helpers';
 
+const v32CaptureDir = process.env.MODORA_V32_3_CAPTURES;
+
 type AdminStub = {
 	calls: string[];
 	requests: [string, Record<string, unknown> | undefined][];
@@ -276,6 +278,38 @@ test('import errors are shown without adding a package to the list', async ({ pa
 	await expect(page.getByRole('region', { name: 'local.imported-mod', exact: true })).toHaveCount(0);
 });
 
+test('uninstalling a mod requires explicit confirmation with the captured revision and restores focus', async ({ page }) => {
+	await openMods(page);
+	const mod = page.getByRole('region', { name: 'local.example-mod', exact: true });
+	const trigger = mod.getByRole('button', { name: 'Uninstall', exact: true });
+	const dialog = page.getByRole('dialog', { name: 'Uninstall mod?' });
+	const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+	await trigger.click();
+	await expect(dialog).toBeVisible(); await expect(dialog).toContainText('local.example-mod'); await expect(cancel).toBeFocused();
+	if (v32CaptureDir) {
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' }); await page.screenshot({ path: `${v32CaptureDir}/v32-3-mod-uninstall-day.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(/dark/);
+		await page.screenshot({ path: `${v32CaptureDir}/v32-3-mod-uninstall-night.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	}
+	await cancel.click();
+	await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused(); await expect(mod).toHaveCount(1);
+	expect(await adminCalls(page)).not.toContain('mod_host_uninstall');
+	await trigger.click(); await page.keyboard.press('Escape');
+	await expect(dialog).toHaveCount(0); await expect(mod).toHaveCount(1);
+	await trigger.click(); await page.locator('.modal-scrim').click({ position: { x: 4, y: 4 } });
+	await expect(dialog).toHaveCount(0); await expect(mod).toHaveCount(1);
+	await trigger.click();
+	await dialog.getByRole('button', { name: 'Uninstall', exact: true }).evaluate((el) => {
+		(el as HTMLButtonElement).click(); (el as HTMLButtonElement).click();
+	});
+	await expect(mod).toHaveCount(0);
+	expect((await requests(page)).filter(([name]) => name === 'mod_host_uninstall')).toEqual([
+		['mod_host_uninstall', { id: 'local.example-mod', expectedRevision: 4 }],
+	]);
+	await expect.poll(() => page.evaluate(() => !!document.activeElement && document.activeElement !== document.body)).toBe(true);
+});
+
 test('declared settings enforce bounds and only a second purge confirmation deletes data', async ({ page }) => {
 	await openMods(page);
 	const mod = page.getByRole('region', { name: 'local.example-mod', exact: true });
@@ -294,6 +328,7 @@ test('declared settings enforce bounds and only a second purge confirmation dele
 	await mod.getByRole('button', { name: 'Rollback', exact: true }).click();
 	await expect(page.getByRole('alert')).toContainText('No compatible previous version');
 	await mod.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await page.getByRole('dialog', { name: 'Uninstall mod?' }).getByRole('button', { name: 'Uninstall', exact: true }).click();
 	await expect(mod).toHaveCount(0);
 	expect(await adminCalls(page)).not.toContain('mod_host_purge');
 	await page.getByRole('textbox', { name: 'Uninstalled mod ID' }).fill('local.example-mod');

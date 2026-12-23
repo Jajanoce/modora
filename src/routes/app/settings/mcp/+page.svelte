@@ -4,6 +4,7 @@
 	import type { McpAuth, McpServerConfig, McpTransport } from '$lib/types/mcp';
 	import { parseEnvLines, parseQuotedArgs } from '$lib/services/mcp/protocol';
 	import { Button, Icon } from '$lib/components/ui';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import SettingsSection from '$lib/components/settings/SettingsSection.svelte';
 	import Switch from '$lib/components/ui/Switch.svelte';
 
@@ -21,6 +22,7 @@
 	let formInjectResultsAsUser = $state(false);
 	let formAskBeforeRun = $state(true);
 	let formError = $state('');
+	let pendingRemoval = $state<{ id: string; name: string } | null>(null);
 
 	const isEditing = $derived(editingId !== null);
 
@@ -107,6 +109,11 @@
 			mcpStore.addServer({ ...data, enabled: true });
 		}
 		resetForm();
+	}
+
+	function confirmRemoval() {
+		const target = pendingRemoval; pendingRemoval = null;
+		if (target) mcpStore.removeServer(target.id);
 	}
 
 	onMount(() => {
@@ -343,7 +350,7 @@
 							</Button>
 							<Button
 								variant="danger"
-								onclick={() => mcpStore.removeServer(server.id)}
+								onclick={() => (pendingRemoval = { id: server.id, name: server.name })}
 								title="Remove server"
 								aria-label="Remove server"
 							>
@@ -408,6 +415,9 @@
 			{/if}
 		</SettingsSection>
 	{/if}
+	<ConfirmDialog open={pendingRemoval !== null} kicker="MCP" title="Remove server?" confirmLabel="Remove server" danger
+		text={pendingRemoval ? `Remove "${pendingRemoval.name}"? Its saved connection details will be deleted from this device.` : ''}
+		onCancel={() => (pendingRemoval = null)} onConfirm={confirmRemoval} />
 </div>
 
 <style>

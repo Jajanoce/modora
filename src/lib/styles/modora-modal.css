@@ -1,0 +1,26 @@
+/* Modora V3.2 shared modal grammar (docs/design/modora-v3.2.html). V32-18 extends these rules. */
+.modal-layer { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 22px; pointer-events: none; }
+.modal-scrim { position: absolute; inset: 0; pointer-events: auto; background: rgba(var(--scrim-ink), calc(var(--scrim-a) + .14)); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+.modal { position: relative; z-index: 1; width: min(560px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--l2); border: 1px solid var(--edge); border-radius: 0; box-shadow: var(--sh-card); animation: modal-in .16s ease both; }
+@keyframes modal-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.modal.sm { width: min(420px, 100%); }
+.modal.md { width: min(560px, 100%); }
+.modal.lg { width: min(720px, 100%); }
+.modal.xl { width: min(900px, 100%); }
+.modal.ob { width: min(780px, 100%); }
+.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 18px 14px; border-bottom: 1px solid var(--hairline); flex: none; }
+.modal-kicker { font: 700 9.5px/1.3 var(--font-mono); letter-spacing: .16em; text-transform: uppercase; color: var(--signal-text); margin-bottom: 5px; display: flex; align-items: center; gap: 8px; }
+.modal-kicker .sq { width: 7px; height: 7px; background: var(--signal); display: inline-block; }
+.modal-title { margin: 0; font: 700 19px/1.2 var(--font-ui); letter-spacing: -.01em; color: var(--ink); }
+.modal-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--ink-2); line-height: 1.45; }
+.modal-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; flex: none; background: var(--l2); border: 1px solid var(--btn-edge); border-radius: 0; color: var(--ink-2); box-shadow: var(--sh-seg); cursor: pointer; transition: background .1s ease, color .1s ease, transform .08s ease; }
+.modal-close:hover { background: var(--l4); color: var(--ink); }
+.modal-close:active { transform: translate(var(--o-btn), var(--o-btn)); box-shadow: none; }
+.modal-body { padding: 18px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-height: 0; }
+.modal-text { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 18px 16px; border-top: 1px solid var(--hairline); flex: none; flex-wrap: wrap; }
+.modal-foot .right { display: flex; gap: 10px; align-items: center; margin-left: auto; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.modal-foot .left { display: flex; gap: 10px; align-items: center; }
+.dialog-warn { border: 1px solid var(--danger); background: var(--error-surface); color: var(--error-text); padding: 11px 12px; font-size: var(--fs-body); line-height: 1.5; display: flex; gap: 10px; align-items: flex-start; }
+.dialog-info { border: 1px solid var(--in-edge); background: var(--l3); padding: 11px 12px; font-size: var(--fs-body); line-height: 1.5; color: var(--ink-2); }
+@media (prefers-reduced-motion: reduce) { .modal { animation: none; } .modal-close { transition: none; } }

@@ -4,6 +4,7 @@
 	import ZStageArcs from '$lib/components/visual-identity/ZStageArcs.svelte';
 	import FloatingStatIndicators from '$lib/components/ui/FloatingStatIndicators.svelte';
 	import { TopRightButtons, InfoModal, Icon } from '$lib/components/ui';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
@@ -83,6 +84,7 @@
 	// Info modal state
 	let showInfoModal = $state(false);
 	let showBoard = $state(false);
+	let showClearConfirm = $state(false);
 	// Her impression from the latest turn, attached to a kept photo as its note.
 	let lastNewMemory: string | undefined;
 
@@ -261,12 +263,9 @@
 	}
 
 	// Clear lives in the docked top-right toolbar (S19), never in the panel.
-	function handleClearChat() {
-		if (!browser) return;
-		if (confirm('Delete all messages in this chat?')) {
-			chatStore.clearMessages();
-		}
-	}
+	function handleClearChat() { if (!browser) return; showClearConfirm = true; }
+
+	function confirmClearChat() { showClearConfirm = false; chatStore.clearMessages(); }
 
 	const hasVisibleChatMessages = $derived(chatStore.messages.some((msg) => msg.role !== 'system'));
 </script>
@@ -294,6 +293,9 @@
 		<InfoModal onClose={() => showInfoModal = false} />
 	{/if}
 	<McpConfirmDialog />
+	<ConfirmDialog open={showClearConfirm} kicker="Chat" title="Delete all messages?"
+		text="This clears the whole conversation on this device. It cannot be undone."
+		confirmLabel="Clear chat" danger onCancel={() => (showClearConfirm = false)} onConfirm={confirmClearChat} />
 	{#if showBoard}
 		<Photoboard onClose={() => showBoard = false} />
 	{/if}

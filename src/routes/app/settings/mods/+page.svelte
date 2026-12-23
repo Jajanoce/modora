@@ -3,6 +3,7 @@
 	import { createModHostClient, type ModHostResult } from '$lib/services/mod-host/client';
 	import { mapModHostError, modHostErrorMessageKey } from '$lib/services/mod-host/errors';
 	import ConfirmPurge from '$lib/components/mod-host/ConfirmPurge.svelte';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import ImportDialog from '$lib/components/mod-host/ImportDialog.svelte';
 	import ModSettingsForm from '$lib/components/mod-host/ModSettingsForm.svelte';
 	import ProcessControls from '$lib/components/mod-host/ProcessControls.svelte';
@@ -24,6 +25,7 @@
 	let error = $state('');
 	let busy = $state(false);
 	let showImport = $state(false);
+	let pendingUninstall = $state<{ id: string; revision: number; version: string } | null>(null);
 	const installed = (id: string) => snapshot?.mods.some((mod) => mod.id === id) ?? false;
 	let generation = 0;
 	let epoch = 0;
@@ -238,6 +240,13 @@
 			return result.status === 'ok' && current() ? client.list() : result;
 		}, (value) => { snapshot = value; });
 	}
+
+	function requestUninstall(mod: ModView, revision: number) { pendingUninstall = { id: mod.id, revision, version: mod.version }; }
+
+	function confirmUninstall() {
+		const target = pendingUninstall; pendingUninstall = null;
+		if (target) void runSnapshot(() => client.uninstall(target.id, target.revision));
+	}
 </script>
 
 {#snippet importButton()}
@@ -311,7 +320,7 @@
 								<button type="button" class="z-btn z-btn--small" disabled={busy}
 									onclick={() => runSnapshot(() => client.rollback(mod.id, revision))}>Rollback</button>
 								<button type="button" class="z-btn z-btn--small mod-uninstall" disabled={busy}
-									onclick={() => runSnapshot(() => client.uninstall(mod.id, revision))}>Uninstall</button>
+									onclick={() => requestUninstall(mod, revision)}>Uninstall</button>
 							</div>
 						{/if}
 					</div>
@@ -378,6 +387,9 @@
 			</section>
 		{/if}
 	{/if}
+	<ConfirmDialog open={pendingUninstall !== null} kicker="Mods" title="Uninstall mod?" confirmLabel="Uninstall" danger
+		text={pendingUninstall ? `Uninstall ${pendingUninstall.id} ${pendingUninstall.version}? The mod is removed from Mod Host; its stored data and models stay until you purge them.` : ''}
+		onCancel={() => (pendingUninstall = null)} onConfirm={confirmUninstall} />
 </div>
 
 <style>

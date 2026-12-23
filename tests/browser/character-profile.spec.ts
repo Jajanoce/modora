@@ -1,6 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { openApp, waitForHydration, snap } from './helpers';
 
+const captureDir = process.env.MODORA_V32_3_CAPTURES;
+
 // The saved character record, read straight from IndexedDB. Reloading before a
 // write lands races the next page's read, so tests wait on this first.
 function savedCharacter(page: Page) {
@@ -82,6 +84,13 @@ test('the popover and Character settings share live stats and Profile saves edit
 	await modes.getByRole('button', { name: 'Companion', exact: true }).click();
 	const confirm = page.getByRole('dialog', { name: 'Change companion mode?' });
 	await expect(confirm).toBeVisible();
+	await expect(confirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+	if (captureDir) {
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' }); await page.screenshot({ path: `${captureDir}/v32-3-persona-mode-day.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(/dark/);
+		await page.screenshot({ path: `${captureDir}/v32-3-persona-mode-night.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	}
 	await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(modes.getByRole('button', { name: 'Dating sim', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await modes.getByRole('button', { name: 'Companion', exact: true }).click();
@@ -142,11 +151,20 @@ test('a custom system prompt saves, reaches the model, and resets after confirmi
 	await waitForHydration(page);
 	await page.getByRole('button', { name: 'Reset to default', exact: true }).click();
 	const confirm = page.getByRole('dialog', { name: 'Reset system prompt?' });
+	await expect(confirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+	if (captureDir) {
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' }); await page.screenshot({ path: `${captureDir}/v32-3-persona-reset-day.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(/dark/);
+		await page.screenshot({ path: `${captureDir}/v32-3-persona-reset-night.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	}
 	await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(field).toHaveValue('You are {{char}}, a sardonic bard.');
+	await expect(page.getByRole('button', { name: 'Reset to default', exact: true })).toBeFocused();
 	await page.getByRole('button', { name: 'Reset to default', exact: true }).click();
 	await confirm.getByRole('button', { name: 'Reset', exact: true }).click();
 	await expect(field).toHaveValue('');
+	await expect(field).toBeFocused();
 	await expect(page.getByRole('button', { name: 'Start from default', exact: true })).toBeVisible();
 	await expect.poll(async () => (await savedCharacter(page))?.customSystemPrompt).toBe('');
 	await page.reload();
@@ -358,7 +376,7 @@ test('T9p Character preserves the edit guard, blur saves, avatar selection and f
 	const dialogBox = (await confirm.boundingBox())!;
 	expect(dialogBox.x).toBeGreaterThan(0);
 	expect(dialogBox.x + dialogBox.width).toBeLessThan(viewport.width);
-	const backdrop = (await page.locator('.confirm-modal').boundingBox())!;
+	const backdrop = (await page.locator('.modal-scrim').boundingBox())!;
 	expect([backdrop.x, backdrop.y, backdrop.width, backdrop.height]).toEqual([0, 0, viewport.width, viewport.height]);
 	await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(confirm).toHaveCount(0);

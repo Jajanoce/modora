@@ -167,3 +167,31 @@ test('T9q Animations preserves preview playback and upload', async ({ page }) =>
 	await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeEnabled();
 	await expect(page.locator('.anim-row')).toHaveCount(7);
 });
+
+test('T9q custom animation deletion asks for confirmation and keeps the row on cancel', async ({ page }) => {
+	const captureDir = process.env.MODORA_V32_3_CAPTURES;
+	await openApp(page); await page.goto('/app/settings/animations'); await waitForHydration(page);
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/animation-library.svelte.ts'; const { animationLibraryStore } = await import(/* @vite-ignore */ path);
+		await animationLibraryStore.ready;
+		const buffer = await (await fetch('/animations/VRMA_02.vrma')).arrayBuffer();
+		await animationLibraryStore.addFromFile(new File([buffer], 'Test sway.vrma', { type: 'application/octet-stream' }));
+	});
+	const row = page.locator('.anim-row').filter({ has: page.getByRole('button', { name: 'Delete Test sway', exact: true }) });
+	await expect(row).toHaveCount(1);
+	const trigger = row.getByRole('button', { name: 'Delete Test sway', exact: true });
+	await trigger.click();
+	const dialog = page.getByRole('dialog', { name: 'Delete "Test sway"?' });
+	await expect(dialog).toBeVisible(); await expect(dialog).toContainText("This can't be undone.");
+	await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+	if (captureDir) {
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' }); await page.screenshot({ path: `${captureDir}/v32-3-animation-delete-day.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(/dark/);
+		await page.screenshot({ path: `${captureDir}/v32-3-animation-delete-night.png`, animations: 'disabled' });
+		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	}
+	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(trigger).toBeFocused(); await expect(row).toHaveCount(1);
+	await trigger.click(); await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+	await expect(row).toHaveCount(0); await expect(page.locator('.anim-row')).toHaveCount(7);
+});

@@ -81,6 +81,9 @@ test('MCP server settings persist and use the shared responsive controls', async
 	}).toBeLessThanOrEqual(page.viewportSize()!.width);
 	await snap(page, 'mcp-server.png');
 	await page.getByRole('button', { name: 'Remove server', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Remove server?' });
+	await expect(dialog).toBeVisible();
+	await dialog.getByRole('button', { name: 'Remove server', exact: true }).click();
 	await expect(page.getByText('No servers configured. Add one above to get started.')).toBeVisible();
 });
 

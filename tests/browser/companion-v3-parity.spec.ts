@@ -210,11 +210,13 @@ test('S19 clear chat lives in the docked toolbar and works in 50/50 and 70/30', 
 		await expect(panel.getByRole('button', { name: 'Clear chat history' })).toHaveCount(0);
 		const clear = rightButtons(page).first();
 		await expect(clear).toBeEnabled();
-		page.once('dialog', (dialog) => dialog.dismiss());
 		await clear.click();
+		const confirm = page.getByRole('dialog', { name: 'Delete all messages?' });
+		await expect(confirm).toBeVisible();
+		await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await expect(panel.locator('.message')).toHaveCount(4);
-		page.once('dialog', (dialog) => dialog.accept());
 		await clear.click();
+		await confirm.getByRole('button', { name: 'Clear chat', exact: true }).click();
 		await expect(panel.locator('.message')).toHaveCount(0);
 		await addMessages(page, 30);
 		const scrollTop = await panel.locator('.messages').evaluate((el) => el.scrollTop);

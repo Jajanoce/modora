@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { localPath } from '$lib/config/links';
 	import { Button, Icon } from '$lib/components/ui';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import Switch from '$lib/components/ui/Switch.svelte';
 	import { animationLibraryStore, type AnimationEntry } from '$lib/stores/animation-library.svelte';
 	import { MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH } from '$lib/stores/animation-library-parser';
@@ -9,6 +10,7 @@
 	import { removeAnimation } from '$lib/services/animation-actions';
 
 	let { entry }: { entry: AnimationEntry } = $props();
+	let confirmingDelete = $state(false);
 
 	const meta = $derived(
 		[entry.kind === 'emote' ? entry.id : null, entry.durationSec !== undefined ? `${entry.durationSec.toFixed(1)} s` : null]
@@ -22,10 +24,7 @@
 		void goto(localPath('app'));
 	}
 
-	async function remove() {
-		if (!confirm(`Delete "${entry.name}"? This can't be undone.`)) return;
-		await removeAnimation(entry.id);
-	}
+	async function remove() { confirmingDelete = false; await removeAnimation(entry.id); }
 
 	function rename(input: HTMLInputElement) {
 		animationLibraryStore.update(entry.id, { name: input.value });
@@ -55,7 +54,7 @@
 				<Icon name="play" size={14} />Play
 			</Button>
 			{#if entry.kind === 'custom'}
-				<Button variant="ghost" size="sm" onclick={remove} aria-label="Delete {entry.name}">
+				<Button variant="ghost" size="sm" onclick={() => (confirmingDelete = true)} aria-label="Delete {entry.name}">
 					<Icon name="trash" size={14} />Delete
 				</Button>
 			{/if}
@@ -78,6 +77,9 @@
 			onchange={(checked) => animationLibraryStore.update(entry.id, { llmEnabled: checked })}
 		/>
 	</div>
+	<ConfirmDialog open={confirmingDelete} kicker="Animations" title={`Delete "${entry.name}"?`}
+		text="This can't be undone." confirmLabel="Delete" danger
+		onCancel={() => (confirmingDelete = false)} onConfirm={() => void remove()} />
 </div>
 
 <style>

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Dialog } from 'bits-ui';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { goto } from '$app/navigation';
 	import { page as routePage } from '$app/state';
 	import { personaStore } from '$lib/stores/persona.svelte';
@@ -86,27 +86,13 @@
 	</Tabs>
 </div>
 
-<Dialog.Root open={page.modeConfirmOpen} onOpenChange={(open) => { if (!open) page.cancelModeChange(); }}>
-	<Dialog.Portal>
-		<Dialog.Overlay class="confirm-modal" />
-		<Dialog.Content class="confirm-content z-character-dialog">
-			<Dialog.Title class="confirm-title">Change companion mode?</Dialog.Title>
-			<Dialog.Description class="confirm-message">This changes whether relationship progression and events are active. Your companion's name and personality stay the same.</Dialog.Description>
-			<div class="confirm-actions"><Dialog.Close class="btn btn-secondary">Cancel</Dialog.Close><button class="btn btn-primary" onclick={page.confirmModeChange}>Change mode</button></div>
-		</Dialog.Content>
-	</Dialog.Portal>
-</Dialog.Root>
+<ConfirmDialog open={page.modeConfirmOpen} kicker="Character" title="Change companion mode?"
+	text="This changes whether relationship progression and events are active. Your companion's name and personality stay the same."
+	confirmLabel="Change mode" onCancel={page.cancelModeChange} onConfirm={page.confirmModeChange} />
 
-<Dialog.Root open={page.resetPromptOpen} onOpenChange={(open) => (page.resetPromptOpen = open)}>
-	<Dialog.Portal>
-		<Dialog.Overlay class="confirm-modal" />
-		<Dialog.Content class="confirm-content z-character-dialog">
-			<Dialog.Title class="confirm-title">Reset system prompt?</Dialog.Title>
-			<Dialog.Description class="confirm-message">Your custom system prompt will be cleared and the built-in one used again. Personality is not affected.</Dialog.Description>
-			<div class="confirm-actions"><Dialog.Close class="btn btn-secondary">Cancel</Dialog.Close><button class="btn btn-danger" onclick={page.resetCustomSystemPrompt}>Reset</button></div>
-		</Dialog.Content>
-	</Dialog.Portal>
-</Dialog.Root>
+<ConfirmDialog open={page.resetPromptOpen} kicker="System prompt" title="Reset system prompt?"
+	text="Your custom system prompt will be cleared and the built-in one used again. Personality is not affected."
+	confirmLabel="Reset" danger onCancel={() => (page.resetPromptOpen = false)} onConfirm={page.resetCustomSystemPrompt} />
 
 <style>
 	/* The shell owns the frame, columns and section cards; this page only sets its grid placement. */
@@ -138,9 +124,4 @@
 	.character-screen :global(.segmented-control > button[aria-pressed='true']) {
 		border-color: transparent; background: var(--ink); color: var(--l2); font-weight: 700;
 	}
-	:global(.confirm-modal) { position: fixed; inset: 0; z-index: 1100; }
-	:global(.confirm-content) { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1101; width: min(420px, calc(100vw - 32px)); padding: 24px; }
-	:global(.confirm-title) { margin: 0; font-size: 18px; font-weight: 500; color: var(--text-primary); }
-	:global(.confirm-message) { margin: 12px 0 24px; color: var(--text-secondary); font-size: 14px; line-height: 1.5; }
-	.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>
