@@ -73,7 +73,7 @@
 	.sticker-layer {
 		position: absolute;
 		inset: 0;
-		z-index: 3; /* above frame and vignette, below the panel */
+		z-index: 8; /* above frame, vignette and grid, below the panel */
 		pointer-events: none;
 		overflow: hidden;
 	}

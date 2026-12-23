@@ -288,6 +288,14 @@ html:has(.app, .overlay-app) :is(.camera-panel, .photo-panel, .reminder-dropdown
 	box-shadow: var(--popup-shadow);
 }
 html:has(.app, .overlay-app) :is(.camera-panel, .photo-panel) { border-radius: var(--radius-dialog); }
+/* V32-6 Photo mode uses the prototype paper card, not the T3 popup surface. */
+html:has(.app, .overlay-app) .photo-panel:not(.z-card) {
+	background: var(--l2);
+	border-color: var(--edge);
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	box-shadow: var(--sh-card);
+}
 @media (pointer: coarse) {
 	html:has(.app, .overlay-app) input:is([type='checkbox'], [type='radio']) { width: 18px; height: 18px; flex-basis: 18px; }
 	html:has(.app, .overlay-app) label:has(input:is([type='checkbox'], [type='radio'])) { min-height: 44px; }

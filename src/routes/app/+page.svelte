@@ -275,7 +275,7 @@
 </svelte:head>
 
 <div class="app-container">
-	<div class="wake-status"><WakeLockIndicator companion /></div>
+	<div class="wake-status" class:photo-hidden={photomodeStore.active}><WakeLockIndicator companion /></div>
 {#if !photomodeStore.active}
 		<TopRightButtons
 			onOpenMemoryGraph={() => goto(localPath('app', '/settings/memory?view=graph'))}
@@ -584,7 +584,7 @@
 	.photo-vignette {
 		position: absolute;
 		inset: 0;
-		z-index: 2;
+		z-index: 5;
 		pointer-events: none;
 		background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.38) 100%);
 	}
@@ -593,7 +593,7 @@
 	.photo-grid {
 		position: absolute;
 		inset: 0;
-		z-index: 4;
+		z-index: 6;
 		pointer-events: none;
 		background:
 			linear-gradient(to right, transparent calc(33.33% - 0.5px), rgba(255, 255, 255, 0.35) 33.33%, transparent calc(33.33% + 0.5px)),
@@ -669,4 +669,5 @@
 	}
 
 	.wake-status { position: fixed; top: 50px; left: 14px; z-index: 46; }
+	.wake-status.photo-hidden { display: none; }
 </style>

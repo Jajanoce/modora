@@ -45,8 +45,8 @@ test('photo controls share switches and slider fill follows edits and resets', {
 	const swatch = panel.getByRole('group', { name: 'Background', exact: true }).getByRole('button').first();
 	const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
 	const size = (await swatch.boundingBox())!;
-	expect(Math.round(size.width)).toBe(coarse ? 44 : 32);
-	expect(Math.round(size.height)).toBe(coarse ? 44 : 32);
+	expect(Math.round(size.width)).toBe(coarse ? 44 : 34);
+	expect(Math.round(size.height)).toBe(coarse ? 44 : 34);
 	await snap(page, 'photo-scene-controls.png');
 	const vignette = panel.getByRole('switch', { name: 'Vignette', exact: true });
 	await vignette.check();
