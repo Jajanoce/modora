@@ -70,3 +70,24 @@ html.dark .info-logo .logo-day { display: none; } html.dark .info-logo .logo-nig
 .modal.ar-dialog .btn-primary:not(:disabled):hover { background: var(--signal-hi, #FF6E38); }
 .modal.ar-dialog .btn-primary:not(:disabled):active { transform: translate(3px, 3px); box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .modal.ar-dialog .btn-primary:not(:disabled) { transition: none; } }
+/* V32-19a Clone voice modal (docs/design/modora-v3.2.html). */
+.modal.clone-modal .field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.modal.clone-modal .field-label { display: block; font: 700 10px/1.3 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+.modal.clone-modal .field-hint { margin: 0; font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
+.modal.clone-modal .input-row { display: flex; gap: 8px; align-items: center; }
+.modal.clone-modal .clone-file-input { display: none; }
+.modal.clone-modal .sq-input { width: 100%; height: 36px; background: var(--l3); border: 1px solid var(--in-edge); padding: 0 11px; font-size: 13px; color: var(--ink); outline: none; transition: background .1s ease, border-color .1s ease; }
+.modal.clone-modal .sq-textarea { width: 100%; background: var(--l3); border: 1px solid var(--in-edge); padding: 10px 11px; font-size: 13px; line-height: 1.5; color: var(--ink); outline: none; resize: vertical; min-height: 110px; display: block; transition: background .1s ease, border-color .1s ease; }
+.modal.clone-modal .sq-input::placeholder, .modal.clone-modal .sq-textarea::placeholder { color: var(--ink-3); }
+.modal.clone-modal .sq-input:hover, .modal.clone-modal .sq-textarea:hover { background: var(--l4); }
+.modal.clone-modal .sq-input:focus, .modal.clone-modal .sq-textarea:focus { border-color: var(--signal); outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.modal.clone-modal .error-text { margin: 0; color: var(--error-text); font-size: 12px; }
+.modal.clone-modal .btn-primary, .modal.clone-modal .btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; font-family: var(--font-ui); font-size: 12.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--btn-edge); cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.modal.clone-modal .btn-secondary { background: var(--l3); color: var(--ink); box-shadow: var(--sh-btn); }
+.modal.clone-modal .input-row .btn-secondary { padding: 0 11px; font-size: 11.5px; }
+.modal.clone-modal .btn-primary { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); font-weight: 700; box-shadow: var(--sh-act); }
+.modal.clone-modal .btn-primary:not(:disabled):hover { background: var(--signal-hi, #FF6E38); }
+.modal.clone-modal .btn-secondary:not(:disabled):hover { background: var(--l4); }
+.modal.clone-modal .btn-primary:not(:disabled):active, .modal.clone-modal .btn-secondary:not(:disabled):active { transform: translate(3px, 3px); box-shadow: none; }
+.modal.clone-modal .btn-primary:disabled { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .modal.clone-modal .sq-input, .modal.clone-modal .sq-textarea, .modal.clone-modal .btn-primary, .modal.clone-modal .btn-secondary { transition: none; } }
