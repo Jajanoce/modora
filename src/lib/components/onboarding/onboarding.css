@@ -147,3 +147,52 @@
 @media (prefers-reduced-motion: reduce) {
 	.onboarding-modal > .ob-head .ob-close { transition: none; }
 }
+
+/* V32-22b V3.2 onboarding steps: Welcome, Mode, Character (docs/design/modora-v3.2.html). */
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) { padding: 0; gap: 14px; align-items: stretch; }
+.onboarding-modal :is(.mode-step, .character-step) .ob-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; color: var(--ink); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .ob-lead { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .ob-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 0; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .ob-actions .right { margin-left: auto; display: flex; gap: 10px; align-items: center; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) :is(.btn-primary, .btn-secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; min-height: 36px; padding: 0 14px; font-family: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--btn-edge); border-radius: 0; cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-primary { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); font-weight: 700; box-shadow: var(--sh-act); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-secondary { background: var(--l3); border-color: var(--btn-edge); color: var(--ink); box-shadow: var(--sh-btn); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-primary:hover:not(:disabled) { background: var(--signal-hi, #FF6E38); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-secondary:hover:not(:disabled) { background: var(--l4); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) :is(.btn-primary, .btn-secondary):active:not(:disabled) { transform: translate(3px, 3px); box-shadow: none; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-primary:disabled { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
+.onboarding-modal .welcome-step .ob-hero { display: flex; align-items: flex-end; gap: 18px; background: var(--l1); border: 1px solid var(--hairline); padding: 14px 18px 0; overflow: hidden; min-height: 150px; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; position: relative; }
+.onboarding-modal .welcome-step .ob-hero-logo { flex: none; padding-bottom: 16px; }
+.onboarding-modal .welcome-step .ob-hero-logo img { display: block; height: 88px; width: auto; max-width: 100%; object-fit: contain; }
+html:not(.dark) .onboarding-modal .welcome-step .ob-hero-logo .ob-logo-night, html.dark .onboarding-modal .welcome-step .ob-hero-logo .ob-logo-day { display: none; }
+html.dark .onboarding-modal .welcome-step .ob-hero-logo .ob-logo-night { display: block; }
+.onboarding-modal .welcome-step .ob-hero-copy { padding-bottom: 16px; min-width: 0; }
+.onboarding-modal .welcome-step .ob-hero-copy .brand { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: var(--signal-text); font-weight: 700; margin-bottom: 8px; }
+.onboarding-modal .welcome-step .ob-hero-copy .brand i { width: 8px; height: 8px; background: var(--signal); display: inline-block; }
+.onboarding-modal .welcome-step .ob-hero-copy h3 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; line-height: 1.15; margin: 0 0 6px; }
+.onboarding-modal .welcome-step .btn-primary { min-width: 160px; }
+.onboarding-modal .mode-step .ob-mode-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal .mode-step .ob-mode { display: flex; flex-direction: column; gap: 7px; text-align: left; padding: 14px; background: var(--l3); border: 1px solid var(--btn-edge); box-shadow: var(--sh-btn); color: var(--ink); font-family: inherit; cursor: pointer; transition: background .1s ease, box-shadow .1s ease, border-color .1s ease; }
+.onboarding-modal .mode-step .ob-mode:hover { background: var(--l4); }
+.onboarding-modal .mode-step .ob-mode.active { border-color: var(--act-edge); box-shadow: var(--sh-act); }
+.onboarding-modal .mode-step .om-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; font-weight: 700; }
+.onboarding-modal .mode-step .om-desc { font-size: 12px; color: var(--ink-3); line-height: 1.45; }
+.onboarding-modal .mode-step .om-check { width: 16px; height: 16px; border: 1px solid var(--in-edge); display: inline-flex; align-items: center; justify-content: center; background: var(--l2); color: var(--on-signal); }
+.onboarding-modal .mode-step .ob-mode.active .om-check { background: var(--signal); border-color: var(--act-edge); }
+.onboarding-modal .mode-step .om-check svg { display: none !important; }
+.onboarding-modal .mode-step .ob-mode.active .om-check svg { display: inline-block !important; }
+.onboarding-modal .character-step .field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.onboarding-modal .character-step .field-label { display: block; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 700; letter-spacing: .14em; line-height: 1.3; text-transform: uppercase; color: var(--ink-3); }
+.onboarding-modal .character-step .sq-input { width: 100%; height: 36px; background: var(--l3); border: 1px solid var(--in-edge); padding: 0 11px; font-family: inherit; font-size: 13px; color: var(--ink); outline: none; transition: background .1s ease, border-color .1s ease; }
+.onboarding-modal .character-step .sq-textarea { width: 100%; background: var(--l3); border: 1px solid var(--in-edge); padding: 10px 11px; font-family: inherit; font-size: 13px; line-height: 1.5; color: var(--ink); outline: none; resize: vertical; min-height: 110px; display: block; transition: background .1s ease, border-color .1s ease; }
+.onboarding-modal .character-step .sq-input:hover, .onboarding-modal .character-step .sq-textarea:hover { background: var(--l4); }
+.onboarding-modal .character-step .sq-input:focus, .onboarding-modal .character-step .sq-textarea:focus { border-color: var(--signal); outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.onboarding-modal .character-step .sq-input::placeholder, .onboarding-modal .character-step .sq-textarea::placeholder { color: var(--ink-3); }
+.onboarding-modal .character-step .field-hint { margin: 0; font-size: var(--fs-desc); color: var(--ink-3); line-height: 1.45; }
+.onboarding-modal .character-step details.adv-details { border: 1px solid var(--hairline); background: var(--l1); padding: 0 12px; }
+.onboarding-modal .character-step details.adv-details > summary { cursor: pointer; padding: 10px 0; font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-2); font-weight: 700; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+.onboarding-modal .character-step details.adv-details > summary::-webkit-details-marker { display: none; }
+.onboarding-modal .character-step details.adv-details > summary::after { content: "+"; font-size: 13px; color: var(--ink-3); }
+.onboarding-modal .character-step details.adv-details[open] > summary::after { content: "−"; }
+.onboarding-modal .character-step details.adv-details .adv-body { padding: 4px 0 14px; display: flex; flex-direction: column; gap: 14px; }
+@media (max-width: 620px) { .onboarding-modal .mode-step .ob-mode-cards { grid-template-columns: minmax(0, 1fr); } }
