@@ -122,7 +122,7 @@
 .z-settings-services .llm-advanced-params summary {
 	font: 700 12px/1.4 var(--font-display);
 }
-.z-settings-services :is(summary, .omnivoice-radio input):focus-visible {
+.z-settings-services summary:focus-visible {
 	outline: var(--z-focus-width) solid var(--color-focus);
 	outline-offset: var(--z-focus-offset);
 }

@@ -165,16 +165,17 @@ test('T9s TTS fields use V3 labels, dividers and square controls', async ({ page
 	await expect(speechCard.locator('.omnivoice-proxy-status')).toBeVisible();
 	await expect(primaryCard.locator('label[for="omnivoice-base-url"]')).toHaveCount(0);
 	await expect(primaryCard.locator('.omnivoice-proxy-status')).toHaveCount(0);
-	await expect(primaryCard.locator('.omnivoice-radio').first()).toHaveCSS('border-top-width', '2px');
-	await expect(primaryCard.locator('.omnivoice-radio').first()).toHaveCSS('border-radius', '0px');
+	await expect(primaryCard.locator('.ov-mode-radios')).toHaveCSS('border-top-width', '1px');
+	await expect(primaryCard.locator('.ov-mode-radio.on')).toHaveCSS('border-radius', '0px');
 	const sliderLabel = page.locator('label[for="omnivoice-speed"]');
 	await expect(sliderLabel).toHaveText('Speed');
-	await expect(sliderLabel).toHaveCSS('font-family', /JetBrains Mono/);
-	await expect(primaryCard.locator('.omnivoice-slider-val').first()).toHaveCSS('font-family', /JetBrains Mono/);
+	await expect(sliderLabel).toHaveCSS('font-family', /Rubik/);
+	await expect(sliderLabel).toHaveCSS('font-weight', '600');
+	await expect(primaryCard.locator('.slider-val').first()).toHaveCSS('font-family', /JetBrains Mono/);
 	await expect(primaryCard.locator('.card-divider')).toHaveCount(1);
 	await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
 	await expect(labels.first()).toHaveCSS('color', 'rgb(124, 121, 111)');
-	await expect(primaryCard.locator('.omnivoice-slider-val').first()).toHaveCSS('background-color', 'rgb(53, 53, 48)');
+	await expect(primaryCard.locator('.slider-val').first()).toHaveCSS('background-color', 'rgb(53, 53, 48)');
 });
 
 test('T9s TTS preserves preview and clone flows', async ({ page }) => {
