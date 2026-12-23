@@ -201,6 +201,7 @@
 			<div class="reminder-wrapper">
 				<button
 					class="toolbar-icon reminder-trigger"
+					class:attn={upcomingReminders.length > 0}
 					aria-expanded={remindersOpen}
 					onclick={() => (remindersOpen = !remindersOpen)}
 					aria-label={upcomingReminders.length > 0 ? `Open reminders, ${upcomingReminders.length} open` : 'Open reminders'}
@@ -212,7 +213,7 @@
 					{/if}
 				</button>
 				{#if remindersOpen}
-					<div class="reminder-dropdown z-card">
+					<div class="rem-dropdown">
 						<div class="reminder-header">Open tasks</div>
 						{#if upcomingReminders.length === 0}
 							<div class="reminder-empty">No open tasks or timers</div>
@@ -225,7 +226,7 @@
 											<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
 										</div>
 										<button
-											class="reminder-delete z-btn"
+											class="reminder-delete"
 											onclick={() => deleteReminder(reminder.id)}
 											aria-label="Delete reminder"
 											title="Delete reminder"
@@ -247,7 +248,7 @@
 											<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
 										</div>
 										<button
-											class="reminder-delete z-btn"
+											class="reminder-delete"
 											onclick={() => dismissRecentFired(reminder.id)}
 											aria-label="Dismiss reminder"
 											title="Dismiss reminder"
@@ -283,6 +284,7 @@
 					{#each menuItems() as item (item.key)}
 						<button
 							class="toolbar-icon cluster-item"
+							class:cluster-item--quit={item.key === 'quit'}
 							aria-expanded={item.expanded}
 							aria-pressed={item.pressed}
 							onclick={item.onclick}
@@ -384,6 +386,22 @@
 		.top-toolbar :global(.toolbar-icon) { transition: none; }
 	}
 
+	.cluster-item--quit {
+		position: relative;
+	}
+
+	.cluster-item--quit::before {
+		content: "";
+		position: absolute;
+		top: -5px;
+		left: 50%;
+		width: 22px;
+		height: 1px;
+		background: var(--hairline);
+		transform: translateX(-50%);
+		pointer-events: none;
+	}
+
 	.cluster {
 		position: absolute;
 		top: calc(100% + 8px);
@@ -437,49 +455,75 @@
 		position: relative;
 	}
 
+	.reminder-trigger.attn::after {
+		content: "";
+		position: absolute;
+		top: -3px;
+		right: -3px;
+		width: 7px;
+		height: 7px;
+		background: var(--signal);
+		border: 1px solid var(--l0);
+	}
+
 	.reminder-badge {
 		position: absolute;
-		top: -2px;
-		right: -2px;
-		min-width: 18px;
-		height: 18px;
-		padding: 0 5px;
-		background: var(--color-error-fill);
-		color: var(--color-error-contrast);
-		font-size: 10px;
+		top: -4px;
+		right: -4px;
+		min-width: 15px;
+		height: 15px;
+		padding: 0 3px;
+		background: var(--signal);
+		color: var(--on-signal);
+		font-size: 9px;
 		font-weight: 700;
+		line-height: 1;
+		border: 1px solid var(--l0);
 		border-radius: 0;
 		font-family: var(--font-display);
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 	}
 
-	.reminder-dropdown {
+	.rem-dropdown {
 		position: fixed;
 		top: 50px;
 		right: 14px;
 		left: auto;
-		width: min(280px, calc(100vw - 28px));
+		width: min(300px, calc(100vw - 28px));
 		max-height: 320px;
 		overflow-y: auto;
-		padding: 0.75rem;
-		z-index: 60;
+		padding: 10px 12px 12px;
+		z-index: 24;
+		background: var(--l2);
+		border: 1px solid var(--edge);
+		border-radius: 0;
+		box-shadow: var(--sh-card);
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
 	}
 
-	.reminder-header { font: 800 11px/1.3 var(--font-display); color: var(--text-secondary); margin-bottom: 8px; padding: 0 4px; }
+	.reminder-header {
+		font: 700 9.5px/1.3 var(--font-mono);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: var(--ink-3);
+		padding: 4px 0 6px;
+	}
 
 	.reminder-header--fired {
-		margin-top: 0.75rem;
-		color: var(--color-error);
+		margin-top: 6px;
+		padding-top: 10px;
+		border-top: 1px solid var(--hairline);
+		color: #FFB020;
 	}
 
 	.reminder-empty {
-		font-size: 0.85rem;
-		color: var(--text-secondary);
-		padding: 0.75rem 0.25rem;
-		text-align: center;
+		font-size: 12px;
+		color: var(--ink-3);
+		padding: 6px 0 8px;
 	}
 
 	.reminder-list {
@@ -488,57 +532,62 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.4rem;
 	}
 
 	.reminder-item {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.5rem;
-		padding: 0.5rem;
-		background: var(--bg-secondary);
-		border-radius: 0;
-		transition: background 0.15s ease;
+		gap: 10px;
+		padding: 7px 0;
+		border-bottom: 1px dashed var(--hairline);
 	}
 
-	.reminder-item:hover {
-		background: var(--bg-primary);
+	.reminder-item:last-child {
+		border-bottom: 0;
 	}
 
 	.reminder-text {
 		display: flex;
 		flex-direction: column;
-		gap: 0.1rem;
+		gap: 0;
 		min-width: 0;
 		flex: 1;
 	}
 
 	.reminder-content {
-		font-size: 0.85rem;
+		font-size: 12.5px;
 		color: var(--text-primary);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		font-weight: 500;
+		overflow-wrap: anywhere;
 	}
 
 	.reminder-time {
-		font-size: 0.75rem;
-		color: var(--text-secondary);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--ink-3);
+		margin-top: 2px;
+	}
+
+	.reminder-item--fired .reminder-time {
+		color: #FFB020;
 	}
 
 	.reminder-delete {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 28px;
-		height: 28px;
+		width: 24px;
+		height: 24px;
 		padding: 0;
 		flex-shrink: 0;
+		background: transparent;
+		border: 1px solid transparent;
+		color: var(--ink-2);
+		box-shadow: none;
 	}
 
 	.reminder-delete:hover {
-		color: var(--color-error);
-		background: color-mix(in srgb, var(--color-error) 10%, transparent);
+		color: var(--ink);
 	}
 </style>

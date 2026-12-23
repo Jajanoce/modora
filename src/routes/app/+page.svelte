@@ -275,7 +275,7 @@
 </svelte:head>
 
 <div class="app-container">
-	<div class="wake-status"><WakeLockIndicator /></div>
+	<div class="wake-status"><WakeLockIndicator companion /></div>
 {#if !photomodeStore.active}
 		<TopRightButtons
 			onOpenMemoryGraph={() => goto(localPath('app', '/settings/memory?view=graph'))}
@@ -668,5 +668,5 @@
 		}
 	}
 
-	.wake-status { position: fixed; top: 68px; left: var(--companion-gutter); z-index: 46; }
+	.wake-status { position: fixed; top: 50px; left: 14px; z-index: 46; }
 </style>
