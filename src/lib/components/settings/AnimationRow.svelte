@@ -71,6 +71,7 @@
 	></textarea>
 	<div class="anim-foot">
 		<span class="anim-hint">Companion can use</span>
+		<span class="anim-toggle-state" class:on={entry.llmEnabled} aria-hidden="true">{entry.llmEnabled ? 'ON' : 'OFF'}</span>
 		<Switch
 			label="Companion can use {entry.name}"
 			checked={entry.llmEnabled}
@@ -94,8 +95,10 @@
 	.duration { font: 400 11.5px/1.35 var(--font-display); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 	.anim-actions { display: flex; gap: 8px; margin-left: auto; flex-shrink: 0; }
 	.anim-actions :global(.btn) { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; font-size: 11.5px; }
-	.anim-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-	.anim-hint { font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
+	.anim-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+	.anim-toggle-state { min-width: 24px; text-align: right; color: var(--ink-3); font: 700 10.5px/1.3 var(--font-display); letter-spacing: .12em; }
+	.anim-toggle-state.on { color: var(--color-signal-text); }
+	.anim-hint { margin-right: auto; font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
 	@media (max-width: 480px) {
 		.anim-head { flex-wrap: wrap; }
 		.anim-main { flex-basis: 100%; }

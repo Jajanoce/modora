@@ -7,9 +7,9 @@
 <div class="stt-sections settings-columns">
 	<SettingsSection
 		title="Cloud providers"
-		description="A local server is used first, then Groq, then OpenAI, then the browser's built-in recognition. Required on desktop, which has no built-in recognition."
 	>
 		<div class="ai-fields">
+			<p class="field-hint">A local server is used first, then Groq, then OpenAI, then the browser's built-in recognition. Required on desktop, which has no built-in recognition.</p>
 			<div class="ai-field">
 				<label class="settings-label" for="stt-groq-key">Groq API key</label>
 				<input
@@ -43,14 +43,15 @@
 					}}
 				/>
 			</div>
+			<p class="field-hint">Keys save on this device as you type. Leave a field empty to disable that provider.</p>
 		</div>
 	</SettingsSection>
 
 	<SettingsSection
 		title="Local server"
-		description="Speaches, faster-whisper-server, whisper.cpp, or any OpenAI-compatible transcription endpoint."
 	>
 		<div class="ai-fields">
+			<p class="field-hint">Speaches, faster-whisper-server, whisper.cpp, or any OpenAI-compatible transcription endpoint.</p>
 			<div class="ai-field">
 				<label class="settings-label" for="stt-local-url">Server URL</label>
 				<input

@@ -61,8 +61,8 @@
 	<header class="page-header">
 		<h2>Animations</h2>
 		<p>Choose what the character does when nothing is happening.</p>
-		<p class="header-hint">Play switches back to your companion to show the motion.</p>
 	</header>
+	<div class="info-strip"><span class="tag">Preview</span><span>Play switches back to your companion to show the motion.</span></div>
 	<div class="animation-sections settings-columns">
 		<SettingsSection title="Base behavior">
 			<div class="card-stack">
@@ -83,7 +83,7 @@
 						{/each}
 					</div>
 					<p class="field-hint">She cycles through the checked motions at random.</p>
-					{#if keepOneHint}<p class="field-hint" role="status">Keep at least one idle motion.</p>{/if}
+					{#if keepOneHint}<p class="field-hint error-text" role="status">Keep at least one idle motion.</p>{/if}
 				</div>
 				<hr class="card-divider" />
 				<div class="field-group">
@@ -131,15 +131,18 @@
 </div>
 
 <style>
-	.animations-page .header-hint { margin: 4px 0 0; font-size: 12px; color: var(--ink-3); }
+	.animations-page.page { gap: 24px; }
+	.info-strip { display: flex; align-items: center; gap: 14px; padding: 11px 16px; border: 1px solid var(--hairline); border-left: 3px solid var(--signal); background: var(--l1); color: var(--ink-2); font: 400 12.5px/1.5 var(--font-ui); }
+	.info-strip .tag { color: var(--color-signal-text); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; }
 	.animation-sections { gap: 30px 28px; }
 	@container (min-width: 900px) {
 		.animation-sections > :global(.settings-section[data-span='full']) { grid-column: 1 / -1; }
 	}
 	.card-stack { display: flex; flex-direction: column; gap: 16px; }
 	.field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-	.field-label { font: 700 10px/1.3 var(--font-display); letter-spacing: .15em; text-transform: uppercase; color: var(--ink-3); }
-	.field-hint { margin: 0; font: 400 12px/1.5 var(--font-ui); color: var(--ink-3); }
+	.field-label { font: 700 10px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+	.field-hint { margin: 0; font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
+	.field-hint.error-text { color: var(--error-text); }
 	.card-divider { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--hairline); }
 	.check-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 14px; }
 	.sq-check { position: relative; display: inline-flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; font: 400 13px/1.35 var(--font-ui); color: var(--ink-2); user-select: none; }
@@ -148,16 +151,32 @@
 	.sq-check:hover .box { background: var(--l4); }
 	.sq-check input:checked + .box { background: var(--color-signal); border-color: var(--act-edge); }
 	.sq-check input:checked + .box::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border-right: 2px solid var(--color-on-signal); border-bottom: 2px solid var(--color-on-signal); transform: rotate(45deg); }
-	.sq-check input:focus-visible + .box { outline: 2px solid var(--ink); outline-offset: 1px; }
+	.sq-check input:focus-visible + .box { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+	.sq-check input:disabled ~ * { opacity: .45; }
 	.sq-check input:checked ~ .ck-t { color: var(--ink); }
 	.ck-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.page :global(.thinking-select) { width: 100%; }
-	.section-actions { display: inline-flex; align-items: center; gap: 12px; }
-	.section-meta { font: 400 9.5px/1.3 var(--font-display); letter-spacing: .14em; color: var(--ink-3); text-transform: uppercase; white-space: nowrap; }
+	.section-actions { display: inline-flex; align-items: center; gap: 10px; }
+	.section-meta { font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; color: var(--ink-3); text-transform: uppercase; white-space: nowrap; }
+	.animations-page :global(.settings-section > header .btn-primary) { height: 28px; min-height: 28px; padding: 0 10px; font-size: 11.5px; }
+	.animations-page.z-settings-detail :global(.anim-row) { gap: 9px; }
+	.animations-page.z-settings-detail :global(.anim-main) { flex-direction: row; align-items: center; flex-wrap: wrap; }
+	.animations-page.z-settings-detail :global(.anim-title) { font-weight: 600; }
+	.animations-page.z-settings-detail :global(.anim-head .anim-name) { height: 32px; max-width: 240px; padding: 0 11px; font: 600 13px/1.4 var(--font-ui); }
+	.animations-page.z-settings-detail :global(.anim-row textarea.settings-field) { min-height: 58px; padding: 10px 11px; font: 400 13px/1.5 var(--font-ui); }
+	.animations-page.z-settings-detail :global(.ui-switch) { flex-basis: 44px; width: 44px; height: 24px; padding: 0; }
+	.animations-page.z-settings-detail :global(.ui-switch::before) { top: 0; height: 24px; border: 1px solid var(--in-edge); background: var(--l3); box-shadow: var(--sh-btn); transition: background .12s ease, border-color .12s ease; }
+	.animations-page.z-settings-detail :global(.ui-switch[data-state='checked']::before) { border-color: var(--act-edge); background: var(--signal); }
+	.animations-page.z-settings-detail :global(.ui-switch-thumb) { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border: 0; background: var(--ink-2); box-shadow: none; z-index: 1; transition: left .15s ease, background .15s ease; }
+	.animations-page.z-settings-detail :global(.ui-switch-thumb[data-state='checked']) { left: 23px; background: var(--color-on-signal); transform: none; }
+	.animations-page.z-settings-detail :global(.ui-switch:disabled) { opacity: .45; }
+	@media (prefers-reduced-motion: reduce) {
+		.animations-page.z-settings-detail :global(.ui-switch::before), .animations-page.z-settings-detail :global(.ui-switch-thumb) { transition: none; }
+	}
 	.hint { margin: 0; font: 400 12px/1.5 var(--font-ui); color: var(--ink-3); }
 	.hint.error { margin-bottom: 12px; color: var(--color-error); }
 	.empty { border: 1px dashed var(--in-edge); padding: 22px 16px; text-align: center; color: var(--ink-3); font: 400 12.5px/1.5 var(--font-ui); }
-	.empty b { display: block; margin-bottom: 3px; color: var(--ink-2); font-size: 13px; font-weight: 600; }
+	.empty b { display: block; margin-bottom: 3px; color: var(--ink); font-size: 13px; font-weight: 600; }
 	@media (max-width: 640px) {
 		.check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	}
