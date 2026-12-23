@@ -67,22 +67,6 @@ test('user messages remain selectable and long text fits the window', async ({
 });
 
 const LAYOUT_SPLIT = { balanced: '50-50', avatar: '70-30', full: 'full' } as const;
-// Minimum gap between the composer's inner border edge and its draft, mood selector and icons.
-const COMPOSER_INSET = 14;
-async function composerInset(composer: Locator) {
-	return composer.evaluate((frame) => {
-		const style = getComputedStyle(frame);
-		const outer = frame.getBoundingClientRect();
-		const inner = {
-			left: outer.left + parseFloat(style.borderLeftWidth), right: outer.right - parseFloat(style.borderRightWidth),
-			top: outer.top + parseFloat(style.borderTopWidth), bottom: outer.bottom - parseFloat(style.borderBottomWidth)
-		};
-		const parts = ['textarea', '.companion-stats-trigger', 'button'].flatMap((s) => [...frame.querySelectorAll(s)]);
-		if (parts.length < 5) return -1; // draft, mood selector, attach, voice and send must all be present
-		return Math.min(...parts.map((part) => part.getBoundingClientRect()).flatMap((box) =>
-			[box.left - inner.left, inner.right - box.right, box.top - inner.top, inner.bottom - box.bottom]));
-	});
-}
 for (const [mode, layout] of [['sidebar', 'balanced'], ['sidebar', 'avatar'], ['sidebar', 'full'], ['bubble', '']] as const)
 test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and uses Modora styling`, { tag: '@avatar' }, async ({ page }) => {
 	const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
@@ -147,23 +131,16 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	await expect(input).toHaveCSS('font-size', '16px');
 	await expect(input).toHaveCSS('font-family', /^Rubik/);
 	const frame = page.locator(mode === 'sidebar' ? '.chat-window .input-wrapper' : '.bottom-chat-bar .input-wrapper');
-	await expect(frame).toHaveCSS('box-shadow', floating ? /5px 5px 0px/ : /3px 3px 0px/);
+	await expect(frame).toHaveCSS('box-shadow', /5px 5px 0px/);
 	const send = page.getByRole('button', { name: 'Send message', exact: true });
 	await page.mouse.move(1, 400); // the pointer still rests on Send after clicking it
-	await expect(send).toHaveCSS('width', floating ? '34px' : '54px');
-	if (floating) {
-		await expect(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
-		await expect(send).toHaveCSS('clip-path', 'none');
-		expect(await send.evaluate(el => getComputedStyle(el, '::before').display)).toBe('none');
-	} else {
-		await expect.poll(() => send.evaluate(el => {
-			const css = getComputedStyle(el, '::before');
-			return [css.clipPath, css.backgroundColor];
-		})).toEqual(['polygon(0px 0px, 100% 0px, 100% 100%, 14px 100%, 0px calc(100% - 14px))', 'rgb(255, 90, 31)']);
-	}
+	await expect(send).toHaveCSS('width', '34px');
+	await expect(send).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+	await expect(send).toHaveCSS('clip-path', 'none');
+	expect(await send.evaluate(el => getComputedStyle(el, '::before').display)).toBe('none');
 	await expect(send).toHaveCSS('color', 'rgb(22, 22, 21)');
 	for (const name of ['Attach an image', 'Voice input']) {
-		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', floating ? '1px solid rgb(22, 22, 21)' : '2px solid rgb(22, 22, 21)');
+		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '1px solid rgb(22, 22, 21)');
 	}
 	if (mode === 'bubble') {
 		await expect(page.locator('.speech-bubble-container')).toHaveCSS('display', 'none');
@@ -216,14 +193,11 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 			for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 				await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 				await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
-				await expect.soft(composer).toHaveCSS('border-top', floating ? '1px solid rgb(255, 90, 31)' : `2px solid ${scheme === 'light' ? 'rgb(22, 22, 21)' : 'rgb(255, 90, 31)'}`);
+				// V32-5: the docked composer shares the V3.2 recipe; its Day signal edge uses the accessible key-signal token.
+				const edge = floating || scheme === 'dark' ? 'rgb(255, 90, 31)' : 'rgb(168, 45, 4)';
+				await expect.soft(composer).toHaveCSS('border-top', `1px solid ${edge}`);
 				await expect.soft(composer).toHaveCSS('border-radius', '0px');
-				if (floating) {
-					await expect.soft(composer).toHaveCSS('padding', '0px 8px 8px 10px');
-				} else {
-					// L22-5: the draft, mood selector and tool icons keep clear of the frame's inner edges.
-					expect.soft(await composerInset(composer), `${shot} ${theme} composer inset`).toBeGreaterThanOrEqual(COMPOSER_INSET);
-				}
+				await expect.soft(composer).toHaveCSS('padding', '0px 8px 8px 10px');
 				if (layout && layout !== 'full' && shot === layout) {
 					const divider = page.locator('.layout-divider');
 					await expect.soft(divider).toHaveCSS('background-color', scheme === 'light' ? 'rgb(85, 82, 75)' : 'rgb(168, 165, 155)');
@@ -325,7 +299,7 @@ test('recording keeps a visible composer state beyond colour in both themes', as
 	for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 		await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
 		await expect(page.locator('html')).toHaveCSS('color-scheme', scheme);
-		await expect(composer).toHaveCSS('border-top', '2px dashed rgb(255, 90, 31)');
+		await expect(composer).toHaveCSS('border-top', `1px dashed ${scheme === 'light' ? 'rgb(168, 45, 4)' : 'rgb(255, 90, 31)'}`);
 		await expect(stop).toHaveCSS('animation-name', 'none');
 		const captureDir = process.env.MODORA_LAYOUT_CAPTURES;
 		if (captureDir) await page.screenshot({ path: `${captureDir}/companion-${theme}-recording.png`, animations: 'disabled' });

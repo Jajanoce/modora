@@ -379,7 +379,8 @@
 	/* S15/T9m: floating V3 composer for Companion Immersive and Avatar completo only.
 	   Docked 50/50, 70/30 and the overlay keep their own composer recipes. */
 	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper,
-	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper {
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper {
 		border: 1px solid var(--color-signal);
 		border-radius: 0;
 		background: var(--l1);
@@ -391,16 +392,20 @@
 	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper.recording,
 	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper.transcribing,
 	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper.recording,
-	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper.transcribing {
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper.transcribing,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper.recording,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper.transcribing {
 		border-color: var(--color-signal);
 		border-style: dashed;
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked textarea,
-	:global(.layout-full) :global(.chat-window) .stacked textarea {
+	:global(.layout-full) :global(.chat-window) .stacked textarea,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked textarea {
 		padding: 12px 6px 4px 4px;
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn),
-	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn) {
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn) {
 		width: 28px;
 		height: 28px;
 		border: 1px solid var(--in-edge);
@@ -409,17 +414,20 @@
 		box-shadow: none;
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled),
-	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled) {
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled) {
 		background: var(--l3);
 		color: var(--ink);
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled),
-	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled) {
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled) {
 		box-shadow: none;
 		transform: none;
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked .mic-btn.send-btn,
-	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn {
+	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn {
 		width: 34px;
 		height: 28px;
 		border: 1px solid var(--color-signal);
@@ -429,16 +437,19 @@
 		isolation: auto;
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked .send-btn::before,
-	:global(.layout-full) :global(.chat-window) .stacked .send-btn::before {
+	:global(.layout-full) :global(.chat-window) .stacked .send-btn::before,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .send-btn::before {
 		display: none;
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled),
-	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
+	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
 		background: var(--accent-hover);
 		color: var(--color-on-signal);
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger),
-	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger) {
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger) {
 		height: 26px;
 		min-height: 26px;
 		padding: 0 8px;
@@ -452,20 +463,68 @@
 		gap: 8px;
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger:hover),
-	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger:hover) {
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger:hover),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger:hover) {
 		background: var(--l3);
 		color: var(--ink);
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger .z-chip__indicator),
-	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger .z-chip__indicator) {
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger .z-chip__indicator),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger .z-chip__indicator) {
 		width: 8px;
 		height: 8px;
 		border: 1px solid var(--ink-2);
 	}
 	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger > svg),
-	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger > svg) {
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger > svg),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger > svg) {
 		width: 11px;
 		height: 11px;
+	}
+
+	/* V32-5: Docked 50/50 and 70/30 share the V3.2 composer recipe. Contrast
+	   substitutions are scoped here: prototype ink-3 placeholder fails 4.5:1 on
+	   L1, Day signal border fails 3:1 on L1, and Night in-edge borders fail 3:1
+	   on L1/L3. The enabled vision-off affordance stays at 1.0 opacity. */
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper {
+		width: calc(100% - 16px);
+		max-width: 752px;
+		margin: 0 auto 5px;
+	}
+	:global(html:not(.dark)) :global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper {
+		border-color: var(--color-key-signal-edge);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn {
+		border-color: var(--act-edge);
+		box-shadow: var(--sh-seg);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
+		background: var(--signal-hi);
+		color: var(--color-on-signal);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn:active:not(:disabled) {
+		transform: translate(2px, 2px);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .send-btn:disabled {
+		cursor: not-allowed;
+	}
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn),
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger) {
+		border-color: var(--ink-3);
+	}
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled),
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger:hover) {
+		border-color: var(--ink-2);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger[data-state='open']),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger[data-state='open']:hover) {
+		background: var(--color-action);
+		color: var(--color-on-action);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .attach-btn.vision-off {
+		opacity: 1;
+		color: var(--ink-3);
 	}
 
 	.transcribing-label {

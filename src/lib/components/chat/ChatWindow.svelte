@@ -82,6 +82,7 @@
 	</div>
 
 	<div class="messages" bind:this={messagesEl}>
+		<div class="messages-inner">
 		{#if visibleMessages.length === 0 && !isTyping}
 			<p class="empty-hint">No messages yet.</p>
 		{:else}
@@ -132,6 +133,7 @@
 				</div>
 			{/if}
 		{/if}
+		</div>
 	</div>
 
 	<div class="input-dock">
@@ -184,7 +186,7 @@
 		flex: 0 0 auto;
 		box-sizing: border-box;
 		height: 56px;
-		padding: 14px 14px 0 var(--chat-header-inset);
+		padding: 14px 18px 0 var(--chat-header-inset);
 		overflow: hidden;
 		background: transparent;
 		border: 0;
@@ -197,6 +199,7 @@
 		align-items: center;
 		height: 28px;
 		line-height: 28px;
+		font-weight: 400;
 		font-size: 11px;
 		letter-spacing: 0.16em;
 		color: var(--ink-2);
@@ -206,7 +209,18 @@
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		padding: 20px var(--chat-gutter, 24px) 16px;
+		padding: 20px 24px 18px;
+		scrollbar-gutter: stable both-edges;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.messages-inner {
+		flex: 1;
+		width: 100%;
+		max-width: 740px;
+		margin: 0 auto;
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
@@ -286,15 +300,16 @@
 
 	.empty-hint {
 		text-align: center;
-		font-size: 0.8125rem;
+		font-size: 12px;
 		color: var(--text-tertiary);
-		margin-top: 2rem;
+		margin: 0;
+		padding: 14px 0;
 	}
 
 	.window-header, .messages, .input-dock { position: relative; }
 	.input-dock {
 		flex-shrink: 0;
-		padding: 0 var(--chat-gutter, 24px) 18px;
+		padding: 14px 16px 16px;
 	}
 
 	/* Drag-to-show target while the window owns the input */
@@ -386,6 +401,14 @@
 			padding: 16px var(--chat-gutter) calc(18px + env(safe-area-inset-bottom, 0px));
 		}
 		.chat-window.docked .input-dock { padding: 0; }
+		/* V32-5: Docked narrow keeps the composer-only fallback with cp-foot padding. */
+		:global(.main-content:not(.layout-full)) .chat-window.docked { padding: 0; }
+		:global(.main-content:not(.layout-full)) .chat-window.docked .input-dock {
+			padding: 8px 8px calc(10px + env(safe-area-inset-bottom, 0px));
+		}
+		:global(.main-content:not(.layout-full)) .chat-window.docked :global(.input-wrapper) {
+			width: calc(100% - 17px);
+		}
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.chat-window { transition: none; }
