@@ -293,7 +293,7 @@ for (const theme of ['light', 'dark'] as const) {
 		expect.soft(appearance.width).toBe(chat.width);
 		expect.soft(typing.y).toBe(behavior.y);
 		expect.soft(behavior.left - typing.right).toBe(28);
-		expect.soft(typing.width).toBeCloseTo((appearance.width - 28) * .425, 0);
+		expect.soft(typing.width).toBeCloseTo((appearance.width - 28) * .5, 0);
 		for (const [i, title] of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior'].entries()) {
 			const section = sections.nth(i);
 			const heading = section.getByRole('heading', { name: title, exact: true });

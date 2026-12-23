@@ -228,6 +228,7 @@ for (const theme of ['light', 'dark'] as const) {
 		const l2 = rgb(dark ? '42, 42, 39' : '255, 255, 255');
 		const l3 = rgb(dark ? '53, 53, 48' : '243, 242, 238');
 		const ink2 = rgb(dark ? '168, 165, 155' : '85, 82, 75');
+		const ink3 = rgb(dark ? '124, 121, 111' : '127, 123, 114');
 		const inEdge = dark ? 'rgba(236, 234, 228, 0.16)' : 'rgb(22, 22, 21)';
 		const hairline = dark ? 'rgba(236, 234, 228, 0.09)' : 'rgba(22, 22, 21, 0.16)';
 		const plate = rgb(dark ? '58, 57, 51' : '184, 179, 164');
@@ -276,7 +277,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(selected).toHaveCSS('background-color', ink);
 			await expect(selected).toHaveCSS('color', l2);
 			await expect(selected).toHaveCSS('font-weight', '700');
-			await expect(selected).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+			await expect(selected).toHaveCSS('border-top-width', '0px');
 			await expect(selected).toHaveCSS('box-shadow', `${plate} 2px 2px 0px 0px, ${seam} 3px 3px 0px 0px`);
 			const idle = group.getByRole('button', { name: item.options.find((o) => o !== item.active)!, exact: true });
 			await expect(idle).toHaveCSS('color', ink2);
@@ -304,12 +305,13 @@ for (const theme of ['light', 'dark'] as const) {
 			const row = rows.nth(i);
 			await expect(row.locator('.setting-label')).toHaveText(label);
 			await expect(row.locator('.setting-desc')).toHaveText(desc);
-			await expect(row.locator('.setting-label')).toHaveCSS('font-family', /"JetBrains Mono"/);
-			await expect(row.locator('.setting-label')).toHaveCSS('font-size', '11px');
+			await expect(row.locator('.setting-label')).toHaveCSS('font-family', /^Rubik/);
+			await expect(row.locator('.setting-label')).toHaveCSS('font-size', '13px');
+			await expect(row.locator('.setting-label')).toHaveCSS('font-weight', '600');
 			await expect(row.locator('.setting-label')).toHaveCSS('color', ink);
-			await expect(row.locator('.setting-label')).toHaveCSS('letter-spacing', '0.66px');
-			await expect(row.locator('.setting-desc')).toHaveCSS('font-size', '12.5px');
-			await expect(row.locator('.setting-desc')).toHaveCSS('color', ink2);
+			await expect(row.locator('.setting-label')).toHaveCSS('letter-spacing', 'normal');
+			await expect(row.locator('.setting-desc')).toHaveCSS('font-size', '12px');
+			await expect(row.locator('.setting-desc')).toHaveCSS('color', ink3);
 			await expect(row.locator('.setting-desc')).toHaveCSS('max-width', '520px');
 		}
 		await expect(rows.nth(0)).toHaveCSS('padding-top', '2px');
@@ -329,8 +331,8 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(sections.nth(3).getByRole('slider', { name: 'Mouth movement' })).toBeVisible();
 		await expect(sections.nth(3).getByRole('switch', { name: 'Personalized moments', exact: true })).toBeVisible();
 		for (const section of [sections.nth(2), sections.nth(3)]) {
-			const separator = section.locator('.setting-row + .setting-row').first();
-			await expect(separator).toHaveCSS('border-top-style', 'dashed');
+			const separator = section.locator('.settings-group > .setting-row:not(:first-child)').first();
+			await expect(separator).toHaveCSS('border-top-style', 'solid');
 			await expect(separator).toHaveCSS('border-top-color', hairline);
 		}
 
