@@ -135,6 +135,8 @@
 				note: 'Photo mode',
 				kind: 'photo'
 			});
+			// UI-only refresh signal after the save; storage stays the source of truth.
+			window.dispatchEvent(new Event('modora:photo-saved'));
 
 			// Both platforms put the file where users expect downloads to land:
 			// the browser via a download, the desktop app by writing directly to

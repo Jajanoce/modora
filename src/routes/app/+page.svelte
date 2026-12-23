@@ -9,6 +9,7 @@
 	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
 	import PhotoModeDock from '$lib/components/photomode/PhotoModeDock.svelte';
+	import PhotoStrip from '$lib/components/photomode/PhotoStrip.svelte';
 	import PhotoStickerLayer from '$lib/components/photomode/PhotoStickerLayer.svelte';
 	import PhotoFramePreview from '$lib/components/photomode/PhotoFramePreview.svelte';
 	import { photomodeStore, PHOTO_FILTERS } from '$lib/stores/photomode.svelte';
@@ -412,6 +413,7 @@
 			/>
 		</div>
 		{#if photomodeStore.active}
+			<PhotoStrip />
 			<PhotoModeDock />
 		{/if}
 
