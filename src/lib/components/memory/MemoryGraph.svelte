@@ -21,13 +21,15 @@
 		categories = $bindable<FactCategory[]>(['user', 'relationship', 'shared_experience']),
 		onInspect,
 		onOpenFacts,
-		expanded = false
+		expanded = false,
+		stats = $bindable<{ nodes: number; links: number }>({ nodes: 0, links: 0 })
 	}: {
 		selectedId?: number | null;
 		categories?: FactCategory[];
 		onInspect: (id: number) => void;
 		onOpenFacts: () => void;
 		expanded?: boolean;
+		stats?: { nodes: number; links: number };
 	} = $props();
 	let container: HTMLDivElement;
 	let graph = $state.raw<ForceGraph<GraphNode, LinkObject<GraphNode>> | null>(null);
@@ -50,6 +52,9 @@
 		filterGraph(fullData, { categories: new Set(categories), minSimilarity: 0.5 })
 	);
 	const selected = $derived(data.nodes.find((node) => node.id === selectedId));
+	$effect(() => {
+		stats = { nodes: data.nodes.length, links: data.links.length };
+	});
 	let destroyed = false;
 	let fitAfterLayout = true;
 
@@ -250,7 +255,7 @@
 				</div>
 				<span class="section-meta">{data.nodes.length} {data.nodes.length === 1 ? 'NODE' : 'NODES'}</span>
 			</header>
-			<div class="memory-graph graph-card">
+			<div class="memory-graph graph-card" class:graph-modal-card={expanded}>
 				<div class="graph-container" bind:this={container}>
 					{#if loading}<div class="graph-message" role="status">Loading graph...</div>
 					{:else if error}<div class="graph-message" role="alert">
@@ -294,7 +299,7 @@
 					<h2 class="section-label">Inspect a memory</h2>
 				</div>
 			</header>
-			<div class="flat-card inspector-card">
+			<div class="flat-card inspector-card" class:graph-modal-inspect={expanded}>
 				<label class="memory-picker"
 					>Inspect a memory
 					<Select label="Inspect a memory" value={selected ? String(selected.id) : ''} onchange={(value) => selectedId = value ? Number(value) : null} disabled={!data.nodes.length} options={[{ value: '', label: 'Select a memory' }, ...data.nodes.map(node => ({ value: String(node.id), label: node.content.length > 90 ? `${node.content.slice(0, 90)}…` : node.content }))]} />
@@ -384,7 +389,9 @@
 	dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 	.inspector-card .empty { padding: 22px 16px; border: 1px dashed var(--in-edge); border-radius: 0; color: var(--ink-3); font: 400 12.5px/1.5 var(--font-ui); text-align: center; }
 	.inspector-card .empty b { display: block; margin-bottom: 3px; color: var(--ink-2); font-size: 13px; font-weight: 600; }
-	.expanded .graph-container { height: max(320px, calc(100dvh - 245px)); }
+	.memory-graph-shell.expanded .memory-graph.graph-modal-card { background: var(--l1); border: 1px solid var(--hairline); border-radius: 0; box-shadow: var(--sh-seg); margin: 0; }
+	.memory-graph-shell.expanded .inspector-card.graph-modal-inspect { padding: 12px 14px; background: var(--l3); border: 1px solid var(--in-edge); border-radius: 0; box-shadow: none; min-height: 56px; gap: 8px; }
+	.expanded .graph-container { height: 400px; }
 	@media (max-width: 640px) { .graph-hint { text-align: left; } }
 	.memory-graph-shell:not(.expanded) .category-toggles { gap: 8px; }
 	.memory-graph-shell:not(.expanded) .section-meta { font-weight: 700; }
