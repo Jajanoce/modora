@@ -1,5 +1,6 @@
+import { writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { openApp, waitForHydration, selectOption, snap } from './helpers';
 
 async function capture(page: Page, name: string) {
@@ -8,6 +9,10 @@ async function capture(page: Page, name: string) {
 	await mkdir(dir, { recursive: true });
 	await page.screenshot({ animations: 'disabled', path: `${dir}/${name}.png` });
 }
+
+const css = async (locator: Locator, entries: Record<string, string | RegExp>) => {
+	for (const [property, value] of Object.entries(entries)) await expect(locator).toHaveCSS(property, value);
+};
 
 const outsideContent = (page: Page) => page.evaluate(() => {
 	const content = document.querySelector('.content')!.getBoundingClientRect();
@@ -147,11 +152,12 @@ for (const motion of ['reduce', 'no-preference'] as const) {
 							count = 0;
 						for (let i = 0; i < pixels.length; i += 4) {
 							if (
-								pixels[i] > 240 &&
-								pixels[i + 1] > 55 &&
-								pixels[i + 1] < 90 &&
-								pixels[i + 2] > 110 &&
-								pixels[i + 2] < 145 &&
+								((pixels[i] > 240 &&
+									pixels[i + 1] > 55 &&
+									pixels[i + 1] < 90 &&
+									pixels[i + 2] > 110 &&
+									pixels[i + 2] < 145) ||
+									(pixels[i] < 80 && pixels[i + 1] > 120 && pixels[i + 2] > 70 && pixels[i + 2] < 170)) &&
 								pixels[i + 3] > 200
 							) {
 								x += (i / 4) % element.width;
@@ -258,15 +264,23 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(page.locator('.memory-page')).toHaveCSS('max-width', '1200px');
 
 		const tablist = page.getByRole('tablist', { name: 'Memory views' });
-		await expect(tablist).toHaveCSS('border-top-width', '2px');
-		await expect(tablist).toHaveCSS('border-top-color', dark ? 'rgb(207, 203, 194)' : 'rgb(22, 22, 21)');
-		await expect(tablist).toHaveCSS('background-color', l3);
+		await expect(tablist).toHaveCSS('border-top-width', '0px');
+		await expect(tablist).toHaveCSS('border-bottom-width', '1px');
+		await expect(tablist).toHaveCSS(
+			'border-bottom-color',
+			dark ? 'rgba(236, 234, 228, 0.09)' : 'rgba(22, 22, 21, 0.16)'
+		);
+		await expect(tablist).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(tablist).toHaveCSS('padding', '0px');
+		await expect(tablist).toHaveCSS('gap', '4px');
 		await expect(tablist).toHaveCSS('border-radius', '0px');
 		const graphTab = page.getByRole('tab', { name: 'Graph', exact: true });
-		await expect(graphTab).toHaveCSS('background-color', 'rgb(255, 90, 31)');
-		await expect(graphTab).toHaveCSS('color', dark ? 'rgb(17, 17, 16)' : 'rgb(22, 22, 21)');
+		await expect(graphTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(graphTab).toHaveCSS('color', ink);
 		await expect(graphTab).toHaveCSS('font-weight', '700');
-		await expect(graphTab).toHaveCSS('box-shadow', `${seam} 2px 2px 0px 0px`);
+		await expect(graphTab).toHaveCSS('border-bottom-width', '2px');
+		await expect(graphTab).toHaveCSS('border-bottom-color', 'rgb(255, 90, 31)');
+		await expect(graphTab).toHaveCSS('box-shadow', 'none');
 		await graphTab.focus();
 		await expect(graphTab).toHaveCSS(
 			'outline',
@@ -440,3 +454,189 @@ for (const theme of ['light', 'dark'] as const) {
 		await capture(page, `memory-graph-narrow-selected-${theme}`);
 	});
 }
+
+for (const theme of ['light', 'dark'] as const) {
+	test(`V32-13b1 Memory header, underline tabs with real Facts count and inline graph match V3.2 (${theme})`, async ({
+		page
+	}) => {
+		const dark = theme === 'dark';
+		await page.setViewportSize({ width: 1440, height: 1000 });
+		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+		await page.goto('/app/settings/memory?view=graph');
+		await waitForHydration(page);
+		const ids = await seedGraphFacts(page);
+		await page.reload();
+		await waitForHydration(page);
+
+		const ink = dark ? 'rgb(236, 234, 228)' : 'rgb(22, 22, 21)';
+		const ink2 = dark ? 'rgb(168, 165, 155)' : 'rgb(85, 82, 75)', ink3 = dark ? 'rgb(124, 121, 111)' : 'rgb(127, 123, 114)';
+		const l1 = dark ? 'rgb(31, 31, 29)' : 'rgb(237, 235, 229)', l3 = dark ? 'rgb(53, 53, 48)' : 'rgb(243, 242, 238)';
+		const hairline = dark ? 'rgba(236, 234, 228, 0.09)' : 'rgba(22, 22, 21, 0.16)';
+		const ok = dark ? 'rgb(52, 211, 153)' : 'rgb(10, 143, 91)', okBg = dark ? 'rgba(52, 211, 153, 0.12)' : 'rgb(227, 243, 235)';
+		const okText = dark ? 'rgb(52, 211, 153)' : 'rgb(6, 104, 74)';
+
+		const header = page.locator('.page-header');
+		const heading = header.getByRole('heading', { name: 'Memory', exact: true });
+		await css(heading, { 'font-size': '30px', 'margin-bottom': '0px' });
+		const subtitle = header.locator('p');
+		await expect(subtitle).toHaveText('What Tsuki remembers about you and about the two of you.');
+		await css(subtitle, { 'margin-top': '8px', 'margin-bottom': '26px', 'font-size': '13.5px', color: ink2 });
+
+		const tablist = page.getByRole('tablist', { name: 'Memory views' });
+		await css(tablist, {
+			display: 'flex', gap: '4px', 'border-top-width': '0px', 'border-bottom-width': '1px', 'border-bottom-color': hairline,
+			'margin-top': '4px', 'margin-bottom': '26px', 'background-color': 'rgba(0, 0, 0, 0)', padding: '0px'
+		});
+		const graphTab = page.getByRole('tab', { name: 'Graph', exact: true });
+		const factsTab = page.getByRole('tab', { name: 'Facts', exact: true });
+		await css(graphTab, {
+			'background-color': 'rgba(0, 0, 0, 0)', color: ink, 'font-size': '13px', 'font-weight': '700', padding: '10px 16px',
+			'border-bottom-width': '2px', 'border-bottom-color': 'rgb(255, 90, 31)', 'border-radius': '0px', 'box-shadow': 'none'
+		});
+		await css(factsTab, { 'background-color': 'rgba(0, 0, 0, 0)', color: ink3, 'font-weight': '500' });
+		const count = factsTab.locator('.count');
+		await expect(count).toHaveText('2');
+		await css(count, { 'font-family': /JetBrains Mono/, 'font-size': '9.5px', 'font-weight': '600', color: ink3 });
+		await factsTab.hover();
+		await css(factsTab, { 'background-color': l1, color: ink });
+		await page.mouse.move(0, 0);
+		await capture(page, `v32-13b1-memory-${theme}`);
+		await expect(page.getByText('Export memories')).toHaveCount(0);
+
+		await graphTab.focus();
+		await page.keyboard.press('ArrowRight');
+		await expect(factsTab).toHaveAttribute('aria-selected', 'true');
+		await expect(page).toHaveURL(/view=facts/);
+		await expect(page.getByRole('tabpanel')).toContainText('Remembered facts');
+		await factsTab.focus();
+		await page.keyboard.press('ArrowLeft');
+		await expect(graphTab).toHaveAttribute('aria-selected', 'true');
+		await expect(page).toHaveURL(/view=graph/);
+		await expect(page.getByText('2 memories · 1 connection', { exact: true })).toBeVisible();
+
+		const expand = page.getByRole('button', { name: 'Expand graph', exact: true });
+		const reset = page.getByRole('button', { name: 'Reset view', exact: true });
+		await css(expand, { 'background-color': l3, color: ink });
+		await css(reset, { 'background-color': l3, color: ink });
+		const pills = page.getByRole('group', { name: 'Graph categories' }).getByRole('button');
+		await expect(page.locator('.graph-view .category-toggles')).toHaveCSS('gap', '8px');
+		await expect(pills.nth(0).locator('.category-dot')).toHaveCSS('background-color', 'rgb(255, 90, 31)');
+		await expect(pills.nth(1).locator('.category-dot')).toHaveCSS('background-color', ok);
+		await expect(pills.nth(2).locator('.category-dot')).toHaveCSS('background-color', ink2);
+		await expect(page.locator('.graph-section > .section-header-outside .section-meta')).toHaveCSS('font-weight', '700');
+		await css(page.locator('.graph-stats'), { 'font-family': /Rubik/, 'font-size': '12px' });
+		const inspectorCard = page.locator('.inspector-card');
+		await expect(inspectorCard).toHaveCSS('gap', '16px');
+		const picker = inspectorCard.locator('.memory-picker');
+		await css(picker, { 'font-weight': '700', 'letter-spacing': '1.4px' });
+		await expect(inspectorCard.locator('.empty b')).toHaveCSS('color', ink);
+
+		await selectOption(
+			page,
+			page.getByRole('button', { name: 'Inspect a memory', exact: true }),
+			String(ids[1])
+		);
+		const detail = page.getByRole('complementary', { name: 'Memory details' });
+		await expect(detail).toContainText('Our Friday tea ritual <b>stays plain text</b>');
+		const content = detail.locator('.memory-fact-summary .fact-content');
+		await expect(content).toHaveCSS('font-size', '13.5px');
+		expect(
+			await content.evaluate(
+				(el) => parseFloat(getComputedStyle(el).lineHeight) / parseFloat(getComputedStyle(el).fontSize)
+			)
+		).toBeCloseTo(1.55, 2);
+		const meta = detail.locator('.metadata');
+		await css(meta, { 'font-size': '10px', 'letter-spacing': '0.4px' });
+		const chip = detail.locator('.memory-fact-summary .tagchip');
+		await expect(chip).toHaveText('Relationship');
+		await css(chip, { 'background-color': okBg, 'border-top-color': ok, color: okText });
+		const dl = detail.locator('dl');
+		await css(dl, { 'row-gap': '9px', 'column-gap': '18px', 'font-size': '13px' });
+		await css(dl.locator('dt').first(), { 'font-weight': '700', 'letter-spacing': '1.4px' });
+		await capture(page, `v32-13b1-memory-selected-${theme}`);
+	});
+}
+
+test('V32-13b1 PRESERVE graph filter/reset, inspector close, Facts navigation, D4 and expanded graph', async ({
+	page
+}) => {
+	const preserveDir = process.env.MODORA_V32_13B1_PRESERVE;
+	await page.setViewportSize({ width: 1440, height: 1000 });
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await page.goto('/app/settings/memory?view=graph');
+	await waitForHydration(page);
+	const ids = await seedGraphFacts(page);
+	await page.reload();
+	await waitForHydration(page);
+
+	const relationship = page.getByRole('button', { name: 'Relationship', exact: true });
+	await relationship.click();
+	await expect(page.getByText('1 memory · 0 connections', { exact: true })).toBeVisible();
+	await relationship.click();
+	await expect(page.getByText('2 memories · 1 connection', { exact: true })).toBeVisible();
+
+	const picker = page.getByRole('button', { name: 'Inspect a memory', exact: true });
+	const detail = page.getByRole('complementary', { name: 'Memory details' });
+	await selectOption(page, picker, String(ids[0]));
+	await expect(detail).toBeVisible();
+	await page.getByRole('button', { name: 'Close memory details', exact: true }).focus();
+	await page.keyboard.press('Enter');
+	await expect(detail).toHaveCount(0);
+	await expect(picker).toHaveAttribute('data-value', '');
+	await selectOption(page, picker, String(ids[1]));
+	await expect(detail).toBeVisible();
+	await page.getByRole('button', { name: 'Reset view', exact: true }).click();
+	await expect(detail).toHaveCount(0);
+	await expect(picker).toHaveAttribute('data-value', '');
+	await selectOption(page, picker, String(ids[0]));
+	await page.getByRole('button', { name: 'Open in Facts', exact: true }).click();
+	await expect(page).toHaveURL(new RegExp(`view=facts&fact=${ids[0]}$`));
+	await expect(page.locator('.records .fact-content')).toHaveText('Tea after dinner');
+	await page.reload();
+	await expect(page.locator('.records .fact-content')).toHaveText('Tea after dinner');
+	const persisted = await page.locator('.records .fact-content').innerText();
+	await page.getByRole('button', { name: 'Show all facts' }).click();
+	await expect(page.locator('.records .fact-content')).toHaveCount(2);
+	const factsShown = await page.locator('.records .fact-content').count();
+	await expect(page.getByText('Export memories')).toHaveCount(0);
+	await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+	await expect(page.getByRole('heading', { name: 'Memory storage', exact: true })).toBeVisible();
+	await expect(page.getByText('Export memories')).toHaveCount(0);
+	await page.getByRole('tab', { name: 'Graph', exact: true }).click();
+	await expect(page.getByText('2 memories · 1 connection', { exact: true })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Expand graph', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Memory graph', exact: true });
+	await expect(dialog).toBeVisible();
+	await expect
+		.poll(async () => (await dialog.locator('canvas').boundingBox())!.width)
+		.toBeGreaterThan(100);
+	const expanded = await dialog.evaluate((root) => {
+		const pick = (selector: string, props: string[]) => {
+			const el = root.querySelector(selector);
+			if (!el) throw new Error(selector);
+			const style = getComputedStyle(el);
+			return Object.fromEntries(props.map((prop) => [prop, style.getPropertyValue(prop)]));
+		};
+		return {
+			background: getComputedStyle(root).getPropertyValue('background-color'),
+			title: pick('.expanded-memory-title', ['color', 'font-size', 'font-weight']),
+			close: pick('header .btn-icon', ['width', 'height', 'background-color', 'border-top-width', 'border-top-color', 'box-shadow']),
+			controlsGap: pick('.memory-graph-shell.expanded .category-toggles', ['gap']),
+			pill: pick('.memory-graph-shell.expanded .category-toggles .btn', ['height', 'background-color', 'color', 'box-shadow']),
+			dot: pick('.memory-graph-shell.expanded .category-dot', ['background-color', 'opacity']),
+			meta: pick('.memory-graph-shell.expanded .section-meta', ['font-weight', 'font-size']),
+			stats: pick('.memory-graph-shell.expanded .graph-stats', ['font-family', 'font-size']),
+			picker: pick('.memory-graph-shell.expanded .memory-picker', ['font-weight', 'letter-spacing']),
+			inspector: pick('.memory-graph-shell.expanded .inspector-card', ['gap', 'padding', 'border-top-width']),
+			reset: pick('.memory-graph-shell.expanded .controls > .btn', ['background-color', 'color'])
+		};
+	});
+	await page.keyboard.press('Escape');
+	await expect(dialog).toBeHidden();
+	const snapshot = { expanded, persisted, factsShown, closeCleared: true, resetCleared: true, filtersRestored: true, exportAbsent: true };
+	if (preserveDir) {
+		await mkdir(preserveDir, { recursive: true });
+		writeFileSync(`${preserveDir}/memory-preserve.json`, `${JSON.stringify(snapshot, null, 2)}\n`);
+	}
+});

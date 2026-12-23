@@ -41,6 +41,11 @@
 		{ value: 'relationship', label: 'Relationship' },
 		{ value: 'shared_experience', label: 'Shared' }
 	];
+	const categoryVars: Record<FactCategory, string> = {
+		user: '--color-signal',
+		relationship: '--ok',
+		shared_experience: '--ink-2'
+	};
 	const data = $derived(
 		filterGraph(fullData, { categories: new Set(categories), minSimilarity: 0.5 })
 	);
@@ -104,7 +109,15 @@
 		const isDark = dark;
 		const reduce = reducedMotion;
 		if (!current) return;
-		const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+		const styles = getComputedStyle(document.documentElement);
+		const accent = styles.getPropertyValue('--accent').trim();
+		const palette = expanded
+			? categoryColors
+			: {
+					user: styles.getPropertyValue('--color-signal').trim() || categoryColors.user,
+					relationship: styles.getPropertyValue('--ok').trim() || categoryColors.relationship,
+					shared_experience: styles.getPropertyValue('--ink-2').trim() || categoryColors.shared_experience
+				};
 		const touches = (link: LinkObject<GraphNode>) =>
 			[link.source, link.target].some(
 				(node) => (typeof node === 'object' ? node.id : node) === active?.id
@@ -112,7 +125,7 @@
 		current
 			.nodeColor((node) =>
 				!active || node.id === active.id || connected?.has(node.id)
-					? categoryColors[node.category]
+					? palette[node.category]
 					: isDark
 						? '#333'
 						: '#ddd'
@@ -214,7 +227,7 @@
 					size="sm"
 					aria-pressed={categories.includes(category.value)}
 					onclick={() => toggleCategory(category.value)}
-					><span class="category-dot" style:background={categoryColors[category.value]}
+					><span class="category-dot" style:background={expanded ? categoryColors[category.value] : `var(${categoryVars[category.value]})`}
 					></span>{category.label}</Button
 				>{/each}
 		</div>
@@ -373,5 +386,22 @@
 	.inspector-card .empty b { display: block; margin-bottom: 3px; color: var(--ink-2); font-size: 13px; font-weight: 600; }
 	.expanded .graph-container { height: max(320px, calc(100dvh - 245px)); }
 	@media (max-width: 640px) { .graph-hint { text-align: left; } }
+	.memory-graph-shell:not(.expanded) .category-toggles { gap: 8px; }
+	.memory-graph-shell:not(.expanded) .section-meta { font-weight: 700; }
+	.memory-graph-shell:not(.expanded) .graph-stats { font: 400 12px/1.45 var(--font-ui); }
+	.memory-graph-shell:not(.expanded) .memory-picker { font-weight: 700; letter-spacing: 0.14em; }
+	.memory-graph-shell:not(.expanded) .inspector-card { gap: 16px; }
+	.memory-graph-shell:not(.expanded) .inspector-card .empty b { color: var(--ink); }
+	.memory-graph-shell:not(.expanded) .selected-detail :global(.fact-content) { font-size: 13.5px; line-height: 1.55; }
+	.memory-graph-shell:not(.expanded) .selected-detail :global(.tagchip.ok) { background: var(--ok-bg); }
+	.memory-graph-shell:not(.expanded) .selected-detail :global(.metadata) { font-size: 10px; letter-spacing: 0.04em; }
+	.memory-graph-shell:not(.expanded) dl { gap: 9px 18px; font-size: 13px; }
+	.memory-graph-shell:not(.expanded) dt { font-weight: 700; letter-spacing: 0.14em; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail .memory-graph-shell:not(.expanded) .btn-secondary) {
+		background: var(--l3); color: var(--ink);
+	}
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail .memory-graph-shell:not(.expanded) .btn-secondary:hover:not(:disabled)) {
+		background: var(--l4);
+	}
 	@media (pointer: coarse) { .controls :global(button), .selected-detail :global(button) { min-height: 44px; } }
 </style>

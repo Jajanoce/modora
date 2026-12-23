@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { test, expect, type Page } from '@playwright/test';
-import { waitForHydration, snap } from './helpers';
+import { waitForHydration, selectOption, snap } from './helpers';
 
 const STYLE_MARKERS = [
 	'.graph-view',
@@ -215,16 +215,69 @@ test('latest persisted session remains inspectable after reload and fact paginat
 		);
 	});
 	await page.reload();
+	const factCount = page.getByRole('tab', { name: 'Facts', exact: true }).locator('.count');
+	await expect(factCount).toHaveText('26');
 	await expect(page.locator('.fact-content')).toHaveCount(25);
 	await page.getByRole('button', { name: 'Next', exact: true }).click();
 	await expect(page.locator('.fact-content')).toHaveCount(1);
 	await page.getByRole('button', { name: 'Delete', exact: true }).click();
 	await page.getByRole('button', { name: 'Delete memory', exact: true }).click();
 	await expect(page.locator('.fact-content')).toHaveCount(25);
+	await expect(factCount).toHaveText('25');
 	await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled();
 	await page.getByRole('tab', { name: 'Sessions', exact: true }).click();
 	await page.getByRole('tab', { name: 'Current', exact: true }).click();
 	await expect(page.getByText('Most recent saved conversation', { exact: true })).toBeVisible();
+});
+
+test('V32-13b1 Facts count reflects real persisted facts across graph filters, UI mutations and reload', async ({
+	page
+}) => {
+	await page.goto('/app/settings/memory?view=graph');
+	await waitForHydration(page);
+	await seedMemoryData(page);
+	await page.reload();
+	await waitForHydration(page);
+	const factsTab = page.getByRole('tab', { name: 'Facts', exact: true });
+	const count = factsTab.locator('.count');
+	await expect(count).toHaveText('2');
+	await expect(page.getByText('No connected memories yet', { exact: true })).toBeVisible();
+	await expect(page.getByText('0 NODES', { exact: true })).toBeVisible();
+	const relationship = page.getByRole('button', { name: 'Relationship', exact: true });
+	await relationship.click();
+	await expect(relationship).toHaveAttribute('aria-pressed', 'false');
+	await expect(count).toHaveText('2');
+	await relationship.click();
+	await factsTab.click();
+	await expect(page).toHaveURL(/\/app\/settings\/memory\?view=facts$/);
+	await page.getByRole('searchbox').fill('coffee');
+	await expect(page.locator('.records li')).toHaveCount(1);
+	await expect(count).toHaveText('2');
+	await selectOption(page, page.getByRole('button', { name: 'Category', exact: true }), 'relationship');
+	await expect(page.getByText('No memories match these filters.')).toBeVisible();
+	await expect(count).toHaveText('2');
+	await selectOption(page, page.getByRole('button', { name: 'Category', exact: true }), 'all');
+	await page.getByRole('searchbox').fill('');
+	await expect(page.locator('.records li')).toHaveCount(2);
+	await page
+		.locator('.records li')
+		.filter({ hasText: 'I prefer tea to coffee.' })
+		.getByRole('button', { name: 'Delete', exact: true })
+		.click();
+	await page.getByRole('button', { name: 'Delete memory', exact: true }).click();
+	await expect(count).toHaveText('1');
+	await expect(page.locator('.records li')).toHaveCount(1);
+	expect(await facts(page)).toHaveLength(1);
+	await page.reload();
+	await expect(count).toHaveText('1');
+	await page.getByRole('textbox', { name: 'Memory', exact: true }).fill('A new saved memory.');
+	await page.getByRole('button', { name: 'Add memory', exact: true }).click();
+	await expect(page.getByRole('status')).toHaveText('Memory saved.');
+	await expect(count).toHaveText('2');
+	expect(await facts(page)).toHaveLength(2);
+	await page.reload();
+	await expect(count).toHaveText('2');
+	await expect(page.locator('.records')).toContainText('A new saved memory.');
 });
 
 for (const theme of ['light', 'dark'] as const) {
@@ -257,15 +310,22 @@ for (const theme of ['light', 'dark'] as const) {
 		const cardShadow = `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`;
 
 		const outerTabs = page.getByRole('tablist', { name: 'Memory views' });
-		await expect(outerTabs).toHaveCSS('border-top-width', '2px');
-		await expect(outerTabs).toHaveCSS('border-top-color', dark ? 'rgb(207, 203, 194)' : 'rgb(22, 22, 21)');
-		await expect(outerTabs).toHaveCSS('background-color', l3);
+		await expect(outerTabs).toHaveCSS('border-top-width', '0px');
+		await expect(outerTabs).toHaveCSS('border-bottom-width', '1px');
+		await expect(outerTabs).toHaveCSS('border-bottom-color', hairline);
+		await expect(outerTabs).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(outerTabs).toHaveCSS('padding', '0px');
+		await expect(outerTabs).toHaveCSS('gap', '4px');
 		await expect(outerTabs).toHaveCSS('border-radius', '0px');
 		const factsTab = page.getByRole('tab', { name: 'Facts', exact: true });
 		await expect(factsTab).toHaveAttribute('aria-selected', 'true');
-		await expect(factsTab).toHaveCSS('background-color', 'rgb(255, 90, 31)');
-		await expect(factsTab).toHaveCSS('color', dark ? 'rgb(17, 17, 16)' : 'rgb(22, 22, 21)');
-		await expect(factsTab).toHaveCSS('box-shadow', `${seam} 2px 2px 0px 0px`);
+		await expect(factsTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(factsTab).toHaveCSS('color', ink);
+		await expect(factsTab).toHaveCSS('font-weight', '700');
+		await expect(factsTab).toHaveCSS('border-bottom-width', '2px');
+		await expect(factsTab).toHaveCSS('border-bottom-color', 'rgb(255, 90, 31)');
+		await expect(factsTab).toHaveCSS('box-shadow', 'none');
+		await expect(factsTab.locator('.count')).toHaveText('2');
 		await factsTab.focus();
 		await expect(factsTab).toHaveCSS(
 			'outline',
@@ -549,6 +609,9 @@ test('T9v Memory V3 overrides are independent of Vite style-tag order', async ({
 		'.memory-graph-shell .section-label': ['font-family', 'font-size', 'font-weight', 'letter-spacing', 'text-transform', 'color'],
 		'.memory-graph-shell .section-index': ['color', 'font-size', 'font-weight', 'letter-spacing'],
 		'.memory-graph-shell .category-toggles .btn': ['height', 'padding', 'background-color', 'border-top-width', 'border-top-color', 'color', 'font-family', 'font-size', 'font-weight', 'box-shadow', 'border-radius'],
+		'.memory-graph-shell .category-toggles': ['gap'],
+		'.memory-graph-shell .section-meta': ['font-weight'],
+		'.memory-graph-shell .memory-picker': ['font-weight', 'letter-spacing'],
 		'.memory-graph-shell .controls > .btn': ['background-color', 'border-top-width', 'border-top-color', 'color', 'border-radius', 'box-shadow'],
 		'.memory-page [role="tablist"]': ['border-top-width', 'border-top-color', 'background-color', 'padding', 'gap', 'border-radius'],
 		'.memory-page [role="tab"][data-state="active"]': ['background-color', 'color', 'font-weight', 'box-shadow', 'border-radius']
@@ -561,6 +624,10 @@ test('T9v Memory V3 overrides are independent of Vite style-tag order', async ({
 		expect(probe.beforeOthers).toEqual(probe.afterOthers);
 		expect(probe.afterOthers['.memory-graph']![0]).toBe(theme === 'dark' ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)');
 		expect(probe.afterOthers['.memory-graph-shell .category-toggles .btn']![1]).toBe('0px 12px');
+		expect(probe.afterOthers['.memory-graph-shell .controls > .btn']![0]).toBe(theme === 'dark' ? 'rgb(53, 53, 48)' : 'rgb(243, 242, 238)');
+		expect(probe.afterOthers['.memory-graph-shell .category-toggles']![0]).toBe('8px');
+		expect(probe.afterOthers['.memory-graph-shell .section-meta']![0]).toBe('700');
+		expect(probe.afterOthers['.memory-graph-shell .memory-picker']).toEqual(['700', '1.4px']);
 	}
 
 	await page.getByRole('tab', { name: 'Facts', exact: true }).click();

@@ -8,6 +8,9 @@
 	import MemoryInspector from '$lib/components/memory/MemoryInspector.svelte';
 	import MemoryGraph from '$lib/components/memory/MemoryGraph.svelte';
 	import MemoryGraphModal from '$lib/components/memory/MemoryGraphModal.svelte';
+	import { Tabs as PrimitiveTabs } from 'bits-ui';
+	import { liveQuery } from 'dexie';
+	import { db } from '$lib/db';
 	import { localPath } from '$lib/config/links';
 	import '../settings-page.css';
 
@@ -16,7 +19,7 @@
 		{ value: 'facts', label: 'Facts' },
 		{ value: 'sessions', label: 'Sessions' },
 		{ value: 'settings', label: 'Settings' }
-	];
+	] as const;
 	const tab = $derived(
 		tabs.find((item) => item.value === page.url.searchParams.get('view'))?.value ?? 'graph'
 	);
@@ -35,6 +38,15 @@
 	let expanded = $state(false);
 	let selectedId = $state<number | null>(null);
 	let categories = $state<FactCategory[]>(['user', 'relationship', 'shared_experience']);
+	let factCount = $state<number | null>(null);
+
+	$effect(() => {
+		const subscription = liveQuery(() => db.facts.count()).subscribe({
+			next: (count) => (factCount = count),
+			error: () => (factCount = null)
+		});
+		return () => subscription.unsubscribe();
+	});
 
 	function navigate(view: string, id?: number) {
 		const url = new URL(page.url);
@@ -54,8 +66,7 @@
 		<h2>Memory</h2>
 		<p>What Tsuki remembers about you and about the two of you.</p>
 	</header>
-	<Tabs bind:value={() => tab, navigate} items={tabs} label="Memory views">
-		{#snippet children(view)}
+	{#snippet memoryView(view: (typeof tabs)[number]['value'])}
 			{#if view === 'graph'}
 				<div class="graph-view">
 					<div class="mem-toolbar">
@@ -65,7 +76,7 @@
 							onclick={(event: MouseEvent) => {
 								if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
 								expanded = true;
-							}}><Icon name="external-link" size={16} />Expand graph</Button
+							}}><Icon name="external-link" size={14} />Expand graph</Button
 						>
 					</div>
 					{#if !expanded}<MemoryGraph
@@ -148,18 +159,49 @@
 				</div>
 			{/if}
 		{/snippet}
-	</Tabs>
+	<div class="memory-tabs">
+		<PrimitiveTabs.Root bind:value={() => tab, navigate}>
+			<PrimitiveTabs.List aria-label="Memory views" class="ui-tabs-list memory-tabs-list">
+				{#each tabs as item (item.value)}
+					<PrimitiveTabs.Trigger value={item.value} class="ui-tab memory-tab">{item.label}{#if item.value === 'facts' && factCount !== null}<span class="count" aria-hidden="true">{factCount}</span>{/if}</PrimitiveTabs.Trigger>
+				{/each}
+			</PrimitiveTabs.List>
+			{#each tabs as item (item.value)}
+				<PrimitiveTabs.Content value={item.value} class="ui-tab-panel">
+					{#if tab === item.value}{@render memoryView(item.value)}{/if}
+				</PrimitiveTabs.Content>
+			{/each}
+		</PrimitiveTabs.Root>
+	</div>
 </div>
 
 <style>
-	:global(.settings-layout) .memory-page {
-		display: flex;
-		flex-direction: column;
-		gap: 1rem;
+	:global(.settings-layout) .memory-page.z-settings-detail {
+		display: block;
 		max-width: 1200px;
 		width: 100%;
-		padding-bottom: 1rem;
 	}
+	:global(.settings-layout) .memory-page .page-header h2 { margin: 0; }
+	:global(.settings-layout) .memory-page .page-header p {
+		margin: 8px 0 26px;
+		font: 400 13.5px/1.45 var(--font-ui);
+		color: var(--ink-2);
+	}
+	.memory-page .memory-tabs :global(.memory-tabs-list) {
+		display: flex; gap: 4px; margin: 4px 0 26px; padding: 0; flex-wrap: wrap;
+		border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; overflow: visible;
+	}
+	.memory-page .memory-tabs :global(.memory-tab) {
+		flex: none; display: inline-flex; align-items: center; gap: 7px; margin-bottom: -1px; padding: 10px 16px;
+		border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
+		color: var(--ink-3); font: 500 13px/1.45 var(--font-ui); transition: none;
+	}
+	.memory-page .memory-tabs :global(.memory-tab:hover:not([data-state='active'])) { color: var(--ink); background: var(--l1); }
+	.memory-page .memory-tabs :global(.memory-tab[data-state='active']) {
+		color: var(--ink); background: transparent; font-weight: 700; border-bottom-color: var(--signal); box-shadow: none;
+	}
+	.memory-page .memory-tabs :global(.memory-tab:focus-visible) { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+	.memory-page .memory-tabs :global(.memory-tab .count) { font: 600 9.5px/1.3 var(--font-display); color: var(--ink-3); }
 	.memory-page > :global(*) {
 		flex-shrink: 0;
 	}
@@ -187,11 +229,6 @@
 	.graph-view > .mem-toolbar {
 		display: contents;
 	}
-	.graph-view > .mem-toolbar > :global(.btn) {
-		grid-area: expand;
-		background: var(--l3);
-		color: var(--ink);
-	}
 	.graph-view > :global(.memory-graph-shell) {
 		display: contents;
 	}
@@ -201,7 +238,13 @@
 	.graph-view > :global(.memory-graph-shell .graph-layout) {
 		grid-area: layout;
 	}
-	.graph-view > .mem-toolbar > :global(.btn:hover) {
+	.graph-view > .mem-toolbar > :global(.btn) {
+		grid-area: expand;
+	}
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.memory-page .graph-view > .mem-toolbar > .btn) {
+		background: var(--l3); color: var(--ink);
+	}
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.memory-page .graph-view > .mem-toolbar > .btn:hover:not(:disabled)) {
 		background: var(--l4);
 	}
 	.sessions-view,
