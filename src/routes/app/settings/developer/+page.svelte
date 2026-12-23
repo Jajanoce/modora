@@ -126,6 +126,13 @@
 		return category.filter((name) => availableExpressions.includes(name));
 	}
 
+	// Visible categories follow Available Expressions (08), numbered sequentially from 09.
+	const visibleExpressionCategories = $derived(
+		Object.entries(expressionCategories)
+			.map(([category, expressions]) => ({ category, available: getAvailableInCategory(expressions) }))
+			.filter(({ available }) => available.length > 0)
+	);
+
 	// Held through the manual layer so the mood, blink, and lip-sync layers
 	// don't overwrite it on the next frame. Zero hands it back to them.
 	function setExpression(name: string, value: number) {
@@ -323,77 +330,91 @@
 		</section>
 
 		<!-- Material Debug -->
-		<section class="section">
-			<h3>Material Debug</h3>
-			<p class="hint">Visualize different material properties (MToon).</p>
-			<div class="animation-select">
-				<Select label="Material debug" value={currentDebugMode} onchange={setMaterialDebugMode} options={materialDebugModes.map(mode => ({ value: mode.id, label: mode.name }))} />
+		<section class="section-block">
+			<div class="section-header-outside"><div class="section-title-group"><span class="section-index">04</span><h2 class="section-label">MATERIAL DEBUG</h2></div></div>
+			<div class="flat-card">
+				<p class="field-hint">Visualize different material properties (MToon).</p>
+				<div class="field-group">
+					<span class="field-label" aria-hidden="true">Material debug</span>
+					<div class="animation-select">
+						<Select label="Material debug" value={currentDebugMode} onchange={setMaterialDebugMode} options={materialDebugModes.map(mode => ({ value: mode.id, label: mode.name }))} />
+					</div>
+				</div>
 			</div>
 		</section>
 
-		<!-- Quick Actions -->
-		<section class="section">
-			<h3>Quick Tests</h3>
-			<div class="quick-actions">
-				{#each quickTests as { test, label, ms }}
-					<button class="btn btn-sm btn-secondary" onclick={() => runQuickTest(test, ms)}
-						disabled={!Object.keys(quickTestFace(test, availableExpressions)).length}>{label}</button>
-				{/each}
-				<button class="btn btn-sm btn-danger" onclick={resetAll}>Reset All</button>
+		<!-- Quick Tests -->
+		<section class="section-block">
+			<div class="section-header-outside"><div class="section-title-group"><span class="section-index">05</span><h2 class="section-label">QUICK TESTS</h2></div></div>
+			<div class="flat-card">
+				<div class="quick-grid">
+					{#each quickTests as { test, label, ms }}
+						<button class="btn btn-secondary" onclick={() => runQuickTest(test, ms)}
+							disabled={!Object.keys(quickTestFace(test, availableExpressions)).length}>{label}</button>
+					{/each}
+				</div>
+				<div class="btn-row"><button class="btn btn-danger" onclick={resetAll}>Reset All</button></div>
 			</div>
 		</section>
 
-		<!-- Events Debug -->
-		<section class="section">
-			<h3>Event System</h3>
-			<p class="hint">Trigger test events to preview the event modal styling.</p>
-			<div class="event-buttons">
-				{#each testEvents as event}
-					<button class="btn btn-sm btn-secondary" onclick={() => triggerEvent(event)}>
-						<Icon name={event.type === 'milestone' ? 'sparkles' : event.type === 'anniversary' ? 'calendar' : event.type === 'conditional' ? 'heart' : 'shuffle'} size={14} />
-						{event.name}
-					</button>
-				{/each}
+		<!-- Event System -->
+		<section class="section-block">
+			<div class="section-header-outside"><div class="section-title-group"><span class="section-index">06</span><h2 class="section-label">EVENT SYSTEM</h2></div><span class="section-meta">PREVIEW</span></div>
+			<div class="flat-card">
+				<p class="field-hint">Trigger test events to preview the event modal styling.</p>
+				<div class="btn-row">
+					{#each testEvents as event}
+						<button class="btn btn-secondary" onclick={() => triggerEvent(event)}>
+							<Icon name={event.type === 'milestone' ? 'sparkles' : event.type === 'anniversary' ? 'calendar' : event.type === 'conditional' ? 'heart' : 'shuffle'} size={14} />
+							{event.name}
+						</button>
+					{/each}
+				</div>
 			</div>
 		</section>
 
 		<!-- Storage -->
-		<section class="section">
-			<h3>Storage</h3>
-			<p class="hint">Clear cached data from browser storage.</p>
-			<div class="quick-actions">
-				<button class="btn btn-sm btn-danger" onclick={clearVrmStorage} disabled={clearingStorage}>
-					{clearingStorage ? 'Clearing...' : 'Clear VRM Storage'}
-				</button>
-				<button class="btn btn-sm btn-danger" onclick={clearCharacterData}>
-					Reset Character Data
-				</button>
+		<section class="section-block">
+			<div class="section-header-outside"><div class="section-title-group"><span class="section-index">07</span><h2 class="section-label">STORAGE</h2></div></div>
+			<div class="flat-card">
+				<p class="field-hint">Clear cached data from browser storage.</p>
+				<div class="btn-row">
+					<button class="btn btn-danger" onclick={clearVrmStorage} disabled={clearingStorage}>
+						{clearingStorage ? 'Clearing...' : 'Clear VRM Storage'}
+					</button>
+					<button class="btn btn-danger" onclick={clearCharacterData}>
+						Reset Character Data
+					</button>
+				</div>
 			</div>
 		</section>
 
-		<!-- Available Expressions Info -->
-		<section class="section">
-			<h3>Available Expressions ({availableExpressions.length})</h3>
-			<p class="hint">This model supports the following expressions:</p>
-			<div class="expression-tags">
-				{#each availableExpressions as expr}
-					<span class="tag">{expr}</span>
-				{/each}
+		<!-- Available Expressions -->
+		<section class="section-block">
+			<div class="section-header-outside"><div class="section-title-group"><span class="section-index">08</span><h2 class="section-label">AVAILABLE EXPRESSIONS ({availableExpressions.length})</h2></div></div>
+			<div class="flat-card">
+				<p class="field-hint">This model supports the following expressions:</p>
+				<div class="tag-row">
+					{#each availableExpressions as expr}
+						<span class="tagchip">{expr}</span>
+					{/each}
+				</div>
 			</div>
 		</section>
 
 		<!-- Expression Sliders by Category -->
-		{#each Object.entries(expressionCategories) as [category, expressions]}
-			{@const available = getAvailableInCategory(expressions)}
-			{#if available.length > 0}
-				<section class="section">
-					<h3>{category.charAt(0).toUpperCase() + category.slice(1)}</h3>
-					<div class="sliders">
+		{#each visibleExpressionCategories as { category, available }, categoryIndex (category)}
+			{@const index = String(categoryIndex + 9).padStart(2, '0')}
+			<section class="section-block">
+				<div class="section-header-outside"><div class="section-title-group"><span class="section-index">{index}</span><h2 class="section-label">{category.toUpperCase()}</h2></div><span class="section-meta">{available.length} {available.length === 1 ? 'EXPRESSION' : 'EXPRESSIONS'}</span></div>
+				<div class="flat-card">
+					<p class="field-hint">Blend weights for the model's {category} expressions.</p>
+					<div class="expr-sliders">
 						{#each available as expr}
-							<div class="slider-row">
-								<label for={expr}>{expr}</label>
+							<div class="expr-item">
+								<div class="et"><label for={expr}>{expr}</label><span class="ev">{(expressionValues[expr] || 0).toFixed(2)}</span></div>
 								<input
-									type="range" use:rangeProgress={expressionValues[expr] || 0} class="settings-range"
+									type="range" use:rangeProgress={expressionValues[expr] || 0} class="sq-range"
 									id={expr}
 									min="0"
 									max="1"
@@ -401,12 +422,11 @@
 									value={expressionValues[expr] || 0}
 									oninput={(e) => setExpression(expr, parseFloat(e.currentTarget.value))}
 								/>
-								<span class="value">{(expressionValues[expr] || 0).toFixed(2)}</span>
 							</div>
 						{/each}
 					</div>
-				</section>
-			{/if}
+				</div>
+			</section>
 		{/each}
 		</div>
 	</div>
@@ -429,9 +449,7 @@
 	.vrm-viewport { position: relative; height: 430px; background: var(--l1); border: 1px solid var(--in-edge); overflow: hidden; display: flex; align-items: flex-end; justify-content: center; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; }
 	.btn-row { display: flex; gap: 10px; flex-wrap: wrap; padding: 0 3px 3px 0; align-items: center; }
 	.controls-panel { min-width: 0; }
-	.developer-settings .controls-panel { counter-reset: settings-card 3; }
 	.col { display: flex; flex-direction: column; gap: 30px; min-width: 0; }
-	.section { margin-bottom: 0; }
 	.section-header-outside { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 12px; padding-right: var(--o-card); gap: 10px; flex-wrap: wrap; }
 	.section-title-group { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
 	.section-index { flex: none; color: var(--color-signal-text); font: 700 11px/1.3 var(--font-display); letter-spacing: .08em; }
@@ -454,109 +472,34 @@
 	.sq-check input:focus-visible + .box { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 	.sq-check input:checked ~ .ck-t { color: var(--ink); }
 
-	.hint {
-		margin: 0 0 0.75rem;
-		font-size: 0.875rem;
-		color: var(--text-tertiary);
-	}
-
-	.quick-actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-	}
-
 	.temp-model-info { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 	.temp-model-name { color: var(--ink); font: 600 13px/1.35 var(--font-ui); overflow-wrap: anywhere; }
 
-	.event-buttons {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-	}
-
-	.expression-tags {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.375rem;
-	}
-
-	.tag {
-		padding: 0.3rem 0.6rem;
-		background: var(--z-hi);
-		border: 1px solid var(--z-ink);
-		font-size: 0.75rem;
-		font-family: var(--font-mono);
-		color: var(--text-secondary);
-	}
-
-	.sliders {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	.slider-row {
-		display: grid;
-		grid-template-columns: 180px 1fr 50px;
-		align-items: center;
-		gap: 1rem;
-	}
-
-	.slider-row label {
-		font-size: 0.8125rem;
-		font-family: var(--font-mono);
-		color: var(--text-secondary);
-	}
-
-	.slider-row .value {
-		font-size: 0.75rem;
-		font-family: var(--font-mono);
-		color: var(--text-tertiary);
-		text-align: right;
-	}
+	.quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 0 3px 3px 0; }
+	.quick-grid .btn-secondary { justify-content: center; padding: 0 8px; }
+	.tag-row { display: flex; flex-wrap: wrap; gap: 7px; }
+	.tagchip { display: inline-block; padding: 3px 7px; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink-2); font: 400 9.5px/1.2 var(--font-display); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+	.expr-sliders { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+	.expr-item { display: flex; flex-direction: column; gap: 5px; }
+	.expr-item .et { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 400 10.5px/1.3 var(--font-display); color: var(--ink-2); }
+	.expr-item .ev { color: var(--color-signal-text); font-weight: 700; }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; margin: 0; background: transparent; cursor: pointer; }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range::-webkit-slider-runnable-track { height: 4px; border-radius: 0; box-shadow: none; background: linear-gradient(to right, var(--signal) var(--settings-slider-progress, 0%), var(--l4) var(--settings-slider-progress, 0%)); }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range::-moz-range-track { height: 4px; border-radius: 0; background: var(--l4); }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range::-moz-range-progress { height: 4px; background: var(--signal); }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 20px; margin-top: -8px; background: var(--signal); border: 1px solid var(--thumb-edge); border-radius: 0; box-shadow: 2px 2px 0 var(--thumb-sh); transform: none; transition: none; }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range::-moz-range-thumb { width: 11px; height: 19px; background: var(--signal); border: 1px solid var(--thumb-edge); border-radius: 0; box-shadow: 2px 2px 0 var(--thumb-sh); transform: none; transition: none; }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range:focus { outline: none; }
+	:global(html:has(.app, .overlay-app)) .developer-settings .sq-range:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; box-shadow: 2px 2px 0 var(--thumb-sh); }
 
 	@media (max-width: 1039px) {
 		.dev-split { grid-template-columns: minmax(0, 1fr); }
 		.dev-left { position: static; }
 	}
 
-	@media (max-width: 640px) {
-		.hint {
-			font-size: 0.8125rem;
-			margin-bottom: 0.625rem;
-		}
-
-		.quick-actions {
-			gap: 0.375rem;
-		}
-
-		.event-buttons {
-			gap: 0.375rem;
-		}
-
-		.expression-tags {
-			gap: 0.25rem;
-		}
-
-		.tag {
-			padding: 0.1875rem 0.375rem;
-			font-size: 0.6875rem;
-		}
-
-		.slider-row {
-			grid-template-columns: 1fr 50px;
-		}
-
-		.slider-row label {
-			grid-column: 1 / -1;
-			margin-bottom: -0.5rem;
-			font-size: 0.75rem;
-		}
-
-		.slider-row .value {
-			font-size: 0.6875rem;
-		}
+	@media (max-width: 767px) {
+		.quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		.expr-sliders { grid-template-columns: minmax(0, 1fr); }
 	}
 
 </style>

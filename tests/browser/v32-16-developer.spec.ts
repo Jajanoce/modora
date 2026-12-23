@@ -75,7 +75,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await css(reset, [['border-top-width', '2px'], ['border-top-style', 'solid'], ['border-radius', '0px'], ['font-weight', '700']]);
 
 		const blocks = controls.locator(':scope > .section-block');
-		await expect(blocks).toHaveCount(3);
+		await expect(blocks).toHaveCount(8);
 		const mods = blocks.filter({ has: page.getByRole('heading', { name: 'MODS', exact: true }) });
 		await expect(mods.locator('.section-index')).toHaveText('01');
 		const modsCard = mods.locator(':scope > .flat-card');
@@ -126,10 +126,10 @@ for (const [name, t] of Object.entries(themes)) {
 		await css(animSelect, [['border-top-width', '2px'], ['border-top-color', t.inEdge], ['border-radius', '0px'], ['background-color', t.l3], ['color', t.ink]]);
 		await css(anim.locator(':scope > .flat-card'), [['background-color', t.l2], ['border-top-color', t.edge], ['box-shadow', t.shadow]]);
 
-		for (const heading of ['Material Debug', 'Quick Tests', 'Event System', 'Storage']) {
+		for (const heading of ['MATERIAL DEBUG', 'QUICK TESTS', 'EVENT SYSTEM', 'STORAGE']) {
 			await expect(controls.getByRole('heading', { name: heading, exact: true })).toBeVisible();
 		}
-		await expect(controls.getByRole('heading', { name: /^Available Expressions \(\d+\)$/ })).toBeVisible();
+		await expect(controls.getByRole('heading', { name: /^AVAILABLE EXPRESSIONS \(\d+\)$/ })).toBeVisible();
 		await page.evaluate(() => document.fonts.ready.then(() => undefined));
 		await capture(page, `v32-16-developer-${name}`);
 
@@ -196,14 +196,14 @@ test('V32-16 PRESERVE Mods administration, temporary VRM, animation and develope
 	const material = page.getByRole('button', { name: 'Material debug', exact: true });
 	await selectOption(page, material, 'normal');
 	await expect(material).toContainText('Normals');
-	const quick = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Quick Tests', exact: true }) });
+	const quick = page.locator('section').filter({ has: page.getByRole('heading', { name: 'QUICK TESTS', exact: true }) });
 	await expect(quick.locator('button')).toHaveCount(6);
 	await expect(quick.getByRole('button', { name: 'Test Blink', exact: true })).toBeDisabled();
 	await expect(quick.getByRole('button', { name: 'Reset All', exact: true })).toBeEnabled();
-	const events = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Event System', exact: true }) });
+	const events = page.locator('section').filter({ has: page.getByRole('heading', { name: 'EVENT SYSTEM', exact: true }) });
 	await expect(events.locator('button')).toHaveCount(4);
 	await expect(events.locator('button svg')).toHaveCount(4);
-	const storage = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Storage', exact: true }) });
+	const storage = page.locator('section').filter({ has: page.getByRole('heading', { name: 'STORAGE', exact: true }) });
 	await expect(storage.getByRole('button', { name: 'Clear VRM Storage', exact: true })).toBeEnabled();
 	await expect(storage.getByRole('button', { name: 'Reset Character Data', exact: true })).toBeEnabled();
 
@@ -212,14 +212,14 @@ test('V32-16 PRESERVE Mods administration, temporary VRM, animation and develope
 		const { vrmStore } = await import(/* @vite-ignore */ path);
 		vrmStore.setVrm({ expressionManager: { expressions: [{ expressionName: 'happy' }, { expressionName: 'neutral' }], setValue() {} } } as never);
 	});
-	await expect(page.getByRole('heading', { name: 'Available Expressions (2)', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'AVAILABLE EXPRESSIONS (2)', exact: true })).toBeVisible();
 	const happy = page.getByRole('slider', { name: 'happy', exact: true });
 	await happy.evaluate((el) => {
 		const input = el as HTMLInputElement;
 		input.value = '0.5';
 		input.dispatchEvent(new Event('input', { bubbles: true }));
 	});
-	await expect(page.locator('.slider-row').filter({ has: happy }).locator('.value')).toHaveText('0.50');
+	await expect(page.locator('.expr-item').filter({ has: happy }).locator('.ev')).toHaveText('0.50');
 	await page.evaluate(async () => {
 		const path = '/src/lib/stores/vrm.svelte.ts';
 		const { vrmStore } = await import(/* @vite-ignore */ path);
