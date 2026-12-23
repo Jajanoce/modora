@@ -68,16 +68,16 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div class="camera-panel" role="dialog" aria-label="Camera settings" tabindex="-1" onkeydown={handleKeydown}>
 	<div class="panel-header">
-		<h2 class="panel-title">Camera</h2>
+		<h2 class="panel-title"><span class="sq" aria-hidden="true"></span>Camera</h2>
 		<button class="btn btn-ghost btn-icon" onclick={close} aria-label="Close camera settings">
 			<Icon name="x" size={14} />
 		</button>
 	</div>
 
-	<div class="group">
+	<div class="panel-body">
 		<label class="control">
 			<span class="control-label">
-				Zoom
+				<span>Zoom</span>
 				<span class="control-value">{cam.zoom.toFixed(2)}×</span>
 			</span>
 			<input
@@ -92,7 +92,7 @@
 
 		<label class="control">
 			<span class="control-label">
-				Height
+				<span>Height</span>
 				<span class="control-value">{cam.height > 0 ? '+' : ''}{(cam.height * 100).toFixed(0)} cm</span>
 			</span>
 			<input
@@ -107,7 +107,7 @@
 
 		<label class="control">
 			<span class="control-label">
-				Horizontal pan
+				<span>Horizontal pan</span>
 				<span class="control-value">{cam.panX > 0 ? '+' : ''}{(cam.panX * 100).toFixed(0)} cm</span>
 			</span>
 			<input
@@ -122,7 +122,7 @@
 
 		<label class="control">
 			<span class="control-label">
-				Field of view
+				<span>Field of view</span>
 				<span class="control-value">{cam.fov.toFixed(0)}°</span>
 			</span>
 			<input
@@ -135,15 +135,16 @@
 			/>
 		</label>
 
-		<button class="btn btn-secondary" onclick={() => displayStore.resetCamera(profile)} disabled={isDefault}>
-			Reset camera
-		</button>
-	</div>
+		<div class="btn-row">
+			<button class="btn btn-secondary btn-sm" onclick={() => displayStore.resetCamera(profile)} disabled={isDefault}>
+				<Icon name="rotate" size={14} />
+				Reset camera
+			</button>
+		</div>
 
-	{#if profile === 'main'}
-		<div class="group" role="group" aria-labelledby="camera-bg-label">
+		{#if profile === 'main'}
 			<h3 class="group-label" id="camera-bg-label">Background</h3>
-			<div class="swatches">
+			<div class="swatches" role="group" aria-labelledby="camera-bg-label">
 				{#each SCENE_PRESETS as preset (preset.id)}
 					<button
 						class="swatch"
@@ -193,14 +194,12 @@
 			{#if uploadError}
 				<p class="error" role="alert">{uploadError}</p>
 			{/if}
-		</div>
-	{/if}
+		{/if}
 
-	<div class="group">
 		<h3 class="group-label">Physics</h3>
 		<label class="control">
 			<span class="control-label">
-				Movement intensity
+				<span>Movement intensity</span>
 				<span class="control-value">
 					{displayStore.physicsIntensity === PHYSICS_INTENSITY_DEFAULT
 						? 'Default'
@@ -224,141 +223,66 @@
 </div>
 
 <style>
-	.camera-panel {
-		width: min(300px, calc(100vw - 32px));
-		max-height: calc(100dvh - 96px);
+	.camera-panel { animation: panelIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) both; }
+	/* V3.2 paper card in the main app; overlay keeps its own frame and anchor. */
+	:global(html:has(.app)) div.camera-panel {
+		width: min(300px, calc(100vw - 28px));
+		max-height: calc(100dvh - 80px);
 		overflow-y: auto;
-		padding: 1rem;
-		display: flex;
-		flex-direction: column;
-		gap: 1.5rem;
-		animation: panelIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
-	}
-
-	.camera-panel:focus {
-		outline: none;
-	}
-
-	@keyframes panelIn {
-		from {
-			opacity: 0;
-			transform: translateY(-6px) scale(0.97);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0) scale(1);
-		}
-	}
-
-	.panel-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		margin-bottom: -0.75rem;
-	}
-
-	.panel-title {
-		margin: 0;
-		font-size: 14px;
-		font-weight: 600;
-		color: var(--text-primary);
-	}
-
-	/* Group and row rhythm mirrors settings-page.css, which is scoped to the settings layout */
-	.group {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	.group-label {
-		margin: 0;
-		font-size: 14px;
-		font-weight: 500;
-		color: var(--text-secondary);
-	}
-
-	.control {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-	}
-
-	.control-label {
-		display: flex;
-		justify-content: space-between;
-		align-items: baseline;
-		font-size: 14px;
-		font-weight: 500;
-		color: var(--text-primary);
-	}
-
-	.control-value {
-		font-size: 13px;
-		font-weight: 400;
-		color: var(--text-secondary);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.control input[type='range'] { width: 100%; }
-
-	.range-ends {
-		display: flex;
-		justify-content: space-between;
-		font-size: 13px;
-		color: var(--text-secondary);
-	}
-
-	.swatches {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-
-	/* Swatches are artwork, so they keep a faint ring even though control
-	   borders are transparent; otherwise the white preset vanishes. */
-	.swatch {
-		width: 32px;
-		height: 32px;
 		padding: 0;
-		border: 0;
-		border-radius: var(--radius-control);
-		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 16%, transparent);
-		cursor: pointer;
+		gap: 0;
+		background: var(--l2);
+		border: 1px solid var(--edge);
+		border-radius: 0;
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
+		box-shadow: var(--sh-card);
 	}
-
-	.swatch[aria-pressed='true'] {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
+	@media (max-width: 760px) {
+		:global(html:has(.app)) div.camera-panel { width: min(286px, calc(100vw - 16px)); }
 	}
-
-	.swatch-action {
-		display: grid;
-		place-items: center;
-		background: var(--control-bg);
-		box-shadow: none;
-		color: var(--text-secondary);
+	@media (prefers-reduced-motion: reduce) {
+		.camera-panel { animation: none; }
 	}
-
-	.swatch-action:hover {
-		background: var(--control-hover);
-		color: var(--text-primary);
+	.camera-panel:focus { outline: none; }
+	@keyframes panelIn {
+		from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+		to { opacity: 1; transform: translateY(0) scale(1); }
 	}
-
+	.panel-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px 10px 14px; border-bottom: 1px solid var(--hairline); }
+	.panel-title { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ink); font: 700 var(--fs-label)/1.3 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; }
+	.panel-title .sq { width: 7px; height: 7px; flex: none; background: var(--signal); }
+	.panel-header .btn-icon { width: 34px; height: 34px; min-height: 34px; padding: 0; background: transparent; border-color: transparent; color: var(--ink-3); box-shadow: none; }
+	.panel-header .btn-icon:hover { background: var(--l3); color: var(--ink); }
+	.panel-header .btn-icon:active { transform: none; }
+	.panel-body { display: flex; flex-direction: column; gap: 13px; padding: 12px 14px 14px; }
+	.group-label { margin: 0; color: var(--ink-3); font: 700 var(--fs-label)/1.3 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; }
+	.control { display: flex; flex-direction: column; gap: 6px; }
+	.control-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--ink); font-size: var(--fs-row); font-weight: 600; }
+	.control-value { min-width: 52px; padding: 1px 6px; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink); font-family: var(--font-mono); font-size: 10.5px; font-weight: 400; text-align: right; }
+	.control input[type='range'] { width: 100%; height: 20px; margin: 0; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; }
+	.control input[type='range']::-webkit-slider-runnable-track { height: 4px; background: linear-gradient(to right, var(--signal) 0 var(--settings-slider-progress), var(--l4) var(--settings-slider-progress) 100%); }
+	.control input[type='range']::-moz-range-track { height: 4px; background: var(--l4); }
+	.control input[type='range']::-moz-range-progress { height: 4px; background: var(--signal); }
+	.control input[type='range']::-webkit-slider-thumb { width: 12px; height: 20px; margin-top: -8px; appearance: none; -webkit-appearance: none; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); transition: none; }
+	.control input[type='range']::-moz-range-thumb { width: 11px; height: 19px; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); transition: none; }
+	.control input[type='range']:focus-visible { outline: none; }
+	.control input[type='range']:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; box-shadow: 2px 2px 0 var(--thumb-sh); }
+	.control input[type='range']:focus-visible::-moz-range-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; box-shadow: 2px 2px 0 var(--thumb-sh); }
+	.range-ends { display: flex; justify-content: space-between; color: var(--ink-3); font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.04em; }
+	.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 0 3px 0; }
+	.camera-panel .btn-secondary { height: 30px; min-height: 30px; padding: 0 10px; border: 1px solid var(--btn-edge); border-radius: 0; background: var(--l3); color: var(--ink); font-size: 11.5px; font-weight: 600; box-shadow: var(--sh-btn); }
+	.camera-panel .btn-secondary:hover:not(:disabled) { background: var(--l4); }
+	.camera-panel .btn-secondary:disabled { opacity: 0.45; transform: none; box-shadow: none; }
+	.swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+	.swatch { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; padding: 0; border: 1px solid var(--in-edge); border-radius: 0; background: var(--l3); color: var(--ink-2); cursor: pointer; }
+	.swatch:hover { border-color: var(--signal); }
+	.swatch[aria-pressed='true'] { border-color: var(--act-edge); box-shadow: var(--sh-seg); }
+	.swatch-action { background: var(--l2); }
+	.error { margin: 0; color: var(--error-text); font-size: 11.5px; line-height: 1.4; }
 	@media (pointer: coarse) {
-		.swatch {
-			width: 44px;
-			height: 44px;
-		}
-	}
-
-	.error {
-		margin: 0;
-		padding: 0.5rem 0.75rem;
-		border-radius: var(--radius-control);
-		background: var(--color-error-bg);
-		color: var(--color-error-text);
-		font-size: 13px;
-		line-height: 1.45;
+		.swatch { width: 44px; height: 44px; }
+		.panel-header .btn-icon { width: 44px; height: 44px; min-height: 44px; }
+		.camera-panel .btn-secondary { height: 44px; min-height: 44px; }
 	}
 </style>

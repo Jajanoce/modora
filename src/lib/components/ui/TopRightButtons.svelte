@@ -444,10 +444,14 @@
 
 	.camera-anchor {
 		position: fixed;
-		top: 50px;
+		top: 54px;
 		left: 50px;
-		z-index: 60;
+		z-index: 78;
 		pointer-events: auto;
+	}
+
+	@media (max-width: 760px) {
+		.camera-anchor { top: 50px; left: 8px; }
 	}
 
 
