@@ -257,7 +257,7 @@ test('T9m: keyboard focus keeps the floating send square and immersive privacy u
 	const notice = page.getByRole('dialog', { name: 'Photo privacy' });
 	const ack = notice.getByRole('button', { name: 'Got it' });
 	await expect.soft(ack).toHaveCSS('border-radius', '0px');
-	await expect.soft(ack).toHaveCSS('border-top-width', '2px');
+	await expect.soft(ack).toHaveCSS('border-top-width', '1px');
 	await expect.soft(ack).toHaveCSS('box-shadow', /3px 3px 0px/);
 	await expect.soft(ack).toHaveCSS('font-family', /Rubik/);
 	await ack.press('Enter');

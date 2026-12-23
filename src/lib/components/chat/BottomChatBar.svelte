@@ -121,12 +121,11 @@
 {#if chatHintStore.showPrivacy}
 	<div
 		class="privacy-notice"
-		class:z-card={!overlay}
 		out:pop={{ base: 'translateX(-50%)', y: -10, duration: 200 }}
 		role="dialog"
 		aria-label="Photo privacy"
 	>
-		<Icon name="camera" size={16} />
+		<Icon name="camera" size={18} />
 		<span>
 			{#if providerIsLocal}
 				Photos you show her stay on your machine. They never leave this device.
@@ -135,9 +134,7 @@
 				device; delete them anytime from the board.
 			{/if}
 		</span>
-		<button type="button" class="privacy-ack" class:z-btn={!overlay} class:z-btn--small={!overlay} class:z-btn--signal={!overlay} onclick={() => chatHintStore.ackPrivacy()}
-			>Got it</button
-		>
+		<button type="button" class="privacy-ack" onclick={() => chatHintStore.ackPrivacy()}>Got it</button>
 	</div>
 {/if}
 
@@ -179,52 +176,57 @@
 			opacity: 1;
 		}
 	}
-	/* One-time photo-privacy disclosure (dismissable, light informational card). */
+	/* V3.2 .privacy-notice recipe. */
 	.privacy-notice {
 		position: fixed;
-		top: calc(1.25rem + env(safe-area-inset-top, 0));
+		top: 20px;
 		left: 50%;
 		transform: translateX(-50%);
+		z-index: 95;
+		width: min(560px, calc(100vw - 28px));
 		display: flex;
 		align-items: center;
-		gap: 0.6rem;
-		padding: 0.7rem 0.75rem 0.7rem 1rem;
-		max-width: min(460px, 92vw);
-		color: var(--text-primary);
-		font-size: 0.8rem;
-		font-weight: 500;
-		line-height: 1.35;
-		z-index: 60;
+		gap: 10px;
+		padding: 11px 12px;
+		background: var(--l2);
+		border: 1px solid var(--edge);
+		box-shadow: var(--sh-card);
+		font-size: var(--fs-body);
+		color: var(--ink-2);
+		line-height: 1.5;
 		animation: hintDrop 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
 	}
-	.privacy-notice:not(.z-card) {
-		background: var(--bg-primary);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-lg);
-	}
 	.privacy-notice :global(svg) {
-		flex-shrink: 0;
-		opacity: 0.65;
+		color: var(--signal-text);
+		flex: none;
 	}
-	@media (prefers-reduced-motion: reduce) {
-		.privacy-notice {
-			animation: none;
-		}
-	}
-	.privacy-ack { flex-shrink: 0; }
-	.privacy-ack:not(.z-btn) {
-		border: none;
-		border-radius: var(--control-radius);
-		padding: 0.35rem 0.85rem;
-		font-size: 0.78rem;
-		font-weight: 600;
-		color: var(--accent-contrast);
-		background: var(--accent);
+	.privacy-notice span { flex: 1; }
+	.privacy-ack {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		height: 30px;
+		padding: 0 10px;
+		border: 1px solid var(--act-edge);
+		border-radius: 0;
+		background: var(--signal);
+		color: var(--on-signal);
+		font-family: var(--font-ui);
+		font-size: 11.5px;
+		font-weight: 700;
+		line-height: 1.45;
+		white-space: nowrap;
+		box-shadow: var(--sh-act);
 		cursor: pointer;
-		transition: background 0.15s ease;
+		transition: transform 0.08s ease, background 0.1s ease, border-color 0.1s ease, color 0.1s ease;
 	}
-	.privacy-ack:not(.z-btn):hover {
-		background: var(--accent-hover);
+	.privacy-ack:hover { background: var(--signal-hi, #FF6E38); }
+	.privacy-ack:active { transform: translate(3px, 3px); box-shadow: none; }
+	@media (prefers-reduced-motion: reduce) {
+		.privacy-notice { animation: none; }
+		.privacy-ack { transition: none; }
 	}
 	.drop-zone {
 		position: absolute;
