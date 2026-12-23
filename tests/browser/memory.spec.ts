@@ -307,6 +307,7 @@ for (const theme of ['light', 'dark'] as const) {
 		const signalText = dark ? 'rgb(255, 122, 71)' : 'rgb(192, 58, 7)';
 		const ok = dark ? 'rgb(52, 211, 153)' : 'rgb(10, 143, 91)';
 		const okText = dark ? 'rgb(52, 211, 153)' : 'rgb(6, 104, 74)';
+		const okBg = dark ? 'rgba(52, 211, 153, 0.12)' : 'rgb(227, 243, 235)';
 		const cardShadow = `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`;
 
 		const outerTabs = page.getByRole('tablist', { name: 'Memory views' });
@@ -366,13 +367,13 @@ for (const theme of ['light', 'dark'] as const) {
 		}
 
 		const filters = factsSection.locator('.filters');
-		await expect(filters).toHaveCSS('display', 'grid');
+		await expect(filters).toHaveCSS('display', 'flex');
 		const filterLabels = filters.locator(':scope > label');
 		await expect(filterLabels).toHaveCount(2);
 		for (const label of await filterLabels.all()) {
 			await expect(label).toHaveCSS('font-family', /JetBrains Mono/);
 			await expect(label).toHaveCSS('font-size', '10px');
-			await expect(label).toHaveCSS('letter-spacing', '1.5px');
+			await expect(label).toHaveCSS('letter-spacing', '1.4px');
 			await expect(label).toHaveCSS('text-transform', 'uppercase');
 			await expect(label).toHaveCSS('color', ink3);
 		}
@@ -387,11 +388,11 @@ for (const theme of ['light', 'dark'] as const) {
 		for (const row of await rows.all()) {
 			await expect(row).toHaveCSS('padding-top', '11px');
 			await expect(row).toHaveCSS('padding-bottom', '11px');
-			await expect(row).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+			await expect(row).toHaveCSS('background-color', l3);
+			await expect(row).toHaveCSS('border-top-width', '1px');
+			await expect(row).toHaveCSS('border-top-color', inEdge);
+			await expect(row).toHaveCSS('row-gap', '9px');
 		}
-		await expect(rows.first()).toHaveCSS('border-bottom-width', '1px');
-		await expect(rows.first()).toHaveCSS('border-bottom-color', hairline);
-		await expect(rows.last()).toHaveCSS('border-bottom-width', '0px');
 		const factRows = await rows.evaluateAll((els) =>
 			els.map((el) => el.getBoundingClientRect().toJSON())
 		);
@@ -407,26 +408,28 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(chip).toHaveCSS('font-size', '9.5px');
 			await expect(chip).toHaveCSS('text-transform', 'uppercase');
 			await expect(chip).toHaveCSS('border-radius', '0px');
-			await expect(chip).toHaveCSS('background-color', l3);
 		}
+		await expect(userChip).toHaveCSS('background-color', l3);
 		await expect(userChip).toHaveCSS('border-top-color', 'rgb(255, 90, 31)');
 		await expect(userChip).toHaveCSS('color', signalText);
 		await expect(relationshipChip).toHaveCSS('border-top-color', ok);
 		await expect(relationshipChip).toHaveCSS('color', okText);
+		await expect(relationshipChip).toHaveCSS('background-color', okBg);
 		const time = rows.first().locator('time');
 		await expect(time).toHaveCSS('font-family', /JetBrains Mono/);
-		await expect(time).toHaveCSS('font-size', '11.5px');
+		await expect(time).toHaveCSS('font-size', '10px');
 		await expect(time).toHaveCSS('color', ink3);
 		const deleteButton = rows.first().getByRole('button', { name: 'Delete', exact: true });
-		await expect(deleteButton).toHaveCSS('height', '30px');
-		await expect(deleteButton).toHaveCSS('font-size', '11.5px');
+		await expect(deleteButton).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+		await expect(deleteButton).toHaveCSS('font-size', '10px');
+		await expect(deleteButton).toHaveCSS('text-transform', 'uppercase');
 
 		const addForm = addSection.locator('form');
 		await expect(addForm).toHaveCSS('display', 'flex');
 		for (const label of await addSection.locator('form label').all()) {
 			await expect(label).toHaveCSS('font-family', /JetBrains Mono/);
 			await expect(label).toHaveCSS('font-size', '10px');
-			await expect(label).toHaveCSS('letter-spacing', '1.5px');
+			await expect(label).toHaveCSS('letter-spacing', '1.4px');
 			await expect(label).toHaveCSS('text-transform', 'uppercase');
 			await expect(label).toHaveCSS('color', ink3);
 		}
@@ -449,10 +452,10 @@ for (const theme of ['light', 'dark'] as const) {
 		await capture(page, `memory-facts-${theme}`);
 
 		await page.setViewportSize({ width: 390, height: 844 });
-		const narrowFilters = await filterLabels.evaluateAll((els) =>
-			els.map((el) => el.getBoundingClientRect().toJSON())
-		);
-		expect(narrowFilters[1].top).toBeGreaterThan(narrowFilters[0].top);
+		await expect.poll(async () => {
+			const tops = await filterLabels.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+			return tops[1] > tops[0];
+		}).toBe(true);
 		expect(await outsideContent(page)).toEqual([]);
 		await capture(page, `memory-facts-narrow-${theme}`);
 
