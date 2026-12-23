@@ -197,6 +197,13 @@
 		showCloneModal = false;
 		await fetchClonedVoices();
 	}
+
+	function relocateProxy(node: HTMLElement) {
+		const host = node.closest('.tts-sections')?.querySelector(':scope > .settings-section > .settings-group > .ai-fields');
+		if (!host) return;
+		host.appendChild(node);
+		return { destroy: () => node.remove() };
+	}
 </script>
 
 {#snippet voicePicker(alt: boolean)}
@@ -261,12 +268,15 @@
 		<span class="section-meta">{isClone ? 'CLONED' : 'SYNTHETIC'} · {isClone ? activeVoiceId.replace('clone:', '') : activeVoiceId || DEFAULT_PRESET_VOICE}</span>
 	{/snippet}
 	<div class="card-stack">
-	<div class="omnivoice-field">
-		<label class="omnivoice-label" for="omnivoice-base-url">OmniVoice Proxy</label>
-		<div class="proxy-row">
-			<input id="omnivoice-base-url" type="text" class="z-field__input" placeholder={provider.defaultBaseUrl || 'http://localhost:8881/v1/'} value={settingsStore.getProviderConfig(provider.id).baseUrl ?? ''}
-				onchange={(e) => settingsStore.setProviderConfig(provider.id, { baseUrl: e.currentTarget.value })} />
-			<span class="omnivoice-proxy-status" title="Active endpoint"><span class="omnivoice-dot {PROXY_STATUS[proxyStatus][0]}"></span> {PROXY_STATUS[proxyStatus][1]}</span>
+	<div class="omnivoice-proxy-slot" use:relocateProxy>
+		<hr class="card-divider" />
+		<div class="omnivoice-field">
+			<label class="omnivoice-label" for="omnivoice-base-url">OmniVoice Proxy</label>
+			<div class="proxy-row">
+				<input id="omnivoice-base-url" type="text" class="z-field__input" placeholder={provider.defaultBaseUrl || 'http://localhost:8881/v1/'} value={settingsStore.getProviderConfig(provider.id).baseUrl ?? ''}
+					onchange={(e) => settingsStore.setProviderConfig(provider.id, { baseUrl: e.currentTarget.value })} />
+				<span class="omnivoice-proxy-status" title="Active endpoint"><span class="omnivoice-dot {PROXY_STATUS[proxyStatus][0]}"></span> {PROXY_STATUS[proxyStatus][1]}</span>
+			</div>
 		</div>
 	</div>
 	{#if profileError || previewError}
@@ -304,7 +314,7 @@
 	</div>
 </SettingsSection>
 
-<SettingsSection title="Alternative voice" outlined full>
+<SettingsSection title="Alternative voice" outlined>
 	<div class="card-stack">
 	<div class="omnivoice-voice-row">
 		<label class="omnivoice-radio">
@@ -352,8 +362,9 @@
 		display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.375rem;
 		font: 700 10px/1.3 var(--font-display); letter-spacing: .15em; text-transform: uppercase; color: var(--ink-3);
 	}
-	.proxy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
-	.proxy-row input { flex: 1 1 240px; min-width: 0; }
+	.omnivoice-proxy-slot { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+	.proxy-row { display: flex; flex-direction: column; gap: 9px; align-items: flex-start; min-width: 0; }
+	.proxy-row input { flex: none; width: 100%; min-width: 0; }
 	.omnivoice-proxy-status {
 		display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap;
 		padding: 6px 11px; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink-2);

@@ -32,6 +32,13 @@
 	.settings-layout :is(.settings-columns, .display-page) {
 		grid-template-columns: minmax(320px, .85fr) minmax(460px, 1.15fr);
 	}
+	/* TTS OmniVoice: Speech + Alternative stacked left, Primary spanning right. */
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) {
+		grid-template-areas: 's1 s2' 's3 s2';
+	}
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) > .settings-section:has(> .settings-group > .ai-fields) { grid-area: s1; }
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) > .settings-section:has(#omnivoice-language) { grid-area: s2; }
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) > .settings-section:has(> .settings-group > .card-stack):not(:has(#omnivoice-language)) { grid-area: s3; }
 	/* Display marks its full-width sections explicitly; Typing and Behavior share a row. */
 	.settings-layout .display-page > :is(.page-header, .settings-section[data-span='full']) { grid-column: 1 / -1; }
 }

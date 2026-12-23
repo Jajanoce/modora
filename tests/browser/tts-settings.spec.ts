@@ -86,7 +86,9 @@ for (const theme of ['light', 'dark'] as const) {
 		const [speech, primary, alt] = await sections.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
 		expect.soft(primary.left - speech.right).toBe(28);
 		expect.soft(primary.top).toBe(speech.top);
-		expect.soft(alt.top).toBeGreaterThan(primary.bottom);
+		expect.soft(alt.left).toBe(speech.left);
+		expect.soft(alt.width).toBeCloseTo(speech.width, 0);
+		expect.soft(alt.top).toBeGreaterThan(speech.bottom);
 		await capture(page, `tts-omnivoice-${theme}`);
 
 		await page.setViewportSize({ width: 1000, height: 1000 });
@@ -150,17 +152,19 @@ test('T9s TTS fields use V3 labels, dividers and square controls', async ({ page
 		await expect(label).toHaveCSS('font-size', '10px');
 		await expect(label).toHaveCSS('color', 'rgb(127, 123, 114)');
 	}
-	await expect(speechCard.locator('.card-divider')).toHaveCount(0);
+	await expect(speechCard.locator('.card-divider')).toHaveCount(1);
 	await expect(page.locator('#omnivoice-base-url')).toHaveCSS('border-radius', '0px');
 	await expect(speechCard.locator('.dropdown-trigger').first()).toHaveCSS('border-radius', '0px');
 	const primary = page.locator('.settings-section').filter({ has: page.getByRole('heading', { name: 'Primary voice', exact: true }) });
 	const primaryCard = primary.locator(':scope > .settings-group');
 	await expect(primary.locator('header')).toContainText(/SYNTHETIC|CLONED/);
-	const proxyLabel = primaryCard.locator('.omnivoice-label').first();
+	const proxyLabel = speechCard.locator('label[for="omnivoice-base-url"]');
 	await expect(proxyLabel).toHaveText('OmniVoice Proxy');
 	await expect(proxyLabel).toHaveCSS('font-family', /JetBrains Mono/);
 	await expect(proxyLabel).toHaveCSS('text-transform', 'uppercase');
-	await expect(primaryCard.locator('.omnivoice-proxy-status')).toBeVisible();
+	await expect(speechCard.locator('.omnivoice-proxy-status')).toBeVisible();
+	await expect(primaryCard.locator('label[for="omnivoice-base-url"]')).toHaveCount(0);
+	await expect(primaryCard.locator('.omnivoice-proxy-status')).toHaveCount(0);
 	await expect(primaryCard.locator('.omnivoice-radio').first()).toHaveCSS('border-top-width', '2px');
 	await expect(primaryCard.locator('.omnivoice-radio').first()).toHaveCSS('border-radius', '0px');
 	const sliderLabel = page.locator('label[for="omnivoice-speed"]');
