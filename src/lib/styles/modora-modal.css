@@ -23,4 +23,34 @@
 .modal-foot .left { display: flex; gap: 10px; align-items: center; }
 .dialog-warn { border: 1px solid var(--danger); background: var(--error-surface); color: var(--error-text); padding: 11px 12px; font-size: var(--fs-body); line-height: 1.5; display: flex; gap: 10px; align-items: flex-start; }
 .dialog-info { border: 1px solid var(--in-edge); background: var(--l3); padding: 11px 12px; font-size: var(--fs-body); line-height: 1.5; color: var(--ink-2); }
-@media (prefers-reduced-motion: reduce) { .modal { animation: none; } .modal-close { transition: none; } }
+/* V32-18 Info modal (docs/design/modora-v3.2.html). */
+.modal.info-modal { width: min(444px, 100%); }
+.modal.info-modal .modal-head { align-items: center; border-bottom: 0; gap: 10px; padding: 14px 14px 0 18px; }
+.modal.info-modal .modal-kicker { margin-bottom: 0; }
+.modal.info-modal .modal-title, .modal.info-modal .modal-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.modal.info-modal .modal-body { align-items: center; text-align: center; padding: 8px 26px 26px; gap: 0; }
+.info-logo { display: flex; align-items: center; justify-content: center; margin: 2px 0 14px; max-width: 100%; }
+.info-logo img { display: block; width: 304px; max-width: 100%; height: auto; }
+.info-logo .logo-night { display: none; }
+html.dark .info-logo .logo-day { display: none; } html.dark .info-logo .logo-night { display: block; }
+.info-tagline { margin: 0 0 14px; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.45; }
+.info-version-row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.info-version { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .04em; color: var(--ink-2); background: var(--l3); border: 1px solid var(--in-edge); padding: 4px 8px; line-height: 1.3; white-space: nowrap; }
+.info-update-btn { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; background: transparent; border: 1px solid transparent; color: var(--ink-2); font-family: var(--font-sans); font-size: var(--fs-body); font-weight: 500; cursor: pointer; transition: background .1s ease, color .1s ease, border-color .1s ease; }
+.info-update-btn:hover { color: var(--ink); background: var(--l3); border-color: var(--hairline); } .info-update-btn:disabled { opacity: .55; cursor: default; }
+.info-status { min-height: 16px; margin: 0 0 18px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .04em; color: var(--ink-3); }
+.info-links { width: 100%; display: flex; flex-direction: column; }
+.info-link { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 4px; border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); color: var(--ink); font-size: var(--fs-row); font-weight: 600; text-align: left; transition: background .1s ease, color .1s ease; }
+.info-link:hover { background: var(--l3); color: var(--signal-text); }
+.info-link .row-icon { flex: none; color: var(--ink-2); } .info-link:hover .row-icon { color: var(--signal-text); }
+.info-link .row-label { flex: 1; } .info-link .info-link-ext { flex: none; color: var(--ink-3); }
+.info-system { width: 100%; margin-top: 20px; text-align: left; }
+.info-system .field-label { display: block; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 700; letter-spacing: .14em; line-height: 1.3; text-transform: uppercase; color: var(--ink-3); }
+.info-system-label { margin-bottom: 4px; } .sys-list { display: flex; flex-direction: column; }
+.sys-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--hairline); font-size: var(--fs-row); color: var(--ink-2); }
+.sys-row:last-child { border-bottom: 0; } .info-system .sys-row { padding: 11px 0; } .info-system .sys-row:last-child { border-bottom: 0; }
+.info-system .status-inline { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .08em; color: var(--ok-text); }
+.info-system .led-square { width: 7px; height: 7px; background: var(--ok); box-shadow: 0 0 8px var(--ok); display: inline-block; flex: none; }
+.info-system .status-inline.off { color: var(--ink-3); } .info-system .status-inline.off .led-square { background: var(--ink-3); box-shadow: none; }
+.info-system .status-inline.err { color: var(--error-text); } .info-system .status-inline.err .led-square { background: var(--error-text); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .modal { animation: none; } .modal-close { transition: none; } .info-update-btn, .info-link { transition: none; } }

@@ -7,9 +7,11 @@
 		open: boolean; title: string; onCancel: () => void; kicker?: string; description?: string;
 		size?: 'sm' | 'md' | 'lg' | 'xl' | 'ob'; closeLabel?: string;
 		initialFocus?: () => HTMLElement | null; children?: Snippet; footer?: Snippet;
+		panelClass?: string; focusClose?: boolean;
 	}
-	let { open, title, onCancel, kicker = '', description = '', size = 'md', closeLabel = 'Close', initialFocus, children, footer }: Props = $props();
+	let { open, title, onCancel, kicker = '', description = '', size = 'md', closeLabel = 'Close', initialFocus, children, footer, panelClass = '', focusClose = false }: Props = $props();
 	let content = $state<HTMLElement | null>(null);
+	let closeButton = $state<HTMLButtonElement | null>(null);
 	let opener: HTMLElement | null = null;
 	let candidates: HTMLElement[] = [];
 	let openerIndex = -1;
@@ -24,7 +26,7 @@
 	});
 	function focusInitial(event: Event) {
 		event.preventDefault();
-		queueMicrotask(() => (initialFocus?.() ?? content)?.focus({ preventScroll: true }));
+		queueMicrotask(() => (initialFocus?.() ?? (focusClose ? closeButton : content))?.focus({ preventScroll: true }));
 	}
 	function restoreFocus(event: Event) {
 		event.preventDefault();
@@ -42,11 +44,11 @@
 			<Dialog.Overlay class="modal-scrim" />
 			<Dialog.Content bind:ref={content} onOpenAutoFocus={focusInitial} onCloseAutoFocus={restoreFocus}>
 				{#snippet child({ props })}
-					<div {...props} class="modal {size}">
+					<div {...props} class="modal {size}{panelClass ? ` ${panelClass}` : ''}">
 						<div class="modal-head"><div>
 							{#if kicker}<div class="modal-kicker"><span class="sq"></span><span>{kicker}</span></div>{/if}
 							<Dialog.Title class="modal-title">{title}</Dialog.Title>
-						</div><button type="button" class="modal-close" aria-label={closeLabel} onclick={onCancel}><Icon name="x" size={14} /></button></div>
+						</div><button type="button" class="modal-close" bind:this={closeButton} aria-label={closeLabel} onclick={onCancel}><Icon name="x" size={14} /></button></div>
 						<div class="modal-body">
 							{#if description}<Dialog.Description class="modal-text">{description}</Dialog.Description>{/if}
 							{@render children?.()}
