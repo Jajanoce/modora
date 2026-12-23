@@ -120,7 +120,7 @@ test('Wake Word card reuses the existing Mods alert for unsaved warnings', () =>
 test('Mods page header hosts the refresh action as a compact secondary button', () => {
 	const source = readFileSync(PAGE, 'utf8');
 	const header = source.match(/<header class="page-header[^"]*">[\s\S]*?<\/header>/)?.[0] ?? '';
-	assert.match(header, /class="z-btn z-btn--small"[^>]*onclick=\{refresh\}[^>]*>Refresh<\/button>/);
+	assert.match(header, /<div class="page-title-row">[\s\S]*?<h2>Mods<\/h2>[\s\S]*?<button type="button" class="z-btn z-btn--small"[^>]*disabled=\{!allowed \|\| busy\}[^>]*onclick=\{refresh\}>[\s\S]*?<Icon name="refresh"[^>]*\/>[\s\S]*?<span>Refresh<\/span>[\s\S]*?<\/button>/);
 });
 
 test('Mod card uses a distinct status stamp and a separated lifecycle action row', () => {
@@ -138,24 +138,24 @@ test('Boolean mod settings render as a row with a switch-style toggle', () => {
 	assert.match(row, /type="checkbox"/);
 });
 
-test('Mods uses numbered identity cards, with the host-owned activation separate from barge-in', () => {
+test('Mods uses flat numbered cards, with the host-owned activation separate from barge-in', () => {
 	const source = readFileSync(PAGE, 'utf8');
-	assert.match(source, /class="z-card mod-card"/);
-	assert.match(source, /<ZQuarter corner="tr" hot=\{mod.active && !mod.disabled\}/);
+	assert.match(source, /class="mod-card"/);
+	assert.match(source, /class="mod-head"/);
+	assert.match(source, /class="mod-body"/);
+	assert.match(source, /class="mod-section"/);
 	assert.match(source, /class="z-stamp" role="switch" aria-checked=\{mod.active\}[^>]*disabled=\{busy \|\| !!mod.disabled\}[^>]*onclick=\{\(\) => toggle\(mod\)\}/);
-	assert.match(source, /class="z-card mod-runtime"/);
-	assert.match(source, /class="z-card mod-integrity"/);
-	assert.match(source, /class="z-card mod-packages"/);
+	assert.match(source, /class="pkg-card"/);
+	assert.doesNotMatch(source, /<ZQuarter\b/, 'flat cards carry no corner boxes');
 	assert.doesNotMatch(source, /<ZArc\b|type="range"/, 'no known percentage threshold on this route');
 });
 
 test('only rendered Mods cards consume an ordinal and assistive tech skips the number', () => {
 	const source = readFileSync(PAGE, 'utf8');
 	assert.match(source, /class="page mods-page"/);
-	assert.match(source, /\.mods-page\s*\{\s*counter-reset:\s*mod-card;/);
-	assert.match(source, /\.mods-page \.z-card\s*\{\s*counter-increment:\s*mod-card;/);
-	assert.match(source, /\.z-num::before\s*\{\s*content:\s*counter\(mod-card, decimal-leading-zero\);/);
-	assert.equal([...source.matchAll(/class="z-num" aria-hidden="true"><\/span>/g)].length, 4);
+	assert.match(source, /<span class="section-index" aria-hidden="true">\{String\(index \+ 1\)\.padStart\(2, '0'\)\}<\/span>/);
+	assert.equal([...source.matchAll(/class="section-index" aria-hidden="true"/g)].length, 1);
+	assert.doesNotMatch(source, /\.z-num::before/);
 });
 
 test('package-card import entries explicitly require the baseline main-window developer opt-in', () => {

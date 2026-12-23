@@ -8,8 +8,9 @@
 	import ModSettingsForm from '$lib/components/mod-host/ModSettingsForm.svelte';
 	import ProcessControls from '$lib/components/mod-host/ProcessControls.svelte';
 	import ScreenPanel from '$lib/components/mod-host/ScreenPanel.svelte';
-	import ZQuarter from '$lib/components/visual-identity/ZQuarter.svelte';
+	import { Icon } from '$lib/components/ui';
 	import Switch from '$lib/components/ui/Switch.svelte';
+	import { localPath } from '$lib/config/links';
 	import { subscribeModHostProcess } from '$lib/services/mod-host/process-events';
 	import { isProcessView, mergeProcessView } from '$lib/services/mod-host/process';
 	import type { ImportCandidate, ModHostSnapshot, ModView, ProcessView } from '$lib/services/mod-host/types';
@@ -250,63 +251,49 @@
 </script>
 
 {#snippet importButton()}
-	<button type="button" class="z-btn z-btn--small z-btn--signal" disabled={busy || !snapshot} onclick={() => { showImport = true; }}>
-		Import package
+	<button type="button" class="z-btn z-btn--small" disabled={busy || !snapshot} onclick={() => { showImport = true; }}>
+		<Icon name="upload" size={14} /><span>Import package</span>
 	</button>
 {/snippet}
 
 <div class="page mods-page">
 	<header class="page-header mods-header">
-		<div class="mods-heading">
+		<div class="page-title-row">
 			<h2>Mods</h2>
-			<p>Manage local mod packages and inspect their provenance.</p>
+			<button type="button" class="z-btn z-btn--small" disabled={!allowed || busy} onclick={refresh}>
+				<Icon name="refresh" size={14} /><span>Refresh</span>
+			</button>
 		</div>
-		{#if modsDeveloperMode.enabled && mainWindow}
-			<div class="header-actions">
-				<button type="button" class="z-btn z-btn--small" disabled={busy} onclick={refresh}>Refresh</button>
-			</div>
-		{/if}
+		<p>Manage local mod packages and inspect their provenance.</p>
 	</header>
 	{#if !modsDeveloperMode.enabled}
-		<p class="page-note">Enable Mods administration in Developer settings.</p>
+		<div class="info-strip">
+			<span class="tag">Developer setting</span>
+			<span>Enable <b>Mods administration</b> in Developer settings to manage packages here.</span>
+			<a class="z-btn z-btn--small info-action" href={localPath('app', '/settings/developer')}>Open Developer</a>
+		</div>
 	{:else if !mainWindow}
 		<p class="page-note">Mods administration is available only in the main desktop window.</p>
 	{:else}
+		<section class="mods-section">
+			<div class="section-header-outside">
+				<div class="section-title-group"><span class="section-index">01</span><h2 class="section-label">INSTALLED MODS</h2></div>
+				<span class="section-meta">{snapshot?.mods.length ?? 0} {(snapshot?.mods.length ?? 0) === 1 ? 'PACKAGE' : 'PACKAGES'}</span>
+			</div>
 		{#if error}<p role="alert">{error}</p>{/if}
 		{#if snapshot?.mods.length === 0}<p class="empty-state">No installed mods.</p>{/if}
-		{#each snapshot?.mods ?? [] as mod (mod.id)}
+		{#each snapshot?.mods ?? [] as mod, index (mod.id)}
 			<section class="mod-group" aria-label={mod.id}>
-				<div class="z-card mod-card">
-					<ZQuarter corner="tr" hot={mod.active && !mod.disabled} />
-					<header class="z-card__heading mod-header">
-						<div class="mod-heading">
-							<h3><span class="z-num" aria-hidden="true"></span> {mod.id}</h3>
-							<span class="mod-version">Version {mod.version}</span>
-						</div>
-					</header>
-					<div class="z-card__body mod-card-body">
-						{#if mod.disabled}<p class="mod-disabled">{m[modHostErrorMessageKey(mapModHostError(mod.disabled))]()}</p>{/if}
-						{#if mod.id === WAKE_BARGE_IN_MOD_ID}
-							<div class="setting-row">
-								<div class="setting-info">
-									<span class="setting-label">{m.wake_barge_in_label()}</span>
-									<span class="setting-desc">{m.wake_barge_in_desc()}</span>
-								</div>
-								<Switch
-									label={m.wake_barge_in_label()}
-									checked={wakeBargeIn.enabled}
-									onchange={wakeBargeIn.setEnabled}
-								/>
+				<div class="mod-card">
+					<header class="mod-head">
+						<div class="mod-main">
+							<div class="mod-name">
+								<span class="section-index" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+								<h3>{mod.id}</h3>
+								<span class="tagchip">v{mod.version}</span>
+								<span class="tagchip">{mod.kind}</span>
 							</div>
-							{#if wakeBargeIn.warning}<p role="alert">{wakeBargeIn.warning === 'remove' ? m.wake_barge_in_off_unsaved() : m.wake_barge_in_enable_unsaved()}</p>{/if}
-						{/if}
-						{#if mod.kind === 'screens'}
-							{#if mod.active}
-								<ScreenPanel id={mod.id} />
-							{:else}
-								<p class="hint">{m.mod_host_screen_inactive()}</p>
-							{/if}
-						{/if}
+						</div>
 						{#if snapshot}
 							{@const revision = snapshot.revision}
 							<div class="mod-lifecycle">
@@ -323,35 +310,55 @@
 									onclick={() => requestUninstall(mod, revision)}>Uninstall</button>
 							</div>
 						{/if}
-					</div>
-				</div>
-				<div class="mod-detail-grid">
+					</header>
+					<div class="mod-body">
+						{#if mod.disabled}<p class="mod-disabled">{m[modHostErrorMessageKey(mapModHostError(mod.disabled))]()}</p>{/if}
+						{#if mod.id === WAKE_BARGE_IN_MOD_ID}
+							<div class="mod-section">
+							<div class="setting-row">
+								<div class="setting-info">
+									<span class="setting-label">{m.wake_barge_in_label()}</span>
+									<span class="setting-desc">{m.wake_barge_in_desc()}</span>
+								</div>
+								<Switch
+									label={m.wake_barge_in_label()}
+									checked={wakeBargeIn.enabled}
+									onchange={wakeBargeIn.setEnabled}
+								/>
+							</div>
+							{#if wakeBargeIn.warning}<p role="alert">{wakeBargeIn.warning === 'remove' ? m.wake_barge_in_off_unsaved() : m.wake_barge_in_enable_unsaved()}</p>{/if}
+							</div>
+						{/if}
+						{#if mod.kind === 'screens'}
+							<div class="mod-section">
+							{#if mod.active}
+								<ScreenPanel id={mod.id} />
+							{:else}
+								<p class="hint">{m.mod_host_screen_inactive()}</p>
+							{/if}
+							</div>
+						{/if}
 					{#if mod.kind === 'process'}
 						{@const view = processes[mod.id] ?? mod.process}
 						{#if view}
-							<div class="z-card mod-runtime">
-								<ZQuarter corner="bl" />
-								<h3 class="z-card__heading"><span class="z-num" aria-hidden="true"></span> {m.mod_host_runtime_heading()}</h3>
-								<div class="z-card__body">
+							<div class="mod-section">
+								<div class="mod-section-head"><span class="mod-section-title">{m.mod_host_runtime_heading()}</span></div>
 									<ProcessControls process={view} active={mod.active} blocked={busy} pending={!!pendingProcess[mod.id]}
 										error={processErrors[mod.id] ?? ''}
 										start={() => { void processAction(mod.id, client.processStart); }}
 										stop={() => { void processAction(mod.id, client.processStop); }}
 										pause={() => { void processAction(mod.id, client.processPause); }}
 										resume={() => { void processAction(mod.id, client.processResume); }} />
-								</div>
 							</div>
 						{/if}
 					{/if}
-					<div class="z-card mod-integrity">
-						<ZQuarter corner="br" />
-						<h3 class="z-card__heading"><span class="z-num" aria-hidden="true"></span> {m.mod_host_settings_integrity_heading()}</h3>
-						<div class="z-card__body">
+					<div class="mod-section">
+						<div class="mod-section-head"><span class="mod-section-title">{m.mod_host_settings_integrity_heading()}</span></div>
 							<div class="mod-provenance">
-								<dl class="meta-list">
-									<div class="meta-row"><dt>Source</dt><dd>{mod.provenance.source}</dd></div>
-									<div class="meta-row"><dt>Imported</dt><dd>{new Date(mod.provenance.importedAt * 1000).toLocaleString()}</dd></div>
-									<div class="meta-row"><dt>Approval</dt><dd>{mod.provenance.approval}</dd></div>
+								<dl class="prov-inline">
+									<div><dt>Source</dt><dd>{mod.provenance.source}</dd></div>
+									<div><dt>Imported</dt><dd>{new Date(mod.provenance.importedAt * 1000).toLocaleString()}</dd></div>
+									<div><dt>Approval</dt><dd>{mod.provenance.approval}</dd></div>
 								</dl>
 								<details class="mod-details">
 									<summary>{m.mod_host_integrity_label()}</summary>
@@ -365,24 +372,31 @@
 										save={(settings) => { void runSnapshot(() => client.setSettings(mod.id, settings, revision)); }} />
 								{/if}
 							{/if}
-						</div>
+					</div>
 					</div>
 				</div>
 			</section>
 		{/each}
+		</section>
 		{#if snapshot}
-			<section class="z-card mod-packages">
-				<ZQuarter corner="tl" radius={48} />
-				<h3 class="z-card__heading"><span class="z-num" aria-hidden="true"></span> {m.mod_host_packages_heading()}</h3>
-				<div class="z-card__body package-grid" class:can-import={allowed}>
-					{#if allowed && showImport}
-						<ImportDialog {busy} revision={snapshot.revision} {installed}
-							inspect={(path, accept) => { void run(() => client.inspectImport(path), accept); }}
-							approve={approvePackage} close={() => { showImport = false; error = ''; }} />
-					{:else if allowed}
-						<div>{@render importButton()}</div>
-					{/if}
-					<ConfirmPurge blocked={busy} revision={snapshot.revision} {installed} purge={purgeData} />
+			<section class="mods-section">
+				<div class="section-header-outside">
+					<div class="section-title-group"><span class="section-index">02</span><h2 class="section-label">PACKAGES</h2></div>
+					<span class="section-meta">IMPORT &middot; PURGE</span>
+				</div>
+				<div class="pkg-card">
+					<div class="pkg-block">
+						{#if allowed && showImport}
+							<ImportDialog {busy} revision={snapshot.revision} {installed}
+								inspect={(path, accept) => { void run(() => client.inspectImport(path), accept); }}
+								approve={approvePackage} close={() => { showImport = false; error = ''; }} />
+						{:else if allowed}
+							<div>{@render importButton()}</div>
+						{/if}
+					</div>
+					<div class="pkg-block">
+						<ConfirmPurge blocked={busy} revision={snapshot.revision} {installed} purge={purgeData} />
+					</div>
 				</div>
 			</section>
 		{/if}
@@ -393,39 +407,61 @@
 </div>
 
 <style>
-	.mods-page { counter-reset: mod-card; }
-	.mods-page .z-card { counter-increment: mod-card; }
-	.z-num::before { content: counter(mod-card, decimal-leading-zero); }
-	.mods-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-	.mods-heading { min-width: 0; }
-	.header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+	.mods-page { gap: 24px; }
+	.mods-header { display: flex; flex-direction: column; gap: 8px; }
+	.page-title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+	.page-title-row h2 { margin: 0; }
+	.page-title-row .z-btn { gap: 7px; }
+	.info-strip { display: flex; align-items: center; gap: 14px; padding: 11px 16px; border: 1px solid var(--hairline); border-left: 3px solid var(--signal); background: var(--l1); color: var(--ink-2); font: 400 12.5px/1.5 var(--font-ui); }
+	.info-strip .tag { color: var(--color-signal-text); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; }
+	.info-strip b { color: var(--ink); }
+	.info-action { margin-left: auto; text-decoration: none; }
 	.page-note { margin: 0; padding: 0 16px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
-	.empty-state { margin: 0; padding: 0 16px; font-size: 13px; color: var(--text-secondary); }
-	.mod-group, .mod-card-body { display: grid; gap: 18px; }
-	.mod-header { padding-inline-end: 76px; margin-bottom: 14px; }
-	.mod-heading { min-width: 0; display: grid; gap: 4px; }
-	.mod-heading h3 { margin: 0; font: inherit; overflow-wrap: anywhere; }
-	.mod-version { color: var(--color-text-muted); text-transform: none; }
-	.mod-detail-grid, .package-grid { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); }
-	.mod-detail-grid:has(.mod-runtime), .package-grid.can-import { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-	.mod-detail-grid h3, .mod-packages h3 { margin: 0 0 12px; }
-	.mod-packages h3 { padding-inline-start: 36px; }
-	.mod-runtime, .mod-integrity, .mod-packages { min-width: 0; }
-	.mod-runtime :global(.process-section) { padding: 0; border: 0; background: transparent; box-shadow: none; }
-	.package-grid.can-import > :global(:last-child) { border-inline-start: 2px dashed var(--color-line); padding-inline-start: 16px; }
-	.mod-details summary:focus-visible { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
-	.mod-disabled { margin: 0; padding: 10px 12px; background: var(--color-error-bg); color: var(--color-error-text); font-size: 13px; line-height: 1.45; }
-	.mod-provenance { display: flex; flex-direction: column; gap: 8px; padding-block-end: 12px; }
-	.meta-list { display: flex; flex-direction: column; margin: 0; }
-	.meta-row { display: grid; grid-template-columns: minmax(72px, max-content) minmax(0, 1fr); gap: 12px; padding: 6px 0; font-size: 13px; line-height: 1.45; }
-	.meta-row + .meta-row { border-top: 1px solid var(--border-subtle); }
-	.meta-row dt { color: var(--text-secondary); }
-	.meta-row dd { margin: 0; min-width: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+	.empty-state { margin: 0; padding: 0; font-size: 13px; color: var(--text-secondary); }
+	.section-header-outside { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-height: 28px; margin-bottom: 12px; padding-right: 5px; }
+	.section-title-group { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+	.section-index { flex: none; color: var(--color-signal-text); font: 700 11px/1.3 var(--font-display); letter-spacing: .08em; }
+	.section-label { margin: 0; color: var(--ink); font: 700 12px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
+	.section-meta { color: var(--ink-3); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; }
+	.mod-group + .mod-group { margin-top: 20px; }
+	.mod-card { background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-card); margin-right: var(--o-card); margin-bottom: var(--o-card); display: flex; flex-direction: column; min-width: 0; }
+	.mod-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding: 16px 18px 14px; }
+	.mod-main { min-width: 0; flex: 1 1 300px; }
+	.mod-name { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+	.mod-name h3 { margin: 0; color: var(--ink); font: 700 14px/1.25 var(--font-display); letter-spacing: .02em; overflow-wrap: anywhere; }
+	.tagchip { display: inline-block; padding: 3px 7px; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink-2); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+	.mod-body { border-top: 1px solid var(--hairline); padding: 0 18px 2px; }
+	.mod-section { padding: 15px 0; border-bottom: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 10px; }
+	.mod-section:last-child { border-bottom: 0; }
+	.mod-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+	.mod-section-title { color: var(--ink-2); font: 700 10px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
+	.mod-section :global(.process-section) { padding: 0; border: 0; background: transparent; box-shadow: none; }
+	.mods-page .pkg-block :global(.mod-import), .mods-page .pkg-block :global(.mod-purge) { gap: 10px; }
+	.mods-page .pkg-block :global(.import-preview) { padding: 11px 14px; background: var(--l1); border: 0; border-left: 2px solid var(--signal); }
+	.mods-page .pkg-block :global(.purge-confirm) { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 0 2px; border: 0; border-top: 1px dashed var(--hairline); background: transparent; }
+	.mods-page .pkg-block :global(.purge-confirm p) { color: var(--color-error-text); font-size: 12px; }
+	.mods-page .mod-section :global(ul) { gap: 0; }
+	.mods-page .mod-section :global(li) { border: 0; border-top: 1px solid var(--hairline); border-radius: 0; background: transparent; padding: 10px 0; }
+	.mods-page .mod-section :global(li:first-child) { border-top: 0; }
+	.mod-provenance { display: flex; flex-direction: column; gap: 8px; }
+	.prov-inline { display: flex; gap: 8px 28px; flex-wrap: wrap; margin: 0; }
+	.prov-inline > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+	.prov-inline dt { color: var(--ink-3); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
+	.prov-inline dd { margin: 0; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
 	.mod-details { margin: 0; font-size: 13px; color: var(--text-secondary); }
 	.mod-details summary { cursor: pointer; }
+	.mod-details summary:focus-visible { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
 	.mod-details code { display: block; margin-top: 8px; padding: 8px 10px; background: var(--control-bg); color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
-	.mod-lifecycle { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+	.mod-lifecycle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
+	.mod-lifecycle .z-stamp { font: 700 10px/1.3 var(--font-display); letter-spacing: .1em; text-transform: uppercase; }
+	.mod-lifecycle .z-stamp__face { padding: 5px 10px; gap: 6px; }
+	.mod-lifecycle .z-stamp__dot { width: 6px; height: 6px; border-width: 1px; }
 	.mod-lifecycle .mod-uninstall { color: var(--color-error-text); }
 	.mod-lifecycle .mod-uninstall:hover:not(:disabled) { background: var(--color-error-bg); color: var(--color-error-text); }
-	@media (max-width: 767px) { .mods-header { padding: 0; } .mod-detail-grid:has(.mod-runtime), .package-grid.can-import { grid-template-columns: minmax(0, 1fr); } .package-grid.can-import > :global(:last-child) { border-inline-start: 0; padding-inline-start: 0; border-block-start: 2px dashed var(--color-line); padding-block-start: 16px; } }
+	.pkg-card { display: flex; flex-direction: column; gap: 0; padding: 2px 18px 4px; background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-card); margin-right: var(--o-card); margin-bottom: var(--o-card); }
+	.pkg-block { display: flex; flex-direction: column; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--hairline); }
+	.pkg-block:last-child { border-bottom: 0; }
+	.mods-page .pkg-block :global(h3) { margin: 0 0 4px; color: var(--ink-2); font: 700 10px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
+	.mods-page .pkg-block :global(.hint) { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-3); }
+	@media (max-width: 767px) { .mod-head { padding: 14px; } .mod-body { padding: 0 14px 2px; } .mod-lifecycle { justify-content: flex-start; } }
 </style>

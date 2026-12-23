@@ -85,7 +85,7 @@ test('Mods navigation and direct administration stay off until the developer opt
 	await goToSettings(page, 'mods');
 	await expect(page.getByRole('link', { name: 'Display', exact: true })).toBeVisible();
 	await expect(page.getByRole('link', { name: 'Mods', exact: true })).toHaveCount(0);
-	await expect(page.getByText('Enable Mods administration in Developer settings.')).toBeVisible();
+	await expect(page.getByText('Enable Mods administration in Developer settings to manage packages here.')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Import package', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('region', { name: 'Import local package', exact: true })).toHaveCount(0);
 	expect(await adminCalls(page)).toEqual([]);
@@ -153,41 +153,31 @@ async function openMods(page: Page) {
 	await expect(page.getByRole('heading', { name: 'local.example-mod', exact: true })).toBeVisible();
 }
 
-// Decorative numbers are aria-hidden and computed content only returns counter(...).
-// Chromium's layout snapshot exposes the resolved glyph text without pixels or DOM changes.
 async function renderedModOrdinals(page: Page) {
-	const session = await page.context().newCDPSession(page);
-	try {
-		const { documents: [{ nodes, layout }], strings } = await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
-		const classIs = (index: number, name: string) => {
-			const attrs = nodes.attributes?.[index] ?? [];
-			return attrs.some((attr, i) => i % 2 === 0 && strings[attr] === 'class' && strings[attrs[i + 1]].split(/\s+/).includes(name));
-		};
-		const beforeNumbers = new Set((nodes.pseudoType?.index ?? []).filter((node, i) =>
-			strings[nodes.pseudoType!.value[i]] === 'before' && classIs(nodes.parentIndex![node], 'z-num')));
-		return layout.text.flatMap((text, i) => beforeNumbers.has(layout.nodeIndex[i]) && text >= 0 ? [strings[text]] : []);
-	} finally {
-		await session.detach();
-	}
+	return page.locator('.mod-card .mod-name .section-index').allTextContents();
 }
 
 for (const { name, empty, regions, kinds, ordinals } of [
-	{ name: 'no installed mods', empty: true, regions: [], kinds: ['packages'], ordinals: ['01'] },
+	{ name: 'no installed mods', empty: true, regions: [], kinds: [], ordinals: [] },
 	{ name: 'two installed mods', empty: false, regions: ['local.example-mod', 'local.other-mod'],
-		kinds: ['card', 'integrity', 'card', 'integrity', 'packages'], ordinals: ['01', '02', '03', '04', '05'] },
+		kinds: ['mod-card', 'mod-card'], ordinals: ['01', '02'] },
 ]) {
 	test(`T8b Mods card numbering with ${name}`, async ({ page }) => {
 		await stubAdmin(page, 'main', empty);
 		await goToSettings(page, 'developer');
 		await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
 		await page.getByRole('link', { name: 'Mods', exact: true }).click();
-		const cards = page.locator('.mods-page .z-card');
-		await expect(cards).toHaveClass(kinds.map(kind => new RegExp(`\\bmod-${kind}\\b`)));
+		const cards = page.locator('.mods-page .mod-card');
+		await expect(cards).toHaveCount(kinds.length);
+		await expect(cards).toHaveClass(kinds.map(kind => new RegExp(`\\b${kind}\\b`)));
 		await expect(page.getByText('No installed mods.', { exact: true })).toHaveCount(empty ? 1 : 0);
 		const modRegions = page.getByRole('region', { name: /^local\./ });
 		await expect(modRegions).toHaveCount(regions.length);
 		for (const [i, region] of regions.entries()) await expect(modRegions.nth(i)).toHaveAccessibleName(region);
-		for (const number of await cards.locator('.z-card__heading .z-num').all()) await expect(number).toBeVisible();
+		const numbers = cards.locator('.mod-name .section-index');
+		await expect(numbers).toHaveText(ordinals);
+		for (const number of await numbers.all()) await expect(number).toBeVisible();
+		await expect(page.locator('.section-header-outside .section-index')).toHaveText(['01', '02']);
 		await expect.poll(() => renderedModOrdinals(page)).toEqual(ordinals);
 		expect(await adminCalls(page)).toEqual(['mod_host_list']);
 		await snap(page, `mods-card-numbering-${regions.length}.png`, { animations: 'disabled' });
