@@ -508,13 +508,28 @@ for (const scheme of ['light', 'dark'] as const) {
 		await page.goto('/app/settings/developer');
 		await waitForHydration(page);
 		const admin = page.getByRole('checkbox', { name: 'Enable Mods administration' });
-		await verify(admin, 'Enable Mods administration');
+		const adminBox = page.locator('label.sq-check').filter({ has: admin }).locator('.box');
+		await expect(admin).not.toBeChecked();
+		await expect.soft(adminBox).toHaveCSS('background-color', scheme === 'dark' ? 'rgb(53, 53, 48)' : 'rgb(243, 242, 238)');
+		await expect(adminBox).toHaveCSS('border-top-style', 'solid');
+		const fill = await contrast(adminBox, 'borderTopColor');
+		const surrounding = await contrast(adminBox, 'borderTopColor', true);
+		console.log(`${scheme} Enable Mods administration: ${fill.toFixed(2)}:1 vs fill; ${surrounding.toFixed(2)}:1 vs surroundings`);
+		expect.soft(Math.min(fill, surrounding), 'Enable Mods administration').toBeGreaterThanOrEqual(3);
+		await tabTo(page, admin);
+		await expect(admin).toBeFocused();
+		expect(await admin.evaluate(el => el.matches(':focus-visible'))).toBe(true);
+		await expect(adminBox).toHaveCSS('outline-style', 'solid');
+		await expect(adminBox).toHaveCSS('outline-width', '3px');
+		await expect(adminBox).toHaveCSS('outline-offset', '2px');
+		expect(await contrast(adminBox, 'outlineColor', true), 'Enable Mods administration focus contrast').toBeGreaterThanOrEqual(3);
 		if (process.env.VISUAL_REVIEW) {
 			await admin.blur();
-			await page.locator('.section').filter({ has: admin }).screenshot({ path: test.info().outputPath(`developer-controls-${scheme}.png`), animations: 'disabled' });
+			await page.locator('.section-block').filter({ has: admin }).screenshot({ path: test.info().outputPath(`developer-controls-${scheme}.png`), animations: 'disabled' });
 		}
 		await admin.press('Space');
 		await expect(admin).toBeChecked();
+		await expect(adminBox).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 		await expect(page.getByRole('link', { name: 'Mods', exact: true })).toBeVisible();
 	});
 }
@@ -609,7 +624,7 @@ for (const theme of ['light', 'dark']) {
 			});
 			expect(overflow, `${route} has clipped controls`).toEqual([]);
 			const scrollOverflow = await page
-				.locator('.page, .display-page, .character-screen, .dev-layout')
+				.locator('.page, .display-page, .character-screen, .dev-split')
 				.evaluateAll((elements) =>
 					elements.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.className)
 				);
@@ -1276,8 +1291,8 @@ for (const theme of ['light', 'dark'] as const) {
 		await waitForHydration(page);
 		const dark = theme === 'dark';
 		const paper = dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)';
-		const card = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Mods', exact: true }) });
-		await expect(card).toHaveCSS('border-top-width', '2px');
+		const card = page.locator('section.section-block').filter({ has: page.getByRole('heading', { name: 'MODS', exact: true }) }).locator(':scope > .flat-card');
+		await expect(card).toHaveCSS('border-top-width', '1px');
 		await expect(card).toHaveCSS('border-radius', '0px');
 		await expect(card).toHaveCSS('background-color', paper);
 		await expect(page.getByRole('button', { name: 'Reset Character Data' })).toHaveCSS('border-top-width', '2px');

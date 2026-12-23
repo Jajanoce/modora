@@ -236,35 +236,45 @@
 		</div>
 	</div>
 
-	<div class="dev-layout">
+	<div class="dev-split">
 		<!-- Viewport -->
-		<div class="viewport-container">
-			<div class="viewport">
-				<VrmScene centered />
-			</div>
-			<div class="viewport-controls">
+		<div class="dev-left">
+			<section class="section-block">
+				<div class="section-header-outside"><div class="section-title-group"><span class="section-index" aria-hidden="true">▸</span><h2 class="section-label">VRM PREVIEW</h2></div><span class="section-meta">{vrmGalleryStore.tempModelActive ? tempModelName || 'Temporary model' : (vrmGalleryStore.getActiveModel()?.name ?? 'VRM')}</span></div>
+				<div class="flat-card">
+					<div class="vrm-viewport">
+						<VrmScene centered />
+						<span class="vrm-badge">{vrmStore.currentAnimation ? (vrmStore.availableAnimations.find((anim) => anim.url === vrmStore.currentAnimation)?.name ?? 'Playing') : 'Idle'}</span>
+					</div>
+					<div class="btn-row">
 				<button class="btn btn-sm btn-secondary" onclick={resetAll} title="Reset expressions">
 					<Icon name="refresh-cw" size={16} />
 					Reset
 				</button>
 			</div>
+				</div>
+			</section>
 		</div>
 
 		<!-- Controls Panel -->
-		<div class="controls-panel">
-			<section class="section">
-				<h3>Mods</h3>
-				<label class="setting-row">
-					<span>Enable Mods administration</span>
+		<div class="col controls-panel">
+			<section class="section-block">
+				<div class="section-header-outside"><div class="section-title-group"><span class="section-index">01</span><h2 class="section-label">MODS</h2></div></div>
+				<div class="flat-card">
+				<label class="sq-check">
 					<input type="checkbox" checked={modsDeveloperMode.enabled}
 						onchange={(event) => modsDeveloperMode.setEnabled(event.currentTarget.checked)} />
+					<span class="box" aria-hidden="true"></span>
+					<span class="ck-t">Enable Mods administration</span>
 				</label>
-				<p class="hint">Shows the experimental Mods settings for this profile.</p>
+				<p class="field-hint">Shows the experimental Mods settings for this profile.</p>
+				</div>
 			</section>
 			<!-- Temporary VRM Model Upload -->
-			<section class="section">
-				<h3>Temporary VRM Model</h3>
-				<p class="hint">
+			<section class="section-block">
+				<div class="section-header-outside"><div class="section-title-group"><span class="section-index">02</span><h2 class="section-label">TEMPORARY VRM MODEL</h2></div></div>
+				<div class="flat-card">
+				<p class="field-hint">
 					Upload a .vrm file to preview it in the viewport. The model is loaded in memory only
 					and is <strong>not saved</strong>. When you leave this page or click "Restore Original",
 					the previously active avatar returns automatically.
@@ -281,6 +291,7 @@
 							Restore Original
 						</button>
 					</div>
+					<p class="field-hint">Temporary model preview. Not saved to your characters.</p>
 				{:else}
 					<label class="btn btn-sm btn-primary" class:disabled={vrmGalleryStore.tempModelLoading}>
 						<Icon name="upload" size={14} />
@@ -294,14 +305,20 @@
 						/>
 					</label>
 				{/if}
+				</div>
 			</section>
 
 			<!-- Animation Selection -->
-		<section class="section">
-			<h3>Animation</h3>
-			<p class="hint">Select an animation to play on the model.</p>
+		<section class="section-block">
+			<div class="section-header-outside"><div class="section-title-group"><span class="section-index">03</span><h2 class="section-label">ANIMATION</h2></div></div>
+			<div class="flat-card">
+			<p class="field-hint">Select an animation to play on the model.</p>
+			<div class="field-group">
+			<span class="field-label" aria-hidden="true">Animation</span>
 			<div class="animation-select">
 				<Select label="Animation" value={vrmStore.currentAnimation || 'none'} onchange={(value) => vrmStore.setCurrentAnimation(value === 'none' ? null : value)} options={[{ value: 'none', label: 'None (idle)' }, ...vrmStore.availableAnimations.map(anim => ({ value: anim.url, label: anim.name }))]} />
+			</div>
+			</div>
 			</div>
 		</section>
 
@@ -401,51 +418,41 @@
 		height: 100%;
 		display: flex;
 		flex-direction: column;
-		overflow: hidden;
-		gap: 18px;
-	}
-
-	.dev-layout {
-		display: grid;
-		grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1fr);
-		gap: 18px;
-		padding: 4px 8px 8px;
-		flex: 1;
-		min-height: 0;
-		overflow: hidden;
-	}
-
-	.viewport-container {
-		min-width: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	.viewport {
-		flex: 1;
-		min-height: 400px;
-		background: var(--z-hi);
-		border: var(--z-stroke-width) solid var(--z-ink);
-		border-radius: var(--z-radius);
-		overflow: hidden;
-		box-shadow: var(--z-shadow-raised);
-	}
-
-	.viewport-controls {
-		display: flex;
-		gap: 0.5rem;
-	}
-
-	.controls-panel {
-		min-width: 0;
 		overflow-y: auto;
-		min-height: 0;
-		padding-right: 0.5rem;
-		padding-bottom: 1rem;
+		gap: 0;
 	}
+	.developer-settings .page-header h2 { margin: 0; }
+	.developer-settings .page-header p { margin: 8px 0 26px; font: 400 13.5px/1.45 var(--font-ui); color: var(--ink-2); }
 
-	.section { margin-bottom: 18px; }
+	.dev-split { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 28px; align-items: start; flex-shrink: 0; }
+	.dev-left { position: sticky; top: 12px; align-self: start; min-width: 0; }
+	.vrm-viewport { position: relative; height: 430px; background: var(--l1); border: 1px solid var(--in-edge); overflow: hidden; display: flex; align-items: flex-end; justify-content: center; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; }
+	.btn-row { display: flex; gap: 10px; flex-wrap: wrap; padding: 0 3px 3px 0; align-items: center; }
+	.controls-panel { min-width: 0; }
+	.developer-settings .controls-panel { counter-reset: settings-card 3; }
+	.col { display: flex; flex-direction: column; gap: 30px; min-width: 0; }
+	.section { margin-bottom: 0; }
+	.section-header-outside { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 12px; padding-right: var(--o-card); gap: 10px; flex-wrap: wrap; }
+	.section-title-group { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+	.section-index { flex: none; color: var(--color-signal-text); font: 700 11px/1.3 var(--font-display); letter-spacing: .08em; }
+	.section-label { margin: 0; color: var(--ink); font: 700 12px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
+	.section-meta { color: var(--ink-3); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; }
+	.flat-card { display: flex; flex-direction: column; gap: 16px; padding: 18px; background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-card); margin: 0 var(--o-card) var(--o-card) 0; }
+	.flat-card > label.btn-primary { align-self: flex-start; }
+	.field-hint { margin: 0; color: var(--ink-3); font: 400 12px/1.45 var(--font-ui); }
+	.field-hint strong { color: var(--ink-2); font-weight: 600; }
+	.field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+	.field-label { display: block; color: var(--ink-3); font: 700 10px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
+	.vrm-badge { position: absolute; left: 10px; top: 10px; z-index: 2; padding: 5px 9px; background: var(--signal); color: var(--on-signal); font: 700 10px/1.3 var(--font-display); letter-spacing: .12em; text-transform: uppercase; }
+	.sq-check { position: relative; display: inline-flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; color: var(--ink-2); font: 400 13px/1.35 var(--font-ui); user-select: none; }
+	.sq-check input { position: absolute; left: 0; top: 50%; width: 18px; height: 18px; margin: 0; transform: translateY(-50%); opacity: 0; cursor: pointer; z-index: 2; }
+	/* V3.2 --in-edge is below 3:1 in Night; the ink token keeps the unchecked box border accessible. */
+	.sq-check .box { position: relative; width: 18px; height: 18px; flex: none; display: inline-block; background: var(--l3); border: 1px solid var(--ink); transition: background .1s ease; }
+	.sq-check:hover .box { background: var(--l4); }
+	.sq-check input:checked + .box { background: var(--signal); border-color: var(--act-edge); }
+	.sq-check input:checked + .box::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border-right: 2px solid var(--color-on-signal); border-bottom: 2px solid var(--color-on-signal); transform: rotate(45deg); }
+	.sq-check input:focus-visible + .box { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+	.sq-check input:checked ~ .ck-t { color: var(--ink); }
 
 	.hint {
 		margin: 0 0 0.75rem;
@@ -459,21 +466,8 @@
 		gap: 0.5rem;
 	}
 
-	.temp-model-info {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
-		padding: 0.5rem 0.75rem;
-		background: var(--z-hi);
-		border: var(--z-stroke-width) solid var(--z-ink);
-	}
-
-	.temp-model-name {
-		font-size: 0.875rem;
-		color: var(--text-secondary);
-		word-break: break-all;
-	}
+	.temp-model-info { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+	.temp-model-name { color: var(--ink); font: 600 13px/1.35 var(--font-ui); overflow-wrap: anywhere; }
 
 	.event-buttons {
 		display: flex;
@@ -522,27 +516,12 @@
 		text-align: right;
 	}
 
-	@media (max-width: 900px) {
-		.dev-layout {
-			grid-template-columns: minmax(0, 1fr);
-			overflow-y: auto;
-		}
-
-		.controls-panel { overflow-y: visible; }
-
-		.viewport {
-			min-height: 300px;
-			max-height: 350px;
-		}
+	@media (max-width: 1039px) {
+		.dev-split { grid-template-columns: minmax(0, 1fr); }
+		.dev-left { position: static; }
 	}
 
 	@media (max-width: 640px) {
-
-		.viewport {
-			min-height: 240px;
-			max-height: 280px;
-		}
-
 		.hint {
 			font-size: 0.8125rem;
 			margin-bottom: 0.625rem;
@@ -580,11 +559,4 @@
 		}
 	}
 
-	@media (max-width: 400px) {
-		.viewport {
-			min-height: 200px;
-			max-height: 240px;
-		}
-
-	}
 </style>
