@@ -104,7 +104,7 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 		await expect(tones).toHaveAttribute('width', '236');
 		await expect(tones).toHaveCSS('bottom', '0px');
 		await expect(tones).toHaveCSS('left', '0px');
-		await expect(display).toHaveCSS('min-height', '34px');
+		await expect(display).toHaveCSS('min-height', '38px');
 		await expect(tones.locator('circle[fill="none"]')).toHaveCount(3);
 		await expect(display).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 		await expect(display).toHaveCSS('color', `rgb(${onSignal})`);
@@ -164,7 +164,7 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 		await mods.click();
 		await expect(mods).toHaveAttribute('aria-current', 'page');
 	}
-	const breadcrumb = page.locator('.settings-topbar');
+	const breadcrumb = page.locator('.settings-location');
 	for (const link of await links.all()) {
 		const label = await link.getAttribute('aria-label');
 		await link.click();
