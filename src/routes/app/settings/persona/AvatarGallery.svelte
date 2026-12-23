@@ -31,7 +31,7 @@
 						</div>
 					{/if}
 				</div>
-				<span class="model-name">{model.name}</span>
+				<span class="model-name">{model.name}<small>VRM</small></span>
 			</button>
 		{/each}
 		<Dialog.Trigger class="model-card model-card-add" onclick={(event) => event.currentTarget.focus()}>
@@ -62,7 +62,7 @@
 
 	.gallery-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 12px;
 		padding-right: 3px;
 		padding-bottom: 3px;
@@ -123,6 +123,7 @@
 	.model-name {
 		display: flex;
 		align-items: center;
+		justify-content: space-between;
 		gap: 6px;
 		font-size: 12.5px;
 		font-weight: 600;
@@ -131,6 +132,15 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		max-width: 100%;
+	}
+
+	.model-name small {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 400;
+		letter-spacing: .1em;
+		color: var(--ink-3);
 	}
 
 	.model-card.active .model-name::after { content: '■' / ''; color: var(--color-signal-text); font-size: 10px; }
@@ -153,15 +163,8 @@
 	}
 
 	/* Mobile */
-	@media (max-width: 900px) {
-		.gallery-grid {
-			grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-		}
-	}
-
 	@media (max-width: 480px) {
 		.gallery-grid {
-			grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
 			gap: 8px;
 		}
 

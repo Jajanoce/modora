@@ -71,7 +71,7 @@
 						{/snippet}
 						<div class="field-group">
 							<label class="field-label" for="character-system-prompt">System prompt</label>
-							<textarea id="character-system-prompt" class="settings-field" bind:this={customPromptField} bind:value={page.formCustomSystemPrompt} rows="8" onblur={page.saveCustomSystemPrompt} placeholder={page.defaultRules} aria-describedby="character-system-prompt-hint"></textarea>
+							<textarea id="character-system-prompt" class="settings-field mono" bind:this={customPromptField} bind:value={page.formCustomSystemPrompt} rows="8" onblur={page.saveCustomSystemPrompt} placeholder={page.defaultRules} aria-describedby="character-system-prompt-hint"></textarea>
 							<p class="field-hint" id="character-system-prompt-hint">Replaces the built-in framing and rules at the top of every prompt, in both modes. Leave it empty to use the default. {'{{char}}'} becomes your companion's name and {'{{user}}'} becomes "the user", here and in Personality. Memory, mood, and the reply format are still added after this.</p>
 						</div>
 					</SettingsSection>
@@ -98,6 +98,7 @@
 	/* The shell owns the frame, columns and section cards; this page only sets its grid placement. */
 	.profile-sections.settings-columns { gap: 30px 28px; }
 	@container (min-width: 900px) {
+		.profile-sections.settings-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 		/* Prototype pairing: 01 Identity, 02 Appearance, 05 Experience | 03 Personality, 04 System prompt. */
 		.profile-sections > :global(.settings-section:nth-child(1)) { grid-column: 1; grid-row: 1; }
 		.profile-sections > :global(.settings-section:nth-child(2)) { grid-column: 1; grid-row: 2; }
@@ -108,8 +109,24 @@
 	.field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 	.field-label { font: 700 10px/1.3 var(--font-display); letter-spacing: .15em; text-transform: uppercase; color: var(--ink-3); }
 	.field-hint { margin: 0; font: 400 12px/1.5 var(--font-ui); color: var(--ink-3); }
-	.section-meta { font: 400 9.5px/1.3 var(--font-display); letter-spacing: .14em; color: var(--ink-3); text-transform: uppercase; }
+	.section-meta { font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; color: var(--ink-3); text-transform: uppercase; white-space: nowrap; }
 	textarea { line-height: 1.6; }
+	textarea.mono { font-family: var(--font-mono); font-size: 12px; line-height: 1.55; }
+	/* Prototype underline tabs, scoped to Character. */
+	.character-screen :global(.ui-tabs-list) {
+		display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 26px; padding: 0;
+		border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; overflow: visible;
+	}
+	.character-screen :global(.ui-tab) {
+		flex: none; padding: 10px 16px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent;
+		border-radius: 0; background: transparent; color: var(--ink-3); font-family: var(--font-ui); font-size: 13px;
+		font-weight: 500; transition: none;
+	}
+	.character-screen :global(.ui-tab:hover:not([data-state='active'])) { color: var(--ink); background: var(--l1); }
+	.character-screen :global(.ui-tab[data-state='active']) {
+		border-bottom-color: var(--signal); background: transparent; color: var(--ink); font-weight: 700; box-shadow: none;
+	}
+	.character-screen :global(.ui-tab-panel) { margin-top: 0; }
 	/* S10 segmented recipe: L3 track and an ink active segment. */
 	.character-screen :global(.segmented-control) {
 		gap: 3px; padding: 3px; border: 1px solid var(--in-edge); background: var(--l3);
