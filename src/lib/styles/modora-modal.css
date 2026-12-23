@@ -54,3 +54,19 @@ html.dark .info-logo .logo-day { display: none; } html.dark .info-logo .logo-nig
 .info-system .status-inline.off { color: var(--ink-3); } .info-system .status-inline.off .led-square { background: var(--ink-3); box-shadow: none; }
 .info-system .status-inline.err { color: var(--error-text); } .info-system .status-inline.err .led-square { background: var(--error-text); box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { .modal { animation: none; } .modal-close { transition: none; } .info-update-btn, .info-link { transition: none; } }
+/* V32-18 AR unsupported modal (docs/design/modora-v3.2.html). */
+.modal.ar-dialog { text-align: center; }
+.modal.ar-dialog .modal-head { border-bottom: 0; padding-bottom: 0; }
+.modal.ar-dialog .modal-head .modal-title, .modal.ar-dialog .modal-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.modal.ar-dialog .modal-body { align-items: center; padding-top: 4px; }
+.modal.ar-dialog .ar-title { font-size: 22px; }
+.modal.ar-dialog .ar-ico { width: 68px; height: 68px; display: inline-flex; align-items: center; justify-content: center; background: var(--l3); border: 1px solid var(--edge); box-shadow: var(--sh-btn); color: var(--signal-text); }
+.modal.ar-dialog .ob-lead { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.modal.ar-dialog .ar-devices { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.modal.ar-dialog .ar-device { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: var(--l3); border: 1px solid var(--in-edge); font-size: var(--fs-row); color: var(--ink); }
+.modal.ar-dialog .ar-device .tagchip { display: inline-block; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .1em; padding: 3px 7px; border: 1px solid var(--in-edge); color: var(--ink-2); background: var(--l3); text-transform: uppercase; white-space: nowrap; }
+.modal.ar-dialog .field-hint { margin: 0; font-size: var(--fs-desc); color: var(--ink-3); line-height: 1.45; }
+.modal.ar-dialog .btn-primary:not(:disabled) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; min-height: 36px; width: 100%; padding: 0 14px; font-size: 12.5px; font-weight: 700; line-height: 1.45; white-space: nowrap; border: 1px solid var(--act-edge); background: var(--signal); color: var(--on-signal); box-shadow: var(--sh-act); cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.modal.ar-dialog .btn-primary:not(:disabled):hover { background: var(--signal-hi, #FF6E38); }
+.modal.ar-dialog .btn-primary:not(:disabled):active { transform: translate(3px, 3px); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .modal.ar-dialog .btn-primary:not(:disabled) { transition: none; } }
