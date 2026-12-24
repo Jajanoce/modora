@@ -388,7 +388,7 @@
 	.alt-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
 	.sq-check { position: relative; display: inline-flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; font-size: 13px; line-height: 1.35; color: var(--ink-2); user-select: none; }
-	.sq-check input { position: absolute; opacity: 0; pointer-events: none; }
+	.sq-check input { position: absolute; left: 0; top: 50%; width: 18px; height: 18px; margin: 0; transform: translateY(-50%); opacity: 0; cursor: pointer; z-index: 2; }
 	.sq-check .box { width: 18px; height: 18px; flex-shrink: 0; position: relative; display: inline-block; background: var(--l3); border: 1px solid var(--in-edge); transition: background .1s ease; }
 	.sq-check:hover .box { background: var(--l4); }
 	.sq-check input:checked + .box { background: var(--signal); border-color: var(--act-edge); }
