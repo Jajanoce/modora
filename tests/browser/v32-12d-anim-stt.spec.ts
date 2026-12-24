@@ -174,7 +174,7 @@ test('V32-12d STT matches V3.2 equal columns, mono fields and short timeout in D
 		await expect(labels).toHaveText(['Groq API key', 'OpenAI API key (Whisper)']);
 		await css(labels.first(), [['font-family', /JetBrains Mono/], ['font-size', '10px'], ['font-weight', '700'], ['letter-spacing', '1.4px'], ['color', t.ink3], ['text-transform', 'uppercase']]);
 		const groq = page.locator('#stt-groq-key');
-		await css(groq, [['height', '36px'], ['padding', '0px 11px'], ['font-family', /JetBrains Mono/], ['font-size', '12px'], ['background-color', t.l3], ['border-top-width', '2px']]);
+		await css(groq, [['height', '36px'], ['padding', '0px 11px'], ['font-family', /JetBrains Mono/], ['font-size', '12px'], ['background-color', t.l3], ['border-top-width', '1px']]);
 		await css(sections.nth(0), [['background-color', 'rgba(0, 0, 0, 0)']]);
 		await expect(cloudCard).toHaveCSS('background-color', t.l2);
 		const localCard = sections.nth(1).locator(':scope > .settings-group');

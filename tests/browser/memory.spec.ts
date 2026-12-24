@@ -359,7 +359,7 @@ for (const theme of ['light', 'dark'] as const) {
 			const [headerBox, cardBox] = await Promise.all([header.boundingBox(), card.boundingBox()]);
 			expect(headerBox!.y + headerBox!.height).toBeLessThanOrEqual(cardBox!.y + 1);
 			await expect(card).toHaveCSS('background-color', paper);
-			await expect(card).toHaveCSS('border-top-width', '2px');
+			await expect(card).toHaveCSS('border-top-width', '1px');
 			await expect(card).toHaveCSS('border-top-color', edge);
 			await expect(card).toHaveCSS('border-radius', '0px');
 			await expect(card).toHaveCSS('box-shadow', cardShadow);
@@ -524,7 +524,7 @@ for (const theme of ['light', 'dark'] as const) {
 		]);
 		expect(storageHeaderBox!.y + storageHeaderBox!.height).toBeLessThanOrEqual(storageCardBox!.y + 1);
 		await expect(storageCard).toHaveCSS('background-color', paper);
-		await expect(storageCard).toHaveCSS('border-top-width', '2px');
+		await expect(storageCard).toHaveCSS('border-top-width', '1px');
 		await expect(storageCard).toHaveCSS('border-top-color', edge);
 		await expect(storageCard).toHaveCSS('border-radius', '0px');
 		await expect(storageCard).toHaveCSS('box-shadow', cardShadow);

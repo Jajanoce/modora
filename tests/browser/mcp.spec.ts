@@ -123,11 +123,11 @@ for (const theme of ['light', 'dark'] as const) {
 		const dark = theme === 'dark';
 		const card = page.locator('.settings-section > .settings-group').first();
 		await expect(card).toHaveCSS('background-color', dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)');
-		await expect(card).toHaveCSS('border-top-width', '2px');
+		await expect(card).toHaveCSS('border-top-width', '1px');
 		await expect(card).toHaveCSS('border-radius', '0px');
 		const field = page.getByLabel('Name', { exact: true });
 		await expect(field).toHaveCSS('background-color', dark ? 'rgb(53, 53, 48)' : 'rgb(243, 242, 238)');
-		await expect(field).toHaveCSS('border-top-width', '2px');
+		await expect(field).toHaveCSS('border-top-width', '1px');
 		await field.focus();
 		await expect(field).toHaveCSS('outline', `${dark ? 'rgb(255, 110, 56)' : 'rgb(22, 22, 21)'} solid 3px`);
 		await expect(field).toHaveCSS('outline-offset', '3px');
@@ -172,7 +172,7 @@ for (const theme of ['light', 'dark'] as const) {
 			expect.soft((await section.locator(':scope > header').boundingBox())!.y).toBeLessThan((await card.boundingBox())!.y);
 			await expect(section).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 			await expect(card).toHaveCSS('background-color', paper);
-			await expect(card).toHaveCSS('border-top-width', '2px');
+			await expect(card).toHaveCSS('border-top-width', '1px');
 			await expect(card).toHaveCSS('border-radius', '0px');
 		}
 		const [serversBox, toolsBox] = await sections.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));

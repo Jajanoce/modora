@@ -437,7 +437,7 @@
 	.mod-section-title { color: var(--ink-2); font: 700 10px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
 	.mod-section :global(.process-section) { padding: 0; border: 0; background: transparent; box-shadow: none; }
 	.mods-page .pkg-block :global(.mod-import), .mods-page .pkg-block :global(.mod-purge) { gap: 10px; }
-	.mods-page .pkg-block :global(.import-preview) { padding: 11px 14px; background: var(--l1); border: 0; border-left: 2px solid var(--signal); }
+	.mods-page .pkg-block :global(.import-preview) { padding: 11px 14px; background: var(--l1); border: 0; border-left: 1px solid var(--signal); }
 	.mods-page .pkg-block :global(.purge-confirm) { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 0 2px; border: 0; border-top: 1px dashed var(--hairline); background: transparent; }
 	.mods-page .pkg-block :global(.purge-confirm p) { color: var(--color-error-text); font-size: 12px; }
 	.mods-page .mod-section :global(ul) { gap: 0; }

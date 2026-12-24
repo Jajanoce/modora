@@ -72,7 +72,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await css(badge, [['position', 'absolute'], ['left', '10px'], ['top', '10px'], ['padding', '5px 9px'], ['background-color', t.signal], ['color', t.onSignal], ['font-family', /JetBrains Mono/], ['font-size', '10px'], ['font-weight', '700'], ['text-transform', 'uppercase']]);
 		const reset = previewCard.getByRole('button', { name: 'Reset', exact: true });
 		await expect(reset.locator('svg')).toHaveCount(1);
-		await css(reset, [['border-top-width', '2px'], ['border-top-style', 'solid'], ['border-radius', '0px'], ['font-weight', '700']]);
+		await css(reset, [['border-top-width', '1px'], ['border-top-style', 'solid'], ['border-radius', '0px'], ['font-weight', '700']]);
 
 		const blocks = controls.locator(':scope > .section-block');
 		await expect(blocks).toHaveCount(8);
@@ -102,7 +102,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await expect(temp.locator('.field-hint').first()).toContainText('not saved');
 		const upload = temp.locator('label.btn-primary');
 		await expect(upload).toContainText('Upload VRM');
-		await css(upload, [['background-color', t.signal], ['color', t.onSignal], ['border-top-width', '2px'], ['border-radius', '0px'], ['font-weight', '700']]);
+		await css(upload, [['background-color', t.signal], ['color', t.onSignal], ['border-top-width', '1px'], ['border-radius', '0px'], ['font-weight', '700']]);
 		await temp.locator('input[type="file"]').setInputFiles({ name: 'custom_avatar.vrm', mimeType: 'model/vrm', buffer: Buffer.from('temp') });
 		await page.evaluate(async () => {
 			const path = '/src/lib/stores/vrm.svelte.ts';
@@ -123,7 +123,7 @@ for (const [name, t] of Object.entries(themes)) {
 		const animSelect = anim.getByRole('button', { name: 'Animation', exact: true });
 		await expect(animSelect).toBeVisible();
 		await css(anim.locator('.field-label'), [['font-family', /JetBrains Mono/], ['font-size', '10px'], ['font-weight', '700'], ['letter-spacing', '1.4px'], ['color', t.ink3], ['text-transform', 'uppercase']]);
-		await css(animSelect, [['border-top-width', '2px'], ['border-top-color', t.inEdge], ['border-radius', '0px'], ['background-color', t.l3], ['color', t.ink]]);
+		await css(animSelect, [['border-top-width', '1px'], ['border-top-color', t.inEdge], ['border-radius', '0px'], ['background-color', t.l3], ['color', t.ink]]);
 		await css(anim.locator(':scope > .flat-card'), [['background-color', t.l2], ['border-top-color', t.edge], ['box-shadow', t.shadow]]);
 
 		for (const heading of ['MATERIAL DEBUG', 'QUICK TESTS', 'EVENT SYSTEM', 'STORAGE']) {

@@ -69,7 +69,7 @@ for (const [name, t] of Object.entries(themes)) {
 			const card = section.locator(':scope > .settings-group');
 			const [headerBox, cardBox] = await Promise.all([section.locator(':scope > header').boundingBox(), card.boundingBox()]);
 			expect(headerBox!.y + headerBox!.height).toBeLessThanOrEqual(cardBox!.y + 1);
-			await css(card, [['background-color', t.paper], ['border-top-width', '2px'], ['border-top-color', t.edge], ['border-radius', '0px'], ['box-shadow', t.shadow], ['padding', '18px'], ['display', 'flex'], ['row-gap', '16px']]);
+			await css(card, [['background-color', t.paper], ['border-top-width', '1px'], ['border-top-color', t.edge], ['border-radius', '0px'], ['box-shadow', t.shadow], ['padding', '18px'], ['display', 'flex'], ['row-gap', '16px']]);
 			const note = card.locator(':scope > .field-hint').first();
 			await expect(note).toContainText(hint);
 			await css(note, [['font-size', '12px'], ['color', t.ink3], ['margin-top', '0px']]);

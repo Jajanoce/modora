@@ -2,6 +2,7 @@
    the existing sb-line normalization until their own settings unit. */
 .settings-layout {
 	--cv-line: var(--sb-line);
+	--z-stroke-width: 1px;
 }
 
 /* The unconstrained shell owns the scrollbar so it sits at the window edge. */
@@ -316,4 +317,12 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 @media (max-width: 640px) {
 	.z-settings-detail :is(.memory-graph, .advanced),
 	.settings-layout .z-settings-developer .section { padding: 12px; }
+}
+
+/* Settings-opened portals keep the Settings stroke without changing other surfaces. */
+html:has(.settings-layout .ui-select-trigger[data-state='open']) .ui-select-content,
+html:has(.settings-layout .dropdown-trigger[data-state='open']) .dropdown-content,
+html:has(.settings-layout .model-dropdown-trigger[data-state='open']) .model-dropdown-content,
+html:has(.settings-layout) .z-character-dialog {
+	--z-stroke-width: 1px;
 }

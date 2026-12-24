@@ -93,7 +93,7 @@ test('T9t Voice Input fields use V3 labels, dividers and square controls', async
 	await expect(groq).toHaveAttribute('aria-label', 'Groq API Key');
 	await expect(groq).toHaveCSS('border-radius', '0px');
 	await expect(groq).toHaveCSS('background-color', 'rgb(243, 242, 238)');
-	await expect(groq).toHaveCSS('border-top-width', '2px');
+	await expect(groq).toHaveCSS('border-top-width', '1px');
 	const openai = page.locator('#stt-openai-key');
 	await expect(openai).toHaveAttribute('placeholder', 'OpenAI API Key');
 	await expect(openai).toHaveCSS('border-radius', '0px');

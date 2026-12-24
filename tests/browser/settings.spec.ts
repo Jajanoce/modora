@@ -675,7 +675,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await page.goto('/app/settings/tts');
 		await expect(page.getByRole('heading', { name: 'Primary voice', exact: true })).toBeVisible();
 		await expect(page.locator('.settings-section').filter({ hasText: 'Primary voice' }).last().locator(':scope > .settings-group')).toHaveCSS('background-color', paper);
-		await expect(page.getByRole('radio', { name: 'Cloned', exact: true }).first().locator('..')).toHaveCSS('border-top-width', '2px');
+		await expect(page.getByRole('radio', { name: 'Cloned', exact: true }).first().locator('..')).toHaveCSS('border-top-width', '1px');
 		await expect(page.getByRole('button', { name: 'Regenerate', exact: false }).first()).toHaveCSS('border-radius', '0px');
 		await snap(page, `t7a-tts-${theme}.png`);
 
@@ -683,7 +683,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await waitForHydration(page);
 		const timeout = page.getByRole('spinbutton', { name: 'Transcription timeout (seconds)' });
 		await expect(timeout).toHaveCSS('background-color', field);
-		await expect(timeout).toHaveCSS('border-top-width', '2px');
+		await expect(timeout).toHaveCSS('border-top-width', '1px');
 		await timeout.focus();
 		await expect(timeout).toHaveCSS('outline', `${focus} solid 3px`);
 		await expect(timeout).toHaveCSS('outline-offset', '3px');
@@ -1055,7 +1055,7 @@ test('open dropdown repaints on a live theme change and keeps keyboard selection
 		expect(recipe.radius).toBe('0px');
 		expect(recipe.padding).toBe('4px');
 		await expect(popup).toHaveCSS('backdrop-filter', 'none');
-		await expect(popup).toHaveCSS('border-top-width', '2px');
+		await expect(popup).toHaveCSS('border-top-width', '1px');
 		const assertFocusRing = async () => {
 			await expect(language).toHaveCSS('outline-style', 'solid');
 			await expect(language).toHaveCSS('outline-width', '3px');
@@ -1112,7 +1112,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(active.locator('.z-num')).toHaveText(/^0[1-9]$/);
 			const card = page.locator(route === 'memory' ? '.memory-graph' : '.settings-section > .settings-group').first();
 			await expect(card).toHaveCSS('background-color', paper);
-			await expect(card).toHaveCSS('border-top', `2px solid ${dark ? 'rgb(60, 59, 54)' : ink}`);
+			await expect(card).toHaveCSS('border-top', `1px solid ${dark ? 'rgb(60, 59, 54)' : ink}`);
 			await expect(card).toHaveCSS('border-radius', '0px');
 			await expect(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);
 			const actionScope = route === 'animations'
@@ -1122,7 +1122,7 @@ for (const theme of ['light', 'dark'] as const) {
 				persona: 'Add Custom', display: 'Reset to defaults',
 				animations: 'Upload', memory: 'Expand graph'
 			})[route], exact: true });
-			await expect(action).toHaveCSS('border-top', `2px solid ${ink}`);
+			await expect(action).toHaveCSS('border-top', `1px solid ${ink}`);
 			await expect(action).toHaveCSS('border-radius', '0px');
 			if (route === 'display') {
 				const selected = page.getByRole('group', { name: 'Color mode' }).getByRole('button', { pressed: true });
@@ -1153,7 +1153,7 @@ for (const theme of ['light', 'dark'] as const) {
 				await control.press('ArrowDown');
 				const menu = page.getByRole('listbox');
 				await expect(menu).toHaveCSS('background-color', paper);
-				await expect(menu).toHaveCSS('border-top', `2px solid ${ink}`);
+				await expect(menu).toHaveCSS('border-top', `1px solid ${ink}`);
 				await expect(menu).toHaveCSS('backdrop-filter', 'none');
 				await page.keyboard.press('Escape');
 				await expect(menu).toHaveCount(0);
@@ -1262,7 +1262,7 @@ for (const theme of ['light', 'dark'] as const) {
 
 		const dark = theme === 'dark';
 		const card = page.locator('.settings-section > .settings-group').first();
-		await expect(card).toHaveCSS('border-top-width', '2px');
+		await expect(card).toHaveCSS('border-top-width', '1px');
 		await expect(card).toHaveCSS('border-radius', '0px');
 		const [paper, shadow] = await card.evaluate(el => {
 			const probe = document.createElement('span');
@@ -1302,7 +1302,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(card).toHaveCSS('border-top-width', '1px');
 		await expect(card).toHaveCSS('border-radius', '0px');
 		await expect(card).toHaveCSS('background-color', paper);
-		await expect(page.getByRole('button', { name: 'Reset Character Data' })).toHaveCSS('border-top-width', '2px');
+		await expect(page.getByRole('button', { name: 'Reset Character Data' })).toHaveCSS('border-top-width', '1px');
 		await snap(page, `T7c-developer-${dark ? 'night' : 'day'}.png`);
 
 		const control = page.getByRole('button', { name: 'Material debug' });
@@ -1312,7 +1312,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await control.press('ArrowDown');
 		const list = page.getByRole('listbox');
 		await expect(list).toHaveCSS('background-color', paper);
-		await expect(list).toHaveCSS('border-top-width', '2px');
+		await expect(list).toHaveCSS('border-top-width', '1px');
 		await expect(list).toHaveCSS('border-radius', '0px');
 		await page.keyboard.press('Escape');
 		await expect(list).toHaveCount(0);

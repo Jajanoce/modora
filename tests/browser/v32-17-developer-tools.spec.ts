@@ -53,14 +53,14 @@ for (const [name, t] of Object.entries(themes)) {
 		await css(material.locator('.field-label'), [['font-family', /JetBrains Mono/], ['font-size', '10px'], ['font-weight', '700'], ['letter-spacing', '1.4px'], ['color', t.ink3], ['text-transform', 'uppercase']]);
 		const materialSelect = page.getByRole('button', { name: 'Material debug', exact: true });
 		await expect(materialSelect).toContainText('None (Normal Rendering)');
-		await css(materialSelect, [['border-top-width', '2px'], ['border-radius', '0px'], ['background-color', t.l3], ['color', t.ink]]);
+		await css(materialSelect, [['border-top-width', '1px'], ['border-radius', '0px'], ['background-color', t.l3], ['color', t.ink]]);
 		const quick = section('QUICK TESTS');
 		await css(quick.locator('.quick-grid'), [['display', 'grid'], ['gap', '10px'], ['padding-right', '3px'], ['padding-bottom', '3px']]);
 		await expect(quick.locator('.quick-grid button')).toHaveCount(5);
-		await css(quick.locator('.quick-grid button').first(), [['border-top-width', '2px'], ['border-radius', '0px'], ['font-weight', '700']]);
+		await css(quick.locator('.quick-grid button').first(), [['border-top-width', '1px'], ['border-radius', '0px'], ['font-weight', '700']]);
 		const resetAll = quick.locator('.btn-row').getByRole('button', { name: 'Reset All', exact: true });
 		await expect(resetAll).toHaveCount(1);
-		await css(resetAll, [['border-top-width', '2px'], ['border-radius', '0px']]);
+		await css(resetAll, [['border-top-width', '1px'], ['border-radius', '0px']]);
 		const events = section('EVENT SYSTEM');
 		await expect(events.locator(':scope > .section-header-outside .section-meta')).toHaveText('PREVIEW');
 		await expect(events.locator('.btn-row button')).toHaveCount(4);
@@ -69,7 +69,7 @@ for (const [name, t] of Object.entries(themes)) {
 		const storage = section('STORAGE');
 		await expect(storage.locator('.field-hint')).toHaveText('Clear cached data from browser storage.');
 		await expect(storage.locator('.btn-row button')).toHaveText(['Clear VRM Storage', 'Reset Character Data']);
-		await css(storage.locator('.btn-row button').first(), [['border-top-width', '2px'], ['border-radius', '0px']]);
+		await css(storage.locator('.btn-row button').first(), [['border-top-width', '1px'], ['border-radius', '0px']]);
 		const available = section('AVAILABLE EXPRESSIONS (4)');
 		await css(available.locator('.tag-row'), [['display', 'flex'], ['flex-wrap', 'wrap'], ['gap', '7px']]);
 		await expect(available.locator('.tagchip')).toHaveText(['happy', 'neutral', 'eyeBlinkLeft', 'eyeBlinkRight']);

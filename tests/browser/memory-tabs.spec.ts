@@ -47,7 +47,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await expect(meta).toHaveText('2 TURNS'); await css(meta, [['font-family', /JetBrains Mono/], ['font-size', '9.5px'], ['font-weight', '700'], ['color', t.ink3], ['text-transform', 'uppercase']]);
 		const hint = section.locator(':scope > .settings-group > .field-hint'), card = section.locator(':scope > .settings-group');
 		await expect(hint).toContainText('Saved turns from this run'); await css(hint, [['font-size', '12px'], ['color', t.ink3]]);
-		await css(card, [['background-color', t.paper], ['border-top-width', '2px'], ['border-top-color', t.edge], ['box-shadow', t.shadow], ['padding', '18px']]);
+		await css(card, [['background-color', t.paper], ['border-top-width', '1px'], ['border-top-color', t.edge], ['box-shadow', t.shadow], ['padding', '18px']]);
 		const turns = card.locator('.turn-list .turn-item');
 		await expect(turns).toHaveCount(2); await expect(card.locator('.turn-list')).toContainText('Hello turn'); await expect(card.locator('.turn-list')).toContainText('Reply turn');
 		await css(turns.first(), [['background-color', t.l3], ['border-top-width', '1px'], ['border-top-color', t.inEdge], ['padding', '10px 12px']]);
@@ -72,7 +72,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await expect(storage.locator('.storage-copy b')).toHaveText('Facts'); await css(storage.locator('.storage-copy b'), [['color', t.ink]]);
 		await expect(storage.getByRole('link', { name: 'Data settings', exact: false })).toHaveAttribute('href', '/app/settings/data');
 		await expect(page.getByText('Export memories')).toHaveCount(0);
-		await css(settings.locator('.advanced-card'), [['background-color', t.paper], ['border-top-width', '2px'], ['border-top-color', t.edge], ['border-radius', '0px'], ['box-shadow', t.shadow], ['padding', '18px']]);
+		await css(settings.locator('.advanced-card'), [['background-color', t.paper], ['border-top-width', '1px'], ['border-top-color', t.edge], ['border-radius', '0px'], ['box-shadow', t.shadow], ['padding', '18px']]);
 		const advanced = settings.locator('details.advanced');
 		await css(advanced, [['padding', '0px'], ['border-top-width', '0px'], ['background-color', 'rgba(0, 0, 0, 0)'], ['box-shadow', 'none']]);
 		const summary = advanced.locator('summary');
