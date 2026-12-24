@@ -22,8 +22,8 @@
 		{ href: localPath('app', '/settings/mcp'), label: 'MCP', keywords: 'servers tools integrations', hidden: mcpStore.capability === 'none' },
 		{ href: localPath('app', '/settings/memory'), label: 'Memory', keywords: 'facts relationship memories graph' },
 		{ href: localPath('app', '/settings/data'), label: 'Data', keywords: 'export import backup save' },
-		{ href: localPath('app', '/settings/mods'), label: 'Mods', keywords: 'mods packages', hidden: !modsDeveloperMode.enabled },
-		{ href: localPath('app', '/settings/developer'), label: 'Developer', keywords: 'debug logs reset diagnostics' }
+		{ href: localPath('app', '/settings/developer'), label: 'Developer', keywords: 'debug logs reset diagnostics' },
+		{ href: localPath('app', '/settings/mods'), label: 'Mods', keywords: 'mods packages', hidden: !modsDeveloperMode.enabled }
 	].map((item, index) => ({ ...item, ordinal: String(index + 1).padStart(2, '0') })));
 	const filteredItems = $derived(navItems.filter(item => !item.hidden && `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase())));
 	const currentPage = $derived(navItems.find(item => item.href === $page.url.pathname)?.label);

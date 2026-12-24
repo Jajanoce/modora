@@ -227,7 +227,7 @@ test('V32-11 PRESERVE Settings navigation, search, keyboard and conditional rows
 	const rail = page.getByRole('navigation', { name: 'Settings' });
 	const search = page.getByRole('textbox', { name: 'Search settings' });
 	await expect(rail.getByRole('link')).toHaveCount(9);
-	await expect(rail.locator('.z-num')).toHaveText(['01', '02', '03', '04', '05', '06', '08', '09', '11']);
+	await expect(rail.locator('.z-num')).toHaveText(['01', '02', '03', '04', '05', '06', '08', '09', '10']);
 	await page.keyboard.press('/');
 	await expect(search).toBeFocused();
 	await search.fill('voice');
@@ -247,7 +247,7 @@ test('V32-11 PRESERVE Settings navigation, search, keyboard and conditional rows
 	await expect(page.locator('.settings-location')).toHaveText('Settings / Developer');
 	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
 	const mods = rail.getByRole('link', { name: 'Mods', exact: true });
-	await expect(mods.locator('.z-num')).toHaveText('10');
+	await expect(mods.locator('.z-num')).toHaveText('11');
 	await expect(rail.locator('.z-num')).toHaveText(['01', '02', '03', '04', '05', '06', '08', '09', '10', '11']);
 	await mods.click();
 	await expect(page).toHaveURL(/\/settings\/mods$/);

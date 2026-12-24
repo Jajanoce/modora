@@ -68,7 +68,7 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 	const search = page.getByRole('textbox', { name: 'Search settings' });
 	const back = page.getByRole('link', { name: 'Back', exact: true });
 	await expect(links).toHaveCount(10);
-	await expect.soft(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '11']);
+	await expect.soft(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10']);
 	await expect(rail.getByRole('link', { name: 'Mods', exact: true })).toHaveCount(0);
 	await page.keyboard.press('/');
 	await expect(search).toBeFocused();
@@ -145,7 +145,7 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 	await rail.getByRole('link', { name: 'Developer', exact: true }).click();
 	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
 	const mods = rail.getByRole('link', { name: 'Mods', exact: true });
-	await expect(mods.locator('.z-num')).toHaveText('10');
+	await expect(mods.locator('.z-num')).toHaveText('11');
 	await expect(numbers).toHaveText(['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11']);
 	await mods.click();
 	await expect(mods).toHaveAttribute('aria-current', 'page');
@@ -179,14 +179,14 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 	await expect(page).toHaveURL(/\/app$/);
 });
 
-test('T9b ordinals leave gaps for both gated sections', async ({ page }) => {
+test('T9b ordinals leave a gap for the gated MCP section', async ({ page }) => {
 	await page.route('**/api/mcp/tools', route => route.fulfill({ status: 404 }));
 	await page.goto('/app/settings/mcp');
 	await expect(page.getByText('MCP disabled on this server', { exact: true })).toBeVisible();
 	const rail = page.getByRole('navigation', { name: 'Settings' });
 	await expect(rail.getByRole('link', { name: 'MCP', exact: true })).toHaveCount(0);
 	await expect(rail.getByRole('link', { name: 'Mods', exact: true })).toHaveCount(0);
-	await expect(rail.locator('.z-num')).toHaveText(['01', '02', '03', '04', '05', '06', '08', '09', '11']);
+	await expect(rail.locator('.z-num')).toHaveText(['01', '02', '03', '04', '05', '06', '08', '09', '10']);
 });
 
 test('T9b Escape dismisses the Settings dialog before navigating', async ({ page }) => {
