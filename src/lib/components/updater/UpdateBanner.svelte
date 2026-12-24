@@ -86,19 +86,23 @@
 <style>
 	.update-banner {
 		position: fixed;
-		top: calc(1.25rem + env(safe-area-inset-top, 0));
+		top: calc(1.25rem + env(safe-area-inset-top, 0px));
 		left: 50%;
 		transform: translateX(-50%);
 		z-index: 900;
 		display: flex;
 		align-items: center;
-		gap: 0.875rem;
+		justify-content: space-between;
+		gap: 14px;
+		flex-wrap: wrap;
 		max-width: min(540px, calc(100vw - 2rem));
-		padding: 0.875rem 1rem;
-		border-radius: var(--radius-lg);
-		background: var(--bg-primary);
-		border: 1px solid var(--border-light);
-		box-shadow: var(--shadow-lg);
+		padding: 9px 12px 9px 14px;
+		background: var(--l2);
+		border: 1px solid var(--edge);
+		border-left: 3px solid var(--signal);
+		box-shadow: var(--sh-btn);
+		font-size: 12.5px;
+		color: var(--ink-2);
 	}
 
 	.banner-swap {
@@ -119,11 +123,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 38px;
-		height: 38px;
-		border-radius: var(--radius-md);
-		color: var(--text-secondary);
-		background: var(--bg-secondary);
+		width: 20px;
+		height: 20px;
+		color: var(--ink-2);
 	}
 
 	.banner-body {
@@ -135,42 +137,40 @@
 	}
 
 	.banner-title {
-		font-size: 0.875rem;
-		font-weight: 600;
-		color: var(--text-primary);
-		line-height: 1.2;
+		font-size: 12.5px;
+		font-weight: 700;
+		color: var(--ink);
+		line-height: 1.3;
 	}
 
 	.banner-sub {
-		font-size: 0.75rem;
-		color: var(--text-tertiary);
-		line-height: 1.3;
+		font-size: 12.5px;
+		color: var(--ink-2);
+		line-height: 1.35;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
 	.progress-track {
-		margin-top: 0.35rem;
+		margin-top: 4px;
 		width: 200px;
 		max-width: 100%;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background: var(--bg-tertiary);
+		height: 4px;
+		background: var(--l4);
 		overflow: hidden;
 	}
 
 	.progress-fill {
 		height: 100%;
-		border-radius: var(--radius-full);
-		background: var(--accent);
+		background: var(--signal);
 		transition: width 0.2s ease-out;
 	}
 
 	.banner-actions {
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 8px;
 		flex-shrink: 0;
 	}
 

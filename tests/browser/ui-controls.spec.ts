@@ -45,8 +45,8 @@ test('photo controls share switches and slider fill follows edits and resets', {
 	const swatch = panel.getByRole('group', { name: 'Background', exact: true }).getByRole('button').first();
 	const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
 	const size = (await swatch.boundingBox())!;
-	expect(Math.round(size.width)).toBe(coarse ? 44 : 32);
-	expect(Math.round(size.height)).toBe(coarse ? 44 : 32);
+	expect(Math.round(size.width)).toBe(coarse ? 44 : 34);
+	expect(Math.round(size.height)).toBe(coarse ? 44 : 34);
 	await snap(page, 'photo-scene-controls.png');
 	const vignette = panel.getByRole('switch', { name: 'Vignette', exact: true });
 	await vignette.check();
@@ -95,3 +95,107 @@ test('model search keeps text input and Escape returns focus to its trigger', as
 	await page.getByRole('menuitem', { name: 'GPT-4o mini', exact: true }).click();
 	await expect(trigger).toHaveText('GPT-4o mini');
 });
+
+for (const mode of ['light', 'dark'] as const) {
+	test(`T9a-fix ${mode}: shared stamp, square corners and button relief`, async ({ page }) => {
+		await page.emulateMedia({ colorScheme: mode, reducedMotion: 'reduce' });
+		await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, route => route.abort());
+		await page.addInitScript(() => {
+			(globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
+		});
+		// Exercise the shared CSS without Settings' own dialog button rules.
+		await page.goto('/overlay');
+		await waitForHydration(page);
+		await page.addStyleTag({ content: `
+			.t9a-fixture { position: fixed; top: 20px; left: 20px; z-index: 10000; }
+			.t9a-corner::before { content: ''; border-radius: 50%; }
+			html .t9a-fixture .btn-primary:not(:disabled) { box-shadow: none; }
+		` });
+		await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', `
+			<div class="t9a-fixture z-character-dialog">
+				<span class="z-stamp__shadow">Stamp</span>
+				<div class="z-card"></div>
+				<div class="clone-modal ui-dialog z-card"></div>
+				<div class="t9a-corner" style="border-radius: 50%"></div>
+				<svg width="20" height="20" style="border-radius: 50%"><circle r="10" cx="10" cy="10" style="border-radius: 50%"/></svg>
+				<button class="btn">Dialog action</button>
+				<button class="btn-primary">Locally styled action</button>
+			</div>
+		`));
+		const fixture = page.locator('.t9a-fixture');
+		const plate = mode === 'dark' ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
+		const seam = mode === 'dark' ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
+		await expect.soft(fixture.locator('.z-stamp__shadow')).toHaveCSS('filter',
+			`drop-shadow(${plate} 3px 3px 0px) drop-shadow(${seam} 4px 4px 0px)`);
+		await expect.soft(fixture.locator('svg')).toHaveCSS('border-radius', '50%');
+		await expect.soft(fixture.locator('circle')).toHaveCSS('border-radius', '50%');
+		const corner = fixture.locator('.t9a-corner');
+		await expect.soft(corner).toHaveCSS('border-radius', '0px');
+		expect.soft(await corner.evaluate(el => getComputedStyle(el, '::before').borderRadius)).toBe('0px');
+		const edge = mode === 'dark' ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
+		const cardShadow = `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`;
+		const card = fixture.locator('.z-card:not(.ui-dialog)');
+		await expect.soft(card).toHaveCSS('box-shadow', cardShadow);
+		await expect.soft(card).toHaveCSS('border-top-color', edge);
+		await expect.soft(card).toHaveCSS('margin-right', '5px');
+		await expect.soft(card).toHaveCSS('margin-bottom', '5px');
+		const cloneCard = fixture.locator('.clone-modal.ui-dialog.z-card');
+		await expect.soft(cloneCard).toHaveCSS('box-shadow', cardShadow);
+		await expect.soft(cloneCard).toHaveCSS('border-top-color', edge);
+		const button = fixture.locator('.btn');
+		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
+		await expect.soft(fixture.locator('.btn-primary')).toHaveCSS('box-shadow', 'none');
+		// Force the CSS state independently of Overlay onboarding or hit testing.
+		const cdp = await page.context().newCDPSession(page);
+		try {
+			await cdp.send('DOM.enable');
+			await cdp.send('CSS.enable');
+			const { root } = await cdp.send('DOM.getDocument');
+			const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.t9a-fixture .btn' });
+			await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['active'] });
+			await expect.soft(button).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 3, 3)');
+			await expect.soft(button).toHaveCSS('box-shadow', 'none');
+		} finally {
+			await cdp.detach();
+		}
+	});
+
+	test(`T9a ${mode}: button press and selected segment relief`, async ({ page }) => {
+		await page.emulateMedia({ colorScheme: mode, reducedMotion: 'reduce' });
+		await page.goto('/app/settings/display');
+		await waitForHydration(page);
+		const button = page.getByRole('button', { name: 'Increase typing delay' });
+		const selected = page.getByRole('button', { name: 'System', exact: true });
+		const plate = mode === 'dark' ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
+		const seam = mode === 'dark' ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
+		await expect(selected).toHaveAttribute('aria-pressed', 'true');
+		await expect.soft(selected).toHaveCSS('box-shadow', `${plate} 2px 2px 0px 0px, ${seam} 3px 3px 0px 0px`);
+		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
+		const dir = process.env.MODORA_SETTINGS_CAPTURES;
+		const capture = async (state: string, omitBackground = false) => {
+			if (dir) await page.screenshot({ path: `${dir}/${mode}-${state}.png`, omitBackground });
+		};
+		await capture('display-normal');
+		await button.hover();
+		await capture('display-hover');
+		await page.mouse.down();
+		try {
+			await expect.soft(button).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 3, 3)');
+			await expect.soft(button).toHaveCSS('box-shadow', 'none');
+			await capture('display-pressed');
+		} finally {
+			await page.mouse.up();
+		}
+		await selected.focus();
+		await page.keyboard.press('Tab');
+		await capture('display-focus');
+		if (dir) {
+			await page.goto('/app/settings/llm');
+			await waitForHydration(page);
+			await capture('settings-llm');
+			await page.goto('/overlay');
+			await waitForHydration(page);
+			await capture('overlay', true);
+		}
+	});
+}

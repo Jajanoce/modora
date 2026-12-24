@@ -96,7 +96,7 @@
 	async function setCollapsed(value: boolean) {
 		collapsed = value;
 		await tick();
-		document.querySelector<HTMLElement>(value ? '.panel-pill' : '.photo-panel .collapse-btn')?.focus();
+		document.querySelector<HTMLElement>(value ? '.photo-pill' : '.photo-panel .collapse-btn')?.focus();
 	}
 
 	function announce(message: string) {
@@ -135,6 +135,8 @@
 				note: 'Photo mode',
 				kind: 'photo'
 			});
+			// UI-only refresh signal after the save; storage stays the source of truth.
+			window.dispatchEvent(new Event('modora:photo-saved'));
 
 			// Both platforms put the file where users expect downloads to land:
 			// the browser via a download, the desktop app by writing directly to
@@ -168,13 +170,13 @@
 {/if}
 
 {#if collapsed}
-	<button class="panel-pill btn btn-secondary btn-icon" onclick={() => setCollapsed(false)} aria-label="Open photo controls">
-		<Icon name="camera" size={16} />
+	<button class="photo-pill" onclick={() => setCollapsed(false)} aria-label="Open photo controls">
+		<Icon name="photo" size={16} />
 	</button>
 {:else}
 	<section class="photo-panel" aria-label="Photo mode">
 		<div class="panel-header">
-			<h2 class="panel-title">Photo Mode</h2>
+			<h2 class="panel-title"><span class="sq" aria-hidden="true"></span>Photo Mode</h2>
 			<span class="capture-status" role="status">{captureStatus}</span>
 			<button class="btn btn-ghost btn-icon collapse-btn" onclick={() => setCollapsed(true)} aria-label="Collapse panel">
 				<Icon name="chevron-up" size={14} />
@@ -268,11 +270,15 @@
 						</label>
 						<div class="toggle-row"><span>Look at camera</span><Switch label="Look at camera" checked={photomodeStore.headTracking} onchange={(value) => photomodeStore.setHeadTracking(value)} /></div>
 						<div class="toggle-row"><span>Thirds grid</span><Switch label="Thirds grid" checked={photomodeStore.showGrid} onchange={(value) => photomodeStore.setGrid(value)} /></div>
-						<button class="btn btn-secondary" onclick={resetFraming}>Reset framing</button>
+						<button class="btn btn-secondary btn-sm" onclick={resetFraming}>
+							<Icon name="rotate" size={14} />
+							Reset framing
+						</button>
 					{:else if current === 'sticker'}
 						<div class="chip-wrap">
 							{#each STICKERS as sticker (sticker.id)}
 								<button class="btn btn-secondary btn-sm" onclick={() => photomodeStore.addSticker(sticker.src)}>
+									<Icon name="plus" size={14} />
 									{sticker.label}
 								</button>
 							{/each}
@@ -313,7 +319,7 @@
 			</button>
 			<button class="panel-btn btn btn-secondary" onclick={() => takePhoto(1)} disabled={capturing}>Snap</button>
 			<button class="panel-btn primary btn btn-primary" onclick={() => takePhoto(2)} disabled={capturing}>
-				<Icon name="camera" size={14} />
+				<Icon name="photo" size={14} />
 				{capturing ? (countdown > 0 ? String(countdown) : '...') : 'Capture'}
 			</button>
 		</div>
@@ -364,21 +370,19 @@
 		}
 	}
 
-	.panel-pill { position: fixed; top: 1rem; left: 1rem; z-index: 45; }
+	.photo-pill {
+		position: fixed; top: 14px; left: 14px; z-index: 45; width: 34px; height: 34px; padding: 0;
+		display: inline-flex; align-items: center; justify-content: center;
+		background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-btn); color: var(--ink); cursor: pointer;
+	}
+	.photo-pill:hover { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); }
 
 	.photo-panel {
-		position: fixed;
-		top: 1rem;
-		left: 1rem;
-		z-index: 45;
-		width: min(288px, calc(100vw - 2rem));
-		max-height: calc(100dvh - 2rem);
-		padding: 0.75rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		animation: panelIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+		position: fixed; top: 14px; left: 14px; z-index: 45; padding: 0; gap: 0;
+		width: min(372px, calc(100vw - 28px)); max-height: calc(100dvh - 28px);
+		display: flex; flex-direction: column; animation: panelIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
 	}
+	@media (max-width: 760px) { .photo-panel { width: min(260px, calc(100vw - 28px)); } }
 
 	@keyframes panelIn {
 		from {
@@ -391,66 +395,30 @@
 		}
 	}
 
-	.panel-header {
-		display: flex;
-		align-items: center;
-		gap: 0.375rem;
-	}
-
+	.panel-header { display: flex; align-items: center; gap: 8px; padding: 10px 8px 9px 12px; border-bottom: 1px solid var(--hairline); }
 	.panel-title {
-		margin: 0;
-		font-size: 14px;
-		font-weight: 600;
-		color: var(--text-primary);
+		display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ink);
+		font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
 	}
+	.panel-title .sq { width: 7px; height: 7px; background: var(--signal); }
+	.panel-header .btn-icon { width: 24px; height: 24px; min-height: 24px; padding: 0; box-shadow: none; }
+	.capture-status { margin-left: auto; margin-right: 2px; font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.06em; color: var(--ok-text); white-space: nowrap; }
 
-	.capture-status {
-		margin-right: auto;
-		font-size: 13px;
-		color: var(--text-secondary);
-	}
-
-	/* The shared tabs, tightened so all five fit the panel width */
-	.photo-panel :global([data-tabs-root]) {
-		display: flex;
-		flex-direction: column;
-		flex: 1;
-		min-height: 0;
-	}
-
+	/* Shared tabs styled as the compact Photo Mode strip */
+	.photo-panel :global([data-tabs-root]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 	.photo-panel :global(.ui-tabs-list) {
-		flex-shrink: 0;
-		gap: 2px;
-		padding: 2px;
-		border-radius: var(--radius-control);
+		flex-shrink: 0; flex-wrap: wrap; gap: 2px; padding: 6px 8px;
+		background: transparent; border-bottom: 1px solid var(--hairline); overflow-x: visible;
 	}
-
 	.photo-panel :global(.ui-tab) {
-		flex: 1 1 0;
-		min-width: 0;
-		padding: 0.375rem 0;
-		border-radius: calc(var(--radius-control) - 2px);
-		font-size: 13px;
+		flex: 1; min-width: 52px; height: 26px; min-height: 26px; padding: 0 6px; border: 1px solid transparent;
+		background: transparent; color: var(--ink-3); font-family: var(--font-mono); font-size: 9.5px; font-weight: 700;
+		letter-spacing: 0.06em; text-transform: uppercase;
 	}
-
-	.photo-panel :global(.ui-tab-panel[data-state='active']) {
-		display: flex;
-		flex-direction: column;
-		min-height: 0;
-		margin-top: 0.75rem;
-	}
-
-	.tab-content {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		overflow-y: auto;
-		min-height: 96px;
-		/* Room for the selected swatch ring and the switch hit area, which the
-		   scroll box would otherwise clip or scroll sideways for */
-		margin-inline: -8px;
-		padding: 4px 8px;
-	}
+	.photo-panel :global(.ui-tab:hover:not([data-state='active'])) { background: var(--l3); color: var(--ink); }
+	.photo-panel :global(.ui-tab[data-state='active']) { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); box-shadow: var(--sh-seg); }
+	.photo-panel :global(.ui-tab-panel[data-state='active']) { display: flex; flex-direction: column; min-height: 0; margin-top: 0; }
+	.tab-content { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; min-height: 96px; padding: 14px; }
 
 	.group :global(.segmented-control) {
 		width: 100%;
@@ -464,19 +432,15 @@
 	.group {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: 9px;
 	}
 
-	.group-label {
-		font-size: 14px;
-		font-weight: 500;
-		color: var(--text-secondary);
-	}
+	.group-label { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
 
 	.chip-wrap {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.375rem;
+		gap: 10px;
 	}
 
 	.chip-cap {
@@ -489,28 +453,14 @@
 		gap: 6px;
 	}
 
-	/* Swatches are artwork, so they keep a faint ring even though control
-	   borders are transparent; otherwise the white preset vanishes. */
-	.swatch {
-		width: 32px;
-		height: 32px;
-		padding: 0;
-		border: 0;
-		border-radius: var(--radius-control);
-		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 16%, transparent);
-		cursor: pointer;
-	}
-
-	.swatch[aria-pressed='true'] {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
-	}
-
+	/* Swatches keep a visible edge on both themes, matching the panel recipe */
+	.swatch { width: 34px; height: 34px; padding: 0; border: 1px solid var(--in-edge); border-radius: var(--radius-control); cursor: pointer; }
+	.swatch:hover { border-color: var(--signal); }
+	.swatch[aria-pressed='true'] { border-color: var(--act-edge); box-shadow: var(--sh-seg); }
 	@media (pointer: coarse) {
-		.swatch {
-			width: 44px;
-			height: 44px;
-		}
+		.swatch, .photo-pill { width: 44px; height: 44px; }
+		.panel-header .btn-icon { width: 44px; height: 44px; min-height: 44px; }
+		.panel-btn.timer, .capture-row .btn, .photo-panel :global(.ui-tab) { min-height: 44px; height: auto; }
 	}
 
 	.slider-row {
@@ -556,14 +506,7 @@
 		line-height: 1.45;
 	}
 
-	.sticker-row {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.25rem 0.375rem;
-		border-radius: var(--radius-control);
-		background: var(--bg-secondary);
-	}
+	.sticker-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-control); background: var(--l3); border: 1px solid var(--in-edge); }
 
 	.sticker-thumb {
 		width: 34px;
@@ -577,12 +520,16 @@
 		color: var(--text-primary);
 	}
 
-	.capture-row {
-		display: flex;
-		gap: 0.375rem;
+	.capture-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px 14px; border-top: 1px solid var(--hairline); }
+	.capture-row .btn { min-height: 28px; padding: 3px 9px; font-size: 13px; }
+	.capture-row .panel-btn { flex: 0 0 auto; }
+	.capture-row .panel-btn.timer {
+		height: 30px; min-height: 30px; padding: 0 9px; background: var(--l3); border: 1px solid var(--in-edge);
+		box-shadow: none; color: var(--ink-2); font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+		letter-spacing: 0.06em; text-transform: uppercase;
 	}
-
-	.panel-btn { flex: 1; }
-	.panel-btn.timer { flex: 0 0 44px; }
-	.panel-btn.primary { flex: 1.4; }
+	.capture-row .panel-btn.timer:hover { background: var(--l3); border-color: var(--signal); color: var(--ink); }
+	.capture-row .panel-btn.timer[aria-pressed='true'] { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); }
+	.capture-row .panel-btn.primary { flex: 1; }
+	@media (prefers-reduced-motion: reduce) { .photo-panel, .countdown { animation: none; } }
 </style>

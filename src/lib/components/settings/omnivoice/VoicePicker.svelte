@@ -35,9 +35,9 @@
 	{#if isClone}
 		<div class="omnivoice-voice-row">
 			<Select {id} {label} style="flex:1;min-width:0;" value={voiceId} {onchange} placeholder="No cloned voices yet" options={cloneOptions} />
-			<button class="btn btn-sm btn-secondary" onclick={onCloneNew}>Clone New</button>
+			<button class="z-btn z-btn--small" onclick={onCloneNew}>Clone New</button>
 			{#if voiceId}
-				<button class="btn btn-sm btn-danger" onclick={() => onDelete(cloneId)} disabled={deleting === cloneId}>
+				<button class="z-btn z-btn--small delete-voice" onclick={() => onDelete(cloneId)} disabled={deleting === cloneId}>
 					{#if deleting === cloneId}...{:else}Delete{/if}
 				</button>
 			{/if}
@@ -52,8 +52,7 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
-		margin-bottom: 1rem;
+		gap: 7px;
 	}
 
 	.omnivoice-field:last-child {
@@ -66,9 +65,10 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 0.375rem;
-		font-size: 0.8125rem;
-		font-weight: 500;
-		color: var(--text-secondary);
+		font: 700 10px/1.3 var(--font-display);
+		letter-spacing: .15em;
+		text-transform: uppercase;
+		color: var(--ink-3);
 	}
 
 	.omnivoice-voice-row {
@@ -78,12 +78,13 @@
 		align-items: center;
 	}
 
-	.omnivoice-voice-row .btn {
+	.omnivoice-voice-row .z-btn {
 		white-space: nowrap;
 		flex-shrink: 0;
 	}
+	.delete-voice { background: var(--color-error-fill); color: var(--color-error-contrast); }
 
 	@media (max-width: 640px) {
-		.omnivoice-voice-row .btn { min-height: 44px; }
+		.omnivoice-voice-row .z-btn { min-height: 44px; }
 	}
 </style>

@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { displayStore, REVEAL_SPEED_MS } from '$lib/stores/display.svelte';
-	import { ShimmerLabel, StreamingText } from '$lib/components/ui';
+	import { StreamingText } from '$lib/components/ui';
 	import { phaseLabel, type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import { pop, fadeFast } from '$lib/utils/motion';
+	import ZChatLabel from '$lib/components/visual-identity/ZChatLabel.svelte';
 
 	interface Props {
 		message: string;
@@ -79,15 +80,23 @@
 		aria-live="polite"
 		style={bubbleStyle()}
 	>
+		{#if !docked}<ZChatLabel kind="assistant" />{/if}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="speech-bubble" onclick={handleClick}>
+		<div class="speech-bubble" class:z-chat-bubble={!docked} class:z-chat-bubble--modora={!docked} onclick={handleClick}>
+			{#if !docked}
+				<span class="z-bubble-seam" aria-hidden="true"></span>
+				<span class="z-bubble-plate" aria-hidden="true"></span>
+				<span class="z-flap" aria-hidden="true"></span>
+			{/if}
 			<!-- Keyed so consecutive replies fade in instead of hard-swapping text -->
 			{#key isTyping ? '::typing' : message}
 				<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
 					{#if isTyping}
 						<div class="thinking-row">
-							<ShimmerLabel label={phaseLabel(phase)} />
+							<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
+								<span></span><span></span><span></span>
+							</span>
 						</div>
 					{:else}
 						<p class="message"><StreamingText text={message} speedMs={revealSpeedMs} /></p>
@@ -113,10 +122,6 @@
 		max-width: 280px;
 		min-width: 60px;
 		max-height: 120px;
-		overflow: hidden;
-		background: var(--bg-secondary);
-		border-radius: var(--radius-lg);
-		box-shadow: var(--shadow-md);
 		pointer-events: auto;
 		cursor: pointer;
 		transition: transform 0.15s ease-out, box-shadow 0.15s ease-out;
@@ -124,7 +129,24 @@
 
 	.speech-bubble:hover {
 		transform: scale(1.02) translateY(-1px);
-		box-shadow: var(--shadow-lg);
+	}
+	.docked .speech-bubble {
+		overflow: hidden;
+		background: var(--bg-secondary);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-md);
+	}
+	.docked .speech-bubble:hover { box-shadow: var(--shadow-lg); }
+
+	/* Keep the original scroll area; the shared recipe sets the insets. */
+	.z-chat-bubble { max-height: none; padding: 0; }
+	.z-chat-bubble .speech-bubble-content { padding: 10px 20px 10px 14px; }
+	.z-chat-bubble .message { font: inherit; color: inherit; }
+	.z-chat-bubble .bubble-tail { display: none; }
+
+	@media (prefers-reduced-motion: reduce) {
+		.speech-bubble-container:not(.docked), .z-chat-bubble { transition: none; }
+		.z-chat-bubble:hover { transform: none; }
 	}
 
 	.speech-bubble-content {
@@ -194,6 +216,15 @@
 		display: flex;
 		align-items: center;
 		padding: 0.125rem 0;
+	}
+
+	@media (max-width: 760px) {
+		/* Keep the tracked vertical position, but leave room to read the reply. */
+		.speech-bubble-container:not(.docked) {
+			left: auto !important;
+			right: var(--companion-gutter, 12px) !important;
+			max-width: 86vw;
+		}
 	}
 
 	@media (max-width: 640px) {

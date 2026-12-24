@@ -4,6 +4,7 @@
 	import type { McpAuth, McpServerConfig, McpTransport } from '$lib/types/mcp';
 	import { parseEnvLines, parseQuotedArgs } from '$lib/services/mcp/protocol';
 	import { Button, Icon } from '$lib/components/ui';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import SettingsSection from '$lib/components/settings/SettingsSection.svelte';
 	import Switch from '$lib/components/ui/Switch.svelte';
 
@@ -21,6 +22,7 @@
 	let formInjectResultsAsUser = $state(false);
 	let formAskBeforeRun = $state(true);
 	let formError = $state('');
+	let pendingRemoval = $state<{ id: string; name: string } | null>(null);
 
 	const isEditing = $derived(editingId !== null);
 
@@ -109,17 +111,21 @@
 		resetForm();
 	}
 
+	function confirmRemoval() {
+		const target = pendingRemoval; pendingRemoval = null;
+		if (target) mcpStore.removeServer(target.id);
+	}
+
 	onMount(() => {
 		void mcpStore.refreshTools();
 	});
 </script>
 
-<div class="page">
+<div class="page z-settings-detail z-settings-mcp mcp-page mcp-sections settings-columns">
 	<header class="page-header">
 		<h2>MCP Servers</h2>
 		<p>
-			Connect to Model Context Protocol servers to give your companion tools like home control,
-			web search, and more.
+			Connect Model Context Protocol servers so Tsuki can use tools.
 		</p>
 	</header>
 
@@ -143,10 +149,16 @@
 	{#if mcpStore.serverEnabled}
 		<SettingsSection title="Servers">
 			{#snippet actions()}
-				<Button variant="secondary" onclick={() => (showForm && !isEditing ? resetForm() : openAddForm())}>
-					<Icon name={showForm && !isEditing ? 'xmark' : 'plus'} size={13} />
-					{showForm && !isEditing ? 'Cancel' : 'Add Server'}
-				</Button>
+				<span class="section-actions">
+					<span class="section-meta">{mcpStore.servers.length} CONFIGURED</span>
+					<Button
+						variant={showForm && !isEditing ? 'secondary' : 'primary'}
+						onclick={() => (showForm && !isEditing ? resetForm() : openAddForm())}
+					>
+						<Icon name={showForm && !isEditing ? 'xmark' : 'plus'} size={13} />
+						{showForm && !isEditing ? 'Cancel' : 'Add Server'}
+					</Button>
+				</span>
 			{/snippet}
 
 			{#if showForm}
@@ -198,7 +210,7 @@
 							<label class="form-label" for="mcp-url">URL</label>
 							<input
 								id="mcp-url"
-								class="settings-field"
+								class="settings-field mono"
 								bind:value={formUrl}
 								placeholder="http://homeassistant.local:8123/api/mcp"
 								type="url"
@@ -234,7 +246,7 @@
 								<label class="form-label" for="mcp-token">Token</label>
 								<input
 									id="mcp-token"
-									class="settings-field"
+									class="settings-field mono"
 									bind:value={formAuthToken}
 									placeholder="Long-lived access token"
 									type="password"
@@ -244,13 +256,13 @@
 					{:else}
 						<div class="form-row">
 							<label class="form-label" for="mcp-command">Command</label>
-							<input id="mcp-command" class="settings-field" bind:value={formCommand} placeholder="npx" />
+							<input id="mcp-command" class="settings-field mono" bind:value={formCommand} placeholder="npx" />
 						</div>
 						<div class="form-row">
 							<label class="form-label" for="mcp-args">Arguments</label>
 							<input
 								id="mcp-args"
-								class="settings-field"
+								class="settings-field mono"
 								bind:value={formArgs}
 								placeholder="-y mcp-searxng"
 							/>
@@ -276,14 +288,18 @@
 
 					<label class="checkbox-row">
 						<input type="checkbox" bind:checked={formAskBeforeRun} />
-						<span>Ask before running tools</span>
-						<span class="form-hint">Shows each tool call with its arguments so you can run or skip it.</span>
+						<span class="checkbox-text">
+							<span class="ck-t">Ask before running tools</span>
+							<span class="form-hint">Shows each tool call with its arguments so you can run or skip it.</span>
+						</span>
 					</label>
 
 					<label class="checkbox-row">
 						<input type="checkbox" bind:checked={formInjectResultsAsUser} />
-						<span>Inject text tool results as user messages</span>
-						<span class="form-hint">Helps with local/SLIM models that ignore strict tool-role messages.</span>
+						<span class="checkbox-text">
+							<span class="ck-t">Inject text tool results as user messages</span>
+							<span class="form-hint">Helps with local/SLIM models that ignore strict tool-role messages.</span>
+						</span>
 					</label>
 
 					<div class="form-actions">
@@ -298,9 +314,13 @@
 			{/if}
 
 			{#if mcpStore.servers.length === 0 && !showForm}
-				<p class="empty-hint">No servers configured. Add one above to get started.</p>
+				<div class="empty">
+					<b>No servers yet</b>
+					<span>No servers configured. Add one above to get started.</span>
+				</div>
 			{/if}
 
+			{#if mcpStore.servers.length > 0}
 			<ul class="server-list">
 				{#each mcpStore.servers as server (server.id)}
 					<li class="server-card">
@@ -311,15 +331,21 @@
 									? server.url
 									: `${server.command} ${(server.args ?? []).join(' ')}`}
 							</span>
+							<span class="server-badges">
+								{#if server.transport === 'http' && server.auth?.type === 'bearer'}
+									<span class="ui-badge">auth</span>
+								{/if}
+								{#if server.askBeforeRun === false}
+									<span class="ui-badge" title="Tools run without asking">auto-run</span>
+								{/if}
+								<span class="ui-badge">{server.transport}</span>
+							</span>
 						</div>
 						<div class="server-actions">
-							{#if server.transport === 'http' && server.auth?.type === 'bearer'}
-								<span class="ui-badge">auth</span>
-							{/if}
-							{#if server.askBeforeRun === false}
-								<span class="ui-badge" title="Tools run without asking">auto-run</span>
-							{/if}
-							<span class="ui-badge">{server.transport}</span>
+							<span class="status-inline" class:off={!server.enabled}>
+								<span class="led-square" aria-hidden="true"></span>
+								{server.enabled ? 'Enabled' : 'Disabled'}
+							</span>
 							<Switch
 								checked={server.enabled}
 								onchange={() => mcpStore.toggleServer(server.id)}
@@ -335,7 +361,7 @@
 							</Button>
 							<Button
 								variant="danger"
-								onclick={() => mcpStore.removeServer(server.id)}
+								onclick={() => (pendingRemoval = { id: server.id, name: server.name })}
 								title="Remove server"
 								aria-label="Remove server"
 							>
@@ -345,14 +371,18 @@
 					</li>
 				{/each}
 			</ul>
+			{/if}
 		</SettingsSection>
 
 		<SettingsSection title="Available Tools">
 			{#snippet actions()}
-				<Button variant="secondary" onclick={() => mcpStore.refreshTools()} disabled={mcpStore.isLoadingTools}>
-					<Icon name="refresh" size={13} />
-					{mcpStore.isLoadingTools ? 'Loading…' : 'Refresh'}
-				</Button>
+				<span class="section-actions">
+					<span class="section-meta">{mcpStore.tools.length} {mcpStore.tools.length === 1 ? 'TOOL' : 'TOOLS'}</span>
+					<Button variant="secondary" onclick={() => mcpStore.refreshTools()} disabled={mcpStore.isLoadingTools}>
+						<Icon name="refresh" size={13} />
+						{mcpStore.isLoadingTools ? 'Loading…' : 'Refresh'}
+					</Button>
+				</span>
 			{/snippet}
 
 			{#if mcpStore.toolsError}
@@ -371,115 +401,228 @@
 			{/if}
 
 			{#if mcpStore.tools.length === 0 && !mcpStore.isLoadingTools && mcpStore.serverErrors.length === 0}
-				<p class="empty-hint">
-					{mcpStore.enabledServers.length === 0
-						? 'Enable a server above to see its tools.'
-						: 'No tools found. Check that your MCP servers are running.'}
-				</p>
+				<div class="empty">
+					<b>No tools available</b>
+					<span>
+						{mcpStore.enabledServers.length === 0
+							? 'Enable a server above to see its tools.'
+							: 'No tools found. Check that your MCP servers are running.'}
+					</span>
+				</div>
 			{/if}
 
 			{#if mcpStore.tools.length > 0}
 				<ul class="tool-list">
 					{#each mcpStore.tools as tool (tool.serverId + '/' + tool.name)}
 						<li class="tool-card">
-							<div class="tool-header">
+							<div class="tool-info">
 								<span class="tool-name">{tool.name}</span>
-								<span class="tool-server">{tool.serverName}</span>
+								<span class="tool-meta">
+									{tool.serverName}{#if tool.description}{' · '}{tool.description}{/if}
+								</span>
 							</div>
-							{#if tool.description}
-								<p class="tool-desc">{tool.description}</p>
-							{/if}
 						</li>
 					{/each}
 				</ul>
 			{/if}
 		</SettingsSection>
 	{/if}
+	<ConfirmDialog open={pendingRemoval !== null} kicker="MCP" title="Remove server?" confirmLabel="Remove server" danger
+		text={pendingRemoval ? `Remove "${pendingRemoval.name}"? Its saved connection details will be deleted from this device.` : ''}
+		onCancel={() => (pendingRemoval = null)} onConfirm={confirmRemoval} />
 </div>
 
 <style>
-	.section {
-		margin-bottom: 1rem;
-	}
+	.mcp-page > .page-header,
+	.mcp-page > .notice { grid-column: 1 / -1; }
 
-	.notice {
+	@container (min-width: 900px) {
+		.mcp-page.mcp-sections.settings-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	}
+	.mcp-page :global(.settings-group) {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
+		gap: 16px;
 	}
 
-	.notice strong {
-		font-size: 0.9375rem;
-		color: var(--text-primary);
+	.mcp-page.z-settings-mcp .notice {
+		display: flex;
+		align-items: center;
+		gap: 14px;
+		margin: 0;
+		padding: 11px 16px;
+		border: 1px solid var(--hairline);
+		border-left: 3px solid var(--color-signal);
+		border-radius: 0;
+		background: var(--l1);
+		box-shadow: none;
 	}
 
-	.notice span {
-		font-size: 0.8125rem;
-		color: var(--text-secondary);
-		line-height: 1.4;
+	.mcp-page.z-settings-mcp .notice strong {
+		flex: 0 0 auto;
+		color: var(--color-signal-text);
+		font: 700 9.5px/1.3 var(--font-display);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		white-space: nowrap;
 	}
 
-	.notice code {
-		font-size: 0.78rem;
-		background: var(--bg-tertiary);
-		padding: 0.1rem 0.3rem;
-		border-radius: var(--radius-sm);
+	.mcp-page.z-settings-mcp .notice span {
+		min-width: 0;
+		color: var(--ink-2);
+		font: 400 12.5px/1.5 var(--font-ui);
+	}
+
+	.mcp-page code {
+		padding: 0 3px;
+		border-radius: 0;
+		background: var(--l3);
+		color: var(--ink);
+		font: 400 11.5px/1.5 var(--font-display);
 	}
 
 	.form-card {
-		background: var(--bg-secondary);
-		border: 1px solid var(--border-light);
-		border-radius: var(--radius-md);
-		padding: 1rem;
-		margin-bottom: 1rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.7rem;
+		gap: 14px;
+		margin: 0;
+		padding: 0 0 16px;
+		border: 0;
+		border-bottom: 1px solid var(--hairline);
+		border-radius: 0;
+		background: transparent;
 	}
+	.form-card:last-child { padding-bottom: 0; border-bottom: 0; }
 
-	.form-title { font-size: 14px; font-weight: 500; color: var(--text-primary); }
+	.form-title {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		color: var(--ink-2);
+		font: 700 10px/1.3 var(--font-display);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
 
 	.form-row {
 		display: flex;
+		flex-direction: column;
 		min-width: 0;
-		align-items: center;
-		gap: 0.75rem;
+		align-items: stretch;
+		gap: 7px;
 	}
 
-	.form-label { font-size: 14px; font-weight: 500; color: var(--text-primary); min-width: 80px; }
+	.form-label {
+		min-width: 0;
+		color: var(--ink-3);
+		font: 700 10px/1.3 var(--font-display);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
 
-	.form-textarea {
+	.mcp-page.z-settings-detail .form-card :global(.settings-field:not(textarea)) {
+		height: 36px;
+		padding: 0 11px;
+		font: 400 13px/1.45 var(--font-ui);
+	}
+	.mcp-page.z-settings-detail .form-card :global(.settings-field.mono) {
+		font: 400 12px/1.45 var(--font-display);
+		letter-spacing: 0;
+	}
+	.mcp-page.z-settings-detail .form-card :global(.settings-field.form-textarea) {
+		height: auto;
+		min-height: 160px;
+		padding: 10px 11px;
 		resize: vertical;
-		font-family: monospace;
-		line-height: 1.4;
+		font: 400 12px/1.55 var(--font-display);
 	}
 
-	.form-hint { font-size: 13px; font-weight: 400; line-height: 1.45; color: var(--text-secondary); }
+	.form-hint { font-size: 12px; font-weight: 400; line-height: 1.45; color: var(--ink-3); }
+	.form-label .form-hint { letter-spacing: 0; text-transform: none; font-family: var(--font-ui); }
 
-	.transport-toggle { display: flex; flex-wrap: wrap; gap: 16px; }
+	.transport-toggle {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 3px;
+		padding: 3px;
+		border: 1px solid var(--in-edge);
+		background: var(--l3);
+	}
 
-	.transport-opt { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14px; color: var(--text-primary); cursor: pointer; }
+	.transport-opt {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		min-height: 30px;
+		padding: 0 12px;
+		border: 1px solid transparent;
+		color: var(--ink-2);
+		font-size: 12.5px;
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.transport-opt:hover { background: var(--l4); color: var(--ink); }
+	.transport-opt:has(input:checked) {
+		background: var(--ink);
+		color: var(--l2);
+		font-weight: 700;
+		box-shadow: var(--sh-seg);
+	}
+	/* Keep the focus outline readable against the active segment fill. */
+	.transport-opt:has(input:focus-visible) {
+		background: var(--l3);
+		color: var(--ink);
+	}
 
 	.checkbox-row {
+		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
-		font-size: 0.82rem;
-		color: var(--text-primary);
-		flex-wrap: wrap;
+		gap: 9px;
+		font-size: 13px;
+		color: var(--ink-2);
+		user-select: none;
 	}
-
-	.form-error {
-		font-size: 0.8rem;
-		color: var(--color-error);
+	.mcp-page .checkbox-row input {
+		flex: 0 0 18px;
+		width: 18px;
+		height: 18px;
 		margin: 0;
 	}
+	.checkbox-text { display: flex; flex-direction: column; min-width: 0; }
+	.checkbox-row .ck-t { color: var(--ink-2); }
+	.checkbox-row input:checked ~ .checkbox-text .ck-t { color: var(--ink); }
+	.checkbox-row .form-hint { margin-left: 0; }
+
+	.form-error {
+		margin: 0;
+		padding: 9px 12px;
+		border: 1px solid var(--hairline);
+		border-left: 3px solid var(--danger);
+		background: var(--color-error-bg);
+		color: var(--color-error-text);
+		font: 600 12px/1.45 var(--font-ui);
+	}
+	.server-error-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 
 	.form-actions {
 		display: flex;
-		justify-content: flex-end;
-		gap: 0.5rem;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 10px;
+		padding: 0 3px 3px 0;
 	}
+
+	.section-actions { display: inline-flex; align-items: center; gap: 10px; }
+	.section-meta {
+		color: var(--ink-3);
+		font: 700 9.5px/1.3 var(--font-display);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		white-space: nowrap;
+	}
+	.mcp-page .section-actions :global(.btn) { min-height: 28px; padding: 0 10px; font-size: 11.5px; }
 
 	.server-list,
 	.tool-list {
@@ -488,98 +631,107 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: 16px;
 	}
 
-	.server-card {
-		flex-wrap: wrap;
+	.server-card,
+	.tool-card {
 		display: flex;
+		align-items: flex-start;
 		justify-content: space-between;
-		align-items: center;
-		gap: 1rem;
-		background: var(--bg-secondary);
-		border: 1px solid var(--border-light);
-		border-radius: var(--radius-md);
-		padding: 0.75rem 1rem;
+		gap: 12px;
+		padding: 12px 0;
+		border: 0;
+		border-bottom: 1px solid var(--hairline);
+		border-radius: 0;
+		background: transparent;
 	}
+	.server-card:last-child,
+	.tool-card:last-child { border-bottom: 0; }
+	.tool-card { align-items: center; padding: 10px 0; }
 
-	.server-info {
-		flex: 1 1 12rem;
+	.server-info,
+	.tool-info {
+		flex: 1;
 		display: flex;
 		flex-direction: column;
-		gap: 0.2rem;
 		min-width: 0;
 	}
+	.server-info { flex: 1 1 180px; gap: 4px; }
 
-	.server-name {
-		font-weight: 600;
-		font-size: 0.9rem;
-		color: var(--text-primary);
+	.server-name,
+	.tool-name {
+		overflow-wrap: anywhere;
+		color: var(--ink);
 	}
+	.server-name { font-weight: 700; font-size: 13px; line-height: 1.35; }
+	.tool-name { font: 700 12.5px/1.35 var(--font-display); }
 
-	.server-meta {
-		font-size: 0.75rem;
-		color: var(--text-tertiary);
-		overflow: hidden;
-		text-overflow: ellipsis;
+	.server-meta,
+	.tool-meta {
+		overflow-wrap: anywhere;
+		color: var(--ink-3);
+	}
+	.server-meta { font: 400 11px/1.45 var(--font-display); white-space: normal; }
+	.tool-meta { margin-top: 2px; font: 400 12px/1.45 var(--font-ui); }
+	.server-card { flex-wrap: wrap; row-gap: 8px; }
+
+	.server-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+	.server-badges .ui-badge {
+		padding: 3px 7px;
+		border: 1px solid var(--in-edge);
+		border-radius: 0;
+		background: var(--l3);
+		color: var(--ink-2);
+		font: 400 9.5px/1.2 var(--font-display);
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
 		white-space: nowrap;
 	}
 
 	.server-actions {
+		flex: 1 1 auto;
+		justify-content: flex-end;
 		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
-		gap: 0.4rem;
+		gap: 8px;
 		flex-shrink: 0;
 	}
-
-	.tool-card {
-		background: var(--bg-secondary);
-		border: 1px solid var(--border-light);
-		border-radius: var(--radius-md);
-		padding: 0.65rem 0.9rem;
-	}
-
-	.tool-header {
-		flex-wrap: wrap;
-		display: flex;
-		justify-content: space-between;
+	.server-actions :global(.btn) { min-height: 30px; padding: 0 8px; }
+	.status-inline {
+		display: inline-flex;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 8px;
+		font-family: var(--font-display);
+		font-size: 10.5px;
+		letter-spacing: 0.08em;
+		color: var(--ok-text);
+		white-space: nowrap;
 	}
-
-	.tool-name {
-		overflow-wrap: anywhere;
-		font-weight: 600;
-		font-size: 0.88rem;
-		color: var(--text-primary);
+	.status-inline.off { color: var(--ink-3); }
+	.led-square {
+		width: 7px;
+		height: 7px;
+		background: var(--ok);
+		box-shadow: 0 0 8px var(--ok);
+		display: inline-block;
+		flex: none;
 	}
+	.status-inline.off .led-square { background: var(--ink-3); box-shadow: none; }
 
-	.tool-server {
-		font-size: 0.72rem;
-		color: var(--text-tertiary);
-		flex-shrink: 0;
-	}
-
-	.tool-desc {
-		overflow-wrap: anywhere;
-		margin: 0.3rem 0 0;
-		font-size: 0.78rem;
-		color: var(--text-secondary);
-		line-height: 1.4;
-	}
-
-	.empty-hint {
-		font-size: 0.85rem;
-		color: var(--text-tertiary);
+	.empty {
+		padding: 22px 16px;
+		border: 1px dashed var(--in-edge);
+		border-radius: 0;
+		color: var(--ink-3);
+		font: 400 12.5px/1.5 var(--font-ui);
 		text-align: center;
-		padding: 1.5rem 0;
 	}
+	.empty b { display: block; margin-bottom: 3px; color: var(--ink-2); font-size: 13px; font-weight: 600; }
 	@media (max-width: 640px) {
-		.form-row {
-			flex-direction: column;
-			align-items: stretch;
-			gap: 0.5rem;
-		}
+		.mcp-page.z-settings-mcp .notice { flex-direction: column; align-items: flex-start; gap: 4px; }
+		.server-card { flex-direction: column; align-items: stretch; }
+		.server-actions { justify-content: flex-start; }
 	}
 </style>

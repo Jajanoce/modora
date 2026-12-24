@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { Dialog } from 'bits-ui';
 	import { tick } from 'svelte';
+	import { Icon } from '$lib/components/ui';
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { characterStore } from '$lib/stores/character.svelte';
 	import { DEFAULT_SYSTEM_PROMPT, type AppMode } from '$lib/types/character';
-	import { pop, fadeFast } from '$lib/utils/motion';
 
+	import '$lib/styles/modora-modal.css';
 	import './onboarding.css';
 	import WelcomeStep from './steps/WelcomeStep.svelte';
 	import CharacterStep from './steps/CharacterStep.svelte';
@@ -23,9 +24,12 @@
 	type Step = 'welcome' | 'avatar' | 'character' | 'mode' | 'chat' | 'voice' | 'complete';
 
 	const steps: Step[] = ['welcome', 'avatar', 'character', 'mode', 'chat', 'voice', 'complete'];
+	const STEP_LABELS: Record<Step, string> = {
+		welcome: 'Welcome', avatar: 'Avatar', character: 'Character', mode: 'Mode',
+		chat: 'Chat', voice: 'Voice', complete: 'Complete'
+	};
 
 	let currentStep = $state<Step>('welcome');
-	let direction = $state<'forward' | 'back'>('forward');
 
 	// Form state
 	let characterName = $state(characterStore.state.name || 'Modora');
@@ -36,7 +40,7 @@
 		const title = panel?.querySelector<HTMLElement>('.ob-title');
 		title?.setAttribute('tabindex', '-1');
 		title?.focus({ preventScroll: true });
-		panel?.querySelector('.step-wrapper')?.scrollTo(0, 0);
+		panel?.querySelector('.ob-body')?.scrollTo(0, 0);
 	}
 	let systemPrompt = $state(characterStore.state.systemPrompt || DEFAULT_SYSTEM_PROMPT);
 	let appMode = $state<AppMode>(characterStore.appMode);
@@ -46,8 +50,6 @@
 	function goNext() {
 		const nextIndex = currentStepIndex + 1;
 		if (nextIndex < steps.length) {
-			direction = 'forward';
-
 			// Save data when leaving certain steps
 			if (currentStep === 'character') {
 				characterStore.updatePersona({ name: characterName.trim() || 'Modora', systemPrompt });
@@ -64,7 +66,6 @@
 	function goBack() {
 		const prevIndex = currentStepIndex - 1;
 		if (prevIndex >= 0) {
-			direction = 'back';
 			currentStep = steps[prevIndex];
 			void focusStep();
 		}
@@ -75,165 +76,69 @@
 		await characterStore.markOnboardingComplete();
 		onComplete();
 	}
+
+	// D2: only the X closes onboarding early; it dismisses without completing
+	// setup or saving partial step state.
+	function handleClose() {
+		onComplete();
+	}
 </script>
 
-<!-- First-run onboarding is not dismissible by backdrop click: an accidental
-     click there used to permanently complete onboarding and skip the persona
-     save. Completion happens only via the final step's button. -->
+<!-- V3.2 onboarding shell (docs/design/modora-v3.2.html). D2: the X closes
+     onboarding; scrim and Escape do not close it. Completion stays on the
+     final step's button. -->
 <Dialog.Root open={true}><Dialog.Portal>
-<div class="modal-overlay" out:fadeFast={{ duration: 200 }}>
+<div class="modal-layer onboarding-layer">
+	<Dialog.Overlay class="modal-scrim" />
 	<Dialog.Content bind:ref={panel} onEscapeKeydown={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()}>
-	{#snippet child({ props })}
-	<div {...props} class="modal-container" out:pop={{ duration: 220, y: 12 }}>
-		<Dialog.Title class="sr-only">Set up your companion</Dialog.Title>
-		<Dialog.Description class="sr-only">A few short steps. Chat and voice can be set up later.</Dialog.Description>
-		<!-- Progress dots (hidden on complete step) -->
-		{#if currentStep !== 'complete'}
-			<div class="progress-dots" aria-label={`Setup step ${currentStepIndex + 1} of ${steps.length}`}>
-				{#each steps as step, i}
-					<div
-						class="dot"
-						class:active={i === currentStepIndex}
-						class:completed={i < currentStepIndex}
-					></div>
-				{/each}
+		{#snippet child({ props })}
+		<div {...props} class="modal ob onboarding-modal">
+			<Dialog.Title class="sr-only">Set up your companion</Dialog.Title>
+			<Dialog.Description class="sr-only">A few short steps. Chat and voice can be set up later.</Dialog.Description>
+			<div class="ob-head">
+				<div class="ob-kicker"><span class="sq"></span><span>Setup wizard · {STEP_LABELS[currentStep]}</span></div>
+				<div class="ob-dots" role="status" aria-label={`Setup step ${currentStepIndex + 1} of ${steps.length}`}>
+					{#each steps as step, i}
+						<i class:done={i < currentStepIndex} class:on={i === currentStepIndex}></i>
+					{/each}
+				</div>
+				<button type="button" class="ob-close" aria-label="Close setup" title="Close setup" onclick={handleClose}>
+					<Icon name="x" size={14} />
+				</button>
 			</div>
-		{/if}
-
-		<!-- Step content. Keyed so the slide animation replays on every step
-		     change, not just when the direction class flips. -->
-		<div class="step-wrapper">
-			{#key currentStep}
-			<div class="step-slide" class:slide-forward={direction === 'forward'} class:slide-back={direction === 'back'}>
-			{#if currentStep === 'welcome'}
-				<WelcomeStep onNext={goNext} />
-			{:else if currentStep === 'character'}
-				<CharacterStep
-					name={characterName}
-					{systemPrompt}
-					onNameChange={(v) => characterName = v}
-					onSystemPromptChange={(v) => systemPrompt = v}
-					onNext={goNext}
-					onBack={goBack}
-				/>
-			{:else if currentStep === 'avatar'}
-				<AvatarStep onNext={goNext} onBack={goBack} />
-			{:else if currentStep === 'chat' || currentStep === 'voice'}
-				<ServicesStep stage={currentStep} bind:ttsEnabled={voiceEnabled} onNext={goNext} onBack={goBack} />
-			{:else if currentStep === 'mode'}
-				<ModeStep
-					mode={appMode}
-					onModeChange={(m) => appMode = m}
-					onNext={goNext}
-					onBack={goBack}
-				/>
-			{:else if currentStep === 'complete'}
-				<CompleteStep characterName={characterName.trim() || 'Modora'} onComplete={handleComplete} onBack={goBack} />
-			{/if}
+			<div class="ob-body" class:ob-welcome={currentStep === 'welcome'}>
+				{#key currentStep}
+				<div class="step-wrapper">
+				{#if currentStep === 'welcome'}
+					<WelcomeStep onNext={goNext} />
+				{:else if currentStep === 'character'}
+					<CharacterStep
+						name={characterName}
+						{systemPrompt}
+						onNameChange={(v) => characterName = v}
+						onSystemPromptChange={(v) => systemPrompt = v}
+						onNext={goNext}
+						onBack={goBack}
+					/>
+				{:else if currentStep === 'avatar'}
+					<AvatarStep onNext={goNext} onBack={goBack} />
+				{:else if currentStep === 'chat' || currentStep === 'voice'}
+					<ServicesStep stage={currentStep} bind:ttsEnabled={voiceEnabled} onNext={goNext} onBack={goBack} />
+				{:else if currentStep === 'mode'}
+					<ModeStep
+						mode={appMode}
+						onModeChange={(m) => appMode = m}
+						onNext={goNext}
+						onBack={goBack}
+					/>
+				{:else if currentStep === 'complete'}
+					<CompleteStep characterName={characterName.trim() || 'Modora'} onComplete={handleComplete} onBack={goBack} />
+				{/if}
+				</div>
+				{/key}
 			</div>
-			{/key}
 		</div>
-	</div>
-	{/snippet}</Dialog.Content>
+		{/snippet}</Dialog.Content>
 </div>
 </Dialog.Portal></Dialog.Root>
 
-<style>
-	.modal-overlay {
-		position: fixed;
-		inset: 0;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		z-index: 1000;
-		padding: 1.5rem;
-		animation: fadeIn 0.3s ease-out;
-	}
-
-	@keyframes fadeIn {
-		from { opacity: 0; }
-		to { opacity: 1; }
-	}
-
-	.modal-container {
-		position: relative;
-		max-width: 440px;
-		width: 100%;
-		max-height: 85vh;
-		overflow: hidden;
-		animation: slideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	@keyframes slideUp {
-		from {
-			opacity: 0;
-			transform: translateY(16px) scale(0.98);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0) scale(1);
-		}
-	}
-
-	.progress-dots {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		padding: 1.75rem 1.5rem 0;
-		position: relative;
-		z-index: 1;
-	}
-
-	.dot {
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background: var(--border-light);
-		transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	.dot.active {
-		width: 22px;
-		background: var(--accent);
-	}
-
-	.dot.completed {
-		background: var(--accent);
-	}
-
-	.step-wrapper {
-		overflow-y: auto;
-		max-height: calc(85vh - 3rem);
-	}
-
-	.step-slide.slide-forward {
-		animation: slideInRight 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	.step-slide.slide-back {
-		animation: slideInLeft 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	@keyframes slideInRight {
-		from {
-			opacity: 0;
-			transform: translateX(16px);
-		}
-		to {
-			opacity: 1;
-			transform: translateX(0);
-		}
-	}
-
-	@keyframes slideInLeft {
-		from {
-			opacity: 0;
-			transform: translateX(-16px);
-		}
-		to {
-			opacity: 1;
-			transform: translateX(0);
-		}
-	}
-</style>

@@ -16,53 +16,29 @@
 	);
 </script>
 
-<div class="ob-step ob-step--center">
-	<div class="avatar">
+<div class="ob-step complete-step">
+	<div class="ob-hero">
 		{#if activeModel?.previewUrl}
-			<img src={activeModel.previewUrl} alt={activeModel.name} />
+			<img class="ob-hero-avatar" src={activeModel.previewUrl} alt={activeModel.name} />
 		{:else}
-			<div class="avatar-fallback">
+			<div class="ob-hero-avatar avatar-fallback">
 				<Icon name="user" size={40} />
 			</div>
 		{/if}
-	</div>
-
-	<div class="ob-head">
-		<h2 class="ob-title">Meet {characterName}</h2>
-		<p class="ob-subtitle">{modulesStore.isModuleEnabled('consciousness') ? 'Your companion is ready for a conversation.' : 'Your companion is set up. Connect a chat model in Settings when you are ready to talk.'}</p>
+		<div class="ob-hero-copy">
+			<h2 class="ob-title">Meet {characterName}</h2>
+			<p class="ob-subtitle">{modulesStore.isModuleEnabled('consciousness') ? 'Your companion is ready for a conversation.' : 'Your companion is set up. Connect a chat model in Settings when you are ready to talk.'}</p>
+		</div>
 	</div>
 
 	<button class="btn btn-primary btn-lg btn-block" onclick={onComplete}>
 		{modulesStore.isModuleEnabled('consciousness') ? 'Start chatting' : 'Open companion'}
 		<Icon name="arrow-right" size={16} />
 	</button>
-	<button class="btn btn-ghost" onclick={onBack}>Back</button>
+	<div class="ob-actions">
+		<button class="btn btn-ghost" onclick={onBack}>
+			<Icon name="chevron-left" size={16} />
+			Back
+		</button>
+	</div>
 </div>
-
-<style>
-	.avatar {
-		width: 104px;
-		height: 104px;
-		border-radius: var(--radius-xl);
-		overflow: hidden;
-		background: var(--bg-secondary);
-		box-shadow: var(--shadow-md);
-	}
-
-	.avatar img {
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-		display: block;
-	}
-
-	.avatar-fallback {
-		width: 100%;
-		height: 100%;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		color: var(--text-tertiary);
-		background: var(--bg-secondary);
-	}
-</style>

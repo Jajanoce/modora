@@ -22,6 +22,11 @@
 	<div class="metric">
 		<dt>{label}</dt>
 		<div class="track" aria-hidden="true"><span style:width={`${Math.max(0, Math.min(100, value))}%`}></span></div>
+		<div class="z-meter" aria-hidden="true">
+			{#each [1, 2, 3, 4, 5] as cell (cell)}
+				<span class="z-meter-cell" class:lit={cell <= Math.round(value / 20)}></span>
+			{/each}
+		</div>
 		<dd>{Math.round(value)}%</dd>
 	</div>
 {/snippet}
@@ -68,6 +73,21 @@
 	.metric dd { text-align: right; font-size: 12px; }
 	.track { height: 4px; background: var(--bg-tertiary); border-radius: 4px; overflow: hidden; }
 	.track span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+
+	/* The Settings console keeps its continuous track and layout. */
+	.z-meter { display: none; }
+	:global(.companion-stats-popover) .metric { grid-template-columns: 62px max-content 1fr; gap: 8px; }
+	:global(.companion-stats-popover) .metric dt { font: 800 10px/1.3 var(--font-display); overflow-wrap: anywhere; }
+	:global(.companion-stats-popover) .track { display: none; }
+	:global(.companion-stats-popover) .z-meter { display: flex; gap: 4px; }
+	.z-meter-cell { box-sizing: border-box; width: 18px; height: 10px; border: 1px solid var(--z-ink); background: var(--z-hi); }
+	.z-meter-cell.lit { background: var(--color-signal); }
+	:global(.companion-stats-popover) .mood-symbol, :global(.companion-stats-popover) .stage-name {
+		border: 2px solid var(--z-ink); border-radius: 0; background: var(--z-hi); box-shadow: 2px 2px 0 var(--z-shadow);
+	}
+	:global(.companion-stats-popover) .stage-name { font: 800 11px/1.3 var(--font-display); }
+	:global(.companion-stats-popover) .mood-summary strong { font: 700 24px/1.1 var(--font-ui); }
+	:global(.companion-stats-popover) h4 { font: 800 11px/1.3 var(--font-display); }
 	.activity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 14px; }
 	.activity dt { font-size: 12px; }
 	.activity dd { margin-top: 4px; font-size: 18px; font-weight: 500; }

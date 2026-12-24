@@ -15,7 +15,7 @@
 	padding-bottom: 3rem;
 }
 
-.ob-head {
+.ob-step .ob-head {
 	display: flex;
 	flex-direction: column;
 	gap: 0.4rem;
@@ -93,3 +93,208 @@
 .ob-advanced summary { cursor: pointer; color: var(--text-secondary); font-size: 0.8rem; }
 .ob-advanced[open] summary { margin-bottom: 1rem; }
 .ob-title:focus { outline: none; }
+
+/* V32-22a V3.2 onboarding shell (docs/design/modora-v3.2.html). */
+.modal.ob.onboarding-modal { overflow: hidden; }
+.onboarding-modal > .ob-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 14px 18px 0;
+	flex: none;
+}
+.onboarding-modal > .ob-head .ob-kicker {
+	font-family: var(--font-mono);
+	font-size: 10px;
+	letter-spacing: .16em;
+	text-transform: uppercase;
+	color: var(--signal-text);
+	font-weight: 700;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.onboarding-modal > .ob-head .ob-kicker .sq { width: 8px; height: 8px; background: var(--signal); }
+.onboarding-modal > .ob-head .ob-dots { display: flex; gap: 5px; align-items: center; }
+.onboarding-modal > .ob-head .ob-dots i { width: 7px; height: 7px; background: var(--l4); display: block; }
+.onboarding-modal > .ob-head .ob-dots i.done { background: var(--ink-3); }
+.onboarding-modal > .ob-head .ob-dots i.on { background: var(--signal); width: 18px; }
+.onboarding-modal > .ob-head .ob-close {
+	width: 34px;
+	height: 34px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--ink-3);
+	cursor: pointer;
+	flex-shrink: 0;
+	transition: background .1s ease, color .1s ease;
+}
+.onboarding-modal > .ob-head .ob-close:hover { background: var(--l3); color: var(--ink); }
+.onboarding-modal > .ob-body {
+	padding: 16px 18px 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	overflow-y: auto;
+	min-height: 0;
+}
+.onboarding-modal .step-wrapper { display: flex; flex-direction: column; min-height: 0; }
+@media (prefers-reduced-motion: reduce) {
+	.onboarding-modal > .ob-head .ob-close { transition: none; }
+}
+
+/* V32-22b V3.2 onboarding steps: Welcome, Mode, Character (docs/design/modora-v3.2.html). */
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) { padding: 0; gap: 14px; align-items: stretch; }
+.onboarding-modal :is(.mode-step, .character-step, .avatar-step, .complete-step) .ob-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; color: var(--ink); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .ob-lead { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .ob-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 0; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .ob-actions .right { margin-left: auto; display: flex; gap: 10px; align-items: center; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) :is(.btn-primary, .btn-secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; min-height: 36px; padding: 0 14px; font-family: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--btn-edge); border-radius: 0; cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-primary { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); font-weight: 700; box-shadow: var(--sh-act); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-secondary { background: var(--l3); border-color: var(--btn-edge); color: var(--ink); box-shadow: var(--sh-btn); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-primary:hover:not(:disabled) { background: var(--signal-hi, #FF6E38); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) .btn-secondary:hover:not(:disabled) { background: var(--l4); }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step, .avatar-step, .complete-step) :is(.btn-primary, .btn-secondary):active:not(:disabled) { transform: translate(3px, 3px); box-shadow: none; }
+.onboarding-modal :is(.welcome-step, .mode-step, .character-step) .btn-primary:disabled { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
+.onboarding-modal .welcome-step { gap: 18px; }
+.onboarding-modal .welcome-step .ob-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 18px; background: var(--l1); border: 1px solid var(--hairline); padding: 28px 28px 26px; overflow: hidden; min-height: 0; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; position: relative; }
+.onboarding-modal .welcome-step .ob-banner { display: block; width: 340px; max-width: 100%; height: auto; }
+.onboarding-modal .welcome-step .ob-banner.logo-night { display: none; }
+html.dark .onboarding-modal .welcome-step .ob-banner.logo-day { display: none; }
+html.dark .onboarding-modal .welcome-step .ob-banner.logo-night { display: block; }
+.onboarding-modal .welcome-step .ob-hero-copy { padding: 0; min-width: 0; }
+.onboarding-modal .welcome-step .ob-hero-copy h3 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; line-height: 1.3; margin: 0; max-width: 420px; }
+.onboarding-modal .welcome-step .btn-primary { min-width: 160px; }
+.onboarding-modal .welcome-step .ob-welcome-actions .right { width: 100%; padding: 0 3px 3px; }
+.onboarding-modal .welcome-step .ob-welcome-actions .btn-primary { width: 100%; height: 42px; min-height: 42px; justify-content: center; }
+.onboarding-modal .mode-step .ob-mode-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal .mode-step .ob-mode { display: flex; flex-direction: column; gap: 7px; text-align: left; padding: 14px; background: var(--l3); border: 1px solid var(--btn-edge); box-shadow: var(--sh-btn); color: var(--ink); font-family: inherit; cursor: pointer; transition: background .1s ease, box-shadow .1s ease, border-color .1s ease; }
+.onboarding-modal .mode-step .ob-mode:hover { background: var(--l4); }
+.onboarding-modal .mode-step .ob-mode.active { border-color: var(--act-edge); box-shadow: var(--sh-act); }
+.onboarding-modal .mode-step .om-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13.5px; font-weight: 700; }
+.onboarding-modal .mode-step .om-desc { font-size: 12px; color: var(--ink-3); line-height: 1.45; }
+.onboarding-modal .mode-step .om-check { width: 16px; height: 16px; border: 1px solid var(--in-edge); display: inline-flex; align-items: center; justify-content: center; background: var(--l2); color: var(--on-signal); }
+.onboarding-modal .mode-step .ob-mode.active .om-check { background: var(--signal); border-color: var(--act-edge); }
+.onboarding-modal .mode-step .om-check svg { display: none !important; }
+.onboarding-modal .mode-step .ob-mode.active .om-check svg { display: inline-block !important; }
+.onboarding-modal .character-step .field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.onboarding-modal .character-step .field-label { display: block; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 700; letter-spacing: .14em; line-height: 1.3; text-transform: uppercase; color: var(--ink-3); }
+.onboarding-modal .character-step .sq-input { width: 100%; height: 36px; background: var(--l3); border: 1px solid var(--in-edge); padding: 0 11px; font-family: inherit; font-size: 13px; color: var(--ink); outline: none; transition: background .1s ease, border-color .1s ease; }
+.onboarding-modal .character-step .sq-textarea { width: 100%; background: var(--l3); border: 1px solid var(--in-edge); padding: 10px 11px; font-family: inherit; font-size: 13px; line-height: 1.5; color: var(--ink); outline: none; resize: vertical; min-height: 110px; display: block; transition: background .1s ease, border-color .1s ease; }
+.onboarding-modal .character-step .sq-input:hover, .onboarding-modal .character-step .sq-textarea:hover { background: var(--l4); }
+.onboarding-modal .character-step .sq-input:focus, .onboarding-modal .character-step .sq-textarea:focus { border-color: var(--signal); outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.onboarding-modal .character-step .sq-input::placeholder, .onboarding-modal .character-step .sq-textarea::placeholder { color: var(--ink-3); }
+.onboarding-modal .character-step .field-hint { margin: 0; font-size: var(--fs-desc); color: var(--ink-3); line-height: 1.45; }
+.onboarding-modal .character-step details.adv-details { border: 1px solid var(--hairline); background: var(--l1); padding: 0 12px; }
+.onboarding-modal .character-step details.adv-details > summary { cursor: pointer; padding: 10px 0; font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-2); font-weight: 700; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+.onboarding-modal .character-step details.adv-details > summary::-webkit-details-marker { display: none; }
+.onboarding-modal .character-step details.adv-details > summary::after { content: "+"; font-size: 13px; color: var(--ink-3); }
+.onboarding-modal .character-step details.adv-details[open] > summary::after { content: "−"; }
+.onboarding-modal .character-step details.adv-details .adv-body { padding: 4px 0 14px; display: flex; flex-direction: column; gap: 14px; }
+@media (max-width: 620px) { .onboarding-modal .mode-step .ob-mode-cards { grid-template-columns: minmax(0, 1fr); } }
+
+/* V32-22c V3.2 onboarding steps: Avatar (+ uploader) and Complete (docs/design/modora-v3.2.html). */
+.onboarding-modal .avatar-step .sel-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal .avatar-step .sel-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 8px; background: var(--l3); border: 1px solid var(--btn-edge); padding: 8px; cursor: pointer; text-align: left; color: var(--ink); box-shadow: var(--sh-btn); transition: transform .08s ease, background .1s ease; }
+.onboarding-modal .avatar-step .sel-card:hover { background: var(--l4); }
+.onboarding-modal .avatar-step .sel-card:active { transform: translate(var(--o-btn), var(--o-btn)); box-shadow: none; }
+.onboarding-modal .avatar-step .sel-card.active { border-color: var(--act-edge); box-shadow: var(--sh-act); }
+.onboarding-modal .avatar-step .sel-card .thumb { height: 92px; background: var(--l1); display: flex; align-items: flex-end; justify-content: center; overflow: hidden; position: relative; color: var(--ink-3); }
+.onboarding-modal .avatar-step .sel-card .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.onboarding-modal .avatar-step .sel-card .nm { font-size: 12.5px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px; color: var(--ink); }
+.onboarding-modal .avatar-step .sel-card .nm small { font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .1em; color: var(--ink-3); font-weight: 400; }
+.onboarding-modal .avatar-step .sel-card.add { grid-column: auto; }
+.onboarding-modal .avatar-step .sel-card.add .thumb { height: 92px; background: transparent; border: 1px dashed var(--in-edge); align-items: center; color: var(--ink-3); }
+.onboarding-modal .avatar-step .ob-uploader-layer { position: absolute; inset: 0; z-index: 2; background: rgba(var(--scrim-ink), .34); display: flex; align-items: center; justify-content: center; padding: 18px; }
+.onboarding-modal .avatar-step .ob-uploader { width: min(420px, 100%); background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-card); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.onboarding-modal .avatar-step .ob-uploader .ou-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; font-weight: 700; color: var(--ink); }
+.onboarding-modal .avatar-step .ob-uploader .ou-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; background: transparent; border: 1px solid transparent; color: var(--ink-3); cursor: pointer; flex-shrink: 0; }
+.onboarding-modal .avatar-step .ob-uploader .ou-close:hover { background: var(--l3); color: var(--ink); }
+.onboarding-modal .avatar-step .ob-uploader .uploader { margin: 0; }
+.onboarding-modal .complete-step .ob-title { font-size: 24px; line-height: 1.15; margin: 0 0 6px; }
+.onboarding-modal .complete-step .ob-hero { display: flex; align-items: flex-end; gap: 18px; background: var(--l1); border: 1px solid var(--hairline); padding: 14px 18px 0; overflow: hidden; min-height: 120px; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; position: relative; }
+.onboarding-modal .complete-step .ob-hero-avatar { flex: none; width: 104px; height: 104px; overflow: hidden; display: flex; align-items: flex-end; justify-content: center; background: var(--l3); color: var(--ink-3); }
+.onboarding-modal .complete-step .ob-hero-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.onboarding-modal .complete-step .ob-hero-copy { padding-bottom: 16px; min-width: 0; }
+.onboarding-modal .complete-step .ob-subtitle { margin: 0; max-width: 360px; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); }
+.onboarding-modal .complete-step .btn-primary { width: 100%; height: 42px; min-height: 42px; }
+.onboarding-modal .complete-step .btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 34px; padding: 0 14px; background: transparent; border: 1px solid transparent; color: var(--ink-2); font-family: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.onboarding-modal .complete-step .btn-ghost:hover:not(:disabled) { background: var(--l3); color: var(--ink); }
+@media (max-width: 767px) { .onboarding-modal .avatar-step .sel-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* V32-22d V3.2 onboarding steps: Services (chat and voice) (docs/design/modora-v3.2.html). */
+.onboarding-modal .services-step { padding: 0; gap: 14px; align-items: stretch; }
+.onboarding-modal .services-step .ob-title { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; color: var(--ink); }
+.onboarding-modal .services-step .ob-lead { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.onboarding-modal .services-step .ob-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 0; }
+.onboarding-modal .services-step .ob-actions .right { margin-left: auto; display: flex; gap: 10px; align-items: center; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.onboarding-modal .services-step :is(.btn-primary, .btn-secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; min-height: 36px; padding: 0 14px; font-family: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--btn-edge); border-radius: 0; cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.onboarding-modal .services-step .btn-primary { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); font-weight: 700; box-shadow: var(--sh-act); }
+.onboarding-modal .services-step .btn-secondary { background: var(--l3); border-color: var(--btn-edge); color: var(--ink); box-shadow: var(--sh-btn); }
+.onboarding-modal .services-step .btn-primary:hover:not(:disabled) { background: var(--signal-hi, #FF6E38); }
+.onboarding-modal .services-step .btn-secondary:hover:not(:disabled) { background: var(--l4); }
+.onboarding-modal .services-step :is(.btn-primary, .btn-secondary):active:not(:disabled) { transform: translate(3px, 3px); box-shadow: none; }
+.onboarding-modal .services-step .btn-primary:disabled { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
+.onboarding-modal .services-step .btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 34px; margin-top: 24px; padding: 0 14px; background: transparent; border: 1px solid transparent; color: var(--ink-2); font-family: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.onboarding-modal .services-step .btn-ghost:hover:not(:disabled) { background: var(--l3); color: var(--ink); }
+.onboarding-modal .services-step .ob-service { padding: 12px 14px; background: var(--l3); border: 1px solid var(--in-edge); box-shadow: var(--sh-seg); display: flex; flex-direction: column; gap: 0; }
+.onboarding-modal .services-step .ob-service > * + * { margin-top: 10px; }
+.onboarding-modal .services-step .ob-service > .field-label + * { margin-top: 7px; }
+.onboarding-modal .services-step .ob-service > .api-key-input + .model-dropdown-wrapper { margin-top: 7px; }
+.onboarding-modal .services-step .os-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.onboarding-modal .services-step .os-title { font-size: var(--fs-row); font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+.onboarding-modal .services-step .field-label { display: block; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 700; letter-spacing: .14em; line-height: 1.3; text-transform: uppercase; color: var(--ink-3); }
+.onboarding-modal .services-step .api-key-input { width: 100%; height: 36px; min-height: 36px; background: var(--l3); border: 1px solid var(--in-edge); border-radius: 0; padding: 0 11px; font-family: var(--font-mono); font-size: 12px; letter-spacing: 0; color: var(--ink); outline: none; box-shadow: none; transition: background .1s ease, border-color .1s ease; }
+.onboarding-modal .services-step .api-key-input:hover { background: var(--l4); }
+.onboarding-modal .services-step .api-key-input:focus { border-color: var(--signal); outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.onboarding-modal .services-step .api-key-input::placeholder { color: var(--ink-3); }
+.onboarding-modal .services-step .api-key-input.error { border-color: var(--error-text); }
+.onboarding-modal .services-step .ob-service-note { display: flex; align-items: center; gap: 8px; padding: 9px 11px; background: var(--ok-bg); border: 1px solid var(--ok); color: var(--ok-text); font-size: 12px; line-height: 1.45; margin: 0; }
+.onboarding-modal .services-step .ob-service-note svg { flex: none; }
+.onboarding-modal .services-step .provider-note { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink-3); }
+.onboarding-modal .services-step .provider-note.error { align-items: flex-start; color: var(--error-text); }
+.onboarding-modal .services-step .provider-error { display: flex; flex-direction: column; gap: 4px; }
+.onboarding-modal .services-step .provider-help { margin: 0; font-size: var(--fs-desc); color: var(--ink-3); line-height: 1.45; }
+.onboarding-modal .services-step .provider-help a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; }
+.onboarding-modal .services-step .provider-help a:hover { color: var(--ink); }
+.onboarding-modal .services-step .field-hint { margin: 0; font-size: var(--fs-desc); color: var(--ink-3); line-height: 1.45; }
+.onboarding-modal .services-step .ob-privacy { text-align: center; }
+.onboarding-modal .services-step :is(.dropdown-trigger, .model-dropdown-trigger) { width: 100%; height: 36px; min-height: 36px; padding: 0 11px; border: 1px solid var(--in-edge); border-radius: 0; background: var(--l3); color: var(--ink); font-family: inherit; font-size: 13px; box-shadow: none; }
+.onboarding-modal .services-step :is(.dropdown-trigger, .model-dropdown-trigger):hover:not(:disabled) { background: var(--l4); }
+.onboarding-modal .services-step :is(.dropdown-trigger, .model-dropdown-trigger):focus-visible { border-color: var(--signal); outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.onboarding-modal .services-step :is(.dropdown-trigger, .model-dropdown-trigger):disabled { opacity: .5; cursor: not-allowed; }
+.onboarding-modal .services-step .trigger-placeholder { color: var(--ink-3); }
+.onboarding-modal .services-step .model-dropdown-wrapper { display: flex; gap: 6px; align-items: stretch; }
+.onboarding-modal .services-step .model-dropdown-wrapper > .btn { flex: 0 0 36px; width: 36px; height: 36px; min-height: 36px; padding: 0; }
+.onboarding-modal .services-step .ui-switch { flex: 0 0 44px; width: 44px; height: 24px; padding: 3px; border: 1px solid var(--act-edge); border-radius: 0; background: var(--signal); box-shadow: var(--sh-btn); }
+.onboarding-modal .services-step .ui-switch::before { display: none; }
+.onboarding-modal .services-step .ui-switch[data-state='unchecked'] { border-color: var(--in-edge); background: var(--l3); }
+.onboarding-modal .services-step .ui-switch-thumb { width: 16px; height: 16px; border-radius: 0; background: var(--on-signal); box-shadow: none; }
+.onboarding-modal .services-step .ui-switch[data-state='unchecked'] .ui-switch-thumb { transform: none; background: var(--ink-2); }
+.onboarding-modal .services-step .ui-switch[data-state='checked'] .ui-switch-thumb { transform: translateX(20px); }
+.onboarding-modal .services-step details.adv-details { border: 1px solid var(--hairline); background: var(--l1); padding: 0 12px; }
+.onboarding-modal .services-step details.adv-details > summary { cursor: pointer; padding: 10px 0; font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-2); font-weight: 700; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+.onboarding-modal .services-step details.adv-details > summary::-webkit-details-marker { display: none; }
+.onboarding-modal .services-step details.adv-details > summary::after { content: "+"; font-size: 13px; color: var(--ink-3); }
+.onboarding-modal .services-step details.adv-details[open] > summary::after { content: "−"; }
+.onboarding-modal .services-step details.adv-details[open] { padding-bottom: 14px; }
+.onboarding-modal .services-step .context-size-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.onboarding-modal .services-step .context-size-label { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+.onboarding-modal .services-step .context-size-value { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; color: var(--signal-text); background: var(--l3); border: 1px solid var(--in-edge); padding: 2px 8px; min-width: 56px; text-align: center; }
+.onboarding-modal .services-step .context-size-slider-row { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.onboarding-modal .services-step .context-size-ticks { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 9px; color: var(--ink-3); letter-spacing: .04em; }
+.onboarding-modal .services-step .context-size-note { margin: 10px 0 0; font-size: var(--fs-desc); color: var(--ink-3); line-height: 1.45; }
+.onboarding-modal .services-step input[type='range'] { height: 20px; }
+.onboarding-modal .services-step input[type='range']::-webkit-slider-runnable-track { height: 4px; background: linear-gradient(to right, var(--signal) 0 var(--settings-slider-fill-position), var(--l4) var(--settings-slider-fill-position) 100%); }
+.onboarding-modal .services-step input[type='range']::-webkit-slider-thumb { width: 12px; height: 20px; margin-top: -8px; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); }
+.onboarding-modal .services-step input[type='range']::-moz-range-progress { height: 4px; background: var(--signal); }
+.onboarding-modal .services-step input[type='range']::-moz-range-thumb { width: 12px; height: 20px; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); }
+
+/* V34-T1 V3.4 onboarding width and welcome body (docs/design/modora-v3.4.html). */
+.modal.ob.onboarding-modal { width: min(544px, 100%); }
+.onboarding-modal > .ob-body.ob-welcome { padding: 20px 22px 22px; gap: 18px; }

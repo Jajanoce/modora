@@ -1,6 +1,5 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
-	import { pop } from '$lib/utils/motion';
 
 	interface Props {
 		message: string | null;
@@ -33,7 +32,6 @@
 		class:error={variant === 'error'}
 		role={variant === 'error' ? 'alert' : 'status'}
 		aria-live={variant === 'error' ? 'assertive' : 'polite'}
-		transition:pop
 		onpointerenter={() => (hovered = true)}
 		onpointerleave={() => (hovered = false)}
 		onfocusin={() => (focused = true)}
@@ -48,24 +46,28 @@
 {/if}
 
 <style>
+	@keyframes tIn {
+		from { opacity: 0; transform: translateY(-8px); }
+		to { opacity: 1; transform: none; }
+	}
+
 	.toast {
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 9px;
 		max-width: 100%;
-		padding: 0.25rem 0.25rem 0.25rem 0.875rem;
-		border-radius: var(--radius-lg);
-		background: var(--t3-surface-overlay);
-		color: var(--text-primary);
-		font-size: 14px;
-		line-height: 20px;
-		box-shadow: var(--popup-shadow);
+		padding: 9px 13px;
+		border: 1px solid var(--edge);
+		background: var(--l2);
+		color: var(--ink);
+		font-size: 12px;
+		box-shadow: var(--sh-btn);
 		pointer-events: auto;
+		animation: tIn 0.2s ease both;
 	}
 
 	.toast.error {
-		background: var(--t3-error-surface);
-		color: var(--t3-error-foreground);
+		border-color: var(--danger);
 	}
 
 	.toast :global(svg) {
@@ -74,11 +76,21 @@
 
 	.toast-text {
 		flex: 1;
-		padding: 0.375rem 0;
 		overflow-wrap: anywhere;
 	}
 
-	.toast-dismiss {
-		color: inherit;
+	.toast .toast-dismiss {
+		width: 24px;
+		height: 24px;
+		min-height: 24px;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--ink-2);
+		box-shadow: none;
+	}
+
+	@media (pointer: coarse) {
+		.toast .toast-dismiss { width: 44px; height: 44px; min-height: 44px; }
 	}
 </style>

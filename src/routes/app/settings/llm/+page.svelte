@@ -32,12 +32,18 @@
 	autoFetchLocalModels(visionState);
 </script>
 
-<div class="page">
+<div class="page llm-page z-settings-services">
 	<header class="page-header">
 		<h2>LLM Model</h2>
-		<p>Configure the chat model and provider settings.</p>
+		<p>Language model used for chat and for vision.</p>
 	</header>
 
-	<LlmSettings {state} />
-	<LlmSettings state={visionState} />
+	<div class="llm-sections settings-columns">
+		<LlmSettings {state} />
+		<LlmSettings state={visionState} />
+	</div>
 </div>
+
+<style>
+	.llm-sections { gap: 30px 28px; }
+</style>

@@ -265,9 +265,9 @@
 								? `Last turn ${date(session.endedAt)}`
 								: 'No turns recorded'}
 						</p>
-						{#if session.keyTopics.length}<p class="metadata">
-								Topics: {session.keyTopics.join(', ')}
-							</p>{/if}{#if session.emotionalArc}<p>{session.emotionalArc}</p>{/if}
+						{#if session.keyTopics.length}<div class="topic-chips">
+								{#each session.keyTopics as topic}<span class="tagchip">{topic}</span>{/each}
+							</div>{/if}{#if session.emotionalArc}<p>{session.emotionalArc}</p>{/if}
 					</li>{/each}
 			</ul>
 		</SettingsSection>
@@ -372,119 +372,56 @@
 </div>
 
 <style>
-	.memory-inspector {
-		display: flex;
-		flex-direction: column;
-		gap: 1rem;
-		padding-bottom: 1rem;
-	}
-	.memory-inspector > :global(*) {
-		flex-shrink: 0;
-	}
+	.memory-inspector { display: flex; flex-direction: column; gap: 24px; min-width: 0; padding-bottom: 1rem; }
+	.memory-inspector > :global(*) { flex-shrink: 0; }
 	.selection-notice {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.75rem;
-		align-items: center;
-		justify-content: space-between;
-		font-size: 0.875rem;
-		color: var(--text-secondary);
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px;
+		border: 1px solid var(--hairline); border-left: 3px solid var(--color-signal); background: var(--l1);
+		color: var(--ink-2); font-size: 12.5px; line-height: 1.5;
 	}
-	.filters {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 1rem;
+	.filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; min-width: 0; }
+	.memory-inspector .filters > label,
+	.memory-inspector form > label {
+		display: flex; flex-direction: column; gap: 7px; min-width: 0; margin: 0;
+		color: var(--ink-3); font: 400 10px/1.3 var(--font-display); letter-spacing: 0.15em; text-transform: uppercase;
 	}
-	.filters > label {
-		flex: 1 1 200px;
-		min-width: 0;
+	.memory-inspector form { display: flex; flex-direction: column; gap: 14px; align-items: flex-start; min-width: 0; }
+	.memory-inspector form > label { align-self: stretch; }
+	.memory-inspector form .filters > label > span {
+		align-self: flex-start; padding: 2px 9px; border: 1px solid var(--in-edge); border-radius: 0;
+		background: var(--l3); color: var(--ink); font: 700 11.5px/1.5 var(--font-display); letter-spacing: 0;
 	}
-	label {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		margin-bottom: 1rem;
-		color: var(--text-secondary);
-		font-size: 0.875rem;
-		font-weight: 500;
+	input[type='range'] { width: 100%; accent-color: var(--accent); min-height: 32px; }
+	.records { list-style: none; margin: 0; padding: 0; }
+	.records li { display: flex; flex-direction: column; gap: 6px; padding: 11px 0; border-bottom: 1px solid var(--hairline); min-width: 0; }
+	.records li:last-child { border-bottom: 0; }
+	.records h4 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 500; line-height: 1.4; }
+	.fact-content { margin: 0; color: var(--ink); font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+	.metadata, time { color: var(--ink-3); font: 400 11.5px/1.45 var(--font-display); }
+	.metadata { margin: 0; }
+	.record-footer, .confirm, .pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+	.record-footer { justify-content: space-between; gap: 12px; }
+	.confirm { font-size: 12px; color: var(--ink-2); }
+	.record-footer :global(.btn), .selection-notice :global(.btn), .pagination :global(.btn) {
+		height: 30px; min-height: 30px; padding: 0 10px; font-size: 11.5px;
 	}
-	input[type='range'] {
-		width: 100%;
-		accent-color: var(--accent);
-		min-height: 32px;
+	.pagination { padding-top: 4px; font-size: 11.5px; }
+	.pagination > span { flex: 1 1 180px; color: var(--ink-3); font-family: var(--font-display); }
+	.memory-inspector .empty {
+		margin: 0; padding: 22px 16px; border: 1px dashed var(--in-edge); border-radius: 0;
+		color: var(--ink-3); font: 400 12.5px/1.5 var(--font-ui); text-align: center;
 	}
-	.records {
-		list-style: none;
-		margin: 0;
-		padding: 0;
+	.notice, .error { margin: 0; padding: 10px 14px; border: 1px solid var(--hairline); border-radius: 0; font: 600 12px/1.45 var(--font-ui); }
+	.notice { border-left: 3px solid var(--ok); background: var(--l1); color: var(--ink-2); }
+	.error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border-left: 3px solid var(--danger); background: var(--color-error-bg); color: var(--color-error-text); }
+	dl { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 8px 18px; margin: 0; font-size: 12.5px; }
+	dt { padding-top: 2px; color: var(--ink-3); font: 400 10px/1.4 var(--font-display); letter-spacing: 0.12em; text-transform: uppercase; }
+	dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+	.topic-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+	.tagchip {
+		display: inline-flex; align-items: center; padding: 3px 7px; border: 1px solid var(--in-edge); border-radius: 0;
+		background: var(--l3); color: var(--ink-2); font: 400 9.5px/1.2 var(--font-display); letter-spacing: 0.1em;
+		text-transform: uppercase; white-space: nowrap;
 	}
-	.records li {
-		padding: 1rem 0;
-		border-bottom: 1px solid var(--border-subtle);
-	}
-	.records li:last-child {
-		border-bottom: 0;
-		padding-bottom: 0;
-	}
-	.records h4 {
-		font-size: 0.875rem;
-		margin: 0;
-	}
-	.fact-content {
-		margin: 0 0 0.5rem;
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-	}
-	.metadata,
-	time {
-		color: var(--text-secondary);
-		font-size: 0.75rem;
-	}
-	.metadata {
-		margin: 0.5rem 0;
-	}
-	.record-footer,
-	.confirm,
-	.pagination {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	.record-footer {
-		justify-content: space-between;
-	}
-	.confirm {
-		font-size: 0.8125rem;
-	}
-	.pagination {
-		font-size: 0.8125rem;
-	}
-	.pagination > span {
-		flex: 1 1 180px;
-	}
-	.empty {
-		color: var(--text-secondary);
-		font-size: 0.875rem;
-		padding: 1rem 0;
-	}
-	.notice {
-		color: var(--text-primary);
-	}
-	.error {
-		color: var(--color-error);
-	}
-	dl {
-		display: grid;
-		grid-template-columns: minmax(100px, 1fr) 2fr;
-		gap: 0.75rem;
-		font-size: 0.875rem;
-	}
-	dt {
-		color: var(--text-secondary);
-	}
-	dd {
-		margin: 0;
-		overflow-wrap: anywhere;
-	}
+	@media (max-width: 640px) { .filters { grid-template-columns: minmax(0, 1fr); } }
 </style>

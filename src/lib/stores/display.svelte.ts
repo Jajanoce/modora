@@ -6,6 +6,7 @@ import {
 	CAMERA_DEFAULTS,
 	CAMERA_LIMITS,
 	DEFAULT_CHAT_DISPLAY_MODE,
+	DEFAULT_CHAT_WINDOW_SPLIT,
 	DEFAULT_SIDEBAR_POSITION,
 	DEFAULT_TYPING_INDICATOR_DELAY_MS,
 	DEFAULT_WAIT_TONE_ENABLED,
@@ -15,6 +16,7 @@ import {
 	type CameraSettings,
 	type CameraProfile,
 	type ChatDisplayMode,
+	type ChatWindowSplit,
 	type SidebarPosition,
 	type TextRevealSpeed,
 	type ChatBarAlignment
@@ -22,6 +24,7 @@ import {
 import { parseDisplaySettings, sanitizeCamera } from './display-parser';
 import {
 	resetChatDisplay as computeResetChatDisplay,
+	resetChatDisplayDefaults as computeResetChatDisplayDefaults,
 	setChatDisplayMode as computeSetChatDisplayMode,
 	setSidebarPosition as computeSetSidebarPosition
 } from './display-store-logic';
@@ -39,11 +42,12 @@ import {
 
 const STORAGE_KEY = STORAGE_INVENTORY.localStorage.display;
 
-export type { CameraSettings, CameraProfile, ChatDisplayMode, SidebarPosition, TextRevealSpeed, ChatBarAlignment };
+export type { CameraSettings, CameraProfile, ChatDisplayMode, ChatWindowSplit, SidebarPosition, TextRevealSpeed, ChatBarAlignment };
 export {
 	CAMERA_DEFAULTS,
 	CAMERA_LIMITS,
 	DEFAULT_CHAT_DISPLAY_MODE,
+	DEFAULT_CHAT_WINDOW_SPLIT,
 	DEFAULT_SIDEBAR_POSITION,
 	DEFAULT_TYPING_INDICATOR_DELAY_MS,
 	DEFAULT_WAIT_TONE_ENABLED,
@@ -70,6 +74,7 @@ function createDisplayStore() {
 
 	// Chat display mode and sidebar docking
 	let chatDisplayMode = $state<ChatDisplayMode>(DEFAULT_CHAT_DISPLAY_MODE);
+	let chatWindowSplit = $state<ChatWindowSplit>(DEFAULT_CHAT_WINDOW_SPLIT);
 	let sidebarPosition = $state<SidebarPosition>(DEFAULT_SIDEBAR_POSITION);
 	// Optional delay before the typing indicator appears
 	let typingIndicatorDelayMs = $state(DEFAULT_TYPING_INDICATOR_DELAY_MS);
@@ -92,6 +97,7 @@ function createDisplayStore() {
 		sceneBackground = parsed.sceneBackground;
 		void refreshStoredImage();
 		chatDisplayMode = parsed.chatDisplayMode;
+		chatWindowSplit = parsed.chatWindowSplit;
 		sidebarPosition = parsed.sidebarPosition;
 		typingIndicatorDelayMs = parsed.typingIndicatorDelayMs;
 		waitToneEnabled = parsed.waitToneEnabled;
@@ -122,6 +128,7 @@ function createDisplayStore() {
 					lipSyncIntensity,
 					sceneBackground: $state.snapshot(sceneBackground),
 					chatDisplayMode,
+					chatWindowSplit,
 					sidebarPosition,
 					typingIndicatorDelayMs,
 					waitToneEnabled,
@@ -221,6 +228,7 @@ function createDisplayStore() {
 		save();
 	}
 
+	// Preserve the existing Settings action until the Display route adopts the V3 reset.
 	function resetChatDisplay() {
 		const next = computeResetChatDisplay();
 		chatDisplayMode = next.chatDisplayMode;
@@ -229,6 +237,18 @@ function createDisplayStore() {
 		waitToneEnabled = DEFAULT_WAIT_TONE_ENABLED;
 		textRevealSpeed = DEFAULT_TEXT_REVEAL_SPEED;
 		chatBarAlignment = DEFAULT_CHAT_BAR_ALIGNMENT;
+		save();
+	}
+
+	function resetChatDisplayDefaults() {
+		({ chatDisplayMode, sidebarPosition, textRevealSpeed, chatWindowSplit } = computeResetChatDisplayDefaults());
+		save();
+	}
+
+	function setChatWindowSplit(split: ChatWindowSplit) {
+		// Runtime guard matching the parser: invalid values never reach storage.
+		if (split !== 'full' && split !== '50-50' && split !== '70-30') return;
+		chatWindowSplit = split;
 		save();
 	}
 
@@ -286,6 +306,9 @@ function createDisplayStore() {
 		get chatDisplayMode() {
 			return chatDisplayMode;
 		},
+		get chatWindowSplit() {
+			return chatWindowSplit;
+		},
 		get sidebarPosition() {
 			return sidebarPosition;
 		},
@@ -311,6 +334,8 @@ function createDisplayStore() {
 		setChatDisplayMode,
 		setSidebarPosition,
 		resetChatDisplay,
+		resetChatDisplayDefaults,
+		setChatWindowSplit,
 		setTypingIndicatorDelayMs,
 		setWaitToneEnabled,
 		setTextRevealSpeed,

@@ -6,7 +6,7 @@
 	const state = createTtsSettingsState();
 </script>
 
-<div class="page">
+<div class="page z-settings-services">
 	<header class="page-header">
 		<h2>Text-to-Speech</h2>
 		<p>Configure the voice provider and speech settings.</p>

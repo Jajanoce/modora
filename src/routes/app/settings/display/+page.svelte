@@ -2,17 +2,17 @@
 	import { onMount } from 'svelte';
 	import { getColorMode, setColorMode, type ColorMode } from '$lib/utils/color-mode';
 	let colorMode = $state<ColorMode>('system');
-	const colorModes: { value: ColorMode; label: string; icon: string }[] = [
-		{ value: 'system', label: 'System', icon: 'monitor' },
-		{ value: 'light', label: 'Light', icon: 'sun' },
-		{ value: 'dark', label: 'Dark', icon: 'moon' }
+	const colorModes: { value: ColorMode; label: string }[] = [
+		{ value: 'system', label: 'System' },
+		{ value: 'light', label: 'Light' },
+		{ value: 'dark', label: 'Dark' }
 	];
 	onMount(() => { colorMode = getColorMode(); });
 
 	import SegmentedControl from '$lib/components/ui/SegmentedControl.svelte';
 	import Switch from '$lib/components/ui/Switch.svelte';
 	import SettingsSection from '$lib/components/settings/SettingsSection.svelte';
-	import { Button } from '$lib/components/ui';
+	import { Button, Icon } from '$lib/components/ui';
 	import { wakeLockStore } from '$lib/stores/wake-lock.svelte';
 	import { rangeProgress } from '$lib/utils/range-progress';
 	import {
@@ -67,44 +67,40 @@
 	);
 </script>
 
-<div class="display-page">
-	<header class="page-header"><h2>Display</h2><p>Choose your appearance and how conversations appear on screen.</p></header>
-	<SettingsSection title="Appearance">
-		<div class="setting-row">
-			<div class="setting-info"><span class="setting-label">Color theme</span><span class="setting-desc">Choose a theme or follow your device's appearance.</span></div>
-			<SegmentedControl label="Color theme" options={colorModes} value={colorMode} onchange={(value) => { colorMode = value; setColorMode(value); }} compact />
+<div class="display-page z-settings-detail">
+	<header class="page-header"><h2>Display</h2><p>Theme, chat presentation and small behaviors.</p></header>
+	<SettingsSection title="Appearance" full>
+		<div class="setting-row opt-row">
+			<div class="setting-info"><span class="setting-label">Color mode</span><span class="setting-desc">Changes the whole app. <strong>System</strong> follows your operating system; try <strong>Light</strong> to see the Day palette.</span></div>
+			<SegmentedControl label="Color mode" options={colorModes} value={colorMode} onchange={(value) => { colorMode = value; setColorMode(value); }} compact />
 		</div>
 	</SettingsSection>
-	<SettingsSection title="Chat display">
-		{#snippet actions()}<Button variant="ghost" size="sm" onclick={() => displayStore.resetChatDisplay()}>Reset to defaults</Button>{/snippet}
-		<div class="setting-row">
+	<SettingsSection title="Chat display" full>
+		{#snippet actions()}<Button variant="ghost" size="sm" onclick={() => displayStore.resetChatDisplayDefaults()}><Icon name="rotate" size={14} />Reset to defaults</Button>{/snippet}
+		<div class="setting-row opt-row">
 			<div class="setting-info"><span class="setting-label">Conversation layout</span><span class="setting-desc">Show replies beside your companion or in a docked chat window.</span></div>
 			<SegmentedControl label="Chat display mode" options={modes} value={displayStore.chatDisplayMode} onchange={displayStore.setChatDisplayMode} compact />
 		</div>
-		{#if sidebarActive}
-			<div class="setting-row">
-				<div class="setting-info"><span class="setting-label">Dock side</span><span class="setting-desc">Dock beside the avatar on wide screens, or below it on small screens.</span></div>
-				<SegmentedControl label="Chat window dock side" options={positions} value={displayStore.sidebarPosition} onchange={displayStore.setSidebarPosition} compact />
-			</div>
-		{:else}
-			<div class="setting-row">
-				<div class="setting-info"><span class="setting-label">Input bar alignment</span><span class="setting-desc">Where the input bar sits along the bottom edge.</span></div>
-				<SegmentedControl label="Floating bar alignment" options={alignments} value={displayStore.chatBarAlignment} onchange={displayStore.setChatBarAlignment} compact />
-			</div>
-		{/if}
-		<div class="setting-row">
+		<div class="setting-row opt-row">
+			<div class="setting-info"><span class="setting-label">Dock side</span><span class="setting-desc">Dock beside the avatar on wide screens, or below it on small screens.</span></div>
+			<SegmentedControl label="Chat window dock side" options={positions} value={displayStore.sidebarPosition} onchange={displayStore.setSidebarPosition} compact />
+		</div>
+		<div class="setting-row opt-row">
 			<div class="setting-info"><span class="setting-label">Text reveal</span><span class="setting-desc">How quickly replies appear. Off shows the full response immediately.</span></div>
 			<SegmentedControl label="Text reveal speed" options={revealSpeeds} value={displayStore.textRevealSpeed} onchange={displayStore.setTextRevealSpeed} compact />
 		</div>
 	</SettingsSection>
 	<SettingsSection title="Typing indicator">
-		<div class="setting-row">
+		<div class="setting-row switch-row">
 			<div class="setting-info"><span class="setting-label">Wait tone</span><span class="setting-desc">Soft audio ping while the typing indicator is visible.</span></div>
-			<Switch label="Wait tone" checked={displayStore.waitToneEnabled} onchange={displayStore.setWaitToneEnabled} />
+			<span class="switch-control">
+				<span class="toggle-state" class:on={displayStore.waitToneEnabled} aria-hidden="true">{displayStore.waitToneEnabled ? 'ON' : 'OFF'}</span>
+				<Switch label="Wait tone" checked={displayStore.waitToneEnabled} onchange={displayStore.setWaitToneEnabled} />
+			</span>
 		</div>
-		<div class="setting-row">
+		<div class="setting-row delay-row">
 			<div class="setting-info"><span class="setting-label">Delay</span><span class="setting-desc">Wait before the typing dots appear.</span></div>
-			<div class="delay-input-container">
+			<div class="delay-ctrl">
 				<button class="btn btn-secondary btn-icon" aria-label="Decrease typing delay" onclick={() => stepDelay(-0.1)} disabled={displayStore.typingIndicatorDelayMs <= 0}>−</button>
 				<input type="number" class="delay-input settings-field" aria-label="Typing indicator delay in seconds" min="0" max="10" step="0.1" value={(displayStore.typingIndicatorDelayMs / 1000).toFixed(1)} oninput={(e) => { const v = parseFloat(e.currentTarget.value); if (!Number.isNaN(v)) displayStore.setTypingIndicatorDelayMs(v * 1000); }} />
 				<span class="delay-unit">s</span>
@@ -113,7 +109,7 @@
 		</div>
 	</SettingsSection>
 	<SettingsSection title="Behavior">
-		<div class="setting-row">
+		<div class="setting-row switch-row">
 			<div class="setting-info">
 				<span class="setting-label">Keep screen awake</span>
 				<span class="setting-desc">Keep the display on while Modora is visible. This can use more battery.</span>
@@ -125,22 +121,28 @@
 					{:else}Off. Your normal display timeout applies.{/if}
 				</span>
 			</div>
-			<Switch label="Keep screen awake" checked={displayStore.keepScreenAwake} onchange={displayStore.setKeepScreenAwake} disabled={wakeLockStore.status === 'unsupported' && !displayStore.keepScreenAwake} />
+			<span class="switch-control">
+				<span class="toggle-state" class:on={displayStore.keepScreenAwake} aria-hidden="true">{displayStore.keepScreenAwake ? 'ON' : 'OFF'}</span>
+				<Switch label="Keep screen awake" checked={displayStore.keepScreenAwake} onchange={displayStore.setKeepScreenAwake} disabled={wakeLockStore.status === 'unsupported' && !displayStore.keepScreenAwake} />
+			</span>
 		</div>
-		{#if displayStore.keepScreenAwake && wakeLockStore.status === 'inactive'}<Button variant="secondary" size="sm" onclick={() => wakeLockStore.retry()}>Try again</Button>{/if}
-		<div class="setting-row">
+		{#if displayStore.keepScreenAwake && wakeLockStore.status === 'inactive'}<div class="btn-row"><Button variant="secondary" size="sm" onclick={() => wakeLockStore.retry()}>Try again</Button></div>{/if}
+		<div class="setting-row switch-row">
 			<div class="setting-info">
 				<span class="setting-label">Mood expressions</span>
 				<span class="setting-desc">Her face reflects her current mood. Turn this off if your model's expressions read too strong.</span>
 			</div>
-			<Switch label="Mood expressions" checked={displayStore.moodExpressions} onchange={displayStore.setMoodExpressions} />
+			<span class="switch-control">
+				<span class="toggle-state" class:on={displayStore.moodExpressions} aria-hidden="true">{displayStore.moodExpressions ? 'ON' : 'OFF'}</span>
+				<Switch label="Mood expressions" checked={displayStore.moodExpressions} onchange={displayStore.setMoodExpressions} />
+			</span>
 		</div>
-		<div class="setting-row">
+		<div class="setting-row switch-row range-row">
 			<div class="setting-info">
 				<label class="setting-label" for="mouth-movement">Mouth movement</label>
 				<span class="setting-desc">How far her mouth opens when she talks. Lower it if your model's mouth opens too wide, raise it if it barely moves.</span>
 			</div>
-			<div class="range-control">
+			<div class="range-line">
 				<input
 					id="mouth-movement"
 					type="range" use:rangeProgress={displayStore.lipSyncIntensity}
@@ -152,62 +154,37 @@
 					aria-valuetext={mouthLabel}
 					oninput={(e) => displayStore.setLipSyncIntensity(parseFloat(e.currentTarget.value))}
 				/>
-				<span class="range-value" aria-hidden="true">{mouthLabel}</span>
+				<span class="slider-val" aria-hidden="true">{mouthLabel}</span>
 			</div>
 		</div>
-		<div class="setting-row">
+		<div class="setting-row switch-row">
 			<div class="setting-info">
 				<span class="setting-label">Personalized moments</span>
 				<span class="setting-desc">Let her write anniversary and story moments from what you have shared, in your language. Off plays the built-in scenes.</span>
 			</div>
-			<Switch label="Personalized moments" checked={displayStore.generatedMoments} onchange={displayStore.setGeneratedMoments} />
+			<span class="switch-control">
+				<span class="toggle-state" class:on={displayStore.generatedMoments} aria-hidden="true">{displayStore.generatedMoments ? 'ON' : 'OFF'}</span>
+				<Switch label="Personalized moments" checked={displayStore.generatedMoments} onchange={displayStore.setGeneratedMoments} />
+			</span>
 		</div>
 	</SettingsSection>
+	{#if !sidebarActive}
+		<SettingsSection title="Floating bar" full>
+			{#snippet actions()}<span class="section-meta">IMMERSIVE ONLY</span>{/snippet}
+			<div class="setting-row opt-row">
+				<div class="setting-info"><span class="setting-label">Input bar alignment</span><span class="setting-desc">Where the input bar sits along the bottom edge.</span></div>
+				<SegmentedControl label="Floating bar alignment" options={alignments} value={displayStore.chatBarAlignment} onchange={displayStore.setChatBarAlignment} compact />
+			</div>
+		</SettingsSection>
+	{/if}
 </div>
 
 <style>
-	.delay-input-container {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
+	.display-page.z-settings-detail .delay-ctrl button[aria-label='Decrease typing delay'] {
+		margin-right: 12px;
 	}
-
-	.delay-input {
-		width: 3.5rem;
-		padding: 0.35rem 0.5rem;
-
-		text-align: center;
-		appearance: textfield;
-		-moz-appearance: textfield;
-	}
-
-	.delay-input::-webkit-outer-spin-button,
-	.delay-input::-webkit-inner-spin-button {
-		-webkit-appearance: none;
-	}
-
-	.range-control {
-		display: flex;
-		align-items: center;
-		gap: 0.6rem;
-		width: 240px;
-		max-width: 100%;
-	}
-
-	@media (max-width: 640px) {
-		.range-control { width: 100%; }
-	}
-
-	.range-value {
-		min-width: 3.5rem;
-		font-size: 0.8rem;
-		font-variant-numeric: tabular-nums;
-		text-align: right;
-		color: var(--text-secondary);
-	}
-
-	.delay-unit {
-		font-size: 0.8rem;
-		color: var(--text-secondary);
+	.display-page.z-settings-detail .delay-ctrl button[aria-label='Decrease typing delay']:disabled {
+		opacity: 1;
+		box-shadow: var(--sh-btn);
 	}
 </style>

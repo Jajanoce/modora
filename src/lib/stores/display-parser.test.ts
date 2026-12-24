@@ -12,7 +12,8 @@ import {
 	DEFAULT_TYPING_INDICATOR_DELAY_MS,
 	DEFAULT_WAIT_TONE_ENABLED,
 	DEFAULT_TEXT_REVEAL_SPEED,
-	DEFAULT_CHAT_BAR_ALIGNMENT
+	DEFAULT_CHAT_BAR_ALIGNMENT,
+	REVEAL_SPEED_MS
 } from './display-types.ts';
 
 test('returns defaults for null input', () => {
@@ -20,8 +21,10 @@ test('returns defaults for null input', () => {
 	assert.deepEqual(result.camera, CAMERA_DEFAULTS);
 	assert.deepEqual(result.overlayCamera, CAMERA_DEFAULTS);
 	assert.equal(result.physicsIntensity, PHYSICS_INTENSITY_DEFAULT);
-	assert.equal(result.chatDisplayMode, DEFAULT_CHAT_DISPLAY_MODE);
-	assert.equal(result.sidebarPosition, DEFAULT_SIDEBAR_POSITION);
+	assert.equal(result.chatDisplayMode, 'sidebar');
+	assert.equal(result.sidebarPosition, 'right');
+	assert.equal(result.textRevealSpeed, 'normal');
+	assert.equal(result.chatWindowSplit, '70-30');
 	assert.equal(result.waitToneEnabled, DEFAULT_WAIT_TONE_ENABLED);
 	assert.equal(result.typingIndicatorDelayMs, DEFAULT_TYPING_INDICATOR_DELAY_MS);
 });
@@ -31,7 +34,7 @@ test('returns defaults for invalid JSON string', () => {
 	console.warn = () => {};
 	try {
 		const result = parseDisplaySettings('not-json');
-		assert.equal(result.chatDisplayMode, DEFAULT_CHAT_DISPLAY_MODE);
+		assert.equal(result.chatDisplayMode, 'bubble');
 		assert.equal(result.sidebarPosition, DEFAULT_SIDEBAR_POSITION);
 	} finally {
 		console.warn = originalWarn;
@@ -81,15 +84,23 @@ test('falls back to defaults for missing fields', () => {
 	assert.deepEqual(result.camera, CAMERA_DEFAULTS);
 	assert.deepEqual(result.overlayCamera, CAMERA_DEFAULTS);
 	assert.equal(result.physicsIntensity, PHYSICS_INTENSITY_DEFAULT);
-	assert.equal(result.chatDisplayMode, DEFAULT_CHAT_DISPLAY_MODE);
+	assert.equal(result.chatDisplayMode, 'bubble');
+	assert.equal(result.chatWindowSplit, '70-30');
 	assert.equal(result.sidebarPosition, DEFAULT_SIDEBAR_POSITION);
 	assert.equal(result.waitToneEnabled, DEFAULT_WAIT_TONE_ENABLED);
 	assert.equal(result.typingIndicatorDelayMs, DEFAULT_TYPING_INDICATOR_DELAY_MS);
 });
 
-test('ignores invalid chat display mode values', () => {
-	const result = parseDisplaySettings({ chatDisplayMode: 'floating' });
-	assert.equal(result.chatDisplayMode, DEFAULT_CHAT_DISPLAY_MODE);
+test('keeps the legacy layout fallback without losing independent valid fields', () => {
+	for (const chatDisplayMode of ['floating', {}, null, undefined]) {
+		const result = parseDisplaySettings({ chatDisplayMode, chatWindowSplit: 'full',
+			sidebarPosition: 'left', textRevealSpeed: 'fast', keepScreenAwake: true });
+		assert.equal(result.chatDisplayMode, 'bubble');
+		assert.equal(result.chatWindowSplit, 'full');
+		assert.equal(result.sidebarPosition, 'left');
+		assert.equal(result.textRevealSpeed, 'fast');
+		assert.equal(result.keepScreenAwake, true);
+	}
 });
 
 test('ignores invalid sidebar position values', () => {
@@ -266,8 +277,62 @@ test('generated moments default on and only an explicit false turns them off', (
 	assert.equal(parseDisplaySettings(JSON.stringify({ generatedMoments: false })).generatedMoments, false);
 });
 
-test('retired off mode becomes immersive', () => {
-	assert.equal(parseDisplaySettings({ chatDisplayMode: 'off' }).chatDisplayMode, 'bubble');
+test('legacy layouts keep their meaning and gain the split default', () => {
+	for (const [legacy, mode] of [['off', 'bubble'], ['both', 'sidebar']]) {
+		const result = parseDisplaySettings(JSON.stringify({ chatDisplayMode: legacy,
+			chatWindowLayout: 'floating', cameraDistance: 1, sidebarPosition: 'left', textRevealSpeed: 'slow' }));
+		assert.equal(result.chatDisplayMode, mode);
+		assert.equal(result.chatWindowSplit, '70-30');
+		assert.equal(result.sidebarPosition, 'left');
+		assert.equal(result.textRevealSpeed, 'slow');
+		assert.equal(result.camera.zoom, 2);
+		assert.deepEqual(result.overlayCamera, result.camera);
+	}
+});
+
+test('saved valid Chat Display values round trip without changing reveal cadence', () => {
+	assert.deepEqual(REVEAL_SPEED_MS, { off: 0, slow: 110, normal: 60, fast: 30 });
+	for (const [chatDisplayMode, sidebarPosition, textRevealSpeed, chatWindowSplit] of [
+		['bubble', 'left', 'off', 'full'],
+		['sidebar', 'right', 'slow', '50-50'],
+		['sidebar', 'left', 'normal', '70-30'],
+		['bubble', 'right', 'fast', '50-50']
+	]) {
+		const saved = { chatDisplayMode, sidebarPosition, textRevealSpeed, chatWindowSplit };
+		const result = parseDisplaySettings(JSON.stringify(saved));
+		for (const [key, value] of Object.entries(saved)) {
+			assert.equal(result[key as keyof typeof result], value);
+		}
+		assert.deepEqual(parseDisplaySettings(JSON.stringify(result)), result);
+	}
+});
+
+test('invalid split falls back independently', () => {
+	for (const chatWindowSplit of ['floating', '70/30', 50, null, {}, []]) {
+		const result = parseDisplaySettings({ chatWindowSplit, chatDisplayMode: 'sidebar',
+			sidebarPosition: 'left', textRevealSpeed: 'off', waitToneEnabled: true });
+		assert.equal(result.chatWindowSplit, '70-30');
+		assert.equal(result.chatDisplayMode, 'sidebar');
+		assert.equal(result.sidebarPosition, 'left');
+		assert.equal(result.textRevealSpeed, 'off');
+		assert.equal(result.waitToneEnabled, true);
+	}
+});
+
+test('fresh default is Chat window while every stored record keeps legacy bubble', () => {
+	assert.equal(parseDisplaySettings(null).chatDisplayMode, 'sidebar');
+	assert.equal(parseDisplaySettings(undefined).chatDisplayMode, 'sidebar');
+	for (const raw of [{}, '{}', '', '{', { chatDisplayMode: 'off' }]) {
+		assert.equal(parseDisplaySettings(raw as unknown).chatDisplayMode, 'bubble');
+	}
+});
+
+test('existing payload without chatWindowSplit and old-parser payload stay compatible', () => {
+	const legacy = { chatDisplayMode: 'both', sidebarPosition: 'left', textRevealSpeed: 'fast' };
+	const parsed = parseDisplaySettings(JSON.stringify(legacy));
+	assert.equal(parsed.chatDisplayMode, 'sidebar');
+	assert.equal(parsed.chatWindowSplit, '70-30');
+	assert.deepEqual(parseDisplaySettings(JSON.stringify(parsed)), parsed);
 });
 
 test('mouth movement defaults, keeps valid values, and clamps the rest', () => {

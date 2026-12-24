@@ -1,8 +1,7 @@
 <script lang="ts">
-	import { browser } from '$app/environment';
 	import { chatStore } from '$lib/stores/chat.svelte';
 	import { displayStore, REVEAL_SPEED_MS } from '$lib/stores/display.svelte';
-	import { Icon, ShimmerLabel } from '$lib/components/ui';
+	import { Icon } from '$lib/components/ui';
 	import { renderMarkdown } from './render-markdown';
 	import { wrapWordsInHtml } from './reveal-markup';
 	import { phaseLabel, type ThinkingPhase } from '$lib/services/chat/chat-phase';
@@ -10,6 +9,8 @@
 	import { chatDraftStore } from '$lib/stores/chat-draft.svelte';
 	import ChatInput from './ChatInput.svelte';
 	import CopyButton from '$lib/components/ui/CopyButton.svelte';
+	import ZChatLabel from '$lib/components/visual-identity/ZChatLabel.svelte';
+	import ZRings from '$lib/components/visual-identity/ZRings.svelte';
 
 	interface Props {
 		open: boolean;
@@ -63,13 +64,6 @@
 	const visibleMessages = $derived(chatStore.messages.filter((m) => m.role !== 'system'));
 
 	const revealCadenceMs = $derived(REVEAL_SPEED_MS[displayStore.textRevealSpeed]);
-
-	function handleClearHistory() {
-		if (!browser) return;
-		if (confirm('Delete all messages in this chat?')) {
-			chatStore.clearMessages();
-		}
-	}
 </script>
 
 <div
@@ -81,20 +75,14 @@
 	class:open
 	class:pin-left={displayStore.sidebarPosition === 'left'}
 >
+	<ZRings corner="br" count={3} step={40} alpha={0.12} />
+	<ZRings corner="tl" count={2} step={34} alpha={0.12} />
 	<div class="window-header">
-		<span class="chat-title">Conversation</span>
-		<button
-			class="clear-btn"
-			onclick={handleClearHistory}
-			aria-label="Clear chat history"
-			title="Clear chat history"
-			disabled={visibleMessages.length === 0}
-		>
-			<Icon name="trash" size={14} />
-		</button>
+		<ZChatLabel kind="title" />
 	</div>
 
 	<div class="messages" bind:this={messagesEl}>
+		<div class="messages-inner">
 		{#if visibleMessages.length === 0 && !isTyping}
 			<p class="empty-hint">No messages yet.</p>
 		{:else}
@@ -109,7 +97,16 @@
 						class:user={msg.role === 'user'}
 						class:assistant={msg.role === 'assistant'}
 					>
-						<div class="bubble">
+						{#if msg.role === 'user' || msg.role === 'assistant'}
+							<ZChatLabel kind={msg.role} />
+						{/if}
+						<div class="bubble z-chat-bubble" class:z-chat-bubble--user={msg.role === 'user'}
+							class:z-chat-bubble--modora={msg.role === 'assistant'}>
+							{#if msg.role === 'assistant'}
+								<span class="z-bubble-seam" aria-hidden="true"></span>
+								<span class="z-bubble-plate" aria-hidden="true"></span>
+								<span class="z-flap" aria-hidden="true"></span>
+							{/if}
 							{#if isLastAssistant && revealCadenceMs > 0 && msg.content}
 								<p style="--reveal-cadence: {revealCadenceMs}ms">
 									{@html wrapWordsInHtml(renderMarkdown(msg.content)).html}
@@ -123,13 +120,20 @@
 				{/if}
 			{/each}
 			{#if isTyping}
-				<div class="message assistant">
-					<div class="bubble thinking">
-						<ShimmerLabel label={phaseLabel(phase)} />
+				<div class="message assistant typing">
+					<ZChatLabel kind="assistant" />
+					<div class="bubble z-chat-bubble z-chat-bubble--modora">
+						<span class="z-bubble-seam" aria-hidden="true"></span>
+						<span class="z-bubble-plate" aria-hidden="true"></span>
+						<span class="z-flap" aria-hidden="true"></span>
+						<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
+							<span></span><span></span><span></span>
+						</span>
 					</div>
 				</div>
 			{/if}
 		{/if}
+		</div>
 	</div>
 
 	<div class="input-dock">
@@ -145,19 +149,17 @@
 </div>
 
 <style>
-	.chat-title { flex: 1; font-size: 13px; font-weight: 500; color: var(--text-secondary); }
 	.chat-window {
 		position: absolute;
 		display: flex;
 		flex-direction: column;
-		background: var(--bg-page);
-		backdrop-filter: none;
-		-webkit-backdrop-filter: none;
-		border: 1px solid var(--border-subtle);
-		border-radius: var(--radius-xl);
-		box-shadow: var(--shadow-lg);
+		gap: 0;
+		padding: 0;
+		background: var(--z-chat-panel);
+		border-inline-start: 2px solid var(--z-ink);
 		z-index: 45;
 		pointer-events: none;
+		visibility: hidden;
 		opacity: 0;
 		transform: translateY(6px) scale(0.985);
 		transition:
@@ -169,59 +171,59 @@
 	}
 
 	.chat-window.open {
+		visibility: visible;
 		opacity: 1;
 		transform: translateY(0) scale(1);
 		pointer-events: auto;
 	}
 
+	/* S19: the title row shares the 14px top + 28px height of the top-right buttons. */
 	.window-header {
+		--chat-header-inset: 18px;
 		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		padding: 0.5rem 0.625rem;
-		flex-shrink: 0;
+		align-items: flex-start;
+		justify-content: flex-start;
+		flex: 0 0 auto;
+		box-sizing: border-box;
+		height: 56px;
+		padding: 14px 18px 0 var(--chat-header-inset);
+		overflow: hidden;
+		background: transparent;
+		border: 0;
 		user-select: none;
 		-webkit-user-select: none;
 	}
 
-	.clear-btn {
-		display: flex;
+	.window-header :global(span) {
+		display: inline-flex;
 		align-items: center;
-		justify-content: center;
-		width: 32px;
-		height: 32px;
-		background: transparent;
-		border: none;
-		border-radius: var(--control-radius, var(--radius-md));
-		color: var(--text-tertiary);
-		cursor: pointer;
-	}
-	.clear-btn:hover:not(:disabled) {
-		color: var(--text-primary);
-		background: var(--bg-tertiary);
-	}
-	.clear-btn:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
-	}
-
-	.clear-btn:disabled {
-		opacity: 0.4;
-		cursor: default;
-	}
-
-	.clear-btn:hover:disabled {
-		background: transparent;
-		color: var(--text-tertiary);
+		height: 28px;
+		line-height: 28px;
+		font-weight: 400;
+		font-size: 11px;
+		letter-spacing: 0.16em;
+		color: var(--ink-2);
+		white-space: nowrap;
 	}
 
 	.messages {
 		flex: 1;
 		overflow-y: auto;
-		padding: 0.875rem;
+		padding: 20px 24px 18px;
+		scrollbar-gutter: stable both-edges;
 		display: flex;
 		flex-direction: column;
-		gap: 0.625rem;
+		gap: 14px;
+	}
+
+	.messages-inner {
+		flex: 1;
+		width: 100%;
+		max-width: 740px;
+		margin: 0 auto;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
 	}
 
 	.message {
@@ -240,12 +242,7 @@
 	}
 
 	.bubble {
-		max-width: 85%;
-		padding: 0.5rem 0.75rem;
-		border-radius: var(--radius-lg);
-		font-size: 0.875rem;
-		line-height: 1.6;
-		overflow-wrap: anywhere;
+		max-width: 86%;
 		/* keep the reply's line breaks (lists, short paragraphs) */
 		white-space: pre-line;
 		user-select: text;
@@ -253,25 +250,12 @@
 	}
 
 	.user .bubble {
-		background: var(--t3-message-surface);
-		color: var(--t3-message-foreground);
-		border-bottom-right-radius: var(--radius-sm);
+		max-width: 80%;
 	}
 
 	.user .bubble :global(::selection) {
 		background: var(--text-primary);
 		color: var(--bg-primary);
-	}
-
-	.assistant .bubble {
-		background: var(--control-bg);
-		color: var(--text-primary);
-		border: 1px solid transparent;
-		border-bottom-left-radius: var(--radius-sm);
-	}
-
-	.bubble.thinking {
-		padding: 0.55rem 0.85rem;
 	}
 
 	.bubble p {
@@ -316,14 +300,16 @@
 
 	.empty-hint {
 		text-align: center;
-		font-size: 0.8125rem;
+		font-size: 12px;
 		color: var(--text-tertiary);
-		margin-top: 2rem;
+		margin: 0;
+		padding: 14px 0;
 	}
 
+	.window-header, .messages, .input-dock { position: relative; }
 	.input-dock {
 		flex-shrink: 0;
-		padding: 0.75rem;
+		padding: 14px 16px 16px;
 	}
 
 	/* Drag-to-show target while the window owns the input */
@@ -360,46 +346,72 @@
 
 	.chat-window.docked {
 		position: absolute;
-		top: 68px;
+		top: 0;
 		right: 0;
 		bottom: 0;
 		width: var(--chat-dock-width);
 		min-width: 0;
 		min-height: 0;
-		border-radius: var(--radius-xl) 0 0 0;
-		box-shadow: none;
-		background: color-mix(in srgb, var(--bg-primary) 88%, transparent);
 	}
 	.chat-window.docked.pin-left {
 		left: 0;
 		right: auto;
-		border-radius: 0 var(--radius-xl) 0 0;
+		border-inline-start: 0;
+		border-inline-end: 2px solid var(--z-ink);
 	}
 	.messages {
 		min-height: 0;
 		overscroll-behavior: contain;
 	}
-	@media (max-width: 720px) {
-		.chat-window.docked,
-		.chat-window.docked.pin-left {
+	/* S15/T9m: Avatar completo keeps the floating composer width formula at every
+	   width; the full-width panel owns the 24px side gutters. */
+	:global(.layout-full) .chat-window.docked .input-dock {
+		width: 100%;
+		max-width: 600px;
+		margin-inline: auto;
+		padding: 0;
+	}
+	@media (width > 760px) {
+		.chat-window.docked, .chat-window.docked.pin-left { border-inline: 0; }
+		/* Pinned left, mirror the same 18px inset from the divider on the panel's edge. */
+		.chat-window.docked.pin-left .window-header {
+			justify-content: flex-end;
+			padding-right: var(--chat-header-inset);
+		}
+		:global(.layout-full) :is(.messages, .window-header),
+		:global(.layout-full) .chat-window > :global(.z-rings) { display: none; }
+		:global(.layout-full) .chat-window.docked {
 			top: auto;
-			left: 0;
-			right: 0;
+			inset-inline: 0;
 			width: 100%;
-			height: var(--chat-dock-height);
-			border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-			padding-bottom: env(safe-area-inset-bottom, 0px);
+			background: transparent;
+			padding: 16px 16px 18px;
 		}
 	}
-	@media (pointer: coarse) {
-		.clear-btn {
-			width: 44px;
-			height: 44px;
+
+	/* Stacked view uses the same composer-only presentation as full screen. */
+	@media (max-width: 760px) {
+		:is(.messages, .window-header), .chat-window > :global(.z-rings) { display: none; }
+		.chat-window.docked, .chat-window.docked.pin-left {
+			top: auto;
+			inset-inline: 0;
+			width: 100%;
+			border: 0;
+			background: transparent;
+			padding: 16px var(--chat-gutter) calc(18px + env(safe-area-inset-bottom, 0px));
+		}
+		.chat-window.docked .input-dock { padding: 0; }
+		/* V32-5: Docked narrow keeps the composer-only fallback with cp-foot padding. */
+		:global(.main-content:not(.layout-full)) .chat-window.docked { padding: 0; }
+		:global(.main-content:not(.layout-full)) .chat-window.docked .input-dock {
+			padding: 8px 8px calc(10px + env(safe-area-inset-bottom, 0px));
+		}
+		:global(.main-content:not(.layout-full)) .chat-window.docked :global(.input-wrapper) {
+			width: calc(100% - 17px);
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.chat-window {
-			transition: none;
-		}
+		.chat-window { transition: none; }
+		.drop-overlay :global(svg) { animation: none; }
 	}
 </style>

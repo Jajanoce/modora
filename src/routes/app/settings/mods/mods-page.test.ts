@@ -120,14 +120,14 @@ test('Wake Word card reuses the existing Mods alert for unsaved warnings', () =>
 test('Mods page header hosts the refresh action as a compact secondary button', () => {
 	const source = readFileSync(PAGE, 'utf8');
 	const header = source.match(/<header class="page-header[^"]*">[\s\S]*?<\/header>/)?.[0] ?? '';
-	assert.match(header, /class="btn btn-sm btn-secondary"[^>]*onclick=\{refresh\}[^>]*>Refresh<\/button>/);
+	assert.match(header, /<div class="page-title-row">[\s\S]*?<h2>Mods<\/h2>[\s\S]*?<button type="button" class="z-btn z-btn--small"[^>]*disabled=\{!allowed \|\| busy\}[^>]*onclick=\{refresh\}>[\s\S]*?<Icon name="refresh"[^>]*\/>[\s\S]*?<span>Refresh<\/span>[\s\S]*?<\/button>/);
 });
 
-test('Mod card uses a status badge and a separated lifecycle action row', () => {
+test('Mod card uses a distinct status stamp and a separated lifecycle action row', () => {
 	const source = readFileSync(PAGE, 'utf8');
-	assert.match(source, /class="ui-badge mod-status"/);
+	assert.match(source, /class="z-stamp" role="switch"/);
 	assert.match(source, /class="mod-lifecycle"/);
-	assert.match(source, /class="btn btn-sm btn-ghost mod-uninstall"/);
+	assert.match(source, /class="z-btn z-btn--small mod-uninstall"/);
 });
 
 test('Boolean mod settings render as a row with a switch-style toggle', () => {
@@ -136,4 +136,35 @@ test('Boolean mod settings render as a row with a switch-style toggle', () => {
 	assert.match(row, /class="setting-info"/);
 	assert.match(row, /class="settings-toggle"/);
 	assert.match(row, /type="checkbox"/);
+});
+
+test('Mods uses flat numbered cards, with the host-owned activation separate from barge-in', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="mod-card"/);
+	assert.match(source, /class="mod-head"/);
+	assert.match(source, /class="mod-body"/);
+	assert.match(source, /class="mod-section"/);
+	assert.match(source, /class="z-stamp" role="switch" aria-checked=\{mod.active\}[^>]*disabled=\{busy \|\| !!mod.disabled\}[^>]*onclick=\{\(\) => toggle\(mod\)\}/);
+	assert.match(source, /class="pkg-card"/);
+	assert.doesNotMatch(source, /<ZQuarter\b/, 'flat cards carry no corner boxes');
+	assert.doesNotMatch(source, /<ZArc\b|type="range"/, 'no known percentage threshold on this route');
+});
+
+test('only rendered Mods cards consume an ordinal and assistive tech skips the number', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="page mods-page"/);
+	assert.match(source, /<span class="section-index" aria-hidden="true">\{String\(index \+ 1\)\.padStart\(2, '0'\)\}<\/span>/);
+	assert.equal([...source.matchAll(/class="section-index" aria-hidden="true"/g)].length, 1);
+	assert.doesNotMatch(source, /\.z-num::before/);
+});
+
+test('package-card import entries explicitly require the baseline main-window developer opt-in', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /const allowed = \$derived\(mainWindow && modsDeveloperMode\.enabled\);/);
+	assert.match(source, /\{#if allowed && showImport\}\s*<ImportDialog\b[^]*?\{:else if allowed\}\s*<div>\{@render importButton\(\)\}/);
+});
+
+test('the settings form masks decorative ink behind its fields and actions', () => {
+	const source = readFileSync(MOD_SETTINGS_FORM, 'utf8');
+	assert.match(source, /\.mod-settings-form\s*\{[^}]*background-color:\s*var\(--z-paper\)/);
 });

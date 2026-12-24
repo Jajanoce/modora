@@ -11,8 +11,14 @@
 	let { state }: { state: TtsSettingsState } = $props();
 </script>
 
-<SettingsSection title="Speech (TTS)">
-	{#snippet actions()}<Switch checked={state.isTTSEnabled} onchange={state.toggleTTS} label="Speech (TTS)" />{/snippet}
+<div class="tts-sections settings-columns">
+<SettingsSection title="Speech (TTS)" full={state.speechSettings.activeProvider !== 'omnivoice'}>
+	{#snippet actions()}
+		<span class="service-toggle">
+			<span class="toggle-state" class:on={state.isTTSEnabled} aria-hidden="true">{state.isTTSEnabled ? 'ON' : 'OFF'}</span>
+			<Switch checked={state.isTTSEnabled} onchange={state.toggleTTS} label="Speech (TTS)" />
+		</span>
+	{/snippet}
 	<div class="ai-fields">
 		{#if state.isTTSEnabled}
 			<div class="ai-field">
@@ -27,6 +33,8 @@
 
 			{#if state.speechSettings.activeProvider}
 				{@const provider = getTTSProvider(state.speechSettings.activeProvider)}
+
+				{#if provider?.id !== 'omnivoice'}<hr class="card-divider" />{/if}
 
 				{#if provider?.requiresApiKey}
 					<div class="ai-field">
@@ -124,13 +132,36 @@
 						/>
 					</div>
 				{/if}
-
-				{#if provider && state.speechSettings.activeProvider === 'omnivoice'}
-					<OmniVoiceSettings {state} {provider} />
-				{/if}
 			{/if}
 		{:else}
 			<p class="hint">Turn on speech to pick a voice provider.</p>
 		{/if}
 	</div>
 </SettingsSection>
+{#if state.isTTSEnabled && state.speechSettings.activeProvider === 'omnivoice'}
+	{@const provider = getTTSProvider('omnivoice')}
+	{#if provider}<OmniVoiceSettings {state} {provider} />{/if}
+{/if}
+</div>
+
+<style>
+	.tts-sections { gap: 30px 28px; }
+	@container (min-width: 900px) {
+		.tts-sections > :global(.settings-section[data-span='full']) { grid-column: 1 / -1; }
+	}
+	.service-toggle { display: inline-flex; align-items: center; gap: 10px; }
+	.toggle-state {
+		min-width: 24px; text-align: right;
+		font: 700 10.5px/1.3 var(--font-display); letter-spacing: .12em; color: var(--ink-3);
+	}
+	.toggle-state.on { color: var(--color-signal-text); }
+	.ai-fields { gap: 16px; }
+	.ai-field { gap: 7px; }
+	.tts-sections .settings-label {
+		display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+		color: var(--ink-3); font: 700 10px/1.3 var(--font-display);
+		letter-spacing: .15em; text-transform: uppercase;
+	}
+	.card-divider { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--hairline); }
+	.hint { margin: 0; color: var(--ink-3); font: 400 12px/1.5 var(--font-ui); }
+</style>
