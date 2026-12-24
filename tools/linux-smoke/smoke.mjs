@@ -1207,7 +1207,7 @@ async function runCase4Fps(session) {
 					session,
 					`(() => {
 						const text = document.querySelector('.developer-settings')?.innerText || '';
-						const match = text.match(/Available Expressions \\((\\d+)\\)/);
+						const match = text.match(/Available Expressions \\((\\d+)\\)/i);
 						return Boolean(match && Number(match[1]) > 0);
 					})()`
 				)) === true,
