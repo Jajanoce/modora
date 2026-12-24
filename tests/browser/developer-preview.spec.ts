@@ -71,7 +71,7 @@ async function openDeveloperFromApp(page: Page) {
 	await page.getByRole('button', { name: 'Settings', exact: true }).click();
 	await page.getByRole('link', { name: 'Developer', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Developer Tools', exact: true })).toBeVisible();
-	await expect(page.locator('.viewport canvas').first()).toBeVisible();
+	await expect(page.locator('.vrm-viewport canvas').first()).toBeVisible();
 }
 
 test('leaving the main screen for Developer releases every previous WebGL context', async ({
@@ -91,13 +91,13 @@ test('leaving the main screen for Developer releases every previous WebGL contex
 		.toEqual({ live: 1, detachedCreated: 1, detachedLost: 1 });
 });
 
-test('Developer keeps its rounded frame without clipping the canvas ancestor', async ({ page }) => {
+test('Developer keeps its square frame without clipping the canvas ancestor', async ({ page }) => {
 	await openApp(page);
 	await page.getByRole('button', { name: 'Controls', exact: true }).click();
 	await page.getByRole('button', { name: 'Settings', exact: true }).click();
 	await page.getByRole('link', { name: 'Developer', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Developer Tools', exact: true })).toBeVisible();
-	const frame = await page.locator('.viewport').evaluate((el) => {
+	const frame = await page.locator('.vrm-viewport').evaluate((el) => {
 		const style = getComputedStyle(el);
 		return {
 			overflow: style.overflow,
@@ -105,7 +105,7 @@ test('Developer keeps its rounded frame without clipping the canvas ancestor', a
 			boxShadow: style.boxShadow
 		};
 	});
-	expect(frame.borderRadius).not.toBe('0px');
-	expect(frame.boxShadow).not.toBe('none');
+	expect(frame.borderRadius).toBe('0px');
+	expect(frame.boxShadow).toBe('none');
 	expect(frame.overflow).toBe('visible');
 });

@@ -446,7 +446,7 @@
 
 	.dev-split { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 28px; align-items: start; flex-shrink: 0; }
 	.dev-left { position: sticky; top: 12px; align-self: start; min-width: 0; }
-	.vrm-viewport { position: relative; height: 430px; background: var(--l1); border: 1px solid var(--in-edge); overflow: hidden; display: flex; align-items: flex-end; justify-content: center; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; }
+	.vrm-viewport { position: relative; height: 430px; background: var(--l1); border: 1px solid var(--in-edge); overflow: visible; display: flex; align-items: flex-end; justify-content: center; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 32px 32px; }
 	.btn-row { display: flex; gap: 10px; flex-wrap: wrap; padding: 0 3px 3px 0; align-items: center; }
 	.controls-panel { min-width: 0; }
 	.col { display: flex; flex-direction: column; gap: 30px; min-width: 0; }

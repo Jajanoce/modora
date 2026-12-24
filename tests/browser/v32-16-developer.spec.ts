@@ -65,7 +65,7 @@ for (const [name, t] of Object.entries(themes)) {
 		const previewCard = preview.locator(':scope > .flat-card');
 		await css(previewCard, [['background-color', t.l2], ['border-top-width', '1px'], ['border-top-color', t.edge], ['box-shadow', t.shadow], ['padding', '18px'], ['gap', '16px'], ['margin-right', '5px'], ['margin-bottom', '5px']]);
 		const viewport = previewCard.locator('.vrm-viewport');
-		await css(viewport, [['height', '430px'], ['background-color', t.l1], ['border-top-width', '1px'], ['border-top-color', t.inEdge], ['background-size', '32px 32px, 32px 32px'], ['background-image', /linear-gradient/], ['overflow', 'hidden']]);
+		await css(viewport, [['height', '430px'], ['background-color', t.l1], ['border-top-width', '1px'], ['border-top-color', t.inEdge], ['background-size', '32px 32px, 32px 32px'], ['background-image', /linear-gradient/], ['overflow', 'visible']]);
 		await expect(viewport.locator('.vrm-scene')).toHaveCount(1);
 		const badge = viewport.locator('.vrm-badge');
 		await expect(badge).toHaveText('Idle');
