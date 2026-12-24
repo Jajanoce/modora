@@ -131,6 +131,8 @@
 		margin: 14px 16px 4px; padding: 0;
 		border: 1px solid var(--in-edge); background: var(--l2);
 		color: var(--ink-3); font-size: 12.5px;
+		/* Keep the focus ring immediate despite the app-wide reduced-motion transition clamp. */
+		transition: none;
 	}
 	.settings-search input {
 		flex: 1; min-width: 0; width: 100%; border: 0; background: transparent; outline: none;
