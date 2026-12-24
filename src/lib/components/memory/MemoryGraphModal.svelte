@@ -22,7 +22,7 @@
 
 <Dialog.Root bind:open>
 	<Dialog.Portal>
-		<div class="modal-layer expanded-memory-graph">
+		<div class="modal-layer" class:expanded-memory-graph={open}>
 			<Dialog.Overlay class="modal-scrim" />
 			<Dialog.Content>
 				{#snippet child({ props })}
