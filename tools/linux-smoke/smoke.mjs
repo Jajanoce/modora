@@ -1197,7 +1197,7 @@ async function runCase4Fps(session) {
 			async () =>
 				(await evaluate(
 					session,
-					`location.pathname === '/app/settings/developer' && Boolean(document.querySelector('.viewport canvas[data-engine]'))`
+					`location.pathname === '/app/settings/developer' && Boolean(document.querySelector('.vrm-viewport canvas[data-engine]'))`
 				)) === true,
 			{ description: 'Developer preview canvas', timeoutMs: 15000, session }
 		);
