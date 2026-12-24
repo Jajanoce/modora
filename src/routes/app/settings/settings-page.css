@@ -4,25 +4,29 @@
 	--cv-line: var(--sb-line);
 }
 
-/* Keep sr-only labels anchored to the existing page scroller. */
+/* The unconstrained shell owns the scrollbar so it sits at the window edge. */
+.settings-layout .settings-content {
+	--settings-frame-padding: 30px 36px 56px;
+	container-type: inline-size; counter-reset: settings-card;
+	overflow-y: auto; overflow-x: hidden;
+}
+/* Keep sr-only labels anchored to the page scroller; route roots stay centered frames. */
 .settings-layout .settings-content > * {
 	position: relative; box-sizing: border-box; width: 100%; margin: 0 auto;
-	min-height: 0; height: 100%;
+	min-height: 100%; height: auto; flex: 1 0 auto;
+	overflow-y: visible;
 }
-/* Developer owns its inner panel scrolling. */
-.settings-layout .settings-content > :where(:not(.developer-settings)) { overflow-y: auto; }
 /* Keep the Memory override until T9v; the shell owns all frame insets. */
 .settings-layout main.content > .settings-content > * {
 	max-width: var(--settings-frame-max, 1040px);
 	padding: var(--settings-frame-padding);
 }
+/* Developer keeps its split layout but scrolls with the shell. */
+.settings-layout main.content > .settings-content > .developer-settings {
+	height: auto; min-height: 100%; overflow-y: visible;
+}
 .settings-layout .settings-content > .memory-page { --settings-frame-max: 1200px; }
 .settings-layout .page { display: flex; flex-direction: column; gap: 30px; }
-/* The shell owns this counter without overriding route-local counters (e.g. Mods). */
-.settings-layout .settings-content {
-	--settings-frame-padding: 30px 36px 56px;
-	container-type: inline-size; counter-reset: settings-card;
-}
 .settings-layout :is(.settings-columns, .display-page) {
 	display: grid; grid-template-columns: minmax(0, 1fr);
 	align-content: start; align-items: start; gap: 30px 28px;

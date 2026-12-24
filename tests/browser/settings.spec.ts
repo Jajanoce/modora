@@ -224,12 +224,17 @@ test('T9c Settings frame applies to all eleven route roots', async ({ page }) =>
 	for (const route of ['persona', 'display', 'animations', 'llm', 'tts', 'stt', 'mcp', 'memory', 'data', 'mods', 'developer']) {
 		await page.goto(`/app/settings/${route}`);
 		await waitForHydration(page);
-		const root = page.locator('.settings-content > *');
+		const scroller = page.locator('.settings-content');
+		const root = scroller.locator(':scope > *');
 		await expect(root).toHaveCount(1);
 		for (const [width, padding] of [[1440, '30px 36px 56px'], [390, '16px 16px 24px']] as const) {
 			await page.setViewportSize({ width, height: 844 });
+			await expect.soft(scroller, `${route} at ${width}px`).toHaveCSS('overflow-y', 'auto', { timeout: 1000 });
+			const bounds = await scroller.boundingBox();
+			expect.soft(bounds!.x + bounds!.width, `${route} at ${width}px scroller right edge`).toBeCloseTo(width, 0);
+			await expect.soft(root, `${route} at ${width}px`).toHaveCSS('overflow-y', 'visible', { timeout: 1000 });
 			await expect.soft(root, `${route} at ${width}px`).toHaveCSS('padding', padding, { timeout: 1000 });
-			await expect.soft(root, `${route} at ${width}px`).toHaveCSS('max-width', route === 'memory' ? '1200px' : '1040px', { timeout: 1000 });
+			await expect.soft(root, `${route} at ${width}px`).toHaveCSS('max-width', route === 'memory' || route === 'data' ? '1200px' : '1040px', { timeout: 1000 });
 		}
 	}
 });
@@ -285,6 +290,8 @@ for (const theme of ['light', 'dark'] as const) {
 		const dark = theme === 'dark';
 		const frame = page.locator('.display-page');
 		const sections = frame.locator(':scope > .settings-section');
+		await expect.soft(frame).toHaveCSS('overflow-y', 'visible', { timeout: 1000 });
+		await expect.soft(page.locator('.settings-content')).toHaveCSS('overflow-y', 'auto', { timeout: 1000 });
 		await expect.soft(frame).toHaveCSS('max-width', '1040px', { timeout: 1000 });
 		await expect.soft(frame).toHaveCSS('padding', '30px 36px 56px', { timeout: 1000 });
 		await expect.soft(frame).toHaveCSS('gap', '30px 28px', { timeout: 1000 });
