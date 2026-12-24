@@ -72,7 +72,7 @@ for (const theme of [
 		}
 		const expectFrame = async (element: ReturnType<typeof page.locator>, background: string) => {
 			await expect(element).toHaveCSS('border-radius', '0px');
-			await expect(element).toHaveCSS('border-top', `2px solid ${theme.ink}`);
+			await expect(element).toHaveCSS('border-top', theme.mode === 'dark' ? '2px solid rgba(236, 234, 228, 0.16)' : `2px solid ${theme.ink}`);
 			await expect(element).toHaveCSS('background-color', background);
 			await expect(element).toHaveCSS('box-shadow', theme.shadow);
 		};
@@ -252,7 +252,7 @@ for (const theme of railThemes) {
 		await expect(toggle.locator('svg')).toHaveClass(/lucide-chevron-left/);
 		await expect(toggle).toHaveCSS('border-radius', '0px');
 		await expect(toggle).toHaveCSS('background-color', theme.mode === 'light' ? 'rgb(255, 255, 255)' : 'rgb(42, 42, 39)');
-		await expect(toggle).toHaveCSS('border-top', `2px solid ${theme.ink}`);
+		await expect(toggle).toHaveCSS('border-top', theme.dark ? '2px solid rgba(236, 234, 228, 0.16)' : `2px solid ${theme.ink}`);
 
 		await revealRail(page);
 		await expect(toggle).toHaveCSS('opacity', '1');

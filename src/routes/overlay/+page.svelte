@@ -493,6 +493,11 @@
 		background: var(--z-hi);
 	}
 
+	/* Night overlay buttons use the same --in-edge border as the dock controls. */
+	:global(html.dark) .resize-tab {
+		border-color: var(--in-edge);
+	}
+
 	/* Control rail: collapse + exit / settings / camera / lock / quit, revealed on hover */
 	.overlay-rail {
 		position: fixed;
@@ -524,6 +529,11 @@
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 0.15s ease, transform 80ms ease-out, box-shadow 80ms ease-out;
+	}
+
+	/* Night overlay buttons use the same --in-edge border as the dock controls. */
+	:global(html.dark) .rail-btn:not(.rail-btn-danger):not(:hover) {
+		border-color: var(--in-edge);
 	}
 
 	.rail-btn :global(svg) {
