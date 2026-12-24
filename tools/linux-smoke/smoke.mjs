@@ -956,7 +956,7 @@ async function runCase1Settings(session) {
 			await evaluate(
 				session,
 				`(() => {
-					const back = document.querySelector('a[aria-label="Back"]');
+					const back = document.querySelector('a.back-button');
 					if (!back) throw new Error('Settings Back link not found');
 					back.click();
 					return 'clicked';
@@ -1237,7 +1237,7 @@ async function runCase4Fps(session) {
 		await evaluate(
 			session,
 			`(() => {
-				const back = document.querySelector('a[aria-label="Back"]');
+				const back = document.querySelector('a.back-button');
 				if (back) back.click();
 				return 'back';
 			})()`
