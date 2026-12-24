@@ -106,7 +106,7 @@
 					<Icon name="x" size={14} />
 				</button>
 			</div>
-			<div class="ob-body">
+			<div class="ob-body" class:ob-welcome={currentStep === 'welcome'}>
 				{#key currentStep}
 				<div class="step-wrapper">
 				{#if currentStep === 'welcome'}

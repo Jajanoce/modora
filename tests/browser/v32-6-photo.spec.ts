@@ -80,7 +80,7 @@ test('V32-6 Photo mode matches the V3.2 shell, tabs, controls, capture and layer
 		await expect(page.locator('html')).toHaveClass(name === 'night' ? /dark/ : /^(?!.*dark)/);
 		await settle(page);
 		const s = await photoStyles(page);
-		expect.soft(s.box).toEqual([14, 14, 296]);
+		expect.soft(s.box).toEqual([14, 14, 372]);
 		expect.soft(s.shell).toMatchObject({ 'background-color': spec.l2, 'border-top-color': spec.edge, 'backdrop-filter': 'none', padding: '0px' });
 		expect.soft(s.shell['box-shadow']).toContain('5px 5px 0px 0px');
 		expect.soft(s.header).toMatchObject({ padding: '10px 8px 9px 12px', 'border-bottom-width': '1px' });
@@ -98,9 +98,9 @@ test('V32-6 Photo mode matches the V3.2 shell, tabs, controls, capture and layer
 		expect.soft(s.active['font-family']).toContain('JetBrains Mono');
 		expect.soft(parseFloat(s.active['letter-spacing'])).toBeCloseTo(0.57, 1);
 		expect.soft(s.idle.color).toBe(spec.ink3);
-		expect.soft(s.body).toMatchObject({ padding: '12px', gap: '12px', 'overflow-y': 'auto' });
+		expect.soft(s.body).toMatchObject({ padding: '14px', gap: '14px', 'overflow-y': 'auto' });
 		expect.soft(s.bodyFits).toBe(true);
-		expect.soft(s.capture).toMatchObject({ padding: '10px 12px 12px', gap: '8px', 'border-top-width': '1px' });
+		expect.soft(s.capture).toMatchObject({ padding: '12px 14px 14px', gap: '10px', 'border-top-width': '1px' });
 		expect.soft(s.timer).toMatchObject({ height: '30px', 'background-color': spec.l3, 'font-size': '10px', 'font-weight': '700', 'text-transform': 'uppercase' });
 		expect.soft(s.timer['font-family']).toContain('JetBrains Mono');
 		expect.soft(s.swatch).toMatchObject({ width: '34px', height: '34px', 'border-top-width': '1px' });

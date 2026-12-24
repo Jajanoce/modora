@@ -53,7 +53,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await expect(dialog).toHaveClass(/\bonboarding-modal\b/);
 		await expect(dialog).not.toHaveClass(/\bui-dialog\b/);
 		await css(dialog, [
-			['width', '780px'], ['max-height', '810px'], ['background-color', t.l2],
+			['width', '544px'], ['max-height', '810px'], ['background-color', t.l2],
 			['border-top-color', t.edge], ['border-radius', '0px'], ['box-shadow', t.shadow]
 		]);
 		const head = dialog.locator(':scope > .ob-head');
@@ -84,8 +84,8 @@ for (const [name, t] of Object.entries(themes)) {
 		]);
 		const body = dialog.locator(':scope > .ob-body');
 		await css(body, [
-			['display', 'flex'], ['flex-direction', 'column'], ['gap', '14px'],
-			['padding', '16px 18px 18px'], ['overflow-y', 'auto']
+			['display', 'flex'], ['flex-direction', 'column'], ['gap', '18px'],
+			['padding', '20px 22px 22px'], ['overflow-y', 'auto']
 		]);
 		await expect(dialog).toHaveAccessibleName('Set up your companion');
 		await expect(dialog).toHaveAccessibleDescription('A few short steps. Chat and voice can be set up later.');

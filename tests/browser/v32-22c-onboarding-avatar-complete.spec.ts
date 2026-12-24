@@ -32,8 +32,7 @@ for (const [name, t] of Object.entries(themes)) {
 		const grid = step.locator('.sel-cards'); await css(grid, [['display', 'grid'], ['gap', '12px'], ['padding-right', '3px'], ['padding-bottom', '3px']]);
 		const cards = grid.locator('.sel-card'); await expect(cards).toHaveCount(4);
 		const boxes = await cards.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
-		expect(boxes[0].top).toBeCloseTo(boxes[1].top); expect(boxes[1].top).toBeCloseTo(boxes[2].top); expect(boxes[1].left).toBeGreaterThan(boxes[0].right); expect(boxes[2].left).toBeGreaterThan(boxes[1].right);
-		expect(boxes[3].top).toBeGreaterThan(boxes[0].bottom); expect(boxes[3].width).toBeGreaterThan(boxes[0].width * 2);
+		expect(boxes[0].top).toBeCloseTo(boxes[1].top); expect(boxes[2].top).toBeGreaterThan(boxes[0].bottom); expect(boxes[2].left).toBeCloseTo(boxes[0].left); expect(boxes[1].left).toBeGreaterThan(boxes[0].right); expect(boxes[3].top).toBeCloseTo(boxes[2].top); expect(boxes[3].left).toBeGreaterThan(boxes[2].right);
 		const tsuki = step.getByRole('button', { name: /^Tsuki/ }), yuki = step.getByRole('button', { name: /^Yuki/ });
 		await expect(tsuki).toHaveAttribute('aria-pressed', 'true'); await expect(yuki).toHaveAttribute('aria-pressed', 'false');
 		await expect(tsuki).toHaveClass(/\bsel-card\b/); await expect(tsuki).toHaveClass(/\bactive\b/);
@@ -41,8 +40,9 @@ for (const [name, t] of Object.entries(themes)) {
 		await css(tsuki, [['display', 'flex'], ['flex-direction', 'column'], ['gap', '8px'], ['padding', '8px'], ['background-color', t.l3], ['border-top-color', t.actEdge], ['box-shadow', t.shadow], ['color', t.ink]]); await expect(tsuki.locator('.thumb img')).toHaveAttribute('alt', 'Tsuki');
 		await css(tsuki.locator('.thumb'), [['height', '92px'], ['display', 'flex'], ['align-items', 'flex-end'], ['justify-content', 'center'], ['overflow', 'hidden'], ['background-color', t.l1]]); await css(yuki, [['border-top-color', t.edge], ['background-color', t.l3], ['box-shadow', t.shadow]]);
 		const add = step.getByRole('button', { name: 'Upload VRM', exact: true });
-		await expect(add).toHaveClass(/\bsel-card\b/); await expect(add).toHaveClass(/\badd\b/); await css(add, [['grid-column-start', '1'], ['grid-column-end', '-1']]);
-		await css(add.locator('.thumb'), [['height', '56px'], ['background-color', 'rgba(0, 0, 0, 0)'], ['border-top-style', 'dashed'], ['border-top-color', t.inEdge], ['align-items', 'center']]);
+		await expect(add).toHaveClass(/\bsel-card\b/); await expect(add).toHaveClass(/\badd\b/); await css(add, [['grid-column-start', 'auto'], ['grid-column-end', 'auto']]);
+		await css(add.locator('.thumb'), [['height', '92px'], ['background-color', 'rgba(0, 0, 0, 0)'], ['border-top-style', 'dashed'], ['border-top-color', t.inEdge], ['align-items', 'center']]);
+		const addBox = (await add.boundingBox())!; expect(addBox.width).toBeCloseTo(boxes[2].width, 0); expect(addBox.height).toBeCloseTo(boxes[2].height, 0);
 		await css(step.locator('.ob-actions'), [['display', 'flex'], ['align-items', 'center'], ['justify-content', 'space-between'], ['gap', '10px'], ['flex-wrap', 'wrap']]);
 		const next = dialog.getByRole('button', { name: 'Next', exact: true }), back = dialog.getByRole('button', { name: 'Back', exact: true });
 		await css(next, [['height', '36px'], ['background-color', t.signal], ['border-top-color', t.actEdge], ['color', t.onSignal], ['box-shadow', t.shadow]]); await css(back, [['height', '36px'], ['background-color', t.l3], ['border-top-color', t.edge], ['color', t.ink], ['box-shadow', t.shadow]]);

@@ -178,3 +178,13 @@
 		</SettingsSection>
 	{/if}
 </div>
+
+<style>
+	.display-page.z-settings-detail .delay-ctrl button[aria-label='Decrease typing delay'] {
+		margin-right: 12px;
+	}
+	.display-page.z-settings-detail .delay-ctrl button[aria-label='Decrease typing delay']:disabled {
+		opacity: 1;
+		box-shadow: var(--sh-btn);
+	}
+</style>

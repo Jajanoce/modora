@@ -379,7 +379,7 @@
 
 	.photo-panel {
 		position: fixed; top: 14px; left: 14px; z-index: 45; padding: 0; gap: 0;
-		width: min(296px, calc(100vw - 28px)); max-height: calc(100dvh - 28px);
+		width: min(372px, calc(100vw - 28px)); max-height: calc(100dvh - 28px);
 		display: flex; flex-direction: column; animation: panelIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
 	}
 	@media (max-width: 760px) { .photo-panel { width: min(260px, calc(100vw - 28px)); } }
@@ -418,7 +418,7 @@
 	.photo-panel :global(.ui-tab:hover:not([data-state='active'])) { background: var(--l3); color: var(--ink); }
 	.photo-panel :global(.ui-tab[data-state='active']) { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); box-shadow: var(--sh-seg); }
 	.photo-panel :global(.ui-tab-panel[data-state='active']) { display: flex; flex-direction: column; min-height: 0; margin-top: 0; }
-	.tab-content { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; min-height: 96px; padding: 12px; }
+	.tab-content { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; min-height: 96px; padding: 14px; }
 
 	.group :global(.segmented-control) {
 		width: 100%;
@@ -432,7 +432,7 @@
 	.group {
 		display: flex;
 		flex-direction: column;
-		gap: 7px;
+		gap: 9px;
 	}
 
 	.group-label { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
@@ -440,7 +440,7 @@
 	.chip-wrap {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 6px;
+		gap: 10px;
 	}
 
 	.chip-cap {
@@ -520,7 +520,7 @@
 		color: var(--text-primary);
 	}
 
-	.capture-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--hairline); }
+	.capture-row { display: flex; align-items: center; gap: 10px; padding: 12px 14px 14px; border-top: 1px solid var(--hairline); }
 	.capture-row .btn { min-height: 28px; padding: 3px 9px; font-size: 13px; }
 	.capture-row .panel-btn { flex: 0 0 auto; }
 	.capture-row .panel-btn.timer {
