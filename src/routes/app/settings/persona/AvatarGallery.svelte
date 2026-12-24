@@ -68,7 +68,8 @@
 		padding-bottom: 3px;
 	}
 
-	.model-card {
+	/* Dialog.Trigger renders the Add Custom card root outside this component's CSS scope. */
+	.model-gallery :global(.model-card) {
 		display: flex;
 		flex-direction: column;
 		align-items: stretch;
@@ -81,7 +82,7 @@
 		transition: background 0.1s ease;
 	}
 
-	.model-card:hover { background: var(--l4); }
+	.model-gallery :global(.model-card):hover { background: var(--l4); }
 
 	/* Beats the shell's signal-text active edge: the prototype uses the active edge role. */
 	.model-gallery button.model-card.active { border-color: var(--act-edge); box-shadow: var(--sh-seg); }
@@ -168,7 +169,7 @@
 			gap: 8px;
 		}
 
-		.model-card {
+		.model-gallery :global(.model-card) {
 			padding: 6px;
 		}
 
