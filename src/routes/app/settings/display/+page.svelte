@@ -187,4 +187,7 @@
 		opacity: 1;
 		box-shadow: var(--sh-btn);
 	}
+	:global(html.dark) .display-page.z-settings-detail .delay-ctrl .btn {
+		border-color: var(--in-edge);
+	}
 </style>
