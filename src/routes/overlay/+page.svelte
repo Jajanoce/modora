@@ -29,6 +29,7 @@
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { displayStore } from '$lib/stores/display.svelte';
 	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
+	import { createOverlayAutoHide, type AutoHideState, type OverlayAutoHide } from './overlay-autohide';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
 	import { DEFAULT_SETTINGS_PATH, OPEN_SETTINGS_EVENT } from '$lib/services/platform/settings-nav';
@@ -58,6 +59,8 @@
 	let windowError = $state('');
 	let positionLocked = $state(false);
 	let railCollapsed = $state(false);
+	let autohide = $state<AutoHideState>({ enabled: false, focused: true, phase: 'idle', stage: 0 });
+	let autohideController: OverlayAutoHide | undefined;
 
 	const chatExpanded = $derived(overlayStore.chatExpanded);
 
@@ -192,6 +195,44 @@
 		return () => { disposed = true; if (retryTimer) clearTimeout(retryTimer); void unlisten?.(); };
 	});
 
+	// Auto-hide chrome follows real window focus (Tauri event plus browser fallback).
+	onMount(() => {
+		const controller = createOverlayAutoHide({
+			enabled: displayStore.autoHideControls,
+			focused: document.hasFocus(),
+			reducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+			onChange: (state) => (autohide = state)
+		});
+		autohideController = controller;
+		autohide = controller.getState();
+		const onFocus = () => controller.setFocused(true), onBlur = () => controller.setFocused(false);
+		window.addEventListener('focus', onFocus);
+		window.addEventListener('blur', onBlur);
+		let disposed = false;
+		let unlisten: (() => void) | undefined;
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const win = getCurrentWindow();
+			const stop = await win.onFocusChanged(({ payload }) => controller.setFocused(payload));
+			if (disposed) stop(); else unlisten = stop;
+			try {
+				const focused = await win.isFocused();
+				if (!disposed && typeof focused === 'boolean') controller.setFocused(focused);
+			} catch { /* focus events remain authoritative */ }
+		}).catch((error) => console.warn('[overlay-autohide] focus listener unavailable', error));
+		return () => {
+			disposed = true;
+			window.removeEventListener('focus', onFocus);
+			window.removeEventListener('blur', onBlur);
+			void unlisten?.();
+			controller.dispose();
+			autohideController = undefined;
+		};
+	});
+	$effect(() => {
+		const enabled = displayStore.autoHideControls;
+		autohideController?.setEnabled(enabled);
+	});
+
 	// The host routes Wake Word intents to the active chat window; this window
 	// also reports its own TTS/confirmation flags for the host suppression guard.
 	let modConversation = $state.raw<ReturnType<typeof connectCompanionConversation>>();
@@ -311,7 +352,7 @@
 <ScreenWakeLock />
 <McpConfirmDialog />
 <div class="overlay-wake-status"><WakeLockIndicator companion /></div>
-<div class="overlay-container">
+<div class="overlay-container" data-autohide={autohide.enabled ? 'on' : 'off'} data-focus={autohide.focused ? 'focused' : 'blurred'} data-phase={autohide.phase === 'idle' ? undefined : autohide.phase} data-stage={autohide.stage ? String(autohide.stage) : undefined}>
 	<!-- VRM Scene (fills the overlay) - locked to prevent rotation when dragging -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="scene-container" onmousedown={handleDragStart}>
@@ -321,6 +362,7 @@
 	<!-- Hover chrome: outline and corner resize tab -->
 	<div class="overlay-frame"></div>
 	{#if isTauri()}
+		<div class="resize-slot">
 		<div
 			class="resize-tab"
 			onpointerdown={onResizeStart}
@@ -331,10 +373,12 @@
 			aria-label="Resize overlay"
 			title="Drag to resize"
 		></div>
+		</div>
 	{/if}
 
 	<!-- Control rail (revealed on hover) -->
 	<div class="overlay-rail" class:overlay-rail-collapsed={railCollapsed}>
+		<div class="rail-slot">
 		<button
 			class="z-btn rail-btn rail-toggle"
 			onclick={() => (railCollapsed = !railCollapsed)}
@@ -345,10 +389,14 @@
 		>
 			<Icon name={railCollapsed ? 'chevron-right' : 'chevron-left'} size={16} />
 		</button>
+		</div>
 		<div class="overlay-rail-group" id="overlay-rail-group">
+			<div class="rail-slot">
 			<button class="z-btn rail-btn" onclick={() => exitToMain()} aria-label="Exit to main app" title="Back to app">
 				<Icon name="external-link" size={16} />
 			</button>
+			</div>
+			<div class="rail-slot">
 			<button
 				class="z-btn rail-btn"
 				onclick={() => openSettingsKeepOverlay()}
@@ -357,6 +405,8 @@
 			>
 				<Icon name="settings" size={16} />
 			</button>
+			</div>
+			<div class="rail-slot">
 			<button
 				class="z-btn rail-btn"
 				class:rail-btn-active={showCamera}
@@ -366,6 +416,8 @@
 			>
 				<Icon name="video" size={16} />
 			</button>
+			</div>
+			<div class="rail-slot">
 			<button
 				class="z-btn rail-btn"
 				class:rail-btn-active={positionLocked}
@@ -376,7 +428,9 @@
 			>
 				<Icon name={positionLocked ? 'lock' : 'lock-open'} size={16} />
 			</button>
+			</div>
 			{#if isTauri()}
+				<div class="rail-slot">
 				<button
 					class="z-btn rail-btn"
 					class:rail-btn-danger={quitArmed}
@@ -387,6 +441,7 @@
 				>
 					<Icon name="power" size={16} />
 				</button>
+				</div>
 			{/if}
 		</div>
 	</div>
@@ -413,9 +468,11 @@
 
 	<!-- Bottom dock (model/character selector + mic + quick chat) -->
 	<div class="chat-controls">
+		<div class="chat-controls-face">
 		<CompanionStats onOpenSettings={() => openSettingsKeepOverlay('/app/settings/persona?view=state')} />
 		<FloatingMicButton onTranscript={handleSend} />
 		<FloatingChatIcon />
+		</div>
 	</div>
 
 	<!-- Quick chat popover above the dock -->
@@ -571,8 +628,7 @@
 		height: 16px;
 	}
 
-	.overlay-container:hover .rail-btn,
-	.overlay-rail:focus-within .rail-btn,
+	.overlay-container:hover .rail-btn, .overlay-rail:focus-within .rail-btn,
 	.rail-btn:focus-visible {
 		opacity: 1;
 		pointer-events: auto;
@@ -687,9 +743,79 @@
 
 	.overlay-wake-status { position: fixed; top: 46px; left: 16px; z-index: 5; }
 	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--color-error-bg); border: var(--z-stroke-width) solid var(--color-error-text); color: var(--color-error-text); box-shadow: var(--z-shadow-raised); font-size: 13px; z-index: 100; }
+	/* Auto-hide "shadow decoupling" layers: wireframe (::before), plate (::after), solid face. */
+	.resize-slot { position: fixed; left: 8px; top: 8px; width: 26px; height: 26px; z-index: 55; pointer-events: none; }
+	.rail-slot { position: relative; display: flex; flex: none; isolation: isolate; pointer-events: none; --ah-delay: 0ms; --ah-plate: 3px; }
+	.overlay-rail-group > .rail-slot:nth-child(2) { --ah-delay: 8ms; }
+	.overlay-rail-group > .rail-slot:nth-child(3) { --ah-delay: 16ms; }
+	.overlay-rail-group > .rail-slot:nth-child(4) { --ah-delay: 24ms; }
+	.overlay-rail-group > .rail-slot:nth-child(5) { --ah-delay: 32ms; }
+	.overlay-rail-group > .rail-slot:nth-child(6) { --ah-delay: 40ms; }
+	.resize-slot::before, .resize-slot::after, .rail-slot::before, .rail-slot::after,
+	.chat-controls::before, .chat-controls::after, .overlay-frame::before, .overlay-frame::after { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; z-index: 0; }
+	.overlay-frame::before, .overlay-frame::after { inset: -1px; }
+	.resize-slot::before, .rail-slot::before, .chat-controls::before, .overlay-frame::before { border: 1px solid var(--z-ink); z-index: 2; }
+	.chat-controls::before { border-color: var(--edge); }
+	:global(html.dark) .resize-slot::before, :global(html.dark) .rail-slot::before, :global(html.dark) .overlay-frame::before { border-color: var(--in-edge); }
+	.resize-slot::after, .rail-slot::after, .chat-controls::after { background: var(--plate); box-shadow: 1px 1px 0 0 var(--seam); }
+	.resize-slot::after, .rail-slot::after { transform: translate(var(--ah-plate), var(--ah-plate)); }
+	.chat-controls::after { --ah-plate: 5px; transform: translate(5px, 5px); }
+	.overlay-frame::after { background: transparent; border: 1px solid var(--z-shadow); transform: translate(6px, 6px); }
+	.chat-controls-face { display: flex; align-items: center; gap: 6px; min-width: 0; }
+	.overlay-container[data-autohide='on'] .chat-controls { padding: 0; border-width: 0; background: transparent; box-shadow: none; }
+	.overlay-container[data-autohide='on'] .chat-controls-face { position: relative; z-index: 1; padding: 6px; border: 1px solid var(--edge); background: var(--l2); box-shadow: var(--sh-card); }
+	.overlay-container[data-autohide='on'] .rail-slot > .rail-btn { position: relative; z-index: 1; }
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .overlay-frame, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .chat-controls { opacity: 1; }
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .chat-controls { pointer-events: auto; }
+	.overlay-container[data-autohide='on'][data-focus='blurred'] .resize-tab, .overlay-container[data-autohide='on'][data-focus='blurred'] .rail-slot, .overlay-container[data-autohide='on'][data-focus='blurred'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-focus='blurred'] .chat-controls { pointer-events: none; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .overlay-frame,
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls { opacity: 0; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-phase='leaving'] .resize-tab,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .resize-tab { transform: translate(-14px, -14px); opacity: 0; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .rail-slot > .rail-btn, .overlay-container[data-autohide='on'][data-phase='leaving'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .rail-slot > .rail-btn { transform: translate(16px, 0); opacity: 0; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls-face, .overlay-container[data-autohide='on'][data-phase='leaving'] .chat-controls-face,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .chat-controls-face { transform: translateY(16px); opacity: 0; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .resize-tab { transition: transform 160ms ease-out, opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .rail-slot > .rail-btn { transition: transform 120ms ease-out var(--ah-delay), opacity 120ms ease-out var(--ah-delay); }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .chat-controls-face { transition: transform 160ms ease-out, opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .overlay-frame { opacity: 1; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .overlay-frame::before, .overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .overlay-frame::after, .overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; transition: none; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] .overlay-frame { opacity: 0; transition: opacity 200ms ease-in; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] .overlay-frame::before { opacity: 0; transition: opacity 200ms ease-in; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] .overlay-frame::after { transform: translate(0, 0); opacity: 0; transition: transform 200ms ease-in, opacity 200ms ease-in; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::before { opacity: 0; transition: opacity 200ms ease-in; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transform: translate(0, 0); opacity: 0; transition: transform 200ms ease-in, opacity 200ms ease-in; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame { opacity: 1; transition: opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame::before,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame::after { opacity: 1; transition: opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame::after { transform: translate(6px, 6px); transition: transform 160ms ease-out, opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; transition: opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transform: translate(var(--ah-plate), var(--ah-plate)); transition: transform 160ms ease-out, opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .overlay-frame { opacity: 1; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .overlay-frame::before,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .overlay-frame::after { opacity: 1; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .resize-tab { transform: none; opacity: 1; transition: transform 200ms ease-out, opacity 200ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .rail-slot > .rail-btn { transform: none; opacity: 1; transition: transform 160ms ease-out var(--ah-delay), opacity 160ms ease-out var(--ah-delay); }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .chat-controls-face { transform: none; opacity: 1; transition: transform 200ms ease-out, opacity 200ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::before { opacity: 0; transition: opacity 200ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; }
+	.overlay-container[data-autohide='on'][data-phase] .overlay-frame,
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .overlay-frame { border-color: transparent; box-shadow: none; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .resize-tab, .overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .chat-controls { pointer-events: none; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .resize-tab, .overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .chat-controls { pointer-events: auto; }
 	@media (hover: none), (pointer: coarse) { .rail-btn { opacity: 1; pointer-events: auto; width: 44px; height: 44px; } .overlay-camera-anchor { right: 68px; } }
 	@media (prefers-reduced-motion: reduce) {
 		.rail-btn, .overlay-frame, .resize-tab { transition: none; }
+		.overlay-container[data-autohide='on'] :is(.overlay-frame, .resize-slot, .rail-slot, .resize-tab, .rail-btn, .chat-controls, .chat-controls-face), .overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls, .overlay-frame)::before,
+		.overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls, .overlay-frame)::after { transition: none !important; }
 		.chat-bar-container, .overlay-container .overlay-camera-anchor :global(.camera-panel) { animation: none; }
 	}
 </style>
