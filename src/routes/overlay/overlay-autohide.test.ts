@@ -88,3 +88,23 @@ test('dispose cancels pending timers and stops notifications', () => {
 	assert.equal(clock.size, 0); clock.advance(1000); assert.equal(states.length, count);
 	controller.setFocused(true); assert.equal(controller.getState().focused, false);
 });
+test('focus probe applies when no focus or blur event arrives before it resolves', () => {
+	const { clock, controller, at } = setup({ focused: true, reducedMotion: () => true });
+	const probe = controller.beginFocusProbe();
+	controller.applyFocusProbe(probe, false);
+	assert.deepEqual(controller.getState(), at('idle', 0, false));
+	assert.equal(clock.size, 0);
+});
+test('focus probe is ignored when a focus or blur event arrives before it resolves', () => {
+	const blurSetup = setup({ focused: true, reducedMotion: () => true });
+	const blurProbe = blurSetup.controller.beginFocusProbe();
+	blurSetup.controller.setFocused(false);
+	blurSetup.controller.applyFocusProbe(blurProbe, true);
+	assert.deepEqual(blurSetup.controller.getState(), blurSetup.at('idle', 0, false));
+
+	const focusSetup = setup({ focused: false, reducedMotion: () => true });
+	const focusProbe = focusSetup.controller.beginFocusProbe();
+	focusSetup.controller.setFocused(true);
+	focusSetup.controller.applyFocusProbe(focusProbe, false);
+	assert.deepEqual(focusSetup.controller.getState(), focusSetup.at('idle', 0, true));
+});

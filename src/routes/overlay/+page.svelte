@@ -215,8 +215,9 @@
 			const stop = await win.onFocusChanged(({ payload }) => controller.setFocused(payload));
 			if (disposed) stop(); else unlisten = stop;
 			try {
+				const focusProbe = controller.beginFocusProbe();
 				const focused = await win.isFocused();
-				if (!disposed && typeof focused === 'boolean') controller.setFocused(focused);
+				if (!disposed && typeof focused === 'boolean') controller.applyFocusProbe(focusProbe, focused);
 			} catch { /* focus events remain authoritative */ }
 		}).catch((error) => console.warn('[overlay-autohide] focus listener unavailable', error));
 		return () => {

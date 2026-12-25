@@ -9,7 +9,8 @@ export interface AutoHideOptions {
 	onChange?: (state: AutoHideState) => void;
 }
 export interface OverlayAutoHide {
-	getState(): AutoHideState; setEnabled(enabled: boolean): void; setFocused(focused: boolean): void; dispose(): void;
+	getState(): AutoHideState; setEnabled(enabled: boolean): void; setFocused(focused: boolean): void;
+	beginFocusProbe(): number; applyFocusProbe(token: number, focused: boolean): void; dispose(): void;
 }
 /** Focus-driven state machine for "Auto-hide controls": leaving/entering stages (160ms + 200ms). */
 export function createOverlayAutoHide(options: AutoHideOptions = {}): OverlayAutoHide {
@@ -17,7 +18,7 @@ export function createOverlayAutoHide(options: AutoHideOptions = {}): OverlayAut
 	const cancel = options.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
 	const reducedMotion = options.reducedMotion ?? (() => false);
 	let state: AutoHideState = { enabled: options.enabled ?? false, focused: options.focused ?? true, phase: 'idle', stage: 0 };
-	let timer: unknown, disposed = false;
+	let timer: unknown, disposed = false, focusRevision = 0;
 	const emit = () => options.onChange?.({ ...state });
 	const clearTimer = () => { if (timer !== undefined) { cancel(timer); timer = undefined; } };
 	const settle = () => { clearTimer(); state = { ...state, phase: 'idle', stage: 0 }; };
@@ -38,6 +39,12 @@ export function createOverlayAutoHide(options: AutoHideOptions = {}): OverlayAut
 			}, OVERLAY_AUTOHIDE_STAGE_2_MS);
 		}, OVERLAY_AUTOHIDE_STAGE_1_MS);
 	};
+	const applyFocus = (focused: boolean) => {
+		if (state.focused === focused) return;
+		state = { ...state, focused };
+		if (!state.enabled || reducedMotion()) { settle(); emit(); return; }
+		startTransition(focused ? 'entering' : 'leaving');
+	};
 	return {
 		getState: () => ({ ...state }),
 		setEnabled(enabled) {
@@ -47,10 +54,18 @@ export function createOverlayAutoHide(options: AutoHideOptions = {}): OverlayAut
 			emit();
 		},
 		setFocused(focused) {
-			if (disposed || state.focused === focused) return;
-			state = { ...state, focused };
-			if (!state.enabled || reducedMotion()) { settle(); emit(); return; }
-			startTransition(focused ? 'entering' : 'leaving');
+			if (disposed) return;
+			focusRevision++;
+			applyFocus(focused);
+		},
+		beginFocusProbe() {
+			focusRevision++;
+			return focusRevision;
+		},
+		applyFocusProbe(token, focused) {
+			if (disposed || token !== focusRevision) return;
+			focusRevision++;
+			applyFocus(focused);
 		},
 		dispose() { disposed = true; clearTimer(); }
 	};
