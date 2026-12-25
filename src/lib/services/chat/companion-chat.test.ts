@@ -1910,6 +1910,72 @@ test('companion chat preserves native speech across direct and hosted state bloc
 				fixtures.animationLibraryStore.entries = []; fixtures.animationLibraryStore.enabledForLlm = []; fixtures.modHostStore.companionView = null;
 			}
 		});
+		await t.test('rejected animation readiness drops projected gestures with a warning and keeps the turn', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const previous = fixtures.animationLibraryStore.ready;
+			const failed = Promise.reject(new Error('storage unavailable')); failed.catch(() => {});
+			fixtures.animationLibraryStore.ready = failed;
+			fixtures.animationLibraryStore.entries = [{ id: 'vrma_02', name: 'Greeting', description: 'Greet', url: '/animations/VRMA_02.vrma', llmEnabled: true, kind: 'emote' }];
+			fixtures.modHostStore.companionView = { revision: 10, roles: { 'animations.gesture': ['vrma_02'] }, warnings: [] };
+			try {
+				await sendCompanionMessage('Hello', [], hooks);
+				assert.equal(chatStore.error, null);
+				assert.deepEqual((turnInputs[0].snapshot as { avatarActions: unknown[] }).avatarActions, []);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), `expected animation warning, got ${JSON.stringify(hints)}`);
+			} finally {
+				fixtures.animationLibraryStore.ready = previous; fixtures.animationLibraryStore.entries = []; fixtures.modHostStore.companionView = null;
+			}
+		});
+		await t.test('never-settling readiness is bounded at 3000 ms while snapshot inputs stay captured together', { timeout: 3000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			t.mock.timers.enable({ apis: ['setTimeout'] });
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const previous = fixtures.animationLibraryStore.ready, originalPersona = fixtures.personaStore.activeCard, originalLanguage = speech.activeLanguage;
+			fixtures.animationLibraryStore.ready = new Promise<void>(() => {});
+			fixtures.animationLibraryStore.entries = [];
+			fixtures.modHostStore.companionView = { revision: 20, roles: { 'animations.gesture': ['vrma_02'] }, warnings: [] };
+			try {
+				let settled = false;
+				const turn = sendCompanionMessage('Hello', [], hooks).then(() => { settled = true; });
+				fixtures.modHostStore.companionView = { revision: 21, roles: null, warnings: [] };
+				fixtures.personaStore.activeCard = { ...originalPersona, name: 'Changed mid-turn' };
+				speech.activeLanguage = 'ja';
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				t.mock.timers.tick(2999);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				assert.equal(settled, false, 'readiness wait is bounded, not immediate');
+				t.mock.timers.tick(1);
+				await turn;
+				const snapshot = turnInputs[0].snapshot as { revision: number; persona: { name: string }; speech: { settings: { activeLanguage: string } }; avatarActions: unknown[] };
+				assert.equal(chatStore.error, null);
+				assert.deepEqual([snapshot.revision, snapshot.persona.name, snapshot.speech.settings.activeLanguage, snapshot.avatarActions], [20, 'Modora', 'en', []]);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), `expected animation warning, got ${JSON.stringify(hints)}`);
+			} finally {
+				fixtures.animationLibraryStore.ready = previous; fixtures.animationLibraryStore.entries = [];
+				fixtures.modHostStore.companionView = null; fixtures.personaStore.activeCard = originalPersona; speech.activeLanguage = originalLanguage;
+			}
+		});
+		await t.test('projected thinking resolves from the captured turn snapshot and absent projection keeps base', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const original = fixtures.vrmStore.setThinking;
+			const projections: unknown[] = [];
+			fixtures.vrmStore.setThinking = (value: boolean, projection?: unknown) => { original(value); if (value) projections.push(projection); };
+			fixtures.animationLibraryStore.entries = [{ id: 'vrma_03', name: 'Peace', description: 'Peace', url: '/animations/VRMA_03.vrma', llmEnabled: true, kind: 'emote' }];
+			fixtures.modHostStore.companionView = { revision: 30, roles: { 'animations.thinking': 'vrma_03', 'animations.idle': ['idle_1', 'ghost'] }, warnings: [] };
+			try {
+				await sendCompanionMessage('Hello', [], hooks);
+				assert.equal(chatStore.error, null);
+				assert.deepEqual(projections, [{ status: 'resolved', url: '/animations/VRMA_03.vrma' }]);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), 'dropped idle ref warns');
+				projections.length = 0; hints.length = 0; turnInputs.length = 0; resetTurn();
+				await sendCompanionMessage('Again', [], hooks);
+				assert.deepEqual([projections, hints], [[null], []]);
+			} finally {
+				fixtures.vrmStore.setThinking = original; fixtures.animationLibraryStore.entries = []; fixtures.modHostStore.companionView = null;
+			}
+		});
 		await t.test('blank, unknown or speech-disabled projected voice stays text-only with explicit warning', { timeout: 5000 }, async (t) => {
 			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
 			try {

@@ -36,6 +36,7 @@ function createAnimationLibraryStore() {
 	const playable = $derived(entries.filter((e) => e.kind !== 'idle'));
 	const idleCandidates = $derived(entries.filter((e) => e.kind !== 'emote'));
 	let base = $state<BaseBehavior>({ idlePool: [], thinkingId: null });
+	let isReady = $state(!browser);
 	const idlePoolUrls = $derived(resolveIdlePool(base, idleCandidates, BUILTIN_IDLES.map((e) => e.url)));
 	const thinkingUrl = $derived(base.thinkingId ? (entries.find((e) => e.id === base.thinkingId)?.url ?? null) : null);
 
@@ -97,6 +98,7 @@ function createAnimationLibraryStore() {
 	if (browser) {
 		void applyStored(localStorage.getItem(STORAGE_KEY)).finally(() => {
 			restored = true;
+			isReady = true;
 			readyResolve();
 		});
 		const onStorage = (event: StorageEvent) => {
@@ -192,6 +194,10 @@ function createAnimationLibraryStore() {
 		},
 		get base(): Readonly<BaseBehavior> {
 			return base;
+		},
+		/** Metadata restore has settled (built-ins are readable before that). */
+		get isReady(): boolean {
+			return isReady;
 		},
 		get idlePoolUrls(): readonly string[] {
 			return idlePoolUrls;

@@ -17,7 +17,8 @@ import { captureCompanionTurnSnapshot, type CompanionTurnSnapshot } from '$lib/s
 import { vrmStore } from '$lib/stores/vrm.svelte';
 import { animationLibraryStore } from '$lib/stores/animation-library.svelte';
 import { toPromptActions } from '$lib/stores/animation-library-parser';
-import { resolveGestureAllowlist } from '$lib/services/animation-projection';
+import { planCompanionAnimationTurn } from '$lib/services/animation-projection';
+import { loadPoseManifest } from '$lib/services/poses';
 import { planCompanionVoiceTurn } from '$lib/services/tts/companion-voice';
 import { companionWarningMessageKey } from '$lib/services/mod-host/screens';
 import * as m from '$lib/paraglide/messages';
@@ -201,32 +202,36 @@ export async function sendCompanionMessage(
 
 	// ONE immutable snapshot at the turn boundary: prompt, TTS options,
 	// animation/gesture actions, turn processing and event moments read it, so
-	// mid-turn effective-view or settings changes wait for the next turn.
+	// mid-turn effective-view or settings changes wait for the next turn. Every
+	// input is captured here, before any readiness suspension.
 	const view = modHostStore.companionView;
 	const roles = view?.roles ?? null;
-	let gesture: ReturnType<typeof resolveGestureAllowlist> | null = null;
-	if (roles != null && 'animations.gesture' in roles) {
-		// Projected gestures resolve only after the animation library is ready.
-		await animationLibraryStore.ready;
-		gesture = resolveGestureAllowlist(roles, { status: 'ready', entries: animationLibraryStore.entries });
-	}
-	const speechSettings = modulesStore.getModuleSettings('speech');
+	const persona = { ...personaStore.activeCard };
+	const speechSettings = { ...modulesStore.getModuleSettings('speech') };
+	const speechEnabled = modulesStore.getModuleState('speech')?.enabled === true;
+	const speechConfig = { ...settingsStore.getProviderConfig(speechSettings.activeProvider as TTSProvider) };
+	const baseAvatarActions = toPromptActions(animationLibraryStore.enabledForLlm);
+	const animationPlan = await planCompanionAnimationTurn(roles, {
+		animations: animationLibraryStore.ready.then(() => animationLibraryStore.entries),
+		poses: roles != null && 'poses' in roles ? loadPoseManifest() : Promise.resolve([])
+	});
 	const snapshot = captureCompanionTurnSnapshot({
 		view,
-		persona: personaStore.activeCard,
+		persona,
 		speech: {
 			settings: speechSettings,
-			enabled: modulesStore.getModuleState('speech')?.enabled === true,
-			config: settingsStore.getProviderConfig(speechSettings.activeProvider as TTSProvider)
+			enabled: speechEnabled,
+			config: speechConfig
 		},
 		avatarActions:
-			gesture?.status === 'resolved'
-				? toPromptActions(gesture.entries)
-				: toPromptActions(animationLibraryStore.enabledForLlm)
+			animationPlan.gesture.status === 'resolved'
+				? toPromptActions(animationPlan.gestureEntries)
+				: baseAvatarActions
 	});
-	if (gesture?.status === 'resolved') {
-		for (const code of new Set(gesture.warnings.map((warning) => warning.code))) chatHintStore.showHint(m[companionWarningMessageKey(code)]());
-	}
+	for (const code of new Set(animationPlan.warnings.map((warning) => warning.code))) chatHintStore.showHint(m[companionWarningMessageKey(code)]());
+	const thinking = animationPlan.thinking.status === 'base'
+		? null
+		: { status: 'resolved' as const, url: animationPlan.thinkingEntries[0]?.url ?? null };
 
 	const shown = images.map((img) => ({ id: img.id, url: URL.createObjectURL(img.blob) }));
 
@@ -246,7 +251,7 @@ export async function sendCompanionMessage(
 	const guard = startTurnGuard(stallTimeoutMs, turnTimeoutMs);
 	const { signal, untilAborted, bumpStall } = guard;
 	hooks.setTyping(true);
-	vrmStore.setThinking(true);
+	vrmStore.setThinking(true, thinking);
 	hooks.setLatestResponse('');
 	hooks.setPhase?.('remembering');
 	hooks.beforeStream?.();

@@ -1,6 +1,8 @@
 import type { VRM } from '@pixiv/three-vrm';
 import type { TouchZone } from '$lib/engine/photo-reactions';
 import { animationLibraryStore } from './animation-library.svelte';
+import { modHostStore } from './mod-host.svelte';
+import { resolveCompanionIdle } from '../services/animation-projection';
 import { vrmGalleryStore } from './vrm-gallery.svelte';
 import type { Emotion } from '$lib/types/character';
 
@@ -21,10 +23,21 @@ function createVrmStore() {
 	let isTalking = $state(false);
 	let talkingTimeout: ReturnType<typeof setTimeout> | null = null;
 
-	// Request in flight and no reply text yet
+	// Request in flight and no reply text yet. A turn-scoped thinking clip
+	// override comes from that turn's captured snapshot; null is base behavior.
 	let isThinking = $state(false);
-	function setThinking(value: boolean) {
+	let thinkingProjection = $state.raw<{ readonly status: 'base' } | { readonly status: 'resolved'; readonly url: string | null } | null>(null);
+	function setThinking(value: boolean, projection: { readonly status: 'base' } | { readonly status: 'resolved'; readonly url: string | null } | null = null) {
 		isThinking = value;
+		thinkingProjection = value ? projection : null;
+	}
+
+	function currentIdleUrls(): readonly string[] {
+		const roles = modHostStore.companionView?.roles;
+		if (roles == null || !('animations.idle' in roles)) return animationLibraryStore.idlePoolUrls;
+		if (!animationLibraryStore.isReady) return [];
+		const resolved = resolveCompanionIdle(roles, { status: 'ready', entries: animationLibraryStore.entries });
+		return resolved.status === 'base' ? animationLibraryStore.idlePoolUrls : resolved.entries.map((entry) => entry.url);
 	}
 
 	// Tap reactions: the scene raycasts a tap into a touch zone and the model
@@ -182,12 +195,16 @@ function createVrmStore() {
 		get availableAnimations() {
 			return animationLibraryStore.playable;
 		},
-		// The user's idle pool, or all five built-ins when it is empty
+		// The user's idle pool, or the profile idle overlay while one is active
 		get idleAnimationUrls() {
-			return animationLibraryStore.idlePoolUrls;
+			return currentIdleUrls();
 		},
 		get idleAnimationUrl() {
-			return animationLibraryStore.idlePoolUrls[0];
+			return currentIdleUrls()[0];
+		},
+		get thinkingUrl(): string | null {
+			if (thinkingProjection?.status === 'resolved') return thinkingProjection.url;
+			return animationLibraryStore.thinkingUrl;
 		},
 		get talkingAnimationUrl() {
 			return talkingAnimationUrl;

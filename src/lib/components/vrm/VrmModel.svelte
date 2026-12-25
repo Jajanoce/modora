@@ -19,6 +19,11 @@
 		findHappyExpression
 	} from '$lib/engine/expression-compose';
 	import { characterStore } from '$lib/stores/character.svelte';
+	import { modHostStore } from '$lib/stores/mod-host.svelte';
+	import { chatHintStore } from '$lib/stores/chat-hint.svelte';
+	import { resolveCompanionIdle } from '$lib/services/animation-projection';
+	import { companionWarningMessageKey } from '$lib/services/mod-host/screens';
+	import * as m from '$lib/paraglide/messages';
 	import { computeSpringJointParams, clampFrameDelta } from '$lib/engine/spring-physics';
 	import { lipSyncAnalyzer } from '$lib/services/lipsync/analyzer';
 	import { AvatarAnimator } from '$lib/services/avatar/avatar-animator';
@@ -67,11 +72,13 @@
 
 	// A url, not an index: the pool can change size between picks
 	let lastIdleUrl: string | null = null;
+	let appliedIdleKey = '';
+	const currentIdleUrls = $derived(vrmStore.idleAnimationUrls);
 	const currentAnimation = $derived(vrmStore.currentAnimation);
 	// Talking animation plays when TTS is speaking OR when text-based talking is triggered
 	const shouldTalk = $derived(ttsStore.isSpeaking || vrmStore.isTalking);
 	// The wait before the first words, when the user picked a thinking clip
-	const shouldThink = $derived(vrmStore.isThinking && !!animationLibraryStore.thinkingUrl && !shouldTalk);
+	const shouldThink = $derived(vrmStore.isThinking && !!vrmStore.thinkingUrl && !shouldTalk);
 	// Resting face from her tracked mood; photo mode hands the face to the user
 	const moodTarget = $derived(
 		displayStore.moodExpressions && !photomodeStore.active
@@ -259,11 +266,37 @@
 		const think = shouldThink;
 		if (photomodeStore.active) return;
 		untrack(() => {
-			const url = animationLibraryStore.thinkingUrl;
+			const url = vrmStore.thinkingUrl;
 			if (!animator || animator.emotePlaying) return;
 			if (!think) animator.stopThinking(!shouldTalk);
 			else if (url) animator.startThinking(url);
 		});
+	});
+
+	// Switch idle pools when the projection overlay changes (or clears to base)
+	$effect(() => {
+		const urls = currentIdleUrls;
+		const key = urls.join('\n');
+		if (key === appliedIdleKey) return;
+		appliedIdleKey = key;
+		untrack(() => {
+			lastIdleUrl = null;
+			if (!animator) return;
+			if (urls.length === 0) {
+				animator.idle?.fadeOut(0.2);
+				animator.idle = null;
+			} else {
+				animator.playNextIdle();
+			}
+		});
+	});
+
+	// Missing idle references warn once per catalogs/view change and are dropped
+	$effect(() => {
+		const roles = modHostStore.companionView?.roles;
+		if (!animationLibraryStore.isReady) return;
+		const idle = resolveCompanionIdle(roles, { status: 'ready', entries: animationLibraryStore.entries });
+		if (idle.warnings.length > 0) chatHintStore.showHint(m[companionWarningMessageKey(idle.warnings[0].code)]());
 	});
 
 	// Play emote animations when currentAnimation changes
@@ -374,6 +407,9 @@
 
 				// Start the looping idle and pre-load the talking clip
 				animator.start(vrmStore.talkingAnimationUrl);
+				const idleUrls = vrmStore.idleAnimationUrls;
+				appliedIdleKey = idleUrls.join('\n');
+				if (idleUrls.length === 0) idleReady = true;
 
 				const thumbnailImage = embeddedThumbnail(loadedVrm);
 				if (thumbnailImage) {
