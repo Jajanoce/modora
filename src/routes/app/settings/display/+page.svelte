@@ -190,4 +190,8 @@
 	:global(html.dark) .display-page.z-settings-detail .delay-ctrl .btn {
 		border-color: var(--in-edge);
 	}
+	/* Reset to defaults renders inside SettingsSection's header and the Button component. */
+	:global(html.dark) .display-page.z-settings-detail :global(.settings-section header .btn) {
+		border-color: var(--in-edge);
+	}
 </style>

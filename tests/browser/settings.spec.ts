@@ -1122,7 +1122,8 @@ for (const theme of ['light', 'dark'] as const) {
 				persona: 'Add Custom', display: 'Reset to defaults',
 				animations: 'Upload', memory: 'Expand graph'
 			})[route], exact: true });
-			await expect(action).toHaveCSS('border-top', `1px solid ${ink}`);
+			const actionEdge = route === 'display' && dark ? 'rgba(236, 234, 228, 0.16)' : ink;
+			await expect(action).toHaveCSS('border-top', `1px solid ${actionEdge}`);
 			await expect(action).toHaveCSS('border-radius', '0px');
 			if (route === 'display') {
 				const selected = page.getByRole('group', { name: 'Color mode' }).getByRole('button', { pressed: true });
