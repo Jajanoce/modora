@@ -22,6 +22,22 @@ export interface PersonaCard {
 	extensions: PersonaExtensions;
 }
 
+/**
+ * Effective persona layered over the global persona for one turn. Projection
+ * never writes back to the store: `editorName` keeps editor labels usable when
+ * the projected name is explicitly unset (`name: null`).
+ */
+export interface EffectivePersona {
+	/** Resolved character name; null hides the character name in prompts and UI. */
+	name: string | null;
+	/** Resolved personality; null means base rules without a character layer. */
+	personality: string | null;
+	/** Global custom framing, untouched by projection. */
+	customSystemPrompt: string;
+	/** Global persona name kept for editor labels. */
+	editorName: string;
+}
+
 function createPersonaStore() {
 	// Derived card from character state
 	const activeCard = $derived.by((): PersonaCard => ({
