@@ -7468,6 +7468,42 @@ mod tests {
         assert_eq!(state.snapshot(&main_caller()).unwrap().revision, registry_rev);
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
+    #[test]
+    fn committed_page_load_retires_prior_document_without_touching_storage_or_overlay_turns() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_before = state.snapshot(&main_caller()).unwrap();
+        let record_path = root.join("data").join(COMPANION_ID).join("screens/list.json");
+        let record_before = fs::read(&record_path).unwrap();
+        let previous_ticket = state.companion_document_started("main").unwrap();
+        let main_doc = state.companion_document_finished("main", &trusted_url(), previous_ticket).unwrap();
+        let overlay_doc = ready_document(&state, "overlay");
+        let main_token = state.companion_turn_start(&main_caller(), &main_doc.credential).unwrap();
+        let _overlay_token = state.companion_turn_start(&caller("overlay"), &overlay_doc.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let pending = pending_choice(&state); assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        let stale_challenge = challenge_document(&state, &main_caller(), Instant::now());
+        assert_eq!(state.companion_document_started("settings"), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), pending);
+        // Trusted page-load callback action on a committed navigation retires this window's document.
+        let current_ticket = state.companion_document_started("main").unwrap();
+        assert_ne!(current_ticket, previous_ticket);
+        assert_eq!(state.companion_document_finished("main", &trusted_url(), previous_ticket), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_start(&main_caller(), &main_doc.credential), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_turn_end(&main_caller(), &main_doc.credential, &main_token), Err("E_UNAUTHORIZED"));
+        assert_eq!(state.companion_document_confirm(&main_caller(), &stale_challenge.proof, Instant::now()), Err("E_UNAUTHORIZED"));
+        assert_eq!(pending_choice(&state), pending);
+        assert_eq!(state.companion_turn_end(&caller("overlay"), &overlay_doc.credential, OTHER_TURN_TOKEN), Ok(()));
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(fs::read(&record_path).unwrap(), record_before);
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+        let fresh = confirmed_document(&state, &main_caller(), Instant::now());
+        assert_ne!(fresh.credential, main_doc.credential);
+        assert_eq!(pending_choice(&state), pending);
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
+    }
     // T5B_END
 
     fn report_host_playback(

@@ -261,7 +261,7 @@ impl TurnToken {
 
 /// Per-window document generation; refreshed on every page lifecycle transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct DocumentGeneration(u64);
+pub(crate) struct DocumentGeneration(u64);
 
 /// Fresh per-document credential issued for trusted local window completion.
 #[derive(Clone, PartialEq, Eq)]
@@ -378,6 +378,7 @@ impl TurnRegistry {
         state.pending_finish = Some(next);
         state.credential = None;
         state.turn = None;
+        state.challenges.clear();
         Ok(DocumentGeneration(next))
     }
 
