@@ -4,7 +4,7 @@ import { createModHostClient } from './client.ts';
 import { mapModHostError } from './errors.ts';
 import type { ModHostSnapshot } from './types.ts';
 
-test('v1 invokes the exact 24 commands and only their camelCase arguments', async () => {
+test('v1 invokes the exact 25 commands and only their camelCase arguments', async () => {
 	const actual: unknown[] = [];
 	const response = { revision: 7, bubble: { owner: null, mode: 'observe' }, mods: [] };
 	const client = createModHostClient(async (command, args) => {
@@ -22,6 +22,7 @@ test('v1 invokes the exact 24 commands and only their camelCase arguments', asyn
 		[() => client.getSnapshot(), 'mod_host_get_snapshot', undefined],
 		[() => client.list(), 'mod_host_list', undefined],
 		[() => client.projection(), 'mod_host_projection', undefined],
+		[() => client.companionView(), 'mod_host_companion_view', undefined],
 		[() => client.inspectImport(path), 'mod_host_inspect_import', { path }],
 		[() => client.approveImport(path, 7, expectedDigest), 'mod_host_approve_import', { path, expectedRevision, expectedDigest }],
 		[() => client.install(path, 7, expectedDigest), 'mod_host_install', { path, expectedRevision, expectedDigest }],
@@ -86,6 +87,27 @@ test('projection reads the overlay-safe bubble policy without arguments', async 
 	});
 	assert.deepEqual(await client.projection(), { status: 'ok', value });
 	assert.deepEqual(actual, [['mod_host_projection', undefined]]);
+});
+
+test('companion view reads the redacted effective view without arguments', async () => {
+	const actual: unknown[] = [];
+	const value = {
+		revision: 4,
+		roles: { name: 'Aki', personality: null, 'animations.idle': ['idle-1'] },
+		warnings: [],
+		owner: 'local.profile',
+		provenance: 'local',
+		status: { applied: true, pending: null },
+	};
+	const client = createModHostClient(async (command, args) => {
+		actual.push([command, args]);
+		return value;
+	});
+	assert.deepEqual(await client.companionView(), { status: 'ok', value });
+	assert.deepEqual(actual, [['mod_host_companion_view', undefined]]);
+	assert.deepEqual(await createModHostClient().companionView(), { status: 'unavailable' });
+	const failed = createModHostClient(async () => { throw 'E_UNAUTHORIZED'; });
+	assert.deepEqual(await failed.companionView(), { status: 'error', code: 'E_UNAUTHORIZED' });
 });
 
 test('projection maps an unavailable host and bare error codes like every command', async () => {

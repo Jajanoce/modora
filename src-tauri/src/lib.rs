@@ -209,6 +209,7 @@ pub fn run() {
             mod_host::runtime::mod_host_get_snapshot,
             mod_host::runtime::mod_host_list,
             mod_host::runtime::mod_host_projection,
+            mod_host::runtime::mod_host_companion_view,
             mod_host::runtime::mod_host_screen_load,
             mod_host::runtime::mod_host_screen_create,
             mod_host::runtime::mod_host_screen_edit,
@@ -287,6 +288,7 @@ mod tests {
         let source = include_str!("lib.rs");
         assert!(source.contains("mod_host::runtime::mod_host_companion_apply,"));
         assert!(source.contains("mod_host::runtime::mod_host_companion_clear,"));
+        assert!(source.contains("mod_host::runtime::mod_host_companion_view,"));
     }
 
     #[test]

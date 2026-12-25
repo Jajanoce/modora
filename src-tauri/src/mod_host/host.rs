@@ -1,5 +1,5 @@
 use super::{
-    companion::{self, AppliedBaseline, AppliedSnapshot, PendingApply, PendingCompanionChoice, RoleValue, SnapshotOwner, SnapshotSource},
+    companion::{self, AppliedBaseline, AppliedSnapshot, CompanionPending, CompanionWarning, PendingApply, PendingCompanionChoice, RoleValue, SnapshotOwner, SnapshotSource},
     import::{self, Candidate},
     manifest::{self, CompanionRole, Manifest, ModKind, ProcessManifest, Setting},
     process::runtime::ProcessView,
@@ -227,6 +227,14 @@ pub(super) enum RestoreOutcome {
     Base,
     BaseWithWarning(&'static str),
     Restored(AppliedSnapshot),
+}
+
+/// Effective companion read sampled under the caller's serialized host lock.
+pub(super) struct CompanionRead {
+    pub(super) revision: u64,
+    pub(super) applied: Option<AppliedSnapshot>,
+    pub(super) warning: Option<CompanionWarning>,
+    pub(super) pending: Option<CompanionPending>,
 }
 
 /// Distinct logical turn windows; T7-3b derives this from authenticated callers,
@@ -678,7 +686,6 @@ impl Host {
     }
 
     /// Internal pending-choice read seam; pending lives in host memory only.
-    #[allow(dead_code)] // T7-3a2/T8 consume the pending state.
     pub(super) fn pending_companion_choice(&self) -> Option<&PendingCompanionChoice> {
         self.pending_choice.as_ref()
     }
@@ -1305,7 +1312,6 @@ impl Host {
 
     /// Startup restore: safe mode, absence and unreadable state never read
     /// records or touch the registry; only a revalidated owner snapshot restores.
-    #[allow(dead_code)] // T8 wires the startup read.
     pub(super) fn restore_companion_snapshot(&self) -> RestoreOutcome {
         if self.safe_mode { return RestoreOutcome::Base; }
         let snapshot = match self.store.load_applied_snapshot() {
@@ -1332,9 +1338,31 @@ impl Host {
 
     /// Monotonic effective companion revision: the max of the persisted counter
     /// and a valid snapshot's applied revision; reading never writes.
-    #[allow(dead_code)] // T8 wires the effective-view IPC.
     pub(super) fn effective_companion_revision(&self) -> Result<u64, &'static str> {
         self.store.effective_companion_revision()
+    }
+
+    /// Effective read for the trusted windows: one restore validation, the
+    /// current revision and the pending choice under the caller's lock. It
+    /// exposes only typed roles; source identity, digest and raw records stay
+    /// host-private.
+    pub(super) fn companion_read(&self) -> Result<CompanionRead, &'static str> {
+        let outcome = self.restore_companion_snapshot();
+        let revision = self.effective_companion_revision()?;
+        let warning = match &outcome {
+            RestoreOutcome::BaseWithWarning(code) => Some(companion_warning(code)?),
+            _ => None,
+        };
+        let applied = match outcome {
+            RestoreOutcome::Restored(snapshot) => Some(snapshot),
+            _ => None,
+        };
+        let pending = match self.pending_companion_choice() {
+            Some(PendingCompanionChoice::Apply(_)) => Some(CompanionPending::Apply),
+            Some(PendingCompanionChoice::Clear) => Some(CompanionPending::Clear),
+            None => None,
+        };
+        Ok(CompanionRead { revision, applied, warning, pending })
     }
 
     /// Current committed capabilities for re-consent comparison before an update.
@@ -2092,6 +2120,18 @@ fn companion_takeover_matches(state: &AppliedSnapshotState, expected_owner: Opti
                 && expected_applied_revision == Some(current.applied_revision)
         }
         _ => false,
+    }
+}
+
+fn companion_warning(code: &'static str) -> Result<CompanionWarning, &'static str> {
+    match code {
+        "E_SNAPSHOT_EMPTY" => Ok(CompanionWarning::SnapshotEmpty),
+        "E_SNAPSHOT_JSON" => Ok(CompanionWarning::SnapshotJson),
+        "E_SNAPSHOT_UNREADABLE" => Ok(CompanionWarning::SnapshotUnreadable),
+        "E_SNAPSHOT_LIMIT" => Ok(CompanionWarning::SnapshotLimit),
+        "E_SNAPSHOT_UNKNOWN_KEY" => Ok(CompanionWarning::SnapshotUnknownKey),
+        "E_SNAPSHOT_SCHEMA" => Ok(CompanionWarning::SnapshotSchema),
+        _ => Err(STORAGE),
     }
 }
 

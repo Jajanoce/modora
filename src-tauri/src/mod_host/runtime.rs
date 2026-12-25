@@ -7,9 +7,10 @@
 //! published as revision-only invalidations.
 
 use super::{
+    companion::{CompanionStatus, CompanionWarning, RoleValue},
     host::{BubbleView, DocumentChallenge, DocumentGeneration, DocumentReady, Host, RecordWrite, Snapshot, TurnToken, TurnWindow},
     import::Candidate,
-    manifest::{ModKind, Setting},
+    manifest::{CompanionRole, ModKind, Setting},
     process::runtime::{
         ProcessRuntime, ProcessStatus, ProcessView, Reserved, Settled, PROCESS_EVENT,
     },
@@ -170,6 +171,10 @@ struct WakeStopHostState {
 /// revision; snapshots are re-read through an authenticated command.
 pub(crate) const REVISION_EVENT: &str = "mod-host-revision";
 
+/// Event published when the effective companion revision advances. Its payload
+/// carries only the revision; consumers re-read through `mod_host_companion_view`.
+pub(crate) const COMPANION_REVISION_EVENT: &str = "mod-host-companion-revision";
+
 /// The real main webview plus the embedded app origins (and the configured dev
 /// server in debug builds). A request-supplied label never participates here.
 #[derive(Clone, Debug, Default)]
@@ -310,6 +315,23 @@ pub(crate) struct BubbleProjection {
     pub(crate) bubble: BubbleView,
 }
 
+/// Minimal effective companion view for trusted windows: overlay receives only
+/// `revision`, `roles` and `warnings`; main adds limited `owner`, `status` and
+/// `provenance`. Source, digests, capabilities, paths and raw records never serialize here.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CompanionView {
+    pub(crate) revision: u64,
+    pub(crate) roles: Option<BTreeMap<CompanionRole, Option<RoleValue>>>,
+    pub(crate) warnings: Vec<CompanionWarning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provenance: Option<Option<trust::ApprovalKind>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) status: Option<CompanionStatus>,
+}
+
 /// Preview of the exact bytes at an import path, before approval or update.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -357,6 +379,8 @@ use super::process::facade::{
 
 pub(crate) trait InvalidationSink: Send + Sync {
     fn publish(&self, revision: u64);
+    /// Companion effective revision advance; revision-only payload.
+    fn companion_revision(&self, _: u64) {}
     /// Runtime projections never bump the registry revision; they are a separate
     /// main-window event.
     fn process(&self, _: &str, _: ProcessView) {}
@@ -468,6 +492,10 @@ impl AppEvents {
 impl InvalidationSink for AppEvents {
     fn publish(&self, revision: u64) {
         let _ = self.app.emit(REVISION_EVENT, Invalidation { revision });
+    }
+
+    fn companion_revision(&self, revision: u64) {
+        let _ = self.app.emit(COMPANION_REVISION_EVENT, Invalidation { revision });
     }
 
     fn process(&self, id: &str, process: ProcessView) {
@@ -776,6 +804,7 @@ struct Outbox {
 
 enum Notification {
     Revision(u64),
+    CompanionRevision(u64),
     Process(String, ProcessView),
     Intent(Intent),
     WakeStop(WakeStopTarget, WakeStopEvent),
@@ -958,6 +987,7 @@ impl ModHostState {
         let Slot { host, process, wake_stop, events, .. } = &mut *guard;
         let host = host.as_mut().ok_or(startup_error)?;
         let before = host.get_snapshot().revision;
+        let companion_before = host.effective_companion_revision().ok();
         let mut result = operation(host, process);
         if let Ok(snapshot) = &mut result {
             process.attach(snapshot);
@@ -965,12 +995,17 @@ impl ModHostState {
         // A failed post-rename durability sync still leaves the new revision
         // visible, so it must be published even when the command reports an error.
         let after = host.get_snapshot().revision;
+        let companion = advanced_companion_revision(
+            companion_before,
+            host.effective_companion_revision().ok(),
+        );
         prune_wake_stop(Some(host), process, wake_stop, None);
         let queued = process.take_pending();
         let intents = process.take_intents();
         let elected = enqueue(
             events,
             (after > before).then_some(after),
+            companion,
             queued,
             intents,
             Vec::new(),
@@ -988,8 +1023,22 @@ impl ModHostState {
     ) -> Result<R, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let host = guard.host.as_mut().ok_or(startup_error)?;
-        operation(host)
+        let Slot { host, events, .. } = &mut *guard;
+        let host = host.as_mut().ok_or(startup_error)?;
+        let before = host.effective_companion_revision().ok();
+        let result = operation(host);
+        let companion = advanced_companion_revision(
+            before,
+            host.effective_companion_revision().ok(),
+        );
+        let elected = companion.is_some_and(|revision| {
+            enqueue(events, None, Some(revision), Vec::new(), Vec::new(), Vec::new())
+        });
+        drop(guard);
+        if elected {
+            self.flush();
+        }
+        result
     }
 
     fn process_mutate<R>(
@@ -1004,7 +1053,7 @@ impl ModHostState {
         prune_wake_stop(Some(host), process, wake_stop, None);
         let queued = process.take_pending();
         let intents = process.take_intents();
-        let elected = enqueue(events, None, queued, intents, Vec::new());
+        let elected = enqueue(events, None, None, queued, intents, Vec::new());
         drop(guard);
         if elected {
             self.flush();
@@ -1096,6 +1145,33 @@ impl ModHostState {
                 revision: snapshot.revision,
                 bubble: snapshot.bubble,
             })
+        })
+    }
+
+    /// Minimal effective companion view for authorized main and overlay
+    /// callers; other windows are refused. View and revision are sampled under
+    /// one slot lock and reads publish no event.
+    pub(crate) fn companion_view(&self, caller: &Caller) -> Result<CompanionView, &'static str> {
+        let include_main = match caller.role {
+            Role::Main => true,
+            Role::Overlay => false,
+            Role::Other => return Err(UNAUTHORIZED),
+        };
+        self.read(|host, _| {
+            let read = host.companion_read()?;
+            let roles = read.applied.as_ref().map(|snapshot| snapshot.roles.clone());
+            let warnings = read.warning.into_iter().collect();
+            let (owner, provenance, status) = if include_main {
+                let applied = read.applied.as_ref();
+                (
+                    Some(applied.map(|snapshot| snapshot.owner.id.clone())),
+                    Some(applied.map(|snapshot| snapshot.owner.provenance)),
+                    Some(CompanionStatus { applied: applied.is_some(), pending: read.pending }),
+                )
+            } else {
+                (None, None, None)
+            };
+            Ok(CompanionView { revision: read.revision, roles, warnings, owner, provenance, status })
         })
     }
 
@@ -1553,7 +1629,7 @@ fn tick(
             let intents = process.take_intents();
             prune_wake_stop(host.as_ref(), process, wake_stop, Some(now));
             let wake_notice = process.take_wake_barge_in();
-            let elected = enqueue(events, None, queued, intents, Vec::new());
+            let elected = enqueue(events, None, None, queued, intents, Vec::new());
             (elected, restarts, wake_notice)
         }
         _ => return,
@@ -1711,6 +1787,7 @@ fn apply_report_reconcile(
     Ok(enqueue(
         &mut slot.events,
         None,
+        None,
         queued,
         intents,
         Vec::new(),
@@ -1771,6 +1848,7 @@ fn route_wake_stop(
         enqueue(
             events,
             None,
+            None,
             Vec::new(),
             Vec::new(),
             vec![(target, event)],
@@ -1795,12 +1873,19 @@ fn mutate_process<R>(
     prune_wake_stop(host.as_ref(), process, wake_stop, None);
     let queued = process.take_pending();
     let intents = process.take_intents();
-    let elected = enqueue(events, None, queued, intents, Vec::new());
+    let elected = enqueue(events, None, None, queued, intents, Vec::new());
     drop(guard);
     if elected {
         drain(inner, sink);
     }
     Some(result)
+}
+
+fn advanced_companion_revision(before: Option<u64>, after: Option<u64>) -> Option<u64> {
+    match (before, after) {
+        (Some(before), Some(after)) if after > before => Some(after),
+        _ => None,
+    }
 }
 
 /// Appends observations and elects the caller as the only drainer. The caller
@@ -1809,11 +1894,13 @@ fn mutate_process<R>(
 fn enqueue(
     events: &mut Outbox,
     revision: Option<u64>,
+    companion: Option<u64>,
     queued: Vec<(String, ProcessView)>,
     intents: Vec<Intent>,
     wake_stops: Vec<(WakeStopTarget, WakeStopEvent)>,
 ) -> bool {
     events.pending.extend(revision.map(Notification::Revision));
+    events.pending.extend(companion.map(Notification::CompanionRevision));
     events.pending.extend(queued.into_iter().map(|(id, view)| Notification::Process(id, view)));
     events.pending.extend(intents.into_iter().map(Notification::Intent));
     events.pending.extend(
@@ -1846,6 +1933,7 @@ fn drain(inner: &Mutex<Slot>, sink: &dyn InvalidationSink) {
         for event in batch {
             match event {
                 Notification::Revision(revision) => sink.publish(revision),
+                Notification::CompanionRevision(revision) => sink.companion_revision(revision),
                 Notification::Process(id, view) => sink.process(&id, view),
                 Notification::Intent(intent) => sink.intent(intent),
                 Notification::WakeStop(target, event) => {
@@ -2116,7 +2204,7 @@ fn acknowledge_wake_stop_at(
         }
         let queued = process.take_pending();
         let intents = process.take_intents();
-        let elected = enqueue(events, None, queued, intents, Vec::new());
+        let elected = enqueue(events, None, None, queued, intents, Vec::new());
         let result = if accepted { Ok(()) } else { Err(WAKE_STOP) };
         (result, elected)
     };
@@ -2454,6 +2542,15 @@ pub(crate) fn mod_host_projection(
     state.projection(&caller).map_err(|error| error.to_owned())
 }
 
+#[tauri::command]
+pub(crate) fn mod_host_companion_view(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+) -> Result<CompanionView, String> {
+    let caller = caller_for(&window, &state)?;
+    state.companion_view(&caller).map_err(|error| error.to_owned())
+}
+
 /// The one read of a screens mod: main-window only, and it publishes nothing.
 /// An absent `screenId` resolves the package's single declared screen.
 #[tauri::command]
@@ -2784,7 +2881,7 @@ pub(crate) fn mod_host_process_status(
 
 #[cfg(test)]
 mod tests {
-    use super::super::companion::PendingCompanionChoice;
+    use super::super::companion::{PendingCompanionChoice, MAX_BYTES};
     use super::super::host::{DocumentGeneration, DocumentReady, TurnEndOutcome, TurnToken, TurnWindow, LOCAL_SOURCE};
     use super::super::import::sha256;
     use super::super::store::{retry_reopen_while_busy, REOPEN_BUSY_DEADLINE};
@@ -2815,6 +2912,7 @@ mod tests {
 
     struct RecordingSink {
         revisions: std::sync::Mutex<Vec<u64>>,
+        companion_revisions: std::sync::Mutex<Vec<u64>>,
         process: std::sync::Mutex<Vec<(String, ProcessView)>>,
         intents: std::sync::Mutex<Vec<Intent>>,
         wake_stops: std::sync::Mutex<Vec<(WakeStopTarget, WakeStopEvent)>>,
@@ -2832,6 +2930,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 revisions: std::sync::Mutex::new(Vec::new()),
+                companion_revisions: std::sync::Mutex::new(Vec::new()),
                 process: std::sync::Mutex::new(Vec::new()),
                 intents: std::sync::Mutex::new(Vec::new()),
                 wake_stops: std::sync::Mutex::new(Vec::new()),
@@ -2847,6 +2946,10 @@ mod tests {
     impl RecordingSink {
         fn revisions(&self) -> Vec<u64> {
             self.revisions.lock().unwrap().clone()
+        }
+
+        fn companion_revisions(&self) -> Vec<u64> {
+            self.companion_revisions.lock().unwrap().clone()
         }
 
         /// The observable process stream in publish order.
@@ -2870,6 +2973,7 @@ mod tests {
 
         fn clear(&self) {
             self.revisions.lock().unwrap().clear();
+            self.companion_revisions.lock().unwrap().clear();
             self.process.lock().unwrap().clear();
             self.intents.lock().unwrap().clear();
             self.wake_stops.lock().unwrap().clear();
@@ -2883,6 +2987,10 @@ mod tests {
                 self.release.wait();
             }
             self.revisions.lock().unwrap().push(revision);
+        }
+
+        fn companion_revision(&self, revision: u64) {
+            self.companion_revisions.lock().unwrap().push(revision);
         }
 
         fn process(&self, id: &str, view: ProcessView) {
@@ -7505,6 +7613,118 @@ mod tests {
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
     // T5B_END
+
+    fn companion_view_json(state: &ModHostState, caller: Caller) -> Result<Value, &'static str> {
+        state.companion_view(&caller).map(|view| serde_json::to_value(view).unwrap())
+    }
+    fn json_keys(value: &Value) -> Vec<String> {
+        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+    #[test]
+    fn companion_view_is_redacted_minimal_and_distinguishes_unset_roles() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        assert_eq!(companion_view_json(&state, caller("overlay")).unwrap(), json!({"revision":0,"roles":null,"warnings":[]}));
+        assert_eq!(companion_view_json(&state, main_caller()).unwrap(), json!({"revision":0,"roles":null,"warnings":[],"owner":null,"provenance":null,"status":{"applied":false,"pending":null}}));
+        for label in ["popup", "settings"] { assert_eq!(companion_view_json(&state, caller(label)).err(), Some("E_UNAUTHORIZED")); }
+        let registry = state.snapshot(&main_caller()).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let roles = json!({"name":"Aki","personality":"Calm","avatar":"default-vita","animations.idle":["idle-1"]});
+        let overlay = companion_view_json(&state, caller("overlay")).unwrap();
+        assert_eq!(overlay, json!({"revision":1,"roles":roles.clone(),"warnings":[]}));
+        let main = companion_view_json(&state, main_caller()).unwrap();
+        assert_eq!(main, json!({"revision":1,"roles":roles,"warnings":[],"owner":COMPANION_ID,"provenance":"local","status":{"applied":true,"pending":null}}));
+        assert_eq!(json_keys(&overlay), ["revision", "roles", "warnings"]);
+        assert_eq!(json_keys(&main), ["owner", "provenance", "revision", "roles", "status", "warnings"]);
+        let digest = sha256(&companion_manifest(COMPANION_ID));
+        for forbidden in ["digest", digest.as_str(), "capabilities", "source", "record", "screen", "companion.profile", "ui.screens", "/", "ready", "r1"] {
+            assert!(!overlay.to_string().contains(forbidden) && !main.to_string().contains(forbidden), "{forbidden}");
+        }
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry);
+        assert_eq!(sink.companion_revisions(), [1]);
+        let edited = state.screen_edit(&main_caller(), COMPANION_ID, "list", revision, "r1", companion_values(json!({"personality":"","idle":[]}))).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", edited.revision, "r1", false, None, None), Ok(()));
+        let unset = companion_view_json(&state, caller("overlay")).unwrap();
+        assert_eq!(unset["roles"], json!({"name":"Aki","personality":null,"avatar":"default-vita","animations.idle":[]}));
+        assert!(!unset["roles"].as_object().unwrap().contains_key("voice") && !unset["roles"].as_object().unwrap().contains_key("poses"));
+        assert_eq!(sink.companion_revisions(), [1, 2]);
+    }
+    #[test]
+    fn companion_view_pending_status_revision_events_and_restore_warnings() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        assert_eq!(COMPANION_REVISION_EVENT, "mod-host-companion-revision");
+        assert_ne!(COMPANION_REVISION_EVENT, REVISION_EVENT);
+        assert_eq!(serde_json::to_value(Invalidation { revision: 7 }).unwrap(), json!({"revision":7}));
+        let doc = ready_document(&state, "main");
+        let token = state.companion_turn_start(&main_caller(), &doc.credential).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        assert_eq!(companion_view_json(&state, caller("overlay")).unwrap(), json!({"revision":0,"roles":null,"warnings":[]}));
+        assert_eq!(companion_view_json(&state, main_caller()).unwrap(), json!({"revision":0,"roles":null,"warnings":[],"owner":null,"provenance":null,"status":{"applied":false,"pending":"apply"}}));
+        assert_eq!(companion_snapshot_bytes(&root), None); assert!(sink.companion_revisions().is_empty());
+        assert_eq!(state.companion_turn_end(&main_caller(), &doc.credential, &token), Ok(()));
+        assert_eq!(sink.companion_revisions(), [1]);
+        let applied = companion_view_json(&state, caller("overlay")).unwrap();
+        assert_eq!((&applied["revision"], &applied["roles"]["name"]), (&json!(1), &json!("Aki")));
+        let doc = ready_document(&state, "main");
+        let token = state.companion_turn_start(&main_caller(), &doc.credential).unwrap();
+        assert_eq!(state.companion_clear(&main_caller()), Ok(()));
+        let clearing = companion_view_json(&state, main_caller()).unwrap();
+        assert_eq!(clearing["status"], json!({"applied":true,"pending":"clear"}));
+        assert_eq!((&clearing["roles"], &clearing["revision"]), (&applied["roles"], &json!(1)));
+        assert_eq!(state.companion_turn_end(&main_caller(), &doc.credential, &token), Ok(()));
+        assert_eq!(sink.companion_revisions(), [1, 2]);
+        assert_eq!(companion_view_json(&state, main_caller()).unwrap()["status"], json!({"applied":false,"pending":null}));
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        assert_eq!(sink.companion_revisions(), [1, 2, 3]);
+        let valid = companion_snapshot_bytes(&root).unwrap();
+        let path = root.join("companion/snapshot.json");
+        let oversized = vec![b'a'; MAX_BYTES + 1];
+        for (bytes, code) in [
+            (b"".as_slice(), "E_SNAPSHOT_EMPTY"), (b"{not json".as_slice(), "E_SNAPSHOT_JSON"),
+            (b"{\"schema\":1,\"unknown\":true}".as_slice(), "E_SNAPSHOT_UNKNOWN_KEY"),
+            (b"{\"schema\":2}".as_slice(), "E_SNAPSHOT_SCHEMA"), (oversized.as_slice(), "E_SNAPSHOT_LIMIT"),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(companion_view_json(&state, caller("overlay")).unwrap(), json!({"revision":3,"roles":null,"warnings":[code]}));
+        }
+        fs::remove_file(&path).unwrap(); fs::create_dir(&path).unwrap();
+        assert_eq!(companion_view_json(&state, caller("overlay")).unwrap(), json!({"revision":3,"roles":null,"warnings":["E_SNAPSHOT_UNREADABLE"]}));
+        fs::remove_dir(&path).unwrap(); fs::write(&path, &valid).unwrap();
+        drop(state);
+        let (state, sink) = reopen(&root);
+        let restored = companion_view_json(&state, caller("overlay")).unwrap();
+        assert_eq!(restored, json!({"revision":3,"roles":{"name":"Aki","personality":"Calm","avatar":"default-vita","animations.idle":["idle-1"]},"warnings":[]}));
+        assert!(sink.companion_revisions().is_empty());
+    }
+    #[test]
+    fn companion_authorization_and_revision_fences_keep_events_exact() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink, revision) = companion_state(&root, dir.path()); sink.clear();
+        let registry_rev = state.snapshot(&main_caller()).unwrap().revision;
+        assert!(companion_view_json(&state, caller("overlay")).is_ok() && companion_view_json(&state, main_caller()).is_ok());
+        for label in ["overlay", "popup", "settings"] {
+            assert_eq!(state.companion_apply(&caller(label), COMPANION_ID, "list", revision, "r1", false, None, None).err(), Some("E_UNAUTHORIZED"));
+            assert_eq!(state.companion_apply(&caller(label), COMPANION_ID, "list", revision, "r1", true, None, None).err(), Some("E_UNAUTHORIZED"));
+            assert_eq!(state.companion_clear(&caller(label)).err(), Some("E_UNAUTHORIZED"));
+        }
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision, "r1", false, None, None), Ok(()));
+        let first = companion_view_json(&state, caller("overlay")).unwrap();
+        assert_eq!(sink.companion_revisions(), [1]);
+        assert_eq!(companion_view_json(&state, caller("overlay")).unwrap(), first);
+        assert_eq!(state.companion_apply(&main_caller(), COMPANION_ID, "list", revision - 1, "r1", false, None, None).err(), Some("E_REVISION"));
+        assert_eq!(sink.companion_revisions(), [1]);
+        let deactivated = state.deactivate(&main_caller(), COMPANION_ID, registry_rev).unwrap();
+        assert_eq!((deactivated.revision, sink.revisions()), (registry_rev + 1, vec![deactivated.revision]));
+        assert_eq!(sink.companion_revisions(), [1, 2]);
+        assert_eq!(companion_view_json(&state, caller("overlay")).unwrap(), json!({"revision":2,"roles":null,"warnings":[]}));
+        assert_eq!(state.companion_clear(&main_caller()), Ok(()));
+        assert_eq!(sink.companion_revisions(), [1, 2]);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().revision, deactivated.revision);
+    }
 
     fn report_host_playback(
         caller: Caller,

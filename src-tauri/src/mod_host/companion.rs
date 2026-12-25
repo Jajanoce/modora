@@ -84,6 +84,33 @@ pub(super) enum PendingCompanionChoice {
     Clear,
 }
 
+/// Host-memory pending choice status exposed only to the main window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum CompanionPending {
+    Apply,
+    Clear,
+}
+
+/// Main-window state: valid applied snapshot presence and pending choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CompanionStatus {
+    pub(super) applied: bool,
+    pub(super) pending: Option<CompanionPending>,
+}
+
+/// Closed warning codes for an unreadable snapshot; never carries record data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) enum CompanionWarning {
+    #[serde(rename = "E_SNAPSHOT_EMPTY")] SnapshotEmpty,
+    #[serde(rename = "E_SNAPSHOT_JSON")] SnapshotJson,
+    #[serde(rename = "E_SNAPSHOT_UNREADABLE")] SnapshotUnreadable,
+    #[serde(rename = "E_SNAPSHOT_LIMIT")] SnapshotLimit,
+    #[serde(rename = "E_SNAPSHOT_UNKNOWN_KEY")] SnapshotUnknownKey,
+    #[serde(rename = "E_SNAPSHOT_SCHEMA")] SnapshotSchema,
+}
+
 /// Typed mapped role value: text or opaque id, or a bounded reference set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
