@@ -161,6 +161,6 @@ for (const [name, theme] of Object.entries(themes)) {
 		const camera = page.getByRole('button', { name: 'Camera settings', exact: true });
 		await expect(camera).toBeVisible();
 		await expect(camera).toHaveCSS('border-top-width', '1px');
-		await expect(page.locator('.overlay-frame')).toHaveCSS('border-top-width', '1px');
+		await expect(page.locator('.overlay-frame')).toHaveCount(0);
 	});
 }

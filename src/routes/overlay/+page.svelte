@@ -29,6 +29,7 @@
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { displayStore } from '$lib/stores/display.svelte';
 	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
+	import { setOverlayOpaque } from '$lib/services/overlay-opacity';
 	import { createOverlayAutoHide, type AutoHideState, type OverlayAutoHide } from './overlay-autohide';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
@@ -173,7 +174,7 @@
 	// Read-only projection (ADR-001): the overlay never mutates or lists mod state.
 	onMount(() => modHostStore.start());
 
-	const BLUR_RETRY_MS = 400;
+	const OVERLAY_RETRY_MS = 400;
 
 	// Apply the saved blur on mount (retry once if not mapped yet) and on focus,
 	// since hide/show can remap the overlay window under a new Hyprland address.
@@ -185,7 +186,7 @@
 			if (disposed) return;
 			const applied = await setOverlayNoBlur(displayStore.disableBackgroundBlur);
 			if (!applied && retry && isTauri() && !disposed)
-				retryTimer = setTimeout(() => void apply(false), BLUR_RETRY_MS);
+				retryTimer = setTimeout(() => void apply(false), OVERLAY_RETRY_MS);
 		};
 		void apply(true);
 		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
@@ -193,6 +194,36 @@
 			if (disposed) stop(); else unlisten = stop;
 		}).catch((error) => console.warn('[overlay-blur] focus listener unavailable', error));
 		return () => { disposed = true; if (retryTimer) clearTimeout(retryTimer); void unlisten?.(); };
+	});
+
+	// Hyprland's global 0.95/0.85 window opacities otherwise make the avatar
+	// translucent. Apply 100% opacity on mount (retry once if not mapped yet)
+	// and on both focus states; outside Hyprland the command is a no-op.
+	onMount(() => {
+		let disposed = false;
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
+		let unlisten: (() => void) | undefined;
+		const apply = async (retry: boolean) => {
+			if (disposed) return;
+			const applied = await setOverlayOpaque();
+			if (!applied && retry && isTauri() && !disposed)
+				retryTimer = setTimeout(() => void apply(false), OVERLAY_RETRY_MS);
+		};
+		const onFocusChange = () => { void apply(false); };
+		void apply(true);
+		window.addEventListener('focus', onFocusChange);
+		window.addEventListener('blur', onFocusChange);
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const stop = await getCurrentWindow().onFocusChanged(onFocusChange);
+			if (disposed) stop(); else unlisten = stop;
+		}).catch((error) => console.warn('[overlay-opacity] focus listener unavailable', error));
+		return () => {
+			disposed = true;
+			if (retryTimer) clearTimeout(retryTimer);
+			window.removeEventListener('focus', onFocusChange);
+			window.removeEventListener('blur', onFocusChange);
+			void unlisten?.();
+		};
 	});
 
 	// Auto-hide chrome follows real window focus (Tauri event plus browser fallback).
@@ -360,8 +391,7 @@
 		<VrmScene overlay={true} locked={true} />
 	</div>
 
-	<!-- Hover chrome: outline and corner resize tab -->
-	<div class="overlay-frame"></div>
+	<!-- Hover chrome: corner resize tab -->
 	{#if isTauri()}
 		<div class="resize-slot">
 		<div
@@ -522,27 +552,6 @@
 		cursor: grabbing;
 	}
 
-	/* The outline reveals the window bounds without veiling the avatar. */
-	.overlay-frame {
-		position: fixed;
-		inset: 5px;
-		border: 1px solid var(--z-ink);
-		pointer-events: none;
-		z-index: 45;
-		box-shadow: 6px 6px 0 var(--z-shadow);
-		opacity: 0;
-		transition: opacity 0.2s ease;
-	}
-
-	/* Match the Night control edge used by the dock and camera panel. */
-	:global(html.dark) .overlay-frame {
-		border-color: var(--in-edge);
-	}
-
-	.overlay-container:hover .overlay-frame {
-		opacity: 1;
-	}
-
 	/* Corner grab tab for resizing (top-left; the rail owns the top-right) */
 	.resize-tab {
 		position: fixed;
@@ -672,10 +681,6 @@
 		gap: 6px;
 		align-items: center;
 		max-width: calc(100% - 24px);
-		padding: 6px;
-		background: var(--l2);
-		border: 1px solid var(--edge);
-		box-shadow: var(--sh-card);
 	}
 
 	.chat-controls :global(.companion-stats-trigger) {
@@ -753,27 +758,22 @@
 	.overlay-rail-group > .rail-slot:nth-child(5) { --ah-delay: 32ms; }
 	.overlay-rail-group > .rail-slot:nth-child(6) { --ah-delay: 40ms; }
 	.resize-slot::before, .resize-slot::after, .rail-slot::before, .rail-slot::after,
-	.chat-controls::before, .chat-controls::after, .overlay-frame::before, .overlay-frame::after { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; z-index: 0; }
-	.overlay-frame::before, .overlay-frame::after { inset: -1px; }
-	.resize-slot::before, .rail-slot::before, .chat-controls::before, .overlay-frame::before { border: 1px solid var(--z-ink); z-index: 2; }
+	.chat-controls::before { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; z-index: 0; }
+	.chat-controls::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: var(--plate); box-shadow: 1px 1px 0 0 var(--seam); transform: translate(5px, 5px); --ah-plate: 5px; }
+	.resize-slot::before, .rail-slot::before, .chat-controls::before { border: 1px solid var(--z-ink); z-index: 2; }
 	.chat-controls::before { border-color: var(--edge); }
-	:global(html.dark) .resize-slot::before, :global(html.dark) .rail-slot::before, :global(html.dark) .overlay-frame::before { border-color: var(--in-edge); }
-	.resize-slot::after, .rail-slot::after, .chat-controls::after { background: var(--plate); box-shadow: 1px 1px 0 0 var(--seam); }
-	.resize-slot::after, .rail-slot::after { transform: translate(var(--ah-plate), var(--ah-plate)); }
-	.chat-controls::after { --ah-plate: 5px; transform: translate(5px, 5px); }
-	.overlay-frame::after { background: transparent; border: 1px solid var(--z-shadow); transform: translate(6px, 6px); }
-	.chat-controls-face { display: flex; align-items: center; gap: 6px; min-width: 0; }
-	.overlay-container[data-autohide='on'] .chat-controls { padding: 0; border-width: 0; background: transparent; box-shadow: none; }
-	.overlay-container[data-autohide='on'] .chat-controls-face { position: relative; z-index: 1; padding: 6px; border: 1px solid var(--edge); background: var(--l2); box-shadow: var(--sh-card); }
+	:global(html.dark) .resize-slot::before, :global(html.dark) .rail-slot::before { border-color: var(--in-edge); }
+	.resize-slot::after, .rail-slot::after { background: var(--plate); box-shadow: 1px 1px 0 0 var(--seam); transform: translate(var(--ah-plate), var(--ah-plate)); }
+	.chat-controls-face { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px; border: 1px solid var(--edge); background: var(--l2); box-shadow: inset 0 1px 0 rgb(255 255 255 / 9%); }
 	.overlay-container[data-autohide='on'] .rail-slot > .rail-btn { position: relative; z-index: 1; }
-	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .overlay-frame, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
 	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .chat-controls { opacity: 1; }
 	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
 	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .chat-controls { pointer-events: auto; }
 	.overlay-container[data-autohide='on'][data-focus='blurred'] .resize-tab, .overlay-container[data-autohide='on'][data-focus='blurred'] .rail-slot, .overlay-container[data-autohide='on'][data-focus='blurred'] .rail-slot > .rail-btn,
 	.overlay-container[data-autohide='on'][data-focus='blurred'] .chat-controls { pointer-events: none; }
-	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .overlay-frame,
-	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls { opacity: 0; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls,
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls::after { opacity: 0; }
 	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-phase='leaving'] .resize-tab,
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .resize-tab { transform: translate(-14px, -14px); opacity: 0; }
 	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .rail-slot > .rail-btn, .overlay-container[data-autohide='on'][data-phase='leaving'] .rail-slot > .rail-btn,
@@ -783,40 +783,27 @@
 	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .resize-tab { transition: transform 160ms ease-out, opacity 160ms ease-out; }
 	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .rail-slot > .rail-btn { transition: transform 120ms ease-out var(--ah-delay), opacity 120ms ease-out var(--ah-delay); }
 	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .chat-controls-face { transition: transform 160ms ease-out, opacity 160ms ease-out; }
-	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .overlay-frame { opacity: 1; }
-	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .overlay-frame::before, .overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .overlay-frame::after, .overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
 	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; transition: none; }
-	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] .overlay-frame { opacity: 0; transition: opacity 200ms ease-in; }
-	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] .overlay-frame::before { opacity: 0; transition: opacity 200ms ease-in; }
-	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] .overlay-frame::after { transform: translate(0, 0); opacity: 0; transition: transform 200ms ease-in, opacity 200ms ease-in; }
 	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::before { opacity: 0; transition: opacity 200ms ease-in; }
 	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transform: translate(0, 0); opacity: 0; transition: transform 200ms ease-in, opacity 200ms ease-in; }
-	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame { opacity: 1; transition: opacity 160ms ease-out; }
-	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame::before,
-	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame::after { opacity: 1; transition: opacity 160ms ease-out; }
-	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .overlay-frame::after { transform: translate(6px, 6px); transition: transform 160ms ease-out, opacity 160ms ease-out; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; transition: opacity 160ms ease-out; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transform: translate(var(--ah-plate), var(--ah-plate)); transition: transform 160ms ease-out, opacity 160ms ease-out; }
-	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .overlay-frame { opacity: 1; }
-	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .overlay-frame::before,
-	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .overlay-frame::after { opacity: 1; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .resize-tab { transform: none; opacity: 1; transition: transform 200ms ease-out, opacity 200ms ease-out; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .rail-slot > .rail-btn { transform: none; opacity: 1; transition: transform 160ms ease-out var(--ah-delay), opacity 160ms ease-out var(--ah-delay); }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .chat-controls-face { transform: none; opacity: 1; transition: transform 200ms ease-out, opacity 200ms ease-out; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::before { opacity: 0; transition: opacity 200ms ease-out; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; }
-	.overlay-container[data-autohide='on'][data-phase] .overlay-frame,
-	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .overlay-frame { border-color: transparent; box-shadow: none; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .resize-tab, .overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .rail-slot > .rail-btn,
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .chat-controls { pointer-events: none; }
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .resize-tab, .overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .rail-slot > .rail-btn,
 	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .chat-controls { pointer-events: auto; }
 	@media (hover: none), (pointer: coarse) { .rail-btn { opacity: 1; pointer-events: auto; width: 44px; height: 44px; } .overlay-camera-anchor { right: 68px; } }
 	@media (prefers-reduced-motion: reduce) {
-		.rail-btn, .overlay-frame, .resize-tab { transition: none; }
-		.overlay-container[data-autohide='on'] :is(.overlay-frame, .resize-slot, .rail-slot, .resize-tab, .rail-btn, .chat-controls, .chat-controls-face), .overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls, .overlay-frame)::before,
-		.overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls, .overlay-frame)::after { transition: none !important; }
+		.rail-btn, .resize-tab { transition: none; }
+		.overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .resize-tab, .rail-btn, .chat-controls, .chat-controls-face), .overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
+		.overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transition: none !important; }
 		.chat-bar-container, .overlay-container .overlay-camera-anchor :global(.camera-panel) { animation: none; }
 	}
 </style>

@@ -35,6 +35,13 @@ pub fn hyprctl_args(enabled: bool, address: &str) -> Vec<String> {
     let value = if enabled { 1 } else { 0 };
     vec!["dispatch".to_string(), format!(r#"hl.dsp.window.set_prop({{ prop = "no_blur", value = {value}, window = "address:{address}" }})"#)]
 }
+/// Hyprland 0.57.2 writable lenient props: numeric opacity plus integer-bool overrides.
+pub fn hyprctl_opacity_args(address: &str) -> Vec<Vec<String>> {
+    ["opacity", "opacity_inactive", "opacity_override", "opacity_inactive_override"]
+        .into_iter()
+        .map(|prop| vec!["dispatch".to_string(), format!(r#"hl.dsp.window.set_prop({{ prop = "{prop}", value = 1, window = "address:{address}" }})"#)])
+        .collect()
+}
 pub fn hyprland_session(signature: Option<&OsStr>) -> bool {
     signature.is_some_and(|value| !value.is_empty())
 }
@@ -113,6 +120,23 @@ fn apply_overlay_no_blur(enabled: bool) -> Result<bool, String> {
     hyprctl_error(output.status.success(), &output.stdout, &output.stderr)?;
     Ok(true)
 }
+fn apply_overlay_opaque() -> Result<bool, String> {
+    let signature = std::env::var_os(HYPRLAND_ENV);
+    if !cfg!(target_os = "linux") || !hyprland_session(signature.as_deref()) {
+        return Ok(false);
+    }
+    let clients = run_hyprctl(vec!["clients".to_string(), "-j".to_string()])?;
+    hyprctl_error(clients.status.success(), &clients.stdout, &clients.stderr)?;
+    let clients_json = String::from_utf8_lossy(&clients.stdout);
+    let Some(address) = select_overlay_address(&clients_json, std::process::id()) else {
+        return Ok(false);
+    };
+    for args in hyprctl_opacity_args(&address) {
+        let output = run_hyprctl(args)?;
+        hyprctl_error(output.status.success(), &output.stdout, &output.stderr)?;
+    }
+    Ok(true)
+}
 /// Applies `no_blur` to this process's overlay window only on Linux/Hyprland.
 #[tauri::command]
 pub async fn set_overlay_no_blur(enabled: bool) -> Result<bool, String> {
@@ -122,6 +146,18 @@ pub async fn set_overlay_no_blur(enabled: bool) -> Result<bool, String> {
     };
     if let Err(error) = &result {
         eprintln!("[overlay_blur] WARN set_overlay_no_blur failed enabled={enabled} error={error}");
+    }
+    result
+}
+/// Raises this process's overlay window to 100% opacity on both focus states.
+#[tauri::command]
+pub async fn set_overlay_opaque() -> Result<bool, String> {
+    let result = match tauri::async_runtime::spawn_blocking(apply_overlay_opaque).await {
+        Ok(result) => result,
+        Err(error) => Err(format!("overlay opacity worker failed: {error}")),
+    };
+    if let Err(error) = &result {
+        eprintln!("[overlay_blur] WARN set_overlay_opaque failed error={error}");
     }
     result
 }
@@ -177,5 +213,28 @@ mod tests {
         assert_eq!(hyprctl_error(true, b"ok\n", b""), Ok(()));
         assert!(hyprctl_error(false, b"error: Invalid prop name\n", b"").unwrap_err().contains("Invalid prop name"));
         assert!(hyprctl_error(false, b"", b"boom").unwrap_err().contains("boom"));
+    }
+    #[test]
+    fn opacity_arguments_raise_both_focus_opacities_with_overrides() {
+        let args = hyprctl_opacity_args("0xbbbb");
+        assert_eq!(args, vec![
+            vec!["dispatch".to_string(), r#"hl.dsp.window.set_prop({ prop = "opacity", value = 1, window = "address:0xbbbb" })"#.to_string()],
+            vec!["dispatch".to_string(), r#"hl.dsp.window.set_prop({ prop = "opacity_inactive", value = 1, window = "address:0xbbbb" })"#.to_string()],
+            vec!["dispatch".to_string(), r#"hl.dsp.window.set_prop({ prop = "opacity_override", value = 1, window = "address:0xbbbb" })"#.to_string()],
+            vec!["dispatch".to_string(), r#"hl.dsp.window.set_prop({ prop = "opacity_inactive_override", value = 1, window = "address:0xbbbb" })"#.to_string()],
+        ]);
+        for argv in args {
+            assert_eq!(argv.len(), 2);
+            assert!(!argv[1].contains("no_blur"));
+            assert!(!argv[1].contains("opaque"));
+            assert!(!argv[1].contains("force_rgbx"));
+        }
+    }
+    #[test]
+    fn no_blur_arguments_stay_a_single_prop_after_adding_opacity_helper() {
+        let args = hyprctl_args(true, "0xbbbb");
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[1].matches("no_blur").count(), 1);
+        assert!(!args[1].contains("opacity"));
     }
 }

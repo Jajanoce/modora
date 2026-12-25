@@ -184,6 +184,7 @@ pub fn run() {
             quit_app,
             platform_workarounds,
             overlay_blur::set_overlay_no_blur,
+            overlay_blur::set_overlay_opaque,
             mod_host::runtime::mod_host_get_snapshot,
             mod_host::runtime::mod_host_list,
             mod_host::runtime::mod_host_projection,

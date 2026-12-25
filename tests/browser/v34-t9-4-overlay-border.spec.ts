@@ -23,6 +23,7 @@ async function openOverlay(page: Page, colorMode: 'light' | 'dark') {
 					if (command === 'mod_host_projection') {
 						return { revision: 1, bubble: { owner: null, mode: 'observe' } };
 					}
+					if (command === 'set_overlay_opaque') return true;
 					if (command === 'plugin:window|get_all_windows') return ['main', 'overlay'];
 					if (command === 'plugin:window|outer_position') return { x: 0, y: 0 };
 					if (command === 'plugin:window|scale_factor') return 1;
@@ -87,8 +88,11 @@ async function measureOverlay(page: Page) {
 		resizeTab: await readMetrics(page, '.resize-tab'),
 		railButton: await readMetrics(page, '.overlay-rail .rail-toggle'),
 		railButtons,
-		overlayFrame: await readMetrics(page, '.overlay-frame'),
-		chatControls: await readMetrics(page, '.chat-controls'),
+		dockFace: await readMetrics(page, '.chat-controls-face'),
+		dockPlate: await page.locator('.chat-controls').evaluate((el) => {
+			const css = getComputedStyle(el, '::after');
+			return { background: css.backgroundColor, boxShadow: css.boxShadow, transform: css.transform, opacity: css.opacity };
+		}),
 		companionStats: await readMetrics(page, '.companion-stats-trigger'),
 		floatingMic: await readMetrics(page, '.floating-mic-btn'),
 		floatingChat: await readMetrics(page, '.floating-chat-icon')
@@ -145,7 +149,7 @@ test('V34-T9-4 overlay Night buttons match the dock control border color with 1p
 		]);
 	}
 
-	// Border widths match the dock controls: 1px on the resize tab, rail buttons and overlay frame.
+	// Border widths match the dock controls: 1px on the resize tab and rail buttons.
 	expect(metrics.resizeTab.widths).toEqual(['1px', '1px', '1px', '1px']);
 	expect(metrics.railButton.widths).toEqual(['1px', '1px', '1px', '1px']);
 	for (const button of metrics.railButtons) {
@@ -156,15 +160,14 @@ test('V34-T9-4 overlay Night buttons match the dock control border color with 1p
 			'1px'
 		]);
 	}
-	expect(metrics.overlayFrame.widths).toEqual(['1px', '1px', '1px', '1px']);
-
-	// The overlay frame uses the same Night control edge; Day stays untouched.
-	expect(metrics.overlayFrame.colors).toEqual([
-		'rgba(236, 234, 228, 0.16)',
-		'rgba(236, 234, 228, 0.16)',
-		'rgba(236, 234, 228, 0.16)',
-		'rgba(236, 234, 228, 0.16)'
-	]);
+	expect(metrics.dockFace.widths).toEqual(['1px', '1px', '1px', '1px']);
+	expect(metrics.dockPlate).toEqual({
+		background: 'rgb(58, 57, 51)',
+		boxShadow: 'rgb(10, 10, 9) 1px 1px 0px 0px',
+		transform: 'matrix(1, 0, 0, 1, 5, 5)',
+		opacity: '1'
+	});
+	await expect(page.locator('.overlay-frame')).toHaveCount(0);
 });
 
 test('V34-T9-4 PRESERVE overlay Day button borders keep their Day computed styles and widths', async ({
@@ -204,19 +207,19 @@ test('V34-T9-4 PRESERVE overlay Day button borders keep their Day computed style
 			'1px'
 		]);
 	}
-	expect(metrics.overlayFrame).toEqual({
+	expect(metrics.dockFace).toEqual({
 		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
-		boxShadow: 'rgb(22, 22, 21) 6px 6px 0px 0px',
-		backgroundColor: 'rgba(0, 0, 0, 0)'
-	});
-	expect(metrics.chatControls).toEqual({
-		widths: ['1px', '1px', '1px', '1px'],
-		colors: [dayInk, dayInk, dayInk, dayInk],
-		boxShadow:
-			'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset',
+		boxShadow: 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset',
 		backgroundColor: 'rgb(255, 255, 255)'
 	});
+	expect(metrics.dockPlate).toEqual({
+		background: 'rgb(184, 179, 164)',
+		boxShadow: 'rgb(22, 22, 21) 1px 1px 0px 0px',
+		transform: 'matrix(1, 0, 0, 1, 5, 5)',
+		opacity: '1'
+	});
+	await expect(page.locator('.overlay-frame')).toHaveCount(0);
 	expect(metrics.companionStats.colors).toEqual([dayInk, dayInk, dayInk, dayInk]);
 	expect(metrics.companionStats.widths).toEqual(['1px', '1px', '1px', '1px']);
 	expect(metrics.floatingMic).toEqual({

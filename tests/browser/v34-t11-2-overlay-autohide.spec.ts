@@ -4,22 +4,25 @@ import { waitForHydration } from './helpers';
 type Mode = 'light' | 'dark';
 const captureDir = process.env.MODORA_T11_SHOTS;
 const T = {
-	light: { ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)', btn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', card: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset', frame: 'rgb(22, 22, 21) 6px 6px 0px 0px' },
-	dark: { ink: 'rgba(236, 234, 228, 0.16)', edge: 'rgb(60, 59, 54)', plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)', btn: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px', card: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset', frame: 'rgb(10, 10, 9) 6px 6px 0px 0px' }
+	light: { ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)', btn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px' },
+	dark: { ink: 'rgba(236, 234, 228, 0.16)', edge: 'rgb(60, 59, 54)', plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)', btn: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px' }
 } as const;
-async function openOverlay(page: Page, options: { autoHide?: boolean; mode?: Mode; reducedMotion?: 'reduce' | 'no-preference' } = {}) {
-	const { autoHide = false, mode = 'light', reducedMotion = 'no-preference' } = options;
+async function openOverlay(page: Page, options: { autoHide?: boolean; mode?: Mode; reducedMotion?: 'reduce' | 'no-preference'; opaqueFailFirst?: number } = {}) {
+	const { autoHide = false, mode = 'light', reducedMotion = 'no-preference', opaqueFailFirst = 0 } = options;
 	await page.setViewportSize({ width: 1280, height: 800 }); await page.emulateMedia({ colorScheme: mode === 'dark' ? 'dark' : 'light', reducedMotion });
 	await page.addInitScript(({ mode, autoHide }) => {
 		localStorage.setItem('colorMode', mode); localStorage.setItem('modora-display', JSON.stringify({ textRevealSpeed: 'off', autoHideControls: autoHide })); (globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
 	}, { mode, autoHide });
-	await page.addInitScript(() => {
+	await page.addInitScript(({ opaqueFailFirst }) => {
+		const opaque = { attempts: 0, calls: [] as boolean[] };
+		(globalThis as { __modoraOpaque?: typeof opaque }).__modoraOpaque = opaque;
 		Object.assign(window, {
 			__TAURI_INTERNALS__: {
 				metadata: { currentWindow: { label: 'overlay' } }, transformCallback: () => 1,
 				async invoke(command: string) {
 					if (command === 'mod_host_projection') return { revision: 1, bubble: { owner: null, mode: 'observe' } };
 					if (command === 'set_overlay_no_blur') return true;
+					if (command === 'set_overlay_opaque') { const applied = ++opaque.attempts > opaqueFailFirst; opaque.calls.push(applied); return applied; }
 					if (command === 'plugin:window|get_all_windows') return ['main', 'overlay'];
 					if (command === 'plugin:window|outer_position') return { x: 0, y: 0 };
 					if (command === 'plugin:window|scale_factor') return 1;
@@ -30,7 +33,7 @@ async function openOverlay(page: Page, options: { autoHide?: boolean; mode?: Mod
 			},
 			__TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }
 		});
-	});
+	}, { opaqueFailFirst });
 	await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort()); await page.goto('/overlay'); await waitForHydration(page, false);
 	await expect(page.locator('html')).toHaveClass(mode === 'dark' ? /dark/ : /^(?!.*dark)/);
 }
@@ -42,7 +45,7 @@ const SNAPSHOT = async (action: string) => {
 	if (action === 'blur') window.dispatchEvent(new Event('blur')); if (action === 'focus') window.dispatchEvent(new Event('focus'));
 	if (action !== 'read') {
 		await new Promise(requestAnimationFrame);
-		for (const el of document.querySelectorAll('.overlay-frame, .resize-tab, .rail-btn, .chat-controls, .chat-controls-face')) getComputedStyle(el).transform;
+		for (const el of document.querySelectorAll('.resize-tab, .rail-btn, .chat-controls, .chat-controls-face')) getComputedStyle(el).transform;
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		await new Promise(requestAnimationFrame);
 	}
@@ -50,58 +53,67 @@ const SNAPSHOT = async (action: string) => {
 	const animated = new Set<string>();
 	for (const animation of document.getAnimations()) for (const frame of (animation.effect as KeyframeEffect)?.getKeyframes() ?? []) for (const key of Object.keys(frame)) if (!['offset', 'computedOffset', 'easing', 'composite'].includes(key)) animated.add(key);
 	const css = (selector: string) => getComputedStyle(document.querySelector(selector)!);
-	const frame = document.querySelector('.overlay-frame')!;
-	const frameLayer = (pseudo: string) => { const style = getComputedStyle(frame, pseudo); return { bg: style.backgroundColor, image: style.backgroundImage }; };
 	const centerHit = document.elementsFromPoint(640, 400).map((el) => (el as HTMLElement).className ?? '');
 	return {
 		autohide: root.getAttribute('data-autohide'), focus: root.getAttribute('data-focus'), phase: root.getAttribute('data-phase'), stage: root.getAttribute('data-stage'),
-		animated: [...animated].sort(), animations: document.getAnimations().length,
-		frameBg: css('.overlay-frame').backgroundColor, frameWire: frameLayer('::before'), framePlate: frameLayer('::after'), centerHit,
+		animated: [...animated].sort(), animations: document.getAnimations().length, centerHit,
 		resizeTransform: css('.resize-tab').transform, railTransform: css('.rail-btn').transform, faceTransform: css('.chat-controls-face').transform
 	};
 };
 for (const mode of ['light', 'dark'] as const) {
-	test(`V34-T11.2 auto-hide off keeps the V3.4 overlay unchanged (${mode})`, async ({ page }) => {
+	test(`V34-T11.2 auto-hide off keeps the overlay controls visible (${mode})`, async ({ page }) => {
 		test.setTimeout(90_000);
 		await openOverlay(page, { mode });
-		const root = page.locator('.overlay-container'), rail = page.locator('.rail-btn'), chat = page.locator('.chat-controls');
+		const root = page.locator('.overlay-container'), rail = page.locator('.rail-btn'), chat = page.locator('.chat-controls'), face = chat.locator('.chat-controls-face');
 		await expect(root).toHaveAttribute('data-autohide', 'off');
 		await expect(root).toHaveAttribute('data-focus', 'focused');
 		await expect(chat).toHaveCSS('opacity', '1');
-		await expect(chat).toHaveCSS('padding', '6px');
-		await expect(chat).toHaveCSS('border-top', `1px solid ${T[mode].edge}`);
-		await expect(chat).toHaveCSS('box-shadow', T[mode].card);
+		await expect(face).toHaveCSS('padding', '6px');
+		await expect(face).toHaveCSS('border-top', `1px solid ${T[mode].edge}`);
+		await expect(face).toHaveCSS('box-shadow', 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset');
+		expect(await chat.evaluate((el) => { const css = getComputedStyle(el, '::after'); return { opacity: css.opacity, transform: css.transform }; })).toEqual({ opacity: '1', transform: 'matrix(1, 0, 0, 1, 5, 5)' });
+		await expect(page.locator('.overlay-frame')).toHaveCount(0);
 		expect(await rail.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }))).toEqual(Array.from({ length: 6 }, (_, i) => [1233, 12 + i * 38, 30, 30]));
 		const railBox = (await page.locator('.overlay-rail').boundingBox())!;
 		await page.mouse.move(railBox.x + railBox.width - 1, railBox.y + 10);
 		await expect(rail.first()).toHaveCSS('opacity', '1');
 		await expect(rail.first()).toHaveCSS('pointer-events', 'auto');
-		await expect(page.locator('.overlay-frame')).toHaveCSS('opacity', '1');
 		await expect(page.locator('.resize-tab')).toHaveCSS('opacity', '1');
 	});
 }
+test('V34-T12 applies 100% overlay opacity on mount with one retry and on both focus states', async ({ page }) => {
+	test.setTimeout(90_000);
+	await openOverlay(page, { opaqueFailFirst: 1 });
+	const calls = () => page.evaluate(() => (globalThis as { __modoraOpaque?: { calls: boolean[] } }).__modoraOpaque?.calls ?? []);
+	await expect.poll(calls).toEqual([false, true]);
+	await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+	await expect.poll(calls).toEqual([false, true, true]);
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect.poll(calls).toEqual([false, true, true, true]);
+});
 test('V34-T11.2 blurred auto-hide blocks hover and clicks and reduced motion hides and shows instantly', async ({ page }) => {
 	test.setTimeout(90_000);
 	await openOverlay(page, { autoHide: true, reducedMotion: 'reduce' });
 	await settleFocused(page);
-	const root = page.locator('.overlay-container'), frame = page.locator('.overlay-frame'), tab = page.locator('.resize-tab'), chat = page.locator('.chat-controls'), rail = page.locator('.rail-btn');
+	const root = page.locator('.overlay-container'), tab = page.locator('.resize-tab'), chat = page.locator('.chat-controls'), rail = page.locator('.rail-btn');
 	await expect(root).toHaveAttribute('data-autohide', 'on');
-	for (const loc of [frame, tab, chat]) await expect(loc).toHaveCSS('opacity', '1');
+	await expect(page.locator('.overlay-frame')).toHaveCount(0);
+	for (const loc of [tab, chat]) await expect(loc).toHaveCSS('opacity', '1');
 	for (const button of await rail.all()) await expect(button).toHaveCSS('opacity', '1');
 	expect(await page.evaluate(SNAPSHOT, 'blur')).toMatchObject({ focus: 'blurred', phase: null, stage: null, animations: 0 });
-	for (const loc of [frame, tab, chat]) { await expect(loc).toHaveCSS('opacity', '0'); await expect(loc).toHaveCSS('pointer-events', 'none'); }
+	for (const loc of [tab, chat]) { await expect(loc).toHaveCSS('opacity', '0'); await expect(loc).toHaveCSS('pointer-events', 'none'); }
 	for (const button of await rail.all()) { await expect(button).toHaveCSS('opacity', '0'); await expect(button).toHaveCSS('pointer-events', 'none'); }
 	const railBox = (await page.locator('.overlay-rail').boundingBox())!, chatBox = (await chat.boundingBox())!;
 	await page.mouse.move(railBox.x + railBox.width - 1, railBox.y + 10);
 	await page.mouse.move(chatBox.x + chatBox.width / 2, chatBox.y + chatBox.height / 2);
 	await page.waitForTimeout(100);
-	await expect(frame).toHaveCSS('opacity', '0'); await expect(tab).toHaveCSS('opacity', '0'); await expect(chat).toHaveCSS('opacity', '0');
+	await expect(tab).toHaveCSS('opacity', '0'); await expect(chat).toHaveCSS('opacity', '0');
 	for (const button of await rail.all()) await expect(button).toHaveCSS('opacity', '0');
 	await page.mouse.click(chatBox.x + chatBox.width - 14, chatBox.y + chatBox.height / 2);
 	await expect(page.locator('.quick-chat-popover')).toHaveCount(0);
 	await page.mouse.move(640, 300);
 	expect(await page.evaluate(SNAPSHOT, 'focus')).toMatchObject({ focus: 'focused', phase: null, animations: 0, animated: [] });
-	for (const loc of [frame, tab, chat]) await expect(loc).toHaveCSS('opacity', '1');
+	for (const loc of [tab, chat]) await expect(loc).toHaveCSS('opacity', '1');
 	await expect(chat).toHaveCSS('pointer-events', 'auto');
 	for (const button of await rail.all()) { await expect(button).toHaveCSS('opacity', '1'); await expect(button).toHaveCSS('pointer-events', 'auto'); }
 	await page.locator('.chat-controls .floating-chat-icon').click();
@@ -124,16 +136,15 @@ test('V34-T11.2 blur and focus run two stages with only transform and opacity an
 	const leave2 = await page.evaluate(SNAPSHOT, 'read');
 	expect(leave2).toMatchObject({ phase: 'leaving', stage: '2' }); onlyGpu(leave2.animated);
 	await page.waitForFunction(() => { const r = document.querySelector('.overlay-container'); return r?.getAttribute('data-focus') === 'blurred' && !r.hasAttribute('data-phase'); });
-	for (const selector of ['.overlay-frame', '.resize-tab', '.chat-controls']) await expect(page.locator(selector)).toHaveCSS('opacity', '0');
+	for (const selector of ['.resize-tab', '.chat-controls']) await expect(page.locator(selector)).toHaveCSS('opacity', '0');
 	const enter1 = await page.evaluate(SNAPSHOT, 'focus');
 	expect(enter1).toMatchObject({ focus: 'focused', phase: 'entering', stage: '1' }); onlyGpu(enter1.animated);
 	await page.waitForFunction(() => { const r = document.querySelector('.overlay-container'); return r?.getAttribute('data-phase') === 'entering' && r.getAttribute('data-stage') === '2'; });
 	const enter2 = await page.evaluate(SNAPSHOT, 'read');
 	expect(enter2).toMatchObject({ phase: 'entering', stage: '2' }); onlyGpu(enter2.animated);
+	await expect(page.locator('.overlay-frame')).toHaveCount(0);
 	for (const snap of [leave1, leave2, enter1, enter2]) {
-		expect(snap.frameBg).toBe('rgba(0, 0, 0, 0)');
-		for (const layer of [snap.frameWire, snap.framePlate]) { expect(layer.bg).toBe('rgba(0, 0, 0, 0)'); expect(layer.image).toBe('none'); }
-		expect(snap.centerHit.some((cls) => /overlay-frame|resize-slot|rail-slot|chat-controls|resize-tab|rail-btn/.test(cls))).toBe(false);
+		expect(snap.centerHit.some((cls) => /resize-slot|rail-slot|chat-controls|resize-tab|rail-btn/.test(cls))).toBe(false);
 	}
 	await page.waitForFunction(() => { const r = document.querySelector('.overlay-container'); return r?.getAttribute('data-focus') === 'focused' && !r.hasAttribute('data-phase'); });
 	await expect(page.locator('.resize-tab')).toHaveCSS('opacity', '1'); await expect(page.locator('.chat-controls')).toHaveCSS('opacity', '1');
@@ -153,12 +164,16 @@ for (const mode of ['light', 'dark'] as const) {
 		expect([railBox.x, railBox.y, railBox.width, railBox.height]).toEqual([1233, 12, 30, 30]);
 		const dock = (await page.locator('.chat-controls').boundingBox())!;
 		expect(dock.height).toBe(44); expect(Math.abs(dock.y + dock.height - 782)).toBeLessThanOrEqual(1); expect(Math.abs(dock.x + dock.width / 2 - 640)).toBeLessThanOrEqual(1);
-		for (const selector of ['.overlay-frame', '.resize-tab', '.rail-btn']) await expect(page.locator(selector).first()).toHaveCSS('border-top', `1px solid ${t.ink}`);
-		await expect(page.locator('.overlay-frame')).toHaveCSS('box-shadow', T[mode].frame);
+		for (const selector of ['.resize-tab', '.rail-btn']) await expect(page.locator(selector).first()).toHaveCSS('border-top', `1px solid ${t.ink}`);
+		await expect(page.locator('.overlay-frame')).toHaveCount(0);
 		await expect(page.locator('.resize-tab')).toHaveCSS('box-shadow', t.btn);
 		await expect(page.locator('.rail-btn').first()).toHaveCSS('box-shadow', t.btn);
 		await expect(page.locator('.chat-controls-face')).toHaveCSS('border-top', `1px solid ${t.edge}`);
-		await expect(page.locator('.chat-controls-face')).toHaveCSS('box-shadow', t.card);
+		await expect(page.locator('.chat-controls-face')).toHaveCSS('box-shadow', 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset');
+		expect(await page.locator('.chat-controls').evaluate((el) => {
+			const css = getComputedStyle(el, '::after');
+			return { background: css.backgroundColor, shadow: css.boxShadow, transform: css.transform, opacity: css.opacity };
+		})).toEqual({ background: t.plate, shadow: `${t.seam} 1px 1px 0px 0px`, transform: 'matrix(1, 0, 0, 1, 5, 5)', opacity: '1' });
 		if (captureDir) { mkdirSync(captureDir, { recursive: true }); await page.screenshot({ path: `${captureDir}/${mode}-focused.png`, omitBackground: true, animations: 'allow' }); }
 		await page.evaluate(() => window.dispatchEvent(new Event('blur')));
 		await page.waitForTimeout(140);

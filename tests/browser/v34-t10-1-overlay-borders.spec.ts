@@ -27,6 +27,7 @@ async function openOverlay(page: Page, colorMode: ThemeMode) {
 					if (command === 'mod_host_projection') {
 						return { revision: 1, bubble: { owner: null, mode: 'observe' } };
 					}
+					if (command === 'set_overlay_opaque') return true;
 					if (command === 'plugin:window|get_all_windows') return ['main', 'overlay'];
 					if (command === 'plugin:window|outer_position') return { x: 0, y: 0 };
 					if (command === 'plugin:window|scale_factor') return 1;
@@ -96,23 +97,17 @@ async function openQuickChat(page: Page) {
 	return popover;
 }
 
-test('V34-T10-1 overlay resize tab, rail buttons and frame use 1px borders in Day and Night', async ({
+test('V34-T10-1 overlay resize tab and rail buttons use 1px borders in Day and Night', async ({
 	page
 }) => {
 	test.setTimeout(90_000);
 	for (const mode of ['light', 'dark'] as const) {
 		await openOverlay(page, mode);
 		const resizeTab = await readBorderMetrics(page, '.resize-tab');
-		const overlayFrame = await readBorderMetrics(page, '.overlay-frame');
 		const railButtons = await readRailButtonMetrics(page);
+		await expect(page.locator('.overlay-frame')).toHaveCount(0);
 
 		expect(resizeTab.widths, `${mode} .resize-tab widths`).toEqual([
-			'1px',
-			'1px',
-			'1px',
-			'1px'
-		]);
-		expect(overlayFrame.widths, `${mode} .overlay-frame widths`).toEqual([
 			'1px',
 			'1px',
 			'1px',
@@ -130,22 +125,20 @@ test('V34-T10-1 overlay resize tab, rail buttons and frame use 1px borders in Da
 	}
 });
 
-test('V34-T10-1 Night overlay frame and quick chat popover use the --in-edge border color', async ({
+test('V34-T10-1 Night overlay controls and quick chat popover use the --in-edge border color', async ({
 	page
 }) => {
 	test.setTimeout(90_000);
 	await openOverlay(page, 'dark');
+	await expect(page.locator('.overlay-frame')).toHaveCount(0);
 
-	const overlayFrame = await readBorderMetrics(page, '.overlay-frame');
-	expect(overlayFrame.colors).toEqual([
+	const dockControl = await readBorderMetrics(page, '.floating-mic-btn');
+	expect(dockControl.colors).toEqual([
 		NIGHT_IN_EDGE,
 		NIGHT_IN_EDGE,
 		NIGHT_IN_EDGE,
 		NIGHT_IN_EDGE
 	]);
-
-	const dockControl = await readBorderMetrics(page, '.floating-mic-btn');
-	expect(dockControl.colors).toEqual(overlayFrame.colors);
 
 	const popover = await openQuickChat(page);
 	const popoverMetrics = await readBorderMetrics(page, '.quick-chat-popover');
@@ -163,8 +156,8 @@ test('V34-T10-1 PRESERVE Day colors and hover/danger border states', async ({ pa
 	test.setTimeout(90_000);
 
 	await openOverlay(page, 'light');
+	await expect(page.locator('.overlay-frame')).toHaveCount(0);
 	const dayTargets = [
-		await readBorderMetrics(page, '.overlay-frame'),
 		await readBorderMetrics(page, '.resize-tab'),
 		...(await readRailButtonMetrics(page))
 	];

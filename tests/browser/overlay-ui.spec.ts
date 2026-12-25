@@ -67,9 +67,10 @@ for (const theme of [
 		await page.goto('/overlay');
 		await waitForHydration(page);
 
-		for (const selector of ['html', 'body', '.overlay-app', '.overlay-container', '.overlay-frame']) {
+		for (const selector of ['html', 'body', '.overlay-app', '.overlay-container']) {
 			await expect(page.locator(selector)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 		}
+		await expect(page.locator('.overlay-frame')).toHaveCount(0);
 		const expectFrame = async (element: ReturnType<typeof page.locator>, background: string) => {
 			await expect(element).toHaveCSS('border-radius', '0px');
 			await expect(element).toHaveCSS('border-top', theme.mode === 'dark' ? '1px solid rgba(236, 234, 228, 0.16)' : `1px solid ${theme.ink}`);
@@ -585,19 +586,23 @@ type DockTheme = {
 	ink2: string;
 	onSignal: string;
 	shadow: string;
+	plate: string;
+	seam: string;
 };
 const dockThemes: DockTheme[] = [
 	{
 		mode: 'light', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', l4: 'rgb(228, 225, 216)',
 		edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', inEdge: '1px solid rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)',
 		ink2: 'rgb(85, 82, 75)', onSignal: 'rgb(22, 22, 21)',
-		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset'
+		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset',
+		plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)'
 	},
 	{
 		mode: 'dark', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', l4: 'rgb(69, 68, 63)',
 		edge: 'rgb(60, 59, 54)', zInk: 'rgb(207, 203, 194)', inEdge: '1px solid rgba(236, 234, 228, 0.16)', ink: 'rgb(236, 234, 228)',
 		ink2: 'rgb(168, 165, 155)', onSignal: 'rgb(17, 17, 16)',
-		shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset'
+		shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset',
+		plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)'
 	}
 ];
 
@@ -609,12 +614,17 @@ for (const theme of dockThemes) {
 		await openRail(page, theme.mode);
 		await expect(page.locator('html')).toHaveClass(theme.mode === 'dark' ? /dark/ : /^(?!.*dark).*$/);
 		const bar = page.locator('.chat-controls');
+		const face = bar.locator('.chat-controls-face');
 		await expect(bar).toHaveCSS('position', 'fixed');
 		await expect(bar).toHaveCSS('bottom', '18px');
-		await expect(bar).toHaveCSS('background-color', theme.l2);
-		await expect(bar).toHaveCSS('border-top', `1px solid ${theme.edge}`);
-		await expect(bar).toHaveCSS('box-shadow', theme.shadow);
 		await expect(bar).toHaveCSS('border-radius', '0px');
+		await expect(face).toHaveCSS('background-color', theme.l2);
+		await expect(face).toHaveCSS('border-top', `1px solid ${theme.edge}`);
+		await expect(face).toHaveCSS('box-shadow', 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset');
+		expect(await bar.evaluate((el) => {
+			const css = getComputedStyle(el, '::after');
+			return { background: css.backgroundColor, shadow: css.boxShadow, transform: css.transform, opacity: css.opacity };
+		})).toEqual({ background: theme.plate, shadow: `${theme.seam} 1px 1px 0px 0px`, transform: 'matrix(1, 0, 0, 1, 5, 5)', opacity: '1' });
 		const barBox = (await bar.boundingBox())!;
 		expect(Math.abs(barBox.y + barBox.height - (800 - 18))).toBeLessThanOrEqual(1);
 		expect(Math.abs(barBox.x + barBox.width / 2 - 640)).toBeLessThanOrEqual(1);
