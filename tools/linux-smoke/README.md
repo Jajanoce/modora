@@ -265,6 +265,47 @@ Temporary profile state is removed unless `--keep-state` is used.
    that no intermittent first-load freeze can ever occur under other load;
    embeddings/network are intentionally blocked/silent.
 
+## Companion turn-boundary navigation proof
+
+`companion-navigation.mjs` is a test-only external harness for the companion
+turn-boundary authorization retirement on real WebKitGTK page loads. It
+launches the built binary (real Tauri/Wry/WebKitGTK and production
+`companion-turn` plugin wiring) with an isolated HOME/XDG profile on an owned
+invisible Xvfb display (`--display` is not supported, so it can never target a
+user display); it adds no IPC, ACL entry, test mode or test-only code to the
+shipping binary and never launches a mod or external provider.
+
+For `main` and `overlay`, through the existing normal `companion-turn` command
+only, it checks that a fresh document can handshake and complete Start/End of a
+turn, and that a real reload and a confirmed same-origin navigation both retire
+the previous document: the previous credential is rejected with
+`E_UNAUTHORIZED` immediately after the new document is ready and before any new
+registration, then the new document handshakes and completes Start/End with a
+distinct credential. Each window uses a unique ordinary shell fixture route
+(`/app/settings/display` for main, `/app/settings/data` for overlay) without
+the chat turn signal's automatic handshake; target selection matches the exact
+route and asserts the Tauri window label. Credentials, proofs and tokens stay in
+memory and are never printed, and host errors are reduced to allowlisted codes.
+Malformed `--windows` selections are rejected with exit 2 before display/app
+launch; all waits are finite and runtime failures exit 1.
+
+```bash
+# From the repo root, after building the candidate binary in an isolated export:
+node tools/linux-smoke/companion-navigation.mjs --app /path/to/modora
+node tools/linux-smoke/companion-navigation.mjs --app /path/to/modora --windows main --keep-state
+# Rejected before any GUI launch (exit 2, empty stdout):
+node tools/linux-smoke/companion-navigation.mjs --app /path/to/modora --windows ,
+node tools/linux-smoke/companion-navigation.mjs --app /path/to/modora --windows main,main
+```
+
+Scope/limits: this proves committed normal reload and same-origin navigation in
+real WebKitGTK, not BFCache/back-forward restore or exact per-document
+cryptographic identity. The overlay proof uses its own ordinary shell fixture
+and existing permission; it requires no permission or IPC expansion. A one-off
+isolated negative control that suppresses delivery of the `on_page_load`
+retirement event fails the same test at the old-credential rejection probe;
+that diagnostic patch is not versioned.
+
 ## CI and release usage
 
 Run the smoke test after building the release artifact and before publishing:
@@ -318,3 +359,5 @@ installs packages.
 - `mock-server.mjs` — local OpenAI-compatible mock LLM and silent-WAV TTS
   server.
 - `selftest.sh` / `selftest.mjs` — lightweight non-GUI self-test of the above.
+- `companion-navigation.mjs` — real WebKitGTK main/overlay reload and
+  navigation retirement proof for the companion turn-boundary authorization.
