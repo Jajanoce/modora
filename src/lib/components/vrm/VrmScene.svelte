@@ -6,6 +6,7 @@
 	import { onMount } from 'svelte';
 	import Scene from './Scene.svelte';
 	import { vrmGalleryStore } from '$lib/stores/vrm-gallery.svelte';
+	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { arStore } from '$lib/stores/ar.svelte';
 	import { preGenerateThumbnails } from '$lib/utils/vrm-thumbnail';
 	import { isWebGLAvailable, probeWebGLContext } from '$lib/utils/webgl';
@@ -213,7 +214,7 @@
 	});
 </script>
 
-<div class="vrm-scene">
+<div class="vrm-scene" data-model-url={vrmStore.effectiveModelUrl ?? ''}>
 	{#if mounted && !webglError}
 		<Canvas {createRenderer} toneMapping={NoToneMapping}>
 			<!-- Session management only: XR renders children solely while presenting,

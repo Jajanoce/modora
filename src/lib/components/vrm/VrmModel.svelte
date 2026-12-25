@@ -355,6 +355,11 @@
 		// Capture the model this load belongs to, so a fast switch can't save this
 		// render under a different model's id.
 		const loadModelId = vrmGalleryStore.activeModelId;
+		// A projected profile avatar never writes previews into the user's gallery.
+		const savePreview = untrack(() => {
+			const resolution = vrmStore.avatarResolution;
+			return !(resolution?.status === 'resolved' && resolution.id !== null);
+		});
 
 		// Invalidate this load if the URL changes or the component unmounts
 		// before the loader finishes, so a slow load can't clobber a newer one
@@ -415,17 +420,17 @@
 				if (thumbnailImage) {
 					try {
 						const thumbnailDataUrl = imageToDataUrl(thumbnailImage);
-						if (thumbnailDataUrl) vrmGalleryStore.setModelPreview(loadModelId, thumbnailDataUrl);
+						if (savePreview && thumbnailDataUrl) vrmGalleryStore.setModelPreview(loadModelId, thumbnailDataUrl);
 					} catch (e) {
 						console.error('Failed to extract thumbnail:', e);
 						setTimeout(() => {
-							if (!cancelled) generateThumbnail(loadModelId);
+							if (!cancelled && savePreview) generateThumbnail(loadModelId);
 						}, 500);
 					}
 				} else {
 					// No embedded thumbnail - generate one from the 3D render
 					setTimeout(() => {
-						if (!cancelled) generateThumbnail(loadModelId);
+						if (!cancelled && savePreview) generateThumbnail(loadModelId);
 					}, 500);
 				}
 			},

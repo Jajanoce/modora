@@ -3,6 +3,7 @@ import type { TouchZone } from '$lib/engine/photo-reactions';
 import { animationLibraryStore } from './animation-library.svelte';
 import { modHostStore } from './mod-host.svelte';
 import { resolveCompanionIdle } from '../services/animation-projection';
+import { resolveCompanionAvatar, type AvatarCatalog, type CompanionAvatarResolution } from '../services/avatar-projection';
 import { vrmGalleryStore } from './vrm-gallery.svelte';
 import type { Emotion } from '$lib/types/character';
 
@@ -38,6 +39,17 @@ function createVrmStore() {
 		if (!animationLibraryStore.isReady) return [];
 		const resolved = resolveCompanionIdle(roles, { status: 'ready', entries: animationLibraryStore.entries });
 		return resolved.status === 'base' ? animationLibraryStore.idlePoolUrls : resolved.entries.map((entry) => entry.url);
+	}
+
+	// Null until the gallery finishes initializing so startup waits before
+	// declaring a selected avatar missing; resolution never mutates the gallery.
+	function currentAvatarResolution(): CompanionAvatarResolution | null {
+		if (!vrmGalleryStore.isReady) return null;
+		const roles = modHostStore.companionView?.roles;
+		const catalog: AvatarCatalog = vrmGalleryStore.catalogFailed
+			? { status: 'not-ready' }
+			: { status: 'ready', lookup: (id) => vrmGalleryStore.lookupModel(id) };
+		return resolveCompanionAvatar(roles, catalog);
 	}
 
 	// Tap reactions: the scene raycasts a tap into a touch zone and the model
@@ -205,6 +217,14 @@ function createVrmStore() {
 		get thinkingUrl(): string | null {
 			if (thinkingProjection?.status === 'resolved') return thinkingProjection.url;
 			return animationLibraryStore.thinkingUrl;
+		},
+		get avatarResolution(): CompanionAvatarResolution | null {
+			return currentAvatarResolution();
+		},
+		// The gallery's own model stays the base; a resolved profile avatar
+		// overlays it without touching the gallery, active id or storage.
+		get effectiveModelUrl(): string | null {
+			return currentAvatarResolution()?.url ?? vrmGalleryStore.modelUrl;
 		},
 		get talkingAnimationUrl() {
 			return talkingAnimationUrl;

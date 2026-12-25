@@ -104,7 +104,8 @@ function createVrmGalleryStore() {
 	};
 
 	// Guard against saveToStorage running before init completes
-	let storageReady = false;
+	let storageReady = $state(false);
+	let catalogFailed = $state(false);
 	let saveBlockedDuringInit = false;
 	// Lets consumers wait for init so they don't act on pre-restore state
 	let readyResolve: (() => void) | null = null;
@@ -146,6 +147,7 @@ function createVrmGalleryStore() {
 	}
 
 	async function initFromStorage() {
+		catalogFailed = false;
 		const previousUrls = models.map((m) => m.url);
 		try {
 			// Load saved models list
@@ -206,6 +208,7 @@ function createVrmGalleryStore() {
 			}
 		} catch (e) {
 			console.error('Failed to load VRM storage:', e);
+			catalogFailed = true;
 			activeModelId = DEFAULT_MODELS[0].id;
 			modelUrl = DEFAULT_MODELS[0].url;
 		}
@@ -348,6 +351,16 @@ function createVrmGalleryStore() {
 		},
 		get activeModelId() {
 			return activeModelId;
+		},
+		get isReady() {
+			return storageReady;
+		},
+		get catalogFailed() {
+			return catalogFailed;
+		},
+		/** Read-only stable-id lookup; never matches by URL/path or mutates the gallery. */
+		lookupModel(id: string): VrmModel | null {
+			return models.find((model) => model.id === id) ?? null;
 		},
 		get tempModelActive() {
 			return tempModelActive;
