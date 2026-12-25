@@ -17,6 +17,7 @@ import { captureCompanionTurnSnapshot, type CompanionTurnSnapshot } from '$lib/s
 import { vrmStore } from '$lib/stores/vrm.svelte';
 import { animationLibraryStore } from '$lib/stores/animation-library.svelte';
 import { toPromptActions } from '$lib/stores/animation-library-parser';
+import { resolveGestureAllowlist } from '$lib/services/animation-projection';
 import { planCompanionVoiceTurn } from '$lib/services/tts/companion-voice';
 import { companionWarningMessageKey } from '$lib/services/mod-host/screens';
 import * as m from '$lib/paraglide/messages';
@@ -201,17 +202,31 @@ export async function sendCompanionMessage(
 	// ONE immutable snapshot at the turn boundary: prompt, TTS options,
 	// animation/gesture actions, turn processing and event moments read it, so
 	// mid-turn effective-view or settings changes wait for the next turn.
+	const view = modHostStore.companionView;
+	const roles = view?.roles ?? null;
+	let gesture: ReturnType<typeof resolveGestureAllowlist> | null = null;
+	if (roles != null && 'animations.gesture' in roles) {
+		// Projected gestures resolve only after the animation library is ready.
+		await animationLibraryStore.ready;
+		gesture = resolveGestureAllowlist(roles, { status: 'ready', entries: animationLibraryStore.entries });
+	}
 	const speechSettings = modulesStore.getModuleSettings('speech');
 	const snapshot = captureCompanionTurnSnapshot({
-		view: modHostStore.companionView,
+		view,
 		persona: personaStore.activeCard,
 		speech: {
 			settings: speechSettings,
 			enabled: modulesStore.getModuleState('speech')?.enabled === true,
 			config: settingsStore.getProviderConfig(speechSettings.activeProvider as TTSProvider)
 		},
-		avatarActions: toPromptActions(animationLibraryStore.enabledForLlm)
+		avatarActions:
+			gesture?.status === 'resolved'
+				? toPromptActions(gesture.entries)
+				: toPromptActions(animationLibraryStore.enabledForLlm)
 	});
+	if (gesture?.status === 'resolved') {
+		for (const code of new Set(gesture.warnings.map((warning) => warning.code))) chatHintStore.showHint(m[companionWarningMessageKey(code)]());
+	}
 
 	const shown = images.map((img) => ({ id: img.id, url: URL.createObjectURL(img.blob) }));
 

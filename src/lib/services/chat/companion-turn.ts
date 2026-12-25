@@ -121,7 +121,7 @@ export async function processCompanionTurn(input: CompanionTurnInput): Promise<C
 			});
 	characterStore.applyUpdates(finalUpdates, { countInteraction: !systemEvent });
 	if (finalUpdates.action && snapshot.avatarActions.some((action) => action.id === finalUpdates.action)) {
-		requestAvatarAction(finalUpdates.action);
+		requestAvatarAction(finalUpdates.action, snapshot);
 	}
 	if (finalUpdates.expression) vrmStore.requestFlash(finalUpdates.expression);
 

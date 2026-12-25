@@ -67,7 +67,11 @@ test('companion chat preserves native speech across direct and hosted state bloc
 				id === 'speech' ? speech : id === 'vision' ? visionSettings : { activeProvider: llmProvider, activeModel: 'test-model', contextSize }
 		},
 		vrmStore: { startTalking: () => {}, stopTalking: () => {}, setThinking: (value: boolean) => { thinking.push(value); } },
-		animationLibraryStore: { enabledForLlm: [] as { id: string; name: string; description: string; url: string; llmEnabled: boolean; kind: 'emote' }[] },
+		animationLibraryStore: {
+			enabledForLlm: [] as { id: string; name: string; description: string; url: string; llmEnabled: boolean; kind: 'emote' | 'idle' | 'custom' }[],
+			entries: [] as { id: string; name: string; description: string; url: string; llmEnabled: boolean; kind: 'emote' | 'idle' | 'custom' }[],
+			ready: Promise.resolve()
+		},
 		reminderStore: { upcoming: [] },
 		ttsStore: {
 			isSpeaking: false,
@@ -1879,6 +1883,31 @@ test('companion chat preserves native speech across direct and hosted state bloc
 				}
 			} finally {
 				fixtures.modHostStore.companionView = null; speech.activeProvider = 'omnivoice'; speech.activeVoiceId = undefined;
+			}
+		});
+		await t.test('projected gesture allowlist shapes prompt actions, warns on dropped ids and restores base after clear', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			type Entry = (typeof fixtures.animationLibraryStore.entries)[number];
+			const entry = (id: string, extra: Partial<Entry> = {}): Entry => ({ id, name: id, description: `Do ${id}`, url: `/${id}.vrma`, llmEnabled: true, kind: 'emote', ...extra });
+			const library = [entry('vrma_02'), entry('vrma_03'), entry('vrma_05', { llmEnabled: false }), entry('anim-1', { kind: 'custom' })];
+			try {
+				fixtures.animationLibraryStore.entries = library;
+				fixtures.animationLibraryStore.enabledForLlm = library.filter((item) => item.llmEnabled && item.kind !== 'idle');
+				fixtures.modHostStore.companionView = { revision: 4, roles: { 'animations.gesture': ['vrma_02', 'anim-1', 'vrma_05', 'ghost'] }, warnings: [] };
+				const turn = sendCompanionMessage('Hello', [], hooks);
+				fixtures.modHostStore.companionView = null;
+				await turn;
+				assert.equal(chatStore.error, null);
+				const actionIds = () => (turnInputs[0].snapshot as { avatarActions: { id: string }[] }).avatarActions.map((action) => action.id);
+				assert.deepEqual(actionIds(), ['vrma_02', 'anim-1']);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), `expected animation warning, got ${JSON.stringify(hints)}`);
+				hints.length = 0; turnInputs.length = 0;
+				await sendCompanionMessage('Again', [], hooks);
+				assert.deepEqual(actionIds(), ['vrma_02', 'vrma_03', 'anim-1']);
+				assert.deepEqual(hints, []);
+			} finally {
+				fixtures.animationLibraryStore.entries = []; fixtures.animationLibraryStore.enabledForLlm = []; fixtures.modHostStore.companionView = null;
 			}
 		});
 		await t.test('blank, unknown or speech-disabled projected voice stays text-only with explicit warning', { timeout: 5000 }, async (t) => {
