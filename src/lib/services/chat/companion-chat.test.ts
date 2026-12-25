@@ -21,7 +21,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	let spoken: SpeechSegment[] = [];
 	const turns: ReturnType<typeof parseResponse>[] = [];
 	const turnInputs: Array<Record<string, unknown>> = [];
-	const ttsOptionsLog: { streaming: unknown[] } = { streaming: [] };
+	const ttsOptionsLog: { streaming: unknown[]; spoken: unknown[] } = { streaming: [], spoken: [] };
 	let latest = '';
 	const thinking: boolean[] = [];
 	let speechEnabled = true;
@@ -81,7 +81,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			endStreaming: async () => { buffer?.flush(); },
 			cancelStreaming: (expected?: unknown) => { cancels++; lastCancelIdentity = expected; buffer?.reset(); },
 			stop: () => { stops++; },
-			speak: (text: string) => { said.push(text); }
+			speak: (text: string, options: unknown) => { said.push(text); ttsOptionsLog.spoken.push(options); }
 		},
 		chatHintStore: {
 			hint: null as string | null,
@@ -941,7 +941,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			hints.length = 0; said.length = 0; cancels = 0; stops = 0; lastCancelIdentity = undefined; chatStore.error = null;
 			fixtures.chatHintStore.hint = null;
 			fixtures.chatDraftStore.draft = ''; fixtures.chatDraftStore.pending.length = 0;
-			turnInputs.length = 0; ttsOptionsLog.streaming.length = 0;
+			turnInputs.length = 0; ttsOptionsLog.streaming.length = 0; ttsOptionsLog.spoken.length = 0;
 			fixtures.modHostStore.companionView = null;
 			fixtures.animationLibraryStore.enabledForLlm = [];
 		};
@@ -1845,6 +1845,66 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			} finally {
 				mcp.hasActiveTools = false; mcp.tools = []; mcp.servers = [];
 				fixtures.modHostStore.companionView = null; fixtures.animationLibraryStore.enabledForLlm = []; speech.activeVoiceId = undefined;
+			}
+		});
+		await t.test('projected voice resolves from the captured turn snapshot for streaming and non-streaming TTS', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			try {
+				for (const item of [
+					{ provider: 'omnivoice', streaming: true },
+					{ provider: 'openai-tts', streaming: false }
+				] as const) {
+					direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn(); speechStarted = false;
+					speech.activeProvider = item.provider;
+					speech.activeVoiceId = 'alloy';
+					fixtures.modHostStore.companionView = { revision: 7, roles: { voice: 'nova' }, warnings: [] };
+					const turn = sendCompanionMessage('Hello', [], hooks);
+					fixtures.modHostStore.companionView = { revision: 8, roles: { voice: 'alloy' }, warnings: [] };
+					await turn;
+					assert.equal(chatStore.error, null);
+					assert.equal(hints.length, 0);
+					if (item.streaming) {
+						assert.equal(speechStarted, true);
+						assert.equal((ttsOptionsLog.streaming[0] as { provider?: string }).provider, 'omnivoice');
+						assert.equal((ttsOptionsLog.streaming[0] as { voiceId?: string }).voiceId, 'nova');
+						assert.equal(ttsOptionsLog.spoken.length, 0);
+					} else {
+						assert.equal(speechStarted, false);
+						assert.equal(ttsOptionsLog.spoken.length, 1);
+						assert.equal((ttsOptionsLog.spoken[0] as { provider?: string }).provider, 'openai-tts');
+						assert.equal((ttsOptionsLog.spoken[0] as { voiceId?: string }).voiceId, 'nova');
+					}
+					assert.equal(speech.activeVoiceId, 'alloy');
+					assert.equal(speech.activeProvider, item.provider);
+				}
+			} finally {
+				fixtures.modHostStore.companionView = null; speech.activeProvider = 'omnivoice'; speech.activeVoiceId = undefined;
+			}
+		});
+		await t.test('blank, unknown or speech-disabled projected voice stays text-only with explicit warning', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			try {
+				for (const item of [
+					{ provider: 'openai-tts', roles: { voice: 'not-listed' }, enabled: true, warns: true },
+					{ provider: 'openai-tts', roles: { voice: '' }, enabled: true, warns: false },
+					{ provider: 'omnivoice', roles: { voice: 'alloy' }, enabled: false, warns: true }
+				] as const) {
+					direct = true; llmProvider = 'openai-compatible'; speechEnabled = item.enabled; resetTurn(); speechStarted = false;
+					speech.activeProvider = item.provider;
+					speech.activeVoiceId = 'alloy';
+					fixtures.modHostStore.companionView = { revision: 9, roles: item.roles, warnings: [] };
+					await sendCompanionMessage('Hello', [], hooks);
+					assert.equal(chatStore.error, null);
+					assert.equal(speechStarted, false);
+					assert.equal(said.length, 0);
+					assert.equal(ttsOptionsLog.streaming.length, 0);
+					assert.equal(ttsOptionsLog.spoken.length, 0);
+					assert.equal(speech.activeVoiceId, 'alloy');
+					if (item.warns) assert.ok(hints.some((hint) => /profile voice is unavailable/i.test(hint)), `expected voice warning, got ${JSON.stringify(hints)}`);
+					else assert.deepEqual(hints, []);
+				}
+			} finally {
+				fixtures.modHostStore.companionView = null; speech.activeProvider = 'omnivoice'; speech.activeVoiceId = undefined;
 			}
 		});
 	} finally {

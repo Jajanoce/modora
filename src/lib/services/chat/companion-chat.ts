@@ -17,8 +17,9 @@ import { captureCompanionTurnSnapshot, type CompanionTurnSnapshot } from '$lib/s
 import { vrmStore } from '$lib/stores/vrm.svelte';
 import { animationLibraryStore } from '$lib/stores/animation-library.svelte';
 import { toPromptActions } from '$lib/stores/animation-library-parser';
-import { getTTSProvider } from '$lib/services/providers/registry';
-import { buildTTSOptions } from '$lib/services/tts/tts-options';
+import { planCompanionVoiceTurn } from '$lib/services/tts/companion-voice';
+import { companionWarningMessageKey } from '$lib/services/mod-host/screens';
+import * as m from '$lib/paraglide/messages';
 import { cleanSpeechMarkers, stripThinkingBlocks } from '$lib/services/tts/chat-text';
 import { streamChat } from '$lib/services/llm/transport';
 import { RETRY_DELAYS_MS } from '$lib/services/llm/retry';
@@ -323,11 +324,14 @@ export async function sendCompanionMessage(
 		const displaySpeechSettings = snapshot.speech.settings;
 		const displayTtsProvider = displaySpeechSettings.activeProvider as TTSProvider;
 
-		const ttsMeta = getTTSProvider(displayTtsProvider);
-		const ttsOptions = buildTTSOptions(displaySpeechSettings, displayTtsProvider, snapshot.speech.config, ttsMeta);
+		const voicePlan = await planCompanionVoiceTurn(snapshot);
+		if (voicePlan.warning) {
+			chatHintStore.showHint(m[companionWarningMessageKey(voicePlan.warning)]());
+		}
+		const ttsOptions = voicePlan.options;
 
 		streamingTTS =
-			snapshot.speech.enabled && displayTtsProvider === 'omnivoice'
+			snapshot.speech.enabled && displayTtsProvider === 'omnivoice' && ttsOptions !== null
 				? await ttsStore.beginStreaming(ttsOptions)
 				: false;
 		if (streamingTTS) streamingIdentity = ttsStore.playbackIdentity;
@@ -503,7 +507,7 @@ export async function sendCompanionMessage(
 				vrmStore.startTalking(displayDialogue);
 			}
 
-			if (snapshot.speech.enabled && !streamingTTS) {
+			if (snapshot.speech.enabled && !streamingTTS && ttsOptions !== null) {
 				ttsStore.speak(turn.dialogue, ttsOptions);
 			}
 		}
