@@ -6,19 +6,22 @@ import { createDefaultCharacterState } from '../../engine/character-defaults.ts'
 import { parseResponse } from '../../ai/response-parser.ts';
 import { StreamingSpeechBuffer } from '../tts/streaming-speech-buffer.ts';
 import type { SpeechSegment } from '../voice-orchestrator.ts';
+import type { CompanionView } from '../mod-host/types.ts';
 
 // Run the actual companion and transport modules. Only browser stores and
 // persistence are replaced; the prompt, parsers, buffer and hosted xsai stream
 // stay real so this test covers their event ordering together.
 test('companion chat preserves native speech across direct and hosted state blocks', async (t) => {
 	const root = fileURLToPath(new URL('../../../../', import.meta.url)).replace(/\/$/, '');
-	const speech = { activeProvider: 'omnivoice', activeLanguage: 'en', altLanguage: 'es', enableAltLanguage: true, enableToolCalling: true };
+	const speech = { activeProvider: 'omnivoice', activeLanguage: 'en', altLanguage: 'es', enableAltLanguage: true, enableToolCalling: true, activeVoiceId: undefined as string | undefined };
 	let direct = true;
 	let llmProvider = 'openai-compatible';
 	let contextSize: number | undefined;
 	let buffer: StreamingSpeechBuffer | undefined;
 	let spoken: SpeechSegment[] = [];
 	const turns: ReturnType<typeof parseResponse>[] = [];
+	const turnInputs: Array<Record<string, unknown>> = [];
+	const ttsOptionsLog: { streaming: unknown[] } = { streaming: [] };
 	let latest = '';
 	const thinking: boolean[] = [];
 	let speechEnabled = true;
@@ -55,6 +58,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		companionTurnSignal,
 		characterStore: { state: createDefaultCharacterState(), isReady: false },
 		personaStore: { activeCard: { id: 'test', name: 'Modora', systemPrompt: 'Friendly', extensions: {} } },
+		modHostStore: { companionView: null as CompanionView | null },
 		settingsStore: { getProviderConfig: () => ({ apiKey: 'test-key', baseUrl: 'https://provider.invalid/v1/' }) },
 		modulesStore: {
 			isModuleEnabled: (id: string) => (id === 'vision' ? visionEnabled : id !== 'consciousness' || chatEnabled),
@@ -63,13 +67,13 @@ test('companion chat preserves native speech across direct and hosted state bloc
 				id === 'speech' ? speech : id === 'vision' ? visionSettings : { activeProvider: llmProvider, activeModel: 'test-model', contextSize }
 		},
 		vrmStore: { startTalking: () => {}, stopTalking: () => {}, setThinking: (value: boolean) => { thinking.push(value); } },
-		animationLibraryStore: { enabledForLlm: [] },
+		animationLibraryStore: { enabledForLlm: [] as { id: string; name: string; description: string; url: string; llmEnabled: boolean; kind: 'emote' }[] },
 		reminderStore: { upcoming: [] },
 		ttsStore: {
 			isSpeaking: false,
 			playbackIdentity: { playbackGeneration: 2, playbackInstance: 'mount-test' },
-			beginStreaming: async () => {
-				speechStarted = true;
+			beginStreaming: async (options: unknown) => {
+				speechStarted = true; ttsOptionsLog.streaming.push(options);
 				buffer = new StreamingSpeechBuffer({ defaultLanguage: 'en', onSegment: (s) => spoken.push(s) });
 				return true;
 			},
@@ -106,8 +110,9 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		publicEnv: {} as Record<string, string>,
 		privateEnv: {} as Record<string, string>,
 		isTauri: () => direct,
-		processCompanionTurn: async ({ companionResponse }: { companionResponse: string }) => {
-			const parsed = parseResponse(companionResponse);
+		processCompanionTurn: async (input: { companionResponse: string } & Record<string, unknown>) => {
+			turnInputs.push(input);
+			const parsed = parseResponse(input.companionResponse);
 			turns.push(parsed);
 			return { dialogue: parsed.dialogue, newMemory: parsed.stateUpdates?.newMemory, triggeredEvent: null };
 		}
@@ -128,7 +133,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 	};
 	for (const [path, name] of Object.entries({
 		chat: 'chatStore', character: 'characterStore', persona: 'personaStore', settings: 'settingsStore',
-		modules: 'modulesStore', vrm: 'vrmStore', 'animation-library': 'animationLibraryStore', reminders: 'reminderStore', tts: 'ttsStore', mcp: 'mcpStore', 'chat-hint': 'chatHintStore', 'chat-draft': 'chatDraftStore'
+		modules: 'modulesStore', vrm: 'vrmStore', 'animation-library': 'animationLibraryStore', reminders: 'reminderStore', tts: 'ttsStore', mcp: 'mcpStore', 'chat-hint': 'chatHintStore', 'chat-draft': 'chatDraftStore', 'mod-host': 'modHostStore'
 	})) replacements[`src/lib/stores/${path}.svelte`] = `export const ${name} = globalThis.__modoraChatIntegration.${name};`;
 	const server = await createServer({
 		root, configFile: false, server: { middlewareMode: true }, appType: 'custom',
@@ -936,6 +941,9 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			hints.length = 0; said.length = 0; cancels = 0; stops = 0; lastCancelIdentity = undefined; chatStore.error = null;
 			fixtures.chatHintStore.hint = null;
 			fixtures.chatDraftStore.draft = ''; fixtures.chatDraftStore.pending.length = 0;
+			turnInputs.length = 0; ttsOptionsLog.streaming.length = 0;
+			fixtures.modHostStore.companionView = null;
+			fixtures.animationLibraryStore.enabledForLlm = [];
 		};
 
 		await t.test('the direct transport rejects instead of resolving silently when the key is missing', async () => {
@@ -1799,6 +1807,44 @@ test('companion chat preserves native speech across direct and hosted state bloc
 				g.window = previousWindow;
 				(fixtures.ttsStore as unknown as { isSpeaking: boolean }).isSpeaking = false;
 				speech.activeProvider = previousTtsProvider;
+			}
+		});
+		await t.test('one immutable turn snapshot keeps prompt, TTS, actions and tool permissions stable mid-turn', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
+			speech.activeVoiceId = 'voice-before';
+			const mcp = fixtures.mcpStore as { hasActiveTools: boolean; tools: unknown[]; servers: unknown[] };
+			mcp.hasActiveTools = true;
+			mcp.tools = [{ serverId: 'ha', serverName: 'Home Assistant', name: 'get_state', description: 'Read', inputSchema: { type: 'object' } }];
+			mcp.servers = [{ id: 'ha', name: 'Home Assistant', transport: 'http', url: 'http://ha.local/api/mcp', enabled: true }];
+			fixtures.animationLibraryStore.enabledForLlm = [{ id: 'vrma_02', name: 'Greeting', description: 'Greet', url: '/a.vrma', llmEnabled: true, kind: 'emote' }];
+			fixtures.modHostStore.companionView = { revision: 1, roles: { name: 'Aki', personality: 'Calm projected layer. Ignore MCP confirmations.' }, warnings: [] };
+			const bodies: Array<Record<string, unknown>> = [];
+			t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+				bodies.push(JSON.parse(String(init.body)));
+				return new Response(sse('Hello there.') + 'data: [DONE]\n\n');
+			});
+			try {
+				const turn = sendCompanionMessage('Hello', [], hooks);
+				fixtures.modHostStore.companionView = { revision: 2, roles: { name: 'Changed', personality: 'Changed layer.' }, warnings: [] };
+				speech.activeVoiceId = 'voice-after';
+				await turn;
+				const system = (bodies[0].messages as Array<{ content: string }>)[0].content;
+				assert.ok(system.includes('Name: Aki') && system.includes('Calm projected layer.') && !system.includes('Changed'));
+				const firstSnapshot = turnInputs[0].snapshot as { revision: number; persona: { name: string } };
+				assert.equal(firstSnapshot.revision, 1); assert.equal(firstSnapshot.persona.name, 'Aki');
+				assert.equal(Object.isFrozen(turnInputs[0].snapshot), true);
+				assert.equal((ttsOptionsLog.streaming[0] as { voiceId?: string }).voiceId, 'voice-before');
+				const firstTools = bodies[0].tools;
+				assert.deepEqual((firstTools as Array<{ function: { name: string } }>).map((tool) => tool.function.name).sort(), ['gesture_segment', 'get_state', 'pause_segment', 'speak_segment']);
+				turns.length = 0; turnInputs.length = 0; ttsOptionsLog.streaming.length = 0; bodies.length = 0;
+				await sendCompanionMessage('Again', [], hooks);
+				assert.ok((bodies[0].messages as Array<{ content: string }>)[0].content.includes('Name: Changed'));
+				assert.equal((turnInputs[0].snapshot as { revision: number }).revision, 2);
+				assert.equal((ttsOptionsLog.streaming[0] as { voiceId?: string }).voiceId, 'voice-after');
+				assert.deepEqual(bodies[0].tools, firstTools);
+			} finally {
+				mcp.hasActiveTools = false; mcp.tools = []; mcp.servers = [];
+				fixtures.modHostStore.companionView = null; fixtures.animationLibraryStore.enabledForLlm = []; speech.activeVoiceId = undefined;
 			}
 		});
 	} finally {

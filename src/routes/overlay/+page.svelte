@@ -24,6 +24,7 @@
 	import { settingsStore } from '$lib/stores/settings.svelte';
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
+	import { companionEventName } from '$lib/services/chat/companion-turn-snapshot';
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
@@ -55,6 +56,9 @@
 	let positionLocked = $state(false);
 
 	const chatExpanded = $derived(overlayStore.chatExpanded);
+	const eventCompanionName = $derived(
+		events.activeEvent ? companionEventName(events.activeEvent, personaStore.activeCard.name) : undefined
+	);
 
 	// --- Overlay window sizing & lock ---
 	const SIZE_KEY = STORAGE_INVENTORY.localStorage.overlaySize;
@@ -390,7 +394,7 @@
 			pending={events.pending}
 			eventName={events.activeEvent.name}
 			eventType={events.activeEvent.type}
-			companionName={personaStore.activeCard.name}
+			companionName={eventCompanionName}
 			overlay={true}
 			onComplete={events.complete}
 			onClose={events.close}
