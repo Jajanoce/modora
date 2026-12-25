@@ -1,3 +1,4 @@
+import type { ModHostResult } from './client.ts';
 import { mapModHostError, modHostErrorMessageKey } from './errors.ts';
 import type { ScreenDeclaration, ScreenField, ScreenRecord } from './types.ts';
 
@@ -166,4 +167,44 @@ export function classifyScreenIssues(issues: readonly ScreenValuesIssue[]): Scre
 		else fieldIssues[item.fieldId] = item.issue;
 	}
 	return { fieldIssues, hasUnknown };
+}
+
+/** Companion warning code to localized status message key. Snapshot failures share one message. */
+export type CompanionWarningMessageKey =
+	| 'mod_host_companion_warning_snapshot' | 'mod_host_companion_warning_voice'
+	| 'mod_host_companion_warning_animation' | 'mod_host_companion_warning_pose'
+	| 'mod_host_companion_warning_avatar' | 'mod_host_companion_warning_asset';
+const companionWarningKeys: Record<string, CompanionWarningMessageKey> = {
+	E_VOICE_UNAVAILABLE: 'mod_host_companion_warning_voice',
+	E_ANIMATION_UNAVAILABLE: 'mod_host_companion_warning_animation',
+	E_POSE_UNAVAILABLE: 'mod_host_companion_warning_pose',
+	E_AVATAR_MISSING: 'mod_host_companion_warning_avatar',
+};
+export function companionWarningMessageKey(code: string): CompanionWarningMessageKey {
+	return code.startsWith('E_SNAPSHOT_')
+		? 'mod_host_companion_warning_snapshot'
+		: companionWarningKeys[code] ?? 'mod_host_companion_warning_asset';
+}
+/** Exact arguments for a host-owned Apply; non-takeover calls carry no expected owner. */
+export interface CompanionApplyInput { id: string; screenId: string; expectedRevision: number; recordId: string; takeover: boolean; expectedOwner: string | null; expectedAppliedRevision: number | null }
+type CompanionInvoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+async function callCompanion(command: string, args: Record<string, unknown> | undefined, injectedInvoke?: CompanionInvoke): Promise<ModHostResult<null>> {
+	try {
+		let invoke = injectedInvoke;
+		if (!invoke) {
+			if (typeof window === 'undefined') return { status: 'unavailable' };
+			const native = await import('@tauri-apps/api/core');
+			if (!native.isTauri()) return { status: 'unavailable' };
+			invoke = native.invoke;
+		}
+		return { status: 'ok', value: await invoke(command, args) as null };
+	} catch (error) {
+		return { status: 'error', code: mapModHostError(error) };
+	}
+}
+export function companionApply(input: CompanionApplyInput, injectedInvoke?: CompanionInvoke) {
+	return callCompanion('mod_host_companion_apply', { ...input }, injectedInvoke);
+}
+export function companionClear(injectedInvoke?: CompanionInvoke) {
+	return callCompanion('mod_host_companion_clear', undefined, injectedInvoke);
 }

@@ -19,6 +19,8 @@ type ScriptedResponse = {
 	records?: ScreenRecord[];
 };
 
+type CompanionViewStub = { revision: number; roles: Record<string, unknown> | null; warnings: string[]; owner: string | null; provenance: 'local' | 'curated' | null; status: { applied: boolean; pending: 'apply' | 'clear' | null } };
+type CompanionOutcome = { error?: string; after?: Partial<CompanionViewStub> };
 type ScreenStub = {
 	requests: [string, Record<string, unknown> | undefined][];
 	hangNext: boolean;
@@ -36,6 +38,9 @@ type ScreenStub = {
 	hangWrite: boolean;
 	writeError?: string;
 	releaseWrite?: () => void;
+	companion: CompanionViewStub;
+	nextApply: CompanionOutcome[];
+	nextClear: CompanionOutcome[];
 };
 
 type StubOptions = {
@@ -49,6 +54,10 @@ type StubOptions = {
 	fields?: FieldStub[];
 	actions?: ScreenActionStub[];
 	draft?: Record<string, unknown>;
+	capabilities?: string[];
+	companion?: Partial<CompanionViewStub>;
+	nextApply?: CompanionOutcome[];
+	nextClear?: CompanionOutcome[];
 };
 
 async function stubScreensHost(page: Page, options: StubOptions = {}) {
@@ -67,13 +76,14 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 			selection: options.selection ?? null,
 		};
 		const mod = (id: string, kind: string, active: boolean) => ({
-			id, kind, active, version: '1.0.0', capabilities: kind === 'screens' ? ['ui.screens'] : [],
+			id, kind, active, version: '1.0.0', capabilities: kind === 'screens' ? options.capabilities ?? ['ui.screens'] : [],
 			settings: {}, disabled: null,
 			provenance: { source: 'local-import', digest: 'a'.repeat(64), importedAt: 1760000000, approval: 'local' },
 			...(kind === 'process' ? {
 				process: { state: 'stopped', mic: 'stopped', generation: 1, sequence: 1, failures: 0, lastError: null },
 			} : {}),
 		});
+		const companion = options.companion ?? {};
 		const stub: ScreenStub = {
 			requests: [],
 			hangNext: false,
@@ -89,6 +99,19 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 			draft: options.draft ?? {},
 			nextWrites: [],
 			hangWrite: false,
+			companion: {
+				revision: companion.revision ?? 0, roles: companion.roles ?? null, warnings: companion.warnings ?? [],
+				owner: companion.owner ?? null, provenance: companion.provenance ?? null,
+				status: companion.status ?? { applied: companion.owner != null, pending: null },
+			},
+			nextApply: options.nextApply ?? [],
+			nextClear: options.nextClear ?? [],
+		};
+		const settle = (outcomes: CompanionOutcome[], fallback: () => void) => {
+			const plan = outcomes.shift() ?? {};
+			if (plan.after) Object.assign(stub.companion, structuredClone(plan.after));
+			if (plan.error) throw plan.error;
+			if (!plan.after) fallback();
 		};
 		Object.assign(window, {
 			screenStub: stub, isTauri: true,
@@ -170,6 +193,21 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 						}
 						return write();
 					}
+					if (command === 'mod_host_companion_view') return structuredClone(stub.companion);
+					if (command === 'mod_host_companion_apply') {
+						settle(stub.nextApply, () => Object.assign(stub.companion, {
+							owner: String(args?.id), provenance: 'local' as const, roles: { name: 'Aki' },
+							status: { applied: true, pending: null }, revision: stub.companion.revision + 1,
+						}));
+						return null;
+					}
+					if (command === 'mod_host_companion_clear') {
+						settle(stub.nextClear, () => Object.assign(stub.companion, {
+							owner: null, provenance: null, roles: null,
+							status: { applied: false, pending: null }, revision: stub.companion.revision + 1,
+						}));
+						return null;
+					}
 					if (command === 'mod_host_process_status') return { processes: [] };
 					return undefined;
 				},
@@ -185,6 +223,11 @@ const screenWrites = (page: Page) => page.evaluate(() =>
 	(window as unknown as { screenStub: ScreenStub }).screenStub.requests.filter(([name]) =>
 		name === 'mod_host_screen_create' || name === 'mod_host_screen_edit'
 		|| name === 'mod_host_screen_delete' || name === 'mod_host_screen_select'));
+
+const companionCalls = (page: Page, names: string[]) => page.evaluate((names) =>
+	(window as unknown as { screenStub: ScreenStub }).screenStub.requests.filter(([name]) => names.includes(name)), names);
+const companionMutations = (page: Page) => companionCalls(page, ['mod_host_companion_apply', 'mod_host_companion_clear']);
+const companionRegion = (card: Locator) => card.getByRole('region', { name: 'Companion projection', exact: true });
 
 const row = (card: Locator, label: string) => card.getByRole('listitem').filter({ hasText: label });
 
@@ -1257,4 +1300,140 @@ test('an earlier stale quiet refresh cannot release Reload while a later cancell
 	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'First', 'Second']);
 	expect(await screenWrites(page)).toHaveLength(2);
 	expect(await screenRequests(page)).toHaveLength(4);
+});
+
+test('a v4 screens mod applies the selected record with pending and applied status without record writes', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		nextApply: [{ after: { status: { applied: false, pending: 'apply' } } }, {}],
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await expect(region.getByText('Not applied', { exact: true })).toBeVisible();
+	await expect(region.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+	await expect(region.getByRole('button', { name: 'Clear projection', exact: true })).toBeDisabled();
+	await row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true }).click();
+	await card.locator('form').getByLabel('Name').fill('Draft only');
+	await card.locator('form').getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	expect(await companionMutations(page)).toEqual([]);
+	expect(await screenWrites(page)).toEqual([]);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText('Pending apply', { exact: true })).toBeVisible();
+	await expect(region.getByText('Not applied', { exact: true })).toBeVisible();
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText('Applied', { exact: true })).toBeVisible();
+	await expect(region.getByText('Pending apply', { exact: true })).toHaveCount(0);
+	await expect(region.getByText('Owner: local.screens', { exact: true })).toBeVisible();
+	const expected = {
+		id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1',
+		takeover: false, expectedOwner: null, expectedAppliedRevision: null,
+	};
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toEqual([
+		['mod_host_companion_apply', expected], ['mod_host_companion_apply', expected],
+	]);
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('companion Apply stays disabled without a selected record and Clear returns to base', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: null,
+		companion: { revision: 1, owner: 'local.screens', provenance: 'local', status: { applied: true, pending: null } },
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await expect(region.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+	await region.getByRole('button', { name: 'Clear projection', exact: true }).click();
+	await expect(region.getByText('Not applied', { exact: true })).toBeVisible();
+	await expect(region.getByText('Owner: local.screens', { exact: true })).toHaveCount(0);
+	await expect(region.getByRole('button', { name: 'Clear projection', exact: true })).toBeDisabled();
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toEqual([]);
+	expect((await companionCalls(page, ['mod_host_companion_clear'])).map(([name]) => name)).toEqual(['mod_host_companion_clear']);
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('companion stale and host errors surface mapped alerts without changing records', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		companion: { revision: 1, owner: 'local.screens', provenance: 'local', status: { applied: true, pending: null } },
+		nextApply: [{ error: 'E_REVISION' }], nextClear: [{ error: 'E_SAFE_MODE' }],
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByRole('alert')).toHaveText('The screen changed since it was loaded. Reload it and try again.');
+	await region.getByRole('button', { name: 'Clear projection', exact: true }).click();
+	await expect(region.getByRole('alert')).toHaveText('The Mod Host is in safe mode. Refresh the list to confirm the current state.');
+	await expect(region.getByText('Applied', { exact: true })).toBeVisible();
+	expect(await screenWrites(page)).toEqual([]);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+});
+
+test('companion takeover requires an authoritative conflict, second confirmation and drops stale prompts', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		nextApply: [{
+			error: 'E_CONFLICT',
+			after: { revision: 2, owner: 'local.other', provenance: 'local', status: { applied: true, pending: null } },
+		}, {}],
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByRole('alert')).toHaveText('This action conflicts with the current mod state. Refresh the list and check for an active conflicting mod.');
+	await expect(region.getByText('Owner: local.other', { exact: true })).toBeVisible();
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toHaveLength(1);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText('local.other owns the active companion projection. Replace it?', { exact: true })).toBeVisible();
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toHaveLength(1);
+	await region.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(region.getByRole('button', { name: 'Confirm takeover', exact: true })).toHaveCount(0);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await patchStub(page, { revision: 4 });
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(region.getByRole('button', { name: 'Confirm takeover', exact: true })).toHaveCount(0);
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toHaveLength(1);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await region.getByRole('button', { name: 'Confirm takeover', exact: true }).click();
+	await expect(region.getByText('Owner: local.screens', { exact: true })).toBeVisible();
+	const applyCalls = await companionCalls(page, ['mod_host_companion_apply']);
+	expect(applyCalls.map(([, args]) => [args?.takeover, args?.expectedOwner, args?.expectedAppliedRevision])).toEqual([
+		[false, null, null], [true, 'local.other', 2],
+	]);
+	expect(applyCalls[0]?.[1]).toMatchObject({ expectedRevision: 3, recordId: 'r1' });
+	expect(applyCalls[1]?.[1]).toMatchObject({ expectedRevision: 4, recordId: 'r1' });
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('companion missing asset and snapshot warnings render in the status area', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'],
+		companion: { warnings: ['E_SNAPSHOT_JSON', 'E_VOICE_UNAVAILABLE', 'E_ANIMATION_UNAVAILABLE', 'E_POSE_UNAVAILABLE', 'E_AVATAR_MISSING', 'E_VOICE_UNAVAILABLE', 'E_OTHER'] },
+	});
+	await openPanel(card);
+	const region = companionRegion(card);
+	for (const text of [
+		'The saved companion profile could not be read. Base app behavior is active.',
+		'The profile voice is unavailable. Replies will use text only.',
+		'Some profile animations are unavailable and were skipped.',
+		'Some profile poses are unavailable and were skipped.',
+		'The profile avatar is missing. The base model stays visible.',
+		'A profile asset is unavailable. The base behavior is kept.',
+	]) await expect(region.getByText(text, { exact: true })).toBeVisible();
+	await expect(region.getByText('The profile voice is unavailable. Replies will use text only.', { exact: true })).toHaveCount(1);
+});
+
+test('v3 screens mods render no companion controls or companion calls', async ({ page }) => {
+	const card = await openMods(page, { capabilities: ['ui.screens'] });
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	await expect(companionRegion(card)).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
+	const names = await page.evaluate(() => (window as unknown as { screenStub: ScreenStub }).screenStub.requests.map(([name]) => name));
+	expect(names.filter((name) => name.startsWith('mod_host_companion_'))).toEqual([]);
 });

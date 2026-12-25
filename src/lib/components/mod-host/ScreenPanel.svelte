@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
+	import CompanionProjectionControls from '$lib/components/mod-host/CompanionProjectionControls.svelte';
 	import ScreenRecordForm from '$lib/components/mod-host/ScreenRecordForm.svelte';
 	import { createModHostClient, type ModHostResult } from '$lib/services/mod-host/client';
 	import { modHostErrorMessageKey } from '$lib/services/mod-host/errors';
@@ -278,6 +279,8 @@
 							save={(values) => { void save(values); }} cancel={cancelEditor} />
 					{/key}
 				{/if}
+				<CompanionProjectionControls id={id} screenId={view.screen.id} screenRevision={view.revision}
+					selection={view.selection} locked={actionsLocked} />
 			{/if}
 		</section>
 	{/if}
