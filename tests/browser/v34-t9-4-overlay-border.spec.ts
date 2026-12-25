@@ -111,7 +111,7 @@ async function measureOverlay(page: Page) {
 	return { ...base, cameraPanel, quickChatPopover };
 }
 
-test('V34-T9-4 overlay Night buttons match the dock control border color without changing border widths', async ({
+test('V34-T9-4 overlay Night buttons match the dock control border color with 1px borders', async ({
 	page
 }) => {
 	test.setTimeout(90_000);
@@ -145,25 +145,25 @@ test('V34-T9-4 overlay Night buttons match the dock control border color without
 		]);
 	}
 
-	// Border widths do not change: 2px on the resize tab, rail buttons and overlay frame.
-	expect(metrics.resizeTab.widths).toEqual(['2px', '2px', '2px', '2px']);
-	expect(metrics.railButton.widths).toEqual(['2px', '2px', '2px', '2px']);
+	// Border widths match the dock controls: 1px on the resize tab, rail buttons and overlay frame.
+	expect(metrics.resizeTab.widths).toEqual(['1px', '1px', '1px', '1px']);
+	expect(metrics.railButton.widths).toEqual(['1px', '1px', '1px', '1px']);
 	for (const button of metrics.railButtons) {
 		expect(button.widths, `${button.label} border widths`).toEqual([
-			'2px',
-			'2px',
-			'2px',
-			'2px'
+			'1px',
+			'1px',
+			'1px',
+			'1px'
 		]);
 	}
-	expect(metrics.overlayFrame.widths).toEqual(['2px', '2px', '2px', '2px']);
+	expect(metrics.overlayFrame.widths).toEqual(['1px', '1px', '1px', '1px']);
 
-	// The overlay frame keeps its existing Night ink border; only the two button families change.
+	// The overlay frame uses the same Night control edge; Day stays untouched.
 	expect(metrics.overlayFrame.colors).toEqual([
-		'rgb(207, 203, 194)',
-		'rgb(207, 203, 194)',
-		'rgb(207, 203, 194)',
-		'rgb(207, 203, 194)'
+		'rgba(236, 234, 228, 0.16)',
+		'rgba(236, 234, 228, 0.16)',
+		'rgba(236, 234, 228, 0.16)',
+		'rgba(236, 234, 228, 0.16)'
 	]);
 });
 
@@ -179,13 +179,13 @@ test('V34-T9-4 PRESERVE overlay Day button borders keep their Day computed style
 	console.log(`V34-T9-4 MEASURE day ${JSON.stringify(metrics)}`);
 
 	expect(metrics.resizeTab).toEqual({
-		widths: ['2px', '2px', '2px', '2px'],
+		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
 		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
 		backgroundColor: 'rgb(255, 255, 255)'
 	});
 	expect(metrics.railButton).toEqual({
-		widths: ['2px', '2px', '2px', '2px'],
+		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
 		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
 		backgroundColor: 'rgb(255, 255, 255)'
@@ -198,14 +198,14 @@ test('V34-T9-4 PRESERVE overlay Day button borders keep their Day computed style
 			dayInk
 		]);
 		expect(button.widths, `${button.label} Day border widths`).toEqual([
-			'2px',
-			'2px',
-			'2px',
-			'2px'
+			'1px',
+			'1px',
+			'1px',
+			'1px'
 		]);
 	}
 	expect(metrics.overlayFrame).toEqual({
-		widths: ['2px', '2px', '2px', '2px'],
+		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
 		boxShadow: 'rgb(22, 22, 21) 6px 6px 0px 0px',
 		backgroundColor: 'rgba(0, 0, 0, 0)'

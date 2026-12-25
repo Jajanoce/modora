@@ -126,6 +126,10 @@
 		box-shadow: var(--sh-card);
 	}
 
+	:global(html.dark) .quick-chat-popover {
+		border-color: var(--in-edge);
+	}
+
 	.quick-chat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--hairline); font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.14em; color: var(--ink-2); text-transform: uppercase; }
 	.quick-chat-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; padding: 0; border: 1px solid transparent; background: transparent; color: var(--ink-3); box-shadow: none; cursor: pointer; }
 	.quick-chat-close:hover { background: var(--l3); color: var(--ink); }

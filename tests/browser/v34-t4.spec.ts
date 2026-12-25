@@ -150,7 +150,7 @@ for (const [name, theme] of Object.entries(themes)) {
 		}
 	});
 
-	test(`V34-T4 S7 non-Settings overlay controls keep 2px borders (${name})`, async ({ page }) => {
+	test(`V34-T4 S7 non-Settings overlay controls keep 1px borders (${name})`, async ({ page }) => {
 		await page.addInitScript(() => {
 			(globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
 		});
@@ -160,7 +160,7 @@ for (const [name, theme] of Object.entries(themes)) {
 		await waitForHydration(page);
 		const camera = page.getByRole('button', { name: 'Camera settings', exact: true });
 		await expect(camera).toBeVisible();
-		await expect(camera).toHaveCSS('border-top-width', '2px');
-		await expect(page.locator('.overlay-frame')).toHaveCSS('border-top-width', '2px');
+		await expect(camera).toHaveCSS('border-top-width', '1px');
+		await expect(page.locator('.overlay-frame')).toHaveCSS('border-top-width', '1px');
 	});
 }

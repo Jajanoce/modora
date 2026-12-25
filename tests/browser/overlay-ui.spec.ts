@@ -72,7 +72,7 @@ for (const theme of [
 		}
 		const expectFrame = async (element: ReturnType<typeof page.locator>, background: string) => {
 			await expect(element).toHaveCSS('border-radius', '0px');
-			await expect(element).toHaveCSS('border-top', theme.mode === 'dark' ? '2px solid rgba(236, 234, 228, 0.16)' : `2px solid ${theme.ink}`);
+			await expect(element).toHaveCSS('border-top', theme.mode === 'dark' ? '1px solid rgba(236, 234, 228, 0.16)' : `1px solid ${theme.ink}`);
 			await expect(element).toHaveCSS('background-color', background);
 			await expect(element).toHaveCSS('box-shadow', theme.shadow);
 		};
@@ -252,7 +252,7 @@ for (const theme of railThemes) {
 		await expect(toggle.locator('svg')).toHaveClass(/lucide-chevron-left/);
 		await expect(toggle).toHaveCSS('border-radius', '0px');
 		await expect(toggle).toHaveCSS('background-color', theme.mode === 'light' ? 'rgb(255, 255, 255)' : 'rgb(42, 42, 39)');
-		await expect(toggle).toHaveCSS('border-top', theme.dark ? '2px solid rgba(236, 234, 228, 0.16)' : `2px solid ${theme.ink}`);
+		await expect(toggle).toHaveCSS('border-top', theme.dark ? '1px solid rgba(236, 234, 228, 0.16)' : `1px solid ${theme.ink}`);
 
 		await revealRail(page);
 		await expect(toggle).toHaveCSS('opacity', '1');
@@ -690,7 +690,7 @@ for (const theme of dockThemes) {
 		expect(Math.abs(popBox.x + popBox.width / 2 - 640)).toBeLessThanOrEqual(1);
 		expect(Math.abs(popBox.y + popBox.height - (800 - 82))).toBeLessThanOrEqual(1);
 		await expect(pop).toHaveCSS('background-color', theme.l2);
-		await expect(pop).toHaveCSS('border-top', `1px solid ${theme.zInk}`);
+		await expect(pop).toHaveCSS('border-top', theme.inEdge);
 		await expect(pop).toHaveCSS('box-shadow', theme.shadow);
 		await expect(pop).toHaveCSS('border-radius', '0px');
 		await expect(pop.getByText('Say something to Modora.', { exact: true })).toBeVisible();

@@ -444,12 +444,17 @@
 	.overlay-frame {
 		position: fixed;
 		inset: 5px;
-		border: var(--z-stroke-width) solid var(--z-ink);
+		border: 1px solid var(--z-ink);
 		pointer-events: none;
 		z-index: 45;
 		box-shadow: 6px 6px 0 var(--z-shadow);
 		opacity: 0;
 		transition: opacity 0.2s ease;
+	}
+
+	/* Match the Night control edge used by the dock and camera panel. */
+	:global(html.dark) .overlay-frame {
+		border-color: var(--in-edge);
 	}
 
 	.overlay-container:hover .overlay-frame {
@@ -466,7 +471,7 @@
 		z-index: 55;
 		cursor: nwse-resize;
 		touch-action: none;
-		border: var(--z-stroke-width) solid var(--z-ink);
+		border: 1px solid var(--z-ink);
 		background: var(--z-paper);
 		box-shadow: var(--z-shadow-raised);
 		opacity: 0;
@@ -526,6 +531,7 @@
 		width: 30px;
 		height: 30px;
 		padding: 0;
+		border-width: 1px;
 		opacity: 0;
 		pointer-events: none;
 		transition: opacity 0.15s ease, transform 80ms ease-out, box-shadow 80ms ease-out;
