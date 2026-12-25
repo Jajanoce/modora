@@ -89,7 +89,25 @@ function buildOptions(
 	voiceId?: string
 ): TTSOptions {
 	const options = buildTTSOptions(snapshot.speech.settings, provider, snapshot.speech.config, meta);
-	return voiceId === undefined ? options : { ...options, voiceId };
+	if (voiceId === undefined) return options;
+	// A projected voice owns the whole turn: neutralize the global alternative
+	// voice so no segment can route to an unvalidated alt id or alt settings.
+	const resolved: TTSOptions = {
+		...options,
+		voiceId,
+		enableAltLanguage: false,
+		altLanguage: undefined,
+		altVoiceId: undefined,
+		altSpeed: undefined
+	};
+	if (provider !== 'omnivoice') return resolved;
+	return {
+		...resolved,
+		altInstructions: undefined,
+		altNumStep: undefined,
+		altPositionTemperature: undefined,
+		altClassTemperature: undefined
+	};
 }
 
 /**

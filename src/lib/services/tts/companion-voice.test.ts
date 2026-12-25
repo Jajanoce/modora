@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_SPEECH_SETTINGS, type SpeechSettings } from '../modules/settings.ts';
 import { buildTTSOptions } from './tts-options.ts';
 import { getTTSProvider } from '../providers/registry.ts';
+import { resolveSegmentVoice } from '../voice-orchestrator.ts';
 import {
 	loadDynamicVoiceCatalog,
 	planCompanionVoiceTurn,
@@ -65,6 +66,46 @@ test('validated static voice overrides only turn options and keeps provider and 
 	const preset = resolveCompanionVoice(input({ voice: 'nova' }, { speech: speech({ activeProvider: 'omnivoice' }) }));
 	assert.equal(preset.options?.voiceId, 'nova');
 	assert.equal(preset.options?.provider, 'omnivoice');
+});
+
+test('resolved projected voice neutralizes the global alternative voice for the whole turn', () => {
+	const settings = speech({
+		enableAltLanguage: true,
+		altLanguage: 'ja',
+		altVoiceId: 'GLOBALALT',
+		altInstructions: 'alt instructions',
+		altSpeed: 1.7,
+		altNumStep: 12,
+		altPositionTemperature: 0.4,
+		altClassTemperature: 0.8
+	});
+	const plan = resolveCompanionVoice(input({ voice: 'nova' }, { speech: settings }));
+	assert.equal(plan.status, 'resolved');
+	assert.equal(plan.options?.voiceId, 'nova');
+	assert.equal(plan.options?.enableAltLanguage, false);
+	for (const key of ['altLanguage', 'altVoiceId', 'altSpeed', 'altInstructions', 'altNumStep', 'altPositionTemperature', 'altClassTemperature'] as const) {
+		assert.equal(plan.options?.[key], undefined, key);
+	}
+	const segment = { text: 'こんにちは。', language: 'ja' };
+	const resolution = resolveSegmentVoice(segment, plan.options!, undefined);
+	assert.equal(resolution.voiceId, undefined, 'a ja segment must not route to the alt selector');
+	assert.equal(plan.options?.voiceId, 'nova');
+	assert.equal(settings.enableAltLanguage, true);
+	assert.equal(settings.altLanguage, 'ja');
+	assert.equal(settings.altVoiceId, 'GLOBALALT');
+	assert.equal(settings.altSpeed, 1.7);
+});
+
+test('base path without a voice role keeps the global alternative voice', () => {
+	const settings = speech({ enableAltLanguage: true, altLanguage: 'ja', altVoiceId: 'GLOBALALT' });
+	const plan = resolveCompanionVoice(input({ name: 'Aki' }, { speech: settings }));
+	assert.equal(plan.status, 'base');
+	assert.equal(plan.options?.voiceId, 'alloy');
+	assert.equal(plan.options?.enableAltLanguage, true);
+	assert.equal(plan.options?.altLanguage, 'ja');
+	assert.equal(plan.options?.altVoiceId, 'GLOBALALT');
+	const resolution = resolveSegmentVoice({ text: 'こんにちは。', language: 'ja' }, plan.options!, undefined);
+	assert.equal(resolution.voiceId, 'alt');
 });
 
 test('unknown voice, unconfigured provider and missing api key warn and stay text-only', () => {
@@ -138,6 +179,8 @@ test('turn planner loads dynamic voices only when a projected id needs validatio
 		return { ready: true, entries: [{ id: 'clone:mine', label: 'Mine', available: true }] };
 	};
 	await planCompanionVoiceTurn(input(null), loader);
+	await planCompanionVoiceTurn(input({ name: 'Aki' }), loader);
+	await planCompanionVoiceTurn(input({ voice: null }), loader);
 	await planCompanionVoiceTurn(input({ voice: '' }), loader);
 	await planCompanionVoiceTurn(input({ voice: 'alloy' }), loader);
 	await planCompanionVoiceTurn(input({ voice: 'clone:mine' }, { enabled: false }), loader);
