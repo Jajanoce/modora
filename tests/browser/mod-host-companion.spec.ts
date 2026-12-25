@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { openApp, waitForHydration } from './helpers';
 
 type AvatarStub = {
-	set: (revision: number, roles: Record<string, unknown> | null, delayed?: boolean) => void;
+	set: (revision: number, roles: Record<string, unknown> | null, delayed?: boolean, warnings?: string[]) => void;
 	release: () => void;
 };
 
@@ -15,8 +15,9 @@ async function installCompanionStub(page: Page) {
 		const stub = {
 			revision: 1,
 			roles: null as Record<string, unknown> | null,
-			set(revision: number, roles: Record<string, unknown> | null, hold = false) {
-				delayed = hold; stub.revision = revision; stub.roles = roles;
+			warnings: [] as string[],
+			set(revision: number, roles: Record<string, unknown> | null, hold = false, warnings: string[] = []) {
+				delayed = hold; stub.revision = revision; stub.roles = roles; stub.warnings = warnings;
 				if (listener !== undefined) callbacks.get(listener)?.({ event: 'mod-host-companion-revision', id: 1, payload: { revision } });
 			},
 			release() { releaseRead?.(); releaseRead = null; }
@@ -33,7 +34,7 @@ async function installCompanionStub(page: Page) {
 				if (command === 'plugin:event|unlisten') return 1;
 				if (command === 'mod_host_companion_view') {
 					if (delayed) { delayed = false; await new Promise<void>((resolve) => { releaseRead = resolve; }); }
-					return { revision: stub.revision, roles: stub.roles, warnings: [] };
+					return { revision: stub.revision, roles: stub.roles, warnings: stub.warnings };
 				}
 				if (command === 'mod_host_projection') return { revision: 1, bubble: { owner: null, mode: 'show-normal' } };
 				return null;
@@ -41,6 +42,60 @@ async function installCompanionStub(page: Page) {
 		};
 	});
 }
+
+type CompanionRaceReply = { value: Record<string, unknown> } | { error: string } | { delayed: Record<string, unknown> };
+type CompanionRaceGlobal = { companionRace: { replies: unknown[]; held: unknown[]; emit(revision: number): void; release(): void } };
+async function installCompanionRaceStub(page: Page, replies: CompanionRaceReply[]) {
+	await page.addInitScript((initial) => {
+		const callbacks = new Map<number, (event: unknown) => void>();
+		const held: (() => void)[] = [], replies: unknown[] = initial;
+		let next = 0, listener: number | undefined;
+		Object.assign(window, {
+			isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
+			companionRace: {
+				replies, held,
+				emit(revision: number) { if (listener !== undefined) callbacks.get(listener)?.({ event: 'mod-host-companion-revision', id: 1, payload: { revision } }); },
+				release() { held.shift()?.(); }
+			}
+		});
+		(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+			metadata: { currentWindow: { label: 'main' } },
+			transformCallback(callback: (event: unknown) => void) { callbacks.set(++next, callback); return next; },
+			async invoke(command: string, args?: Record<string, unknown>) {
+				if (command === 'plugin:event|listen') {
+					if (args?.event === 'mod-host-companion-revision') listener = Number(args.handler);
+					return 1;
+				}
+				if (command === 'plugin:event|unlisten') return 1;
+				if (command === 'mod_host_companion_view') {
+					const reply = replies.shift() as { value?: unknown; error?: string; delayed?: unknown } | undefined;
+					if (!reply) return { revision: 0, roles: null, warnings: [] };
+					if ('delayed' in reply) return new Promise((resolve) => held.push(() => resolve(reply.delayed)));
+					if ('error' in reply) throw reply.error;
+					return reply.value;
+				}
+				if (command === 'mod_host_projection') return { revision: 1, bubble: { owner: null, mode: 'show-normal' } };
+				return null;
+			}
+		};
+	}, replies);
+}
+const pushRaceReplies = (page: Page, replies: CompanionRaceReply[]) => page.evaluate((items) => {
+	(window as unknown as CompanionRaceGlobal).companionRace.replies.push(...items);
+}, replies);
+const emitRaceRevision = (page: Page, revision: number) => page.evaluate((value) => {
+	(window as unknown as CompanionRaceGlobal).companionRace.emit(value);
+}, revision);
+const releaseRaceReply = (page: Page) => page.evaluate(() => {
+	(window as unknown as CompanionRaceGlobal).companionRace.release();
+});
+const raceHeld = (page: Page) => page.evaluate(() => (window as unknown as CompanionRaceGlobal).companionRace.held.length);
+const companionState = (page: Page) => page.evaluate(async () => {
+	const path = '/src/lib/stores/mod-host.svelte.ts';
+	const { modHostStore } = await import(/* @vite-ignore */ path);
+	const view = modHostStore.companionView;
+	return view ? { revision: view.revision, roles: view.roles, warnings: view.warnings } : null;
+});
 
 test('every companion message key exists in every locale', () => {
 	const keys = [
@@ -247,3 +302,71 @@ function assertGalleryUnchanged(after: Record<string, unknown>, before: Record<s
 	expect({ activeModelId: after.activeModelId, galleryUrl: after.galleryUrl, previews: after.previews, storage: after.storage, local: after.local })
 		.toEqual({ activeModelId: before.activeModelId, galleryUrl: before.galleryUrl, previews: before.previews, storage: before.storage, local: before.local });
 }
+
+test('companion startup race and stale replies keep main and overlay coherent and fail closed', async ({ page, context }) => {
+	const overlay = await context.newPage();
+	const targets = [page, overlay];
+	const initial: CompanionRaceReply[] = [
+		{ delayed: { revision: 1, roles: { name: 'Stale' }, warnings: [] } },
+		{ value: { revision: 2, roles: { name: 'Fresh' }, warnings: [] } }
+	];
+	for (const target of targets) await installCompanionRaceStub(target, initial);
+	await openApp(page);
+	await overlay.goto('/overlay');
+	await waitForHydration(overlay);
+	for (const target of targets) await target.waitForFunction(() => (window as unknown as CompanionRaceGlobal).companionRace.held.length === 1);
+	for (const target of targets) await emitRaceRevision(target, 2);
+	for (const target of targets) await expect.poll(async () => companionState(target)).toBe(null);
+	for (const target of targets) await releaseRaceReply(target);
+	for (const target of targets) await expect.poll(async () => companionState(target)).toEqual({ revision: 2, roles: { name: 'Fresh' }, warnings: [] });
+	for (const target of targets) await pushRaceReplies(target, [{ delayed: { revision: 3, roles: { name: 'Stale' }, warnings: [] } }]);
+	for (const target of targets) await emitRaceRevision(target, 3);
+	for (const target of targets) {
+		await expect.poll(async () => companionState(target)).toBe(null);
+		await expect.poll(async () => raceHeld(target)).toBe(1);
+	}
+	for (const target of targets) await releaseRaceReply(target);
+	for (const target of targets) await expect.poll(async () => companionState(target)).toEqual({ revision: 3, roles: { name: 'Stale' }, warnings: [] });
+	for (const target of targets) await pushRaceReplies(target, [{ error: 'E_STORAGE' }, { value: { revision: 4, roles: { name: 'Fresh' }, warnings: [] } }]);
+	for (const target of targets) await target.evaluate(() => window.dispatchEvent(new Event('focus')));
+	for (const target of targets) await expect.poll(async () => companionState(target)).toBe(null);
+	for (const target of targets) await target.evaluate(() => window.dispatchEvent(new Event('focus')));
+	for (const target of targets) await expect.poll(async () => companionState(target)).toEqual({ revision: 4, roles: { name: 'Fresh' }, warnings: [] });
+});
+
+test('accepted turn snapshots finish while deactivation and special invalidation return base to new turns', async ({ page }) => {
+	await installCompanionStub(page);
+	await openApp(page);
+	const setView = (revision: number, roles: Record<string, unknown> | null, warnings: string[] = []) => page.evaluate(([r, value, w]) =>
+		(window as unknown as { companionStub: { set(r: number, v: Record<string, unknown> | null, h?: boolean, w?: string[]): void } }).companionStub.set(r, value, false, w),
+		[revision, roles, warnings] as const);
+	await setView(2, { name: 'Aki', personality: 'Calm' });
+	await expect.poll(async () => companionState(page)).toMatchObject({ revision: 2 });
+	const storage = () => page.evaluate(() => JSON.stringify(Object.entries(localStorage).sort()));
+	const beforeStorage = await storage();
+	await page.evaluate(async () => {
+		const paths = ['/src/lib/stores/mod-host.svelte.ts', '/src/lib/services/chat/companion-turn-snapshot.ts'];
+		const [{ modHostStore }, { captureCompanionTurnSnapshot }] = await Promise.all(paths.map((path) => import(/* @vite-ignore */ path)));
+		const persona = { id: 'default', name: 'Modora', systemPrompt: 'Warm, playful.', customSystemPrompt: '', extensions: {} };
+		const speech = { activeProvider: 'omnivoice', activeVoiceId: 'voice-1', activeLanguage: 'en', altLanguage: 'es', enableAltLanguage: true, enableToolCalling: true, altVoiceId: '', altInstructions: '', altSpeed: 1, altNumStep: 1, altPositionTemperature: 0, altClassTemperature: 0, speed: 1, numStep: 1, positionTemperature: 0, classTemperature: 0 };
+		const capture = () => captureCompanionTurnSnapshot({ view: modHostStore.companionView, persona, speech: { settings: speech, enabled: true, config: { apiKey: 'k', baseUrl: 'https://x.invalid' } }, avatarActions: [] });
+		const w = window as unknown as { accepted: unknown; current: () => unknown };
+		w.accepted = capture(); w.current = capture;
+	});
+	const snapshot = (key: 'accepted' | 'current') => page.evaluate((name) => {
+		const w = window as unknown as { accepted: { revision: number; roles: unknown }; current: () => { revision: number; roles: unknown } };
+		const value = name === 'accepted' ? w.accepted : w.current();
+		return { revision: value.revision, roles: value.roles, frozen: Object.isFrozen(value) && Object.isFrozen(value.roles) };
+	}, key);
+	const accepted = await snapshot('accepted');
+	expect(accepted).toEqual({ revision: 2, roles: { name: 'Aki', personality: 'Calm' }, frozen: true });
+	await setView(3, null);
+	await expect.poll(async () => companionState(page)).toEqual({ revision: 3, roles: null, warnings: [] });
+	expect(await snapshot('accepted')).toEqual(accepted);
+	expect(await snapshot('current')).toEqual({ revision: 3, roles: null, frozen: true });
+	await setView(4, null, ['E_SNAPSHOT_UNREADABLE']);
+	await expect.poll(async () => companionState(page)).toEqual({ revision: 4, roles: null, warnings: ['E_SNAPSHOT_UNREADABLE'] });
+	expect(await snapshot('accepted')).toEqual(accepted);
+	expect(await snapshot('current')).toEqual({ revision: 4, roles: null, frozen: true });
+	expect(await storage()).toBe(beforeStorage);
+});

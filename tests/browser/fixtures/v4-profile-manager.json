@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 4,
+  "kind": "screens",
+  "id": "fixture.profile.manager",
+  "version": "1.0.0",
+  "hostApi": { "min": "1.0.0", "max": "1.0.0" },
+  "capabilities": ["ui.screens", "companion.profile"],
+  "settings": {},
+  "companion": {
+    "name": "display-name",
+    "personality": "character-brief",
+    "voice": "voice-id",
+    "avatar": "avatar-id",
+    "animations.idle": "idle-set",
+    "animations.thinking": "thinking-clip",
+    "animations.gesture": "gesture-set",
+    "poses": "photo-poses"
+  },
+  "screen": {
+    "id": "profiles",
+    "title": "Profiles",
+    "titleField": "display-name",
+    "maxRecords": 12,
+    "fields": [
+      { "id": "display-name", "label": "Name", "type": "string", "maxLength": 48, "default": "" },
+      { "id": "character-brief", "label": "Personality", "type": "text", "maxLength": 4096, "default": "" },
+      { "id": "voice-id", "label": "Voice", "type": "string", "maxLength": 64, "default": "" },
+      { "id": "avatar-id", "label": "Avatar", "type": "string", "maxLength": 64, "default": "" },
+      { "id": "idle-set", "label": "Idle", "type": "id-set", "maxItems": 4, "maxItemLength": 32, "default": [] },
+      { "id": "thinking-clip", "label": "Thinking", "type": "string", "maxLength": 64, "default": "" },
+      { "id": "gesture-set", "label": "Gesture", "type": "id-set", "maxItems": 8, "maxItemLength": 32, "default": [] },
+      { "id": "photo-poses", "label": "Photo poses", "type": "id-set", "maxItems": 8, "maxItemLength": 32, "default": [] },
+      { "id": "enabled", "label": "Enabled", "required": true, "type": "boolean", "default": false }
+    ],
+    "actions": ["create", "edit", "delete", "select"]
+  }
+}

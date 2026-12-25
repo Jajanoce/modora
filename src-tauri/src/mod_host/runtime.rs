@@ -8388,4 +8388,175 @@ mod tests {
         assert_eq!(overlay.ack_now("overlay", &event.token), Ok(()));
         overlay.stop();
     }
+
+    const T15A_PROFILE: &str = include_str!("../../../tests/browser/fixtures/v4-profile-manager.json");
+    const T15A_STUDIO: &str = include_str!("../../../tests/browser/fixtures/v4-persona-studio.json");
+    fn t15a_install(state: &ModHostState, dir: &Path, name: &str, bytes: &[u8]) -> (String, String, u64) {
+        let doc: Value = serde_json::from_slice(bytes).unwrap();
+        let id = doc["id"].as_str().unwrap().to_owned();
+        let screen = doc["screen"]["id"].as_str().unwrap().to_owned();
+        let path = input(dir, name, bytes);
+        let installed = install_fixture(state, &path, bytes, state.snapshot(&main_caller()).unwrap().revision);
+        let active = state.activate(&main_caller(), &id, installed).unwrap().revision;
+        (id, screen, active)
+    }
+    fn t15a_select(state: &ModHostState, id: &str, screen: &str, values: Value) -> u64 {
+        let made = state.screen_create(&main_caller(), id, screen, 0, values.as_object().unwrap().clone()).unwrap();
+        state.screen_select(&main_caller(), id, screen, made.revision, &made.id).unwrap().revision
+    }
+    fn t15a_view(state: &ModHostState, label: &str) -> Value { companion_view_json(state, caller(label)).unwrap() }
+    fn t15a_profile_values() -> Value {
+        json!({"display-name":"Aki","character-brief":"Calm","voice-id":"voice-1","avatar-id":"default-vita","idle-set":["idle-1"],"thinking-clip":"think-1","gesture-set":["gesture-1"],"photo-poses":["pose-1"],"enabled":true})
+    }
+    fn t15a_studio_values() -> Value {
+        json!({"alias":"Yuki","backstory":"Bold","speaker":"voice-bo","model":"default-vita","fidgets":["idle-2"],"active":true})
+    }
+    #[test]
+    fn t15a_two_v4_fixture_layouts_apply_takeover_and_never_restore_stale_owner() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, sink) = start(&root);
+        let (profile_id, profile_screen, _profile_active) = t15a_install(&state, dir.path(), "profile.json", T15A_PROFILE.as_bytes());
+        let profile_rev = t15a_select(&state, &profile_id, &profile_screen, t15a_profile_values());
+        let profile_roles = json!({"name":"Aki","personality":"Calm","voice":"voice-1","avatar":"default-vita","animations.idle":["idle-1"],"animations.thinking":"think-1","animations.gesture":["gesture-1"],"poses":["pose-1"]});
+        let profile_doc = root.join("data").join(&profile_id).join(format!("screens/{profile_screen}.json"));
+        let profile_records = fs::read(&profile_doc).unwrap();
+        let registry_before = state.snapshot(&main_caller()).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), &profile_id, &profile_screen, profile_rev, "r1", false, None, None), Ok(()));
+        assert_eq!(t15a_view(&state, "overlay"), json!({"revision":1,"roles":profile_roles,"warnings":[]}));
+        assert_eq!(t15a_view(&state, "main")["owner"], json!(profile_id));
+        assert_eq!(t15a_view(&state, "main")["status"], json!({"applied":true,"pending":null}));
+        assert_eq!(sink.companion_revisions(), [1]);
+        assert_eq!(fs::read(&profile_doc).unwrap(), profile_records);
+        assert_eq!(state.snapshot(&main_caller()).unwrap(), registry_before);
+        let (studio_id, studio_screen, studio_active) = t15a_install(&state, dir.path(), "studio.json", T15A_STUDIO.as_bytes());
+        let studio_rev = t15a_select(&state, &studio_id, &studio_screen, t15a_studio_values());
+        let studio_roles = json!({"name":"Yuki","personality":"Bold","voice":"voice-bo","avatar":"default-vita","animations.idle":["idle-2"]});
+        let studio_doc = root.join("data").join(&studio_id).join(format!("screens/{studio_screen}.json"));
+        let studio_records = fs::read(&studio_doc).unwrap();
+        let profile_snapshot = companion_snapshot_bytes(&root).unwrap();
+        assert_eq!(state.companion_apply(&main_caller(), &studio_id, &studio_screen, studio_rev, "r1", false, None, None).err(), Some("E_CONFLICT"));
+        assert_eq!(companion_snapshot_bytes(&root).unwrap(), profile_snapshot);
+        assert_eq!(state.companion_apply(&main_caller(), &studio_id, &studio_screen, studio_rev, "r1", true, Some(&profile_id), Some(1)), Ok(()));
+        assert_eq!(t15a_view(&state, "overlay"), json!({"revision":2,"roles":studio_roles,"warnings":[]}));
+        let studio_snapshot = companion_snapshot_bytes(&root).unwrap();
+        assert!(!String::from_utf8(studio_snapshot).unwrap().contains("character-brief"));
+        assert_eq!(fs::read(&profile_doc).unwrap(), profile_records);
+        assert_eq!(fs::read(&studio_doc).unwrap(), studio_records);
+        assert_eq!(sink.companion_revisions(), [1, 2]);
+        let deactivated = state.deactivate(&main_caller(), &studio_id, studio_active).unwrap();
+        assert_eq!(deactivated.revision, studio_active + 1);
+        assert_eq!(t15a_view(&state, "overlay"), json!({"revision":3,"roles":null,"warnings":[]}));
+        assert_eq!(t15a_view(&state, "main")["owner"], Value::Null);
+        assert_eq!(t15a_view(&state, "main")["status"], json!({"applied":false,"pending":null}));
+        assert_eq!(sink.companion_revisions(), [1, 2, 3]);
+        assert_eq!(state.companion_apply(&main_caller(), &profile_id, &profile_screen, profile_rev, "r1", false, None, None), Ok(()));
+        assert_eq!(t15a_view(&state, "overlay"), json!({"revision":4,"roles":profile_roles,"warnings":[]}));
+        assert_eq!(sink.companion_revisions(), [1, 2, 3, 4]);
+        assert_eq!(fs::read(&profile_doc).unwrap(), profile_records);
+        assert_eq!(fs::read(&studio_doc).unwrap(), studio_records);
+    }
+    #[test]
+    fn t15a_digest_lifecycle_invalidates_preserves_records_and_requires_explicit_reapply() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, _sink) = start(&root);
+        let (id, screen, _active) = t15a_install(&state, dir.path(), "profile.json", T15A_PROFILE.as_bytes());
+        let rev = t15a_select(&state, &id, &screen, t15a_profile_values());
+        assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+        let records_path = root.join("data").join(&id).join(format!("screens/{screen}.json"));
+        let records = fs::read(&records_path).unwrap();
+        let settings_path = root.join("data").join(&id).join("settings.json");
+        let settings = fs::read(&settings_path).ok();
+        let mut doc: Value = serde_json::from_slice(T15A_PROFILE.as_bytes()).unwrap();
+        doc["version"] = json!("1.1.0");
+        let updated_bytes = serde_json::to_vec(&doc).unwrap();
+        let path = input(dir.path(), "profile-1.1.json", &updated_bytes);
+        let digest = sha256(&updated_bytes);
+        let approved = state.approve_import(&main_caller(), path_string(&path), state.snapshot(&main_caller()).unwrap().revision, &digest).unwrap();
+        let updated = state.update(&main_caller(), path_string(&path), approved.revision, &digest, false).unwrap();
+        assert_eq!(updated.mods.iter().find(|m| m.id == id).unwrap().version, "1.1.0");
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(t15a_view(&state, "overlay")["roles"], Value::Null);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(fs::read(&settings_path).ok(), settings);
+        assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+        let old_path = input(dir.path(), "profile-1.0.json", T15A_PROFILE.as_bytes());
+        let old_digest = sha256(T15A_PROFILE.as_bytes());
+        let grant = state.approve_import(&main_caller(), path_string(&old_path), state.snapshot(&main_caller()).unwrap().revision, &old_digest).unwrap();
+        let rolled = state.rollback(&main_caller(), &id, grant.revision).unwrap();
+        assert_eq!(rolled.mods.iter().find(|m| m.id == id).unwrap().version, "1.0.0");
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+        doc["version"] = json!("1.2.0");
+        let reinstalled_bytes = serde_json::to_vec(&doc).unwrap();
+        state.uninstall(&main_caller(), &id, state.snapshot(&main_caller()).unwrap().revision).unwrap();
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        let reinstalled_path = input(dir.path(), "profile-1.2.json", &reinstalled_bytes);
+        let installed = install_fixture(&state, &reinstalled_path, &reinstalled_bytes, state.snapshot(&main_caller()).unwrap().revision);
+        state.activate(&main_caller(), &id, installed).unwrap();
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+        let revoked = state.revoke(&main_caller(), &id, state.snapshot(&main_caller()).unwrap().revision).unwrap();
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(t15a_view(&state, "overlay")["roles"], Value::Null);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(state.activate(&main_caller(), &id, revoked.revision).err(), Some("E_TRUST"));
+        let removed = state.uninstall(&main_caller(), &id, revoked.revision).unwrap();
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        let data = root.join("data").join(&id);
+        assert_eq!(state.purge(&main_caller(), &id, removed.revision, false).err(), Some("E_UNAUTHORIZED"));
+        assert!(data.exists());
+        state.purge(&main_caller(), &id, removed.revision, true).unwrap();
+        assert!(!data.exists());
+        assert_eq!(companion_snapshot_bytes(&root), None);
+    }
+    #[test]
+    fn t15a_restart_restores_valid_only_warns_on_unreadable_and_safe_mode_stays_base() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, _sink) = start(&root);
+        let (id, screen, _active) = t15a_install(&state, dir.path(), "studio.json", T15A_STUDIO.as_bytes());
+        let rev = t15a_select(&state, &id, &screen, t15a_studio_values());
+        assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+        let roles = t15a_view(&state, "overlay")["roles"].clone();
+        let records_path = root.join("data").join(&id).join(format!("screens/{screen}.json"));
+        let records = fs::read(&records_path).unwrap();
+        let snapshot_path = root.join("companion/snapshot.json");
+        let valid_snapshot = fs::read(&snapshot_path).unwrap();
+        drop(state);
+        let (state, sink) = reopen(&root);
+        assert_eq!(t15a_view(&state, "overlay"), json!({"revision":1,"roles":roles,"warnings":[]}));
+        assert_eq!(t15a_view(&state, "main")["owner"], json!(id));
+        assert_eq!(t15a_view(&state, "main")["status"], json!({"applied":true,"pending":null}));
+        assert_eq!(fs::read(&snapshot_path).unwrap(), valid_snapshot);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert!(sink.companion_revisions().is_empty());
+        drop(state);
+        fs::remove_file(&snapshot_path).unwrap(); fs::create_dir(&snapshot_path).unwrap();
+        let (state, sink) = reopen(&root);
+        assert_eq!(t15a_view(&state, "overlay"), json!({"revision":1,"roles":null,"warnings":["E_SNAPSHOT_UNREADABLE"]}));
+        assert_eq!(t15a_view(&state, "main")["warnings"], json!(["E_SNAPSHOT_UNREADABLE"]));
+        assert!(snapshot_path.is_dir());
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert!(sink.companion_revisions().is_empty());
+        drop(state);
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let (state, _) = start(&root2);
+        let (id2, screen2, _) = t15a_install(&state, dir2.path(), "profile.json", T15A_PROFILE.as_bytes());
+        let rev2 = t15a_select(&state, &id2, &screen2, t15a_profile_values());
+        assert_eq!(state.companion_apply(&main_caller(), &id2, &screen2, rev2, "r1", false, None, None), Ok(()));
+        let records2_path = root2.join("data").join(&id2).join(format!("screens/{screen2}.json"));
+        let records2 = fs::read(&records2_path).unwrap();
+        drop(state);
+        fs::write(root2.join("packages").join(&id2).join("1.0.0/mod.json"), b"tampered").unwrap();
+        let (state, sink) = reopen_at(&root2, true);
+        assert_eq!(t15a_view(&state, "overlay"), json!({"revision":2,"roles":null,"warnings":[]}));
+        assert_eq!(companion_snapshot_bytes(&root2), None);
+        assert_eq!(state.companion_apply(&main_caller(), &id2, &screen2, rev2, "r1", false, None, None).err(), Some("E_SAFE_MODE"));
+        assert_eq!(state.companion_clear(&main_caller()).err(), Some("E_SAFE_MODE"));
+        assert_eq!(fs::read(&records2_path).unwrap(), records2);
+        assert_eq!(state.snapshot(&main_caller()).unwrap().mods.iter().find(|m| m.id == id2).map(|m| m.active), Some(false));
+        assert!(sink.companion_revisions().is_empty());
+    }
 }
