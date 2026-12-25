@@ -170,8 +170,26 @@
 	// Read-only projection (ADR-001): the overlay never mutates or lists mod state.
 	onMount(() => modHostStore.start());
 
+	const BLUR_RETRY_MS = 400;
+
+	// Apply the saved blur on mount (retry once if not mapped yet) and on focus,
+	// since hide/show can remap the overlay window under a new Hyprland address.
 	onMount(() => {
-		void setOverlayNoBlur(displayStore.disableBackgroundBlur);
+		let disposed = false;
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
+		let unlisten: (() => void) | undefined;
+		const apply = async (retry: boolean) => {
+			if (disposed) return;
+			const applied = await setOverlayNoBlur(displayStore.disableBackgroundBlur);
+			if (!applied && retry && isTauri() && !disposed)
+				retryTimer = setTimeout(() => void apply(false), BLUR_RETRY_MS);
+		};
+		void apply(true);
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const stop = await getCurrentWindow().onFocusChanged(({ payload }) => { if (payload) void apply(false); });
+			if (disposed) stop(); else unlisten = stop;
+		}).catch((error) => console.warn('[overlay-blur] focus listener unavailable', error));
+		return () => { disposed = true; if (retryTimer) clearTimeout(retryTimer); void unlisten?.(); };
 	});
 
 	// The host routes Wake Word intents to the active chat window; this window

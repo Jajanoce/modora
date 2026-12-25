@@ -1,6 +1,19 @@
 use std::ffi::OsStr;
+use std::io::Read;
+use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 const OVERLAY_TITLE: &str = "Modora Companion";
+const HYPRLAND_ENV: &str = "HYPRLAND_INSTANCE_SIGNATURE";
+const HYPRCTL_TIMEOUT: Duration = Duration::from_secs(2);
+const DRAIN_GRACE: Duration = Duration::from_millis(100);
+
+pub fn is_valid_hyprland_address(address: &str) -> bool {
+    address
+        .strip_prefix("0x")
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
 
 /// Picks this process's own overlay window from `hyprctl clients -j` output.
 pub fn select_overlay_address(clients_json: &str, pid: u32) -> Option<String> {
@@ -13,8 +26,7 @@ pub fn select_overlay_address(clients_json: &str, pid: u32) -> Option<String> {
         let address = client.get("address")?.as_str()?;
         (same_pid
             && (title == Some(OVERLAY_TITLE) || initial == Some(OVERLAY_TITLE))
-            && address.starts_with("0x")
-            && address.len() > 2)
+            && is_valid_hyprland_address(address))
             .then(|| address.to_string())
     })
 }
@@ -33,25 +45,85 @@ pub fn hyprctl_error(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<(), 
     let detail = [stderr.trim(), stdout.trim()].into_iter().find(|t| !t.is_empty());
     Err(format!("hyprctl failed: {}", detail.unwrap_or("exited with a failure status")))
 }
-fn run_hyprctl(args: Vec<String>) -> Result<std::process::Output, String> {
-    std::process::Command::new("hyprctl").args(args).output()
-        .map_err(|error| format!("failed to run hyprctl: {error}"))
+fn wait_for_exit(
+    mut try_wait: impl FnMut() -> std::io::Result<Option<ExitStatus>>,
+    timeout: Duration,
+) -> Result<ExitStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() >= deadline => {
+                return Err(format!("hyprctl timed out after {} ms", timeout.as_millis()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => return Err(format!("failed to wait for hyprctl: {error}")),
+        }
+    }
 }
-/// Applies `no_blur` to this process's overlay window only on Linux/Hyprland.
-#[tauri::command]
-pub fn set_overlay_no_blur(enabled: bool) -> Result<(), String> {
-    let signature = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE");
+fn read_stream(mut stream: impl Read + Send + 'static, sender: mpsc::Sender<Vec<u8>>) {
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = stream.read_to_end(&mut buffer);
+        let _ = sender.send(buffer);
+    });
+}
+fn receive_output(receiver: Receiver<Vec<u8>>, deadline: Instant) -> Result<Vec<u8>, String> {
+    receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| "failed to read hyprctl output".to_string())
+}
+fn run_hyprctl(args: Vec<String>) -> Result<Output, String> {
+    let mut child = Command::new("hyprctl")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("failed to run hyprctl: {error}"))?;
+    let (stdout_tx, stdout_rx) = mpsc::channel();
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+    if let Some(stdout) = child.stdout.take() { read_stream(stdout, stdout_tx); }
+    if let Some(stderr) = child.stderr.take() { read_stream(stderr, stderr_tx); }
+    let status = match wait_for_exit(|| child.try_wait(), HYPRCTL_TIMEOUT) {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    let drain_deadline = Instant::now() + DRAIN_GRACE;
+    let stdout = receive_output(stdout_rx, drain_deadline)?;
+    let stderr = receive_output(stderr_rx, drain_deadline)?;
+    Ok(Output { status, stdout, stderr })
+}
+fn apply_overlay_no_blur(enabled: bool) -> Result<bool, String> {
+    let signature = std::env::var_os(HYPRLAND_ENV);
     if !cfg!(target_os = "linux") || !hyprland_session(signature.as_deref()) {
-        return Ok(());
+        return Ok(false);
     }
     let clients = run_hyprctl(vec!["clients".to_string(), "-j".to_string()])?;
     hyprctl_error(clients.status.success(), &clients.stdout, &clients.stderr)?;
     let clients_json = String::from_utf8_lossy(&clients.stdout);
     let Some(address) = select_overlay_address(&clients_json, std::process::id()) else {
-        return Ok(());
+        return Ok(false);
     };
     let output = run_hyprctl(hyprctl_args(enabled, &address))?;
-    hyprctl_error(output.status.success(), &output.stdout, &output.stderr)
+    hyprctl_error(output.status.success(), &output.stdout, &output.stderr)?;
+    Ok(true)
+}
+/// Applies `no_blur` to this process's overlay window only on Linux/Hyprland.
+#[tauri::command]
+pub async fn set_overlay_no_blur(enabled: bool) -> Result<bool, String> {
+    let result = match tauri::async_runtime::spawn_blocking(move || apply_overlay_no_blur(enabled)).await {
+        Ok(result) => result,
+        Err(error) => Err(format!("overlay blur worker failed: {error}")),
+    };
+    if let Err(error) = &result {
+        eprintln!("[overlay_blur] WARN set_overlay_no_blur failed enabled={enabled} error={error}");
+    }
+    result
 }
 #[cfg(test)]
 mod tests {
@@ -70,6 +142,23 @@ mod tests {
         assert_eq!(select_overlay_address("not json", 111), None);
         assert_eq!(select_overlay_address("[]", 111), None);
         assert_eq!(select_overlay_address(r#"[{"pid":111,"title":"Modora Companion"}]"#, 111), None);
+    }
+    #[test]
+    fn address_validation_requires_0x_and_ascii_hex_digits() {
+        for valid in ["0x0", "0xabcdef", "0xABCDEF0123456789"] {
+            assert!(is_valid_hyprland_address(valid), "{valid}");
+        }
+        for invalid in ["", "0x", "0X1", "1x1", "0xzz", "0x12;id", "0x12 34", "0x12\n", "0x１２"] {
+            assert!(!is_valid_hyprland_address(invalid), "{invalid}");
+        }
+        assert_eq!(select_overlay_address(r#"[{"pid":111,"title":"Modora Companion","address":"0xzz"}]"#, 111), None);
+    }
+    #[test]
+    fn wait_for_exit_times_out_within_bound() {
+        let started = Instant::now();
+        let result = wait_for_exit(|| Ok(None), Duration::from_millis(40));
+        assert!(result.unwrap_err().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
     #[test]
     fn argument_builder_uses_verified_lua_dispatch_and_address_selector() {

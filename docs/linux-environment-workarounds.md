@@ -135,13 +135,17 @@ context and draws the avatar without the unavailable fallback.
 
 Display → Overlay `Disable background blur` persists in the display store and
 syncs via `storage`; it calls `set_overlay_no_blur(enabled)` and also applies on
-overlay init. Outside Linux/Hyprland (`HYPRLAND_INSTANCE_SIGNATURE` missing/empty)
-it returns `Ok(())`; `hyprctl` failures become an `Err`.
+overlay init. It runs `hyprctl` on a blocking worker with a 2 s per-call timeout
+(killing the child and returning `Err`), logs failures on the Rust side, returns
+`Ok(true)` when applied and `Ok(false)` when no overlay window was found or the
+session is not Linux/Hyprland (no-op). The overlay retries once shortly after
+mount on false and reapplies on Tauri window focus after hide/show remaps.
 
 To keep another Modora instance untouched, the command reads `hyprctl clients -j`
 (fixed argv), selects the client whose `pid` is this process and whose `title` or
-`initialTitle` is `Modora Companion`, and uses `address:<address>`; no match
-returns `Ok(())` without dispatch. Hyprland 0.57.2 needs the Lua form, one fixed
+`initialTitle` is `Modora Companion`, and validates the address as `0x` plus
+ASCII hex digits; no match returns `Ok(false)` without dispatch. Hyprland 0.57.2
+needs the Lua form, one fixed
 argv element (no shell; legacy `dispatch setprop` fails, top-level `setprop`
 returns `unknown request`):
 

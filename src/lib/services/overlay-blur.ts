@@ -5,16 +5,17 @@ export interface OverlayBlurDeps {
 	invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 }
 
-/** Applies the overlay background blur setting; outside Tauri or on failure it stays quiet. */
+/** Applies overlay blur; resolves true only when applied, false outside Tauri, when not found, or on error. */
 export function createOverlayBlurClient(
 	deps: OverlayBlurDeps
-): (enabled: boolean) => Promise<void> {
+): (enabled: boolean) => Promise<boolean> {
 	return async (enabled) => {
-		if (!deps.isTauri()) return;
+		if (!deps.isTauri()) return false;
 		try {
-			await deps.invoke('set_overlay_no_blur', { enabled });
+			return (await deps.invoke('set_overlay_no_blur', { enabled })) === true;
 		} catch (error) {
 			console.warn('[overlay-blur] set_overlay_no_blur failed', error);
+			return false;
 		}
 	};
 }
@@ -26,9 +27,9 @@ function hasTauriGlobals(): boolean {
 	);
 }
 
-let defaultClient: ((enabled: boolean) => Promise<void>) | undefined;
+let defaultClient: ((enabled: boolean) => Promise<boolean>) | undefined;
 
-export function setOverlayNoBlur(enabled: boolean): Promise<void> {
+export function setOverlayNoBlur(enabled: boolean): Promise<boolean> {
 	defaultClient ??= createOverlayBlurClient({
 		isTauri: hasTauriGlobals,
 		invoke: (command, args) => invoke(command, args)
