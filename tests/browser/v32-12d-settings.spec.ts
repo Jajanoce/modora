@@ -36,7 +36,7 @@ test('V32-12d Display matches V3.2 rows, switches, delay and range in Day/Night'
 		await waitForHydration(page);
 		await expect(page.locator('html')).toHaveClass(t.dark ? /dark/ : /^(?!.*dark)/);
 		const sections = page.locator('.display-page > .settings-section');
-		await expect(sections).toHaveCount(4);
+		await expect(sections).toHaveCount(5);
 		const [appearance, , typing, behavior] = await sections.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
 		expect(typing.width).toBeCloseTo(behavior.width, 0);
 		expect(behavior.left - typing.right).toBeCloseTo(28, 0);

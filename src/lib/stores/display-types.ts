@@ -25,6 +25,8 @@ export const DEFAULT_WAIT_TONE_ENABLED = false;
 export const DEFAULT_TYPING_INDICATOR_DELAY_MS = 0;
 export const DEFAULT_TEXT_REVEAL_SPEED: TextRevealSpeed = 'normal';
 export const DEFAULT_CHAT_BAR_ALIGNMENT: ChatBarAlignment = 'center';
+export const DEFAULT_AUTO_HIDE_CONTROLS = false;
+export const DEFAULT_DISABLE_BACKGROUND_BLUR = false;
 
 /** Per-word reveal cadence for each speed; 0 disables the effect. */
 export const REVEAL_SPEED_MS: Record<TextRevealSpeed, number> = {

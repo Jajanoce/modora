@@ -12,6 +12,8 @@ import {
 	DEFAULT_WAIT_TONE_ENABLED,
 	DEFAULT_TEXT_REVEAL_SPEED,
 	DEFAULT_CHAT_BAR_ALIGNMENT,
+	DEFAULT_AUTO_HIDE_CONTROLS,
+	DEFAULT_DISABLE_BACKGROUND_BLUR,
 	REVEAL_SPEED_MS,
 	type CameraSettings,
 	type CameraProfile,
@@ -53,6 +55,8 @@ export {
 	DEFAULT_WAIT_TONE_ENABLED,
 	DEFAULT_TEXT_REVEAL_SPEED,
 	DEFAULT_CHAT_BAR_ALIGNMENT,
+	DEFAULT_AUTO_HIDE_CONTROLS,
+	DEFAULT_DISABLE_BACKGROUND_BLUR,
 	REVEAL_SPEED_MS
 };
 
@@ -87,6 +91,8 @@ function createDisplayStore() {
 	let keepScreenAwake = $state(false);
 	let moodExpressions = $state(true);
 	let generatedMoments = $state(true);
+	let autoHideControls = $state(DEFAULT_AUTO_HIDE_CONTROLS);
+	let disableBackgroundBlur = $state(DEFAULT_DISABLE_BACKGROUND_BLUR);
 
 	function applySavedSettings(saved: string | null) {
 		const parsed = parseDisplaySettings(saved);
@@ -106,6 +112,8 @@ function createDisplayStore() {
 		keepScreenAwake = parsed.keepScreenAwake;
 		moodExpressions = parsed.moodExpressions;
 		generatedMoments = parsed.generatedMoments;
+		autoHideControls = parsed.autoHideControls;
+		disableBackgroundBlur = parsed.disableBackgroundBlur;
 	}
 	if (browser) {
 		applySavedSettings(localStorage.getItem(STORAGE_KEY));
@@ -136,7 +144,9 @@ function createDisplayStore() {
 					chatBarAlignment,
 					keepScreenAwake,
 					moodExpressions,
-					generatedMoments
+					generatedMoments,
+					autoHideControls,
+					disableBackgroundBlur
 				})
 			);
 		}
@@ -273,6 +283,16 @@ function createDisplayStore() {
 		save();
 	}
 
+	function setAutoHideControls(enabled: boolean) {
+		autoHideControls = enabled;
+		save();
+	}
+
+	function setDisableBackgroundBlur(enabled: boolean) {
+		disableBackgroundBlur = enabled;
+		save();
+	}
+
 	return {
 		get keepScreenAwake() { return keepScreenAwake; },
 		setKeepScreenAwake(value: boolean) { keepScreenAwake = value; save(); },
@@ -318,6 +338,12 @@ function createDisplayStore() {
 		get waitToneEnabled() {
 			return waitToneEnabled;
 		},
+		get autoHideControls() {
+			return autoHideControls;
+		},
+		get disableBackgroundBlur() {
+			return disableBackgroundBlur;
+		},
 		get textRevealSpeed() {
 			return textRevealSpeed;
 		},
@@ -338,6 +364,8 @@ function createDisplayStore() {
 		setChatWindowSplit,
 		setTypingIndicatorDelayMs,
 		setWaitToneEnabled,
+		setAutoHideControls,
+		setDisableBackgroundBlur,
 		setTextRevealSpeed,
 		setChatBarAlignment
 	};

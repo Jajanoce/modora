@@ -14,6 +14,7 @@
 	import SettingsSection from '$lib/components/settings/SettingsSection.svelte';
 	import { Button, Icon } from '$lib/components/ui';
 	import { wakeLockStore } from '$lib/stores/wake-lock.svelte';
+	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
 	import { rangeProgress } from '$lib/utils/range-progress';
 	import {
 		LIPSYNC_INTENSITY_DEFAULT,
@@ -177,6 +178,22 @@
 			</div>
 		</SettingsSection>
 	{/if}
+	<SettingsSection title="Overlay" description="Control the floating overlay window." full>
+		<div class="setting-row switch-row">
+			<div class="setting-info"><span class="setting-label">Auto-hide controls</span><span class="setting-desc">Hide the overlay controls while the overlay window does not have focus.</span></div>
+			<span class="switch-control">
+				<span class="toggle-state" class:on={displayStore.autoHideControls} aria-hidden="true">{displayStore.autoHideControls ? 'ON' : 'OFF'}</span>
+				<Switch label="Auto-hide controls" checked={displayStore.autoHideControls} onchange={displayStore.setAutoHideControls} />
+			</span>
+		</div>
+		<div class="setting-row switch-row">
+			<div class="setting-info"><span class="setting-label">Disable background blur</span><span class="setting-desc">Turn off the background blur behind the overlay window.</span></div>
+			<span class="switch-control">
+				<span class="toggle-state" class:on={displayStore.disableBackgroundBlur} aria-hidden="true">{displayStore.disableBackgroundBlur ? 'ON' : 'OFF'}</span>
+				<Switch label="Disable background blur" checked={displayStore.disableBackgroundBlur} onchange={(checked) => { displayStore.setDisableBackgroundBlur(checked); void setOverlayNoBlur(checked); }} />
+			</span>
+		</div>
+	</SettingsSection>
 </div>
 
 <style>

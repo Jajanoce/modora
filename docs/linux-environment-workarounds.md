@@ -130,3 +130,19 @@ The headless-Wayland smoke mode (`tools/linux-smoke/run.sh --wayland`) runs the
 real AppImage/binary on an invisible headless sway compositor using the real
 GBM/EGL path and checks that the overlay canvas exists with a live WebGL
 context and draws the avatar without the unavailable fallback.
+
+### Overlay background blur (T11)
+
+Display → Overlay `Disable background blur` persists in the display store and
+syncs via `storage`; it calls `set_overlay_no_blur(enabled)` and also applies on
+overlay init. Outside Linux/Hyprland (`HYPRLAND_INSTANCE_SIGNATURE` missing/empty)
+it returns `Ok(())`; `hyprctl` failures become an `Err`.
+
+To keep another Modora instance untouched, the command reads `hyprctl clients -j`
+(fixed argv), selects the client whose `pid` is this process and whose `title` or
+`initialTitle` is `Modora Companion`, and uses `address:<address>`; no match
+returns `Ok(())` without dispatch. Hyprland 0.57.2 needs the Lua form, one fixed
+argv element (no shell; legacy `dispatch setprop` fails, top-level `setprop`
+returns `unknown request`):
+
+    hyprctl dispatch 'hl.dsp.window.set_prop({ prop = "no_blur", value = 1|0, window = "address:<address>" })'

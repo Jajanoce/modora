@@ -344,3 +344,25 @@ test('mouth movement defaults, keeps valid values, and clamps the rest', () => {
 	assert.equal(parseDisplaySettings({ lipSyncIntensity: 'loud' }).lipSyncIntensity, LIPSYNC_INTENSITY_DEFAULT);
 	assert.equal(parseDisplaySettings({ lipSyncIntensity: Number.NaN }).lipSyncIntensity, LIPSYNC_INTENSITY_DEFAULT);
 });
+
+test('overlay settings default false and accept only explicit booleans', () => {
+	for (const raw of [null, undefined, '{}', {}]) {
+		const result = parseDisplaySettings(raw as unknown);
+		assert.equal(result.autoHideControls, false);
+		assert.equal(result.disableBackgroundBlur, false);
+	}
+	for (const value of [undefined, null, 1, 'true', {}, []]) {
+		const result = parseDisplaySettings({ autoHideControls: value, disableBackgroundBlur: value });
+		assert.equal(result.autoHideControls, false);
+		assert.equal(result.disableBackgroundBlur, false);
+	}
+	const parsed = parseDisplaySettings(JSON.stringify({
+		autoHideControls: true,
+		disableBackgroundBlur: true,
+		keepScreenAwake: true
+	}));
+	assert.equal(parsed.autoHideControls, true);
+	assert.equal(parsed.disableBackgroundBlur, true);
+	assert.equal(parsed.keepScreenAwake, true);
+	assert.deepEqual(parseDisplaySettings(JSON.stringify(parsed)), parsed);
+});

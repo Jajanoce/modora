@@ -27,6 +27,8 @@
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
 	import { overlayStore } from '$lib/stores/overlay.svelte';
+	import { displayStore } from '$lib/stores/display.svelte';
+	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
 	import { DEFAULT_SETTINGS_PATH, OPEN_SETTINGS_EVENT } from '$lib/services/platform/settings-nav';
@@ -167,6 +169,10 @@
 
 	// Read-only projection (ADR-001): the overlay never mutates or lists mod state.
 	onMount(() => modHostStore.start());
+
+	onMount(() => {
+		void setOverlayNoBlur(displayStore.disableBackgroundBlur);
+	});
 
 	// The host routes Wake Word intents to the active chat window; this window
 	// also reports its own TTS/confirmation flags for the host suppression guard.

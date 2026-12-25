@@ -4,6 +4,7 @@ use tauri::Manager;
 mod gst_env;
 mod linux_a2dp;
 mod mod_host;
+mod overlay_blur;
 mod platform_env;
 mod webkit_env;
 mod window_policy;
@@ -182,6 +183,7 @@ pub fn run() {
             toggle_overlay,
             quit_app,
             platform_workarounds,
+            overlay_blur::set_overlay_no_blur,
             mod_host::runtime::mod_host_get_snapshot,
             mod_host::runtime::mod_host_list,
             mod_host::runtime::mod_host_projection,

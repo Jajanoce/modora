@@ -118,6 +118,8 @@ const unrelated = {
 	typingIndicatorDelayMs: 875,
 	waitToneEnabled: true,
 	chatBarAlignment: 'left',
+	autoHideControls: false,
+	disableBackgroundBlur: false,
 	keepScreenAwake: true,
 	moodExpressions: false,
 	generatedMoments: false,
@@ -269,6 +271,33 @@ test('storage events update linked windows without writing stored data', async (
 		assert.equal(loaded.store.chatDisplayMode, 'sidebar');
 		assert.equal(loaded.store.chatWindowSplit, 'full');
 		assert.equal(browser.writes, 0);
+	} finally {
+		await close();
+		browser.restore();
+	}
+});
+
+test('overlay settings default off, persist, and sync live from storage events', async () => {
+	const browser = installBrowser({ ...unrelated, ...chatDefaults });
+	let close = async () => {};
+	try {
+		let loaded = await loadDisplayStore();
+		close = loaded.close;
+		assert.equal(loaded.store.autoHideControls, false);
+		assert.equal(loaded.store.disableBackgroundBlur, false);
+		loaded.store.setAutoHideControls(true);
+		loaded.store.setDisableBackgroundBlur(true);
+		assert.equal(browser.writes, 2);
+		const expected = { ...unrelated, ...chatDefaults, autoHideControls: true, disableBackgroundBlur: true };
+		assert.deepEqual(JSON.parse(browser.values.get(STORAGE_KEY)!), savedShape(expected));
+		await close();
+		loaded = await loadDisplayStore();
+		close = loaded.close;
+		assertStore(loaded.store, expected);
+		browser.dispatchStorage(STORAGE_KEY, JSON.stringify({ ...unrelated, ...chatDefaults }));
+		assert.equal(loaded.store.autoHideControls, false);
+		assert.equal(loaded.store.disableBackgroundBlur, false);
+		assert.equal(browser.writes, 2);
 	} finally {
 		await close();
 		browser.restore();

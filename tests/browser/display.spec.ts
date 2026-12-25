@@ -240,8 +240,8 @@ for (const theme of ['light', 'dark'] as const) {
 
 		const frame = page.locator('.display-page');
 		const sections = frame.locator(':scope > .settings-section');
-		await expect(sections).toHaveCount(4);
-		for (const [i, title] of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior'].entries()) {
+		await expect(sections).toHaveCount(5);
+		for (const [i, title] of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior', 'Overlay'].entries()) {
 			const section = sections.nth(i);
 			const heading = section.getByRole('heading', { name: title, exact: true });
 			const card = section.locator(':scope > .settings-group');
@@ -370,7 +370,7 @@ test('T9e Display selections and real extras persist across reload', async ({ pa
 	await dock.getByRole('button', { name: 'Left', exact: true }).click();
 	await reveal.getByRole('button', { name: 'Fast', exact: true }).click();
 	const sections = page.locator('.display-page > .settings-section');
-	await expect(sections).toHaveCount(5);
+	await expect(sections).toHaveCount(6);
 	await expect(sections.nth(4).getByRole('heading', { name: 'Floating bar', exact: true })).toBeVisible();
 	await page
 		.getByRole('group', { name: 'Floating bar alignment' })
@@ -422,7 +422,7 @@ test('T9e Display reset restores chat defaults and leaves other settings', async
 	await expect(mode.getByRole('button', { name: 'Chat window', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await expect(dock.getByRole('button', { name: 'Right', exact: true })).toHaveAttribute('aria-pressed', 'true');
 	await expect(reveal.getByRole('button', { name: 'Normal', exact: true })).toHaveAttribute('aria-pressed', 'true');
-	await expect(sections).toHaveCount(4);
+	await expect(sections).toHaveCount(5);
 	await expect(page.getByRole('switch', { name: 'Wait tone', exact: true })).toBeChecked();
 	await expect(page.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' })).toHaveValue('0.2');
 	await expect(page.getByRole('switch', { name: 'Mood expressions', exact: true })).not.toBeChecked();
