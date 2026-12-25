@@ -35,15 +35,21 @@ test('V32-12d Display matches V3.2 rows, switches, delay and range in Day/Night'
 		await page.goto('/app/settings/display');
 		await waitForHydration(page);
 		await expect(page.locator('html')).toHaveClass(t.dark ? /dark/ : /^(?!.*dark)/);
-		const sections = page.locator('.display-page > .settings-section');
+		const sections = page.locator('.display-page .settings-section');
 		await expect(sections).toHaveCount(5);
-		const [appearance, , typing, behavior] = await sections.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+		const section = (title: string) =>
+			sections.filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+		const box = async (title: string) =>
+			section(title).evaluate((el) => el.getBoundingClientRect().toJSON());
+		const appearance = await box('Appearance');
+		const typing = await box('Typing indicator');
+		const behavior = await box('Behavior');
 		expect(typing.width).toBeCloseTo(behavior.width, 0);
 		expect(behavior.left - typing.right).toBeCloseTo(28, 0);
 		expect(typing.top).toBeCloseTo(behavior.top, 0);
 		expect(appearance.width).toBeGreaterThan(typing.width);
 
-		const themeRow = sections.nth(0).locator('.setting-row');
+		const themeRow = section('Appearance').locator('.setting-row');
 		await expect(themeRow.locator('.setting-label')).toHaveText('Color mode');
 		await css(themeRow.locator('.setting-label'), labelStyle(t.ink));
 		await css(themeRow.locator('.setting-desc'), [['font-size', '12px'], ['color', t.ink3], ['max-width', '520px']]);
@@ -52,8 +58,8 @@ test('V32-12d Display matches V3.2 rows, switches, delay and range in Day/Night'
 		await css(colorMode, [['gap', '3px'], ['padding', '3px'], ['border-top-color', t.inEdge]]);
 		await css(colorMode.getByRole('button', { name: 'System', exact: true }), [['background-color', t.ink], ['color', t.l2], ['border-top-width', '0px']]);
 
-		await expect(sections.nth(1).getByRole('button', { name: 'Reset to defaults' }).locator('svg')).toHaveCount(1);
-		const chatRows = sections.nth(1).locator('.settings-group > .setting-row');
+		await expect(section('Chat display').getByRole('button', { name: 'Reset to defaults' }).locator('svg')).toHaveCount(1);
+		const chatRows = section('Chat display').locator('.settings-group > .setting-row');
 		await expect(chatRows).toHaveCount(3);
 		for (let i = 0; i < 3; i++) {
 			const row = chatRows.nth(i);
@@ -62,7 +68,7 @@ test('V32-12d Display matches V3.2 rows, switches, delay and range in Day/Night'
 		}
 		for (const i of [1, 2]) await css(chatRows.nth(i), [['border-top-style', 'dashed'], ['border-top-color', t.hairline]]);
 
-		const typingRows = sections.nth(2).locator('.settings-group > .setting-row');
+		const typingRows = section('Typing indicator').locator('.settings-group > .setting-row');
 		await expect(typingRows).toHaveCount(2);
 		const waitRow = typingRows.nth(0);
 		const waitSwitch = waitRow.getByRole('switch', { name: 'Wait tone', exact: true });
@@ -92,7 +98,7 @@ test('V32-12d Display matches V3.2 rows, switches, delay and range in Day/Night'
 		await expect(delayButtons).toHaveCount(2);
 		for (const button of await delayButtons.all()) await css(button, [['width', '32px'], ['height', '32px'], ['font-size', '15px']]);
 
-		const behaviorRows = sections.nth(3).locator('.settings-group > .setting-row');
+		const behaviorRows = section('Behavior').locator('.settings-group > .setting-row');
 		await expect(behaviorRows).toHaveCount(4);
 		for (const i of [1, 2, 3]) await css(behaviorRows.nth(i), [['border-top-style', 'solid'], ['border-top-color', t.hairline]]);
 		const moodState = behaviorRows.nth(1).locator('.toggle-state');
@@ -118,7 +124,7 @@ test('V32-12d Floating bar section keeps IMMERSIVE ONLY meta and its conditional
 	await waitForHydration(page);
 	const mode = page.getByRole('group', { name: 'Chat display mode' });
 	await mode.getByRole('button', { name: 'Immersive', exact: true }).click();
-	const floating = page.locator('.display-page > .settings-section').filter({ has: page.getByRole('heading', { name: 'Floating bar', exact: true }) });
+	const floating = page.locator('.display-page .settings-section').filter({ has: page.getByRole('heading', { name: 'Floating bar', exact: true }) });
 	await expect(floating).toBeVisible();
 	const meta = floating.locator('.section-meta');
 	await expect(meta).toHaveText('IMMERSIVE ONLY');

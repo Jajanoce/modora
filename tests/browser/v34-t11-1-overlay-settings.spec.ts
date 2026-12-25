@@ -48,7 +48,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await waitForHydration(page);
 		await expect(page.locator('html')).toHaveClass(t.dark ? /dark/ : /^(?!.*dark)/);
 
-		const sections = page.locator('.display-page > .settings-section');
+		const sections = page.locator('.display-page .settings-section');
 		await expect(sections).toHaveCount(5);
 		const section = sections.filter({
 			has: page.getByRole('heading', { name: 'Overlay', exact: true })

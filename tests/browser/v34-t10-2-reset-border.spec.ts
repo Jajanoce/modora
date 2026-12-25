@@ -57,9 +57,11 @@ for (const [name, t] of Object.entries(themes)) {
 		await waitForHydration(page);
 		await expect(page.locator('html')).toHaveClass(t.dark ? /dark/ : /^(?!.*dark)/);
 
-		const reset = page
-			.locator('.display-page > .settings-section')
-			.nth(1)
+		const section = (title: string) =>
+			page
+				.locator('.display-page .settings-section')
+				.filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+		const reset = section('Chat display')
 			.locator('header')
 			.getByRole('button', { name: 'Reset to defaults', exact: true });
 		await expect(reset).toBeVisible();
@@ -82,10 +84,9 @@ for (const [name, t] of Object.entries(themes)) {
 		expect(await edgesOf(reset)).toEqual(edges);
 
 		// Keyboard focus keeps the focus ring and edge.
-		await page.mouse.move(0, 0);
 		await page
-			.locator('.display-page > .settings-section')
-			.first()
+			.mouse.move(0, 0);
+		await section('Appearance')
 			.getByRole('button', { name: 'Dark', exact: true })
 			.focus();
 		await page.keyboard.press('Tab');

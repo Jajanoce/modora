@@ -1,5 +1,51 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { openApp, waitForHydration, snap } from './helpers';
+
+// Effective CSS counter value for every .settings-section in DOM order, applying
+// the same reset, increment and set order Chromium computes for counter().
+async function sectionCounters(page: Page, selector: string) {
+	return page.locator(selector).evaluateAll((sections) => {
+		const parse = (value: string, fallback?: number) => {
+			const match = value.match(/(?:^|\s)settings-card(?:\s+(-?\d+))?(?=\s|$)/);
+			if (!match) return fallback;
+			return match[1] ? Number(match[1]) : 0;
+		};
+		const first = sections[0];
+		let current = 0;
+		for (let node = first?.parentElement ?? null; node; node = node.parentElement) {
+			const style = getComputedStyle(node);
+			const reset = parse(style.counterReset);
+			if (reset !== undefined) {
+				current = reset;
+				break;
+			}
+		}
+		return sections.map((section) => {
+			const style = getComputedStyle(section);
+			const reset = parse(style.counterReset);
+			if (reset !== undefined) current = reset;
+			current += parse(style.counterIncrement, 0)!;
+			const set = parse(style.counterSet);
+			if (set !== undefined) current = set;
+			return [section.querySelector('h3')?.textContent?.trim() ?? '', current] as const;
+		});
+	});
+}
+
+// Sections reached with Tab from an already focused control, in keyboard order.
+async function tabSections(page: Page, initial: string, expected: number) {
+	const seen = [initial];
+	for (let step = 0; step < 90 && seen.length < expected; step++) {
+		await page.keyboard.press('Tab');
+		const title = await page.evaluate(() => {
+			const active = document.activeElement;
+			const section = active?.closest('.settings-section');
+			return section?.querySelector('h3')?.textContent?.trim() ?? null;
+		});
+		if (title && !seen.includes(title)) seen.push(title);
+	}
+	return seen;
+}
 
 for (const side of ['left', 'right']) {
 	test(`docked ${side} reserves scene space and photo mode restores the full stage`, async ({
@@ -239,10 +285,12 @@ for (const theme of ['light', 'dark'] as const) {
 		await waitForHydration(page);
 
 		const frame = page.locator('.display-page');
-		const sections = frame.locator(':scope > .settings-section');
+		const sections = frame.locator('.settings-section');
 		await expect(sections).toHaveCount(5);
-		for (const [i, title] of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior', 'Overlay'].entries()) {
-			const section = sections.nth(i);
+		const sectionByTitle = (title: string) =>
+			sections.filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+		for (const title of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior', 'Overlay']) {
+			const section = sectionByTitle(title);
 			const heading = section.getByRole('heading', { name: title, exact: true });
 			const card = section.locator(':scope > .settings-group');
 			await expect(heading).toBeVisible();
@@ -252,7 +300,7 @@ for (const theme of ['light', 'dark'] as const) {
 		}
 
 		// 01 APPEARANCE
-		const themeRow = sections.nth(0).locator('.setting-row');
+		const themeRow = sectionByTitle('Appearance').locator('.setting-row');
 		await expect(themeRow.locator('.setting-label')).toHaveText('Color mode');
 		await expect(themeRow.locator('.setting-desc')).toHaveText(
 			'Changes the whole app. System follows your operating system; try Light to see the Day palette.'
@@ -285,7 +333,7 @@ for (const theme of ['light', 'dark'] as const) {
 		}
 
 		// 02 CHAT DISPLAY
-		const chatSection = sections.nth(1);
+		const chatSection = sectionByTitle('Chat display');
 		const chatCard = chatSection.locator(':scope > .settings-group');
 		const reset = chatSection.getByRole('button', { name: 'Reset to defaults' });
 		await expect(chatCard.getByRole('button', { name: 'Reset to defaults' })).toHaveCount(0);
@@ -324,13 +372,15 @@ for (const theme of ['light', 'dark'] as const) {
 		}
 
 		// 03 TYPING INDICATOR and 04 BEHAVIOR keep every real extra.
-		await expect(sections.nth(2).getByRole('switch', { name: 'Wait tone', exact: true })).toBeVisible();
-		await expect(sections.nth(2).getByRole('spinbutton', { name: 'Typing indicator delay in seconds' })).toBeVisible();
-		await expect(sections.nth(3).getByRole('switch', { name: 'Keep screen awake' })).toBeVisible();
-		await expect(sections.nth(3).getByRole('switch', { name: 'Mood expressions', exact: true })).toBeVisible();
-		await expect(sections.nth(3).getByRole('slider', { name: 'Mouth movement' })).toBeVisible();
-		await expect(sections.nth(3).getByRole('switch', { name: 'Personalized moments', exact: true })).toBeVisible();
-		for (const section of [sections.nth(2), sections.nth(3)]) {
+		const typingSection = sectionByTitle('Typing indicator');
+		const behaviorSection = sectionByTitle('Behavior');
+		await expect(typingSection.getByRole('switch', { name: 'Wait tone', exact: true })).toBeVisible();
+		await expect(typingSection.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' })).toBeVisible();
+		await expect(behaviorSection.getByRole('switch', { name: 'Keep screen awake' })).toBeVisible();
+		await expect(behaviorSection.getByRole('switch', { name: 'Mood expressions', exact: true })).toBeVisible();
+		await expect(behaviorSection.getByRole('slider', { name: 'Mouth movement' })).toBeVisible();
+		await expect(behaviorSection.getByRole('switch', { name: 'Personalized moments', exact: true })).toBeVisible();
+		for (const section of [typingSection, behaviorSection]) {
 			const separator = section.locator('.settings-group > .setting-row:not(:first-child)').first();
 			await expect(separator).toHaveCSS('border-top-style', 'solid');
 			await expect(separator).toHaveCSS('border-top-color', hairline);
@@ -369,9 +419,13 @@ test('T9e Display selections and real extras persist across reload', async ({ pa
 	await expect(dock).toBeVisible();
 	await dock.getByRole('button', { name: 'Left', exact: true }).click();
 	await reveal.getByRole('button', { name: 'Fast', exact: true }).click();
-	const sections = page.locator('.display-page > .settings-section');
+	const sections = page.locator('.display-page .settings-section');
 	await expect(sections).toHaveCount(6);
-	await expect(sections.nth(4).getByRole('heading', { name: 'Floating bar', exact: true })).toBeVisible();
+	await expect(
+		sections
+			.filter({ has: page.getByRole('heading', { name: 'Floating bar', exact: true }) })
+			.getByRole('heading', { name: 'Floating bar', exact: true })
+	).toBeVisible();
 	await page
 		.getByRole('group', { name: 'Floating bar alignment' })
 		.getByRole('button', { name: 'Left', exact: true })
@@ -412,8 +466,11 @@ test('T9e Display reset restores chat defaults and leaves other settings', async
 	const mode = page.getByRole('group', { name: 'Chat display mode' });
 	const dock = page.getByRole('group', { name: 'Chat window dock side' });
 	const reveal = page.getByRole('group', { name: 'Text reveal speed' });
-	const sections = page.locator('.display-page > .settings-section');
-	await sections.nth(0).getByRole('button', { name: 'Dark', exact: true }).click();
+	const sections = page.locator('.display-page .settings-section');
+	await sections
+		.filter({ has: page.getByRole('heading', { name: 'Appearance', exact: true }) })
+		.getByRole('button', { name: 'Dark', exact: true })
+		.click();
 	await dock.getByRole('button', { name: 'Left', exact: true }).click();
 	await reveal.getByRole('button', { name: 'Fast', exact: true }).click();
 	await mode.getByRole('button', { name: 'Immersive', exact: true }).click();
@@ -427,7 +484,11 @@ test('T9e Display reset restores chat defaults and leaves other settings', async
 	await expect(page.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' })).toHaveValue('0.2');
 	await expect(page.getByRole('switch', { name: 'Mood expressions', exact: true })).not.toBeChecked();
 	await expect(page.getByRole('switch', { name: 'Personalized moments', exact: true })).not.toBeChecked();
-	await expect(sections.nth(0).getByRole('button', { name: 'Dark', exact: true })).toHaveAttribute('aria-pressed', 'true');
+	await expect(
+		sections
+			.filter({ has: page.getByRole('heading', { name: 'Appearance', exact: true }) })
+			.getByRole('button', { name: 'Dark', exact: true })
+	).toHaveAttribute('aria-pressed', 'true');
 	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!));
 	expect(saved).toMatchObject({
 		chatDisplayMode: 'sidebar',
@@ -452,3 +513,127 @@ test('T9e Display reset restores chat defaults and leaves other settings', async
 	await expect(page.getByRole('switch', { name: 'Wait tone', exact: true })).toBeChecked();
 	await expect(page.getByRole('spinbutton', { name: 'Typing indicator delay in seconds' })).toHaveValue('0.2');
 });
+
+for (const theme of ['light', 'dark'] as const) {
+	test(`T13 Display packs left-column sections without the Typing indicator gap (${theme})`, async ({ page }) => {
+		await page.setViewportSize({ width: 1440, height: 1600 });
+		await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+		await openApp(page, { chatDisplayMode: 'sidebar' });
+		await page.goto('/app/settings/display');
+		await waitForHydration(page);
+		const sections = page.locator('.display-page .settings-section');
+		const section = (title: string) =>
+			sections.filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+		const box = async (title: string) =>
+			section(title).evaluate(el => el.getBoundingClientRect().toJSON());
+		const capture = async (name: string) => {
+			const dir = process.env.MODORA_SETTINGS_CAPTURES;
+			if (dir) await page.screenshot({ animations: 'disabled', path: `${dir}/${theme}-${name}.png` });
+		};
+
+		// Chat window: 03 Typing indicator and 05 Overlay stack left; 04 Behavior stays right.
+		await expect(sections).toHaveCount(5);
+		const appearance = await box('Appearance');
+		const chat = await box('Chat display');
+		const typing = await box('Typing indicator');
+		const behavior = await box('Behavior');
+		const overlay = await box('Overlay');
+		expect.soft(chat.width).toBeCloseTo(appearance.width, 0);
+		expect.soft(appearance.width).toBeGreaterThan(typing.width);
+		expect.soft(typing.width).toBeCloseTo(behavior.width, 0);
+		expect.soft(behavior.left - typing.right).toBeCloseTo(28, 0);
+		expect.soft(typing.top).toBeCloseTo(behavior.top, 0);
+		expect.soft(chat.bottom).toBeLessThan(typing.top);
+		expect.soft(typing.top - chat.bottom).toBeCloseTo(30, 0);
+		expect.soft(overlay.left).toBeCloseTo(typing.left, 0);
+		expect.soft(overlay.width).toBeCloseTo(typing.width, 0);
+		expect.soft(overlay.top - typing.bottom).toBeCloseTo(30, 0);
+		expect.soft(overlay.top).toBeLessThan(behavior.bottom);
+		expect(Object.fromEntries(await sectionCounters(page, '.display-page .settings-section'))).toEqual({
+			Appearance: 1,
+			'Chat display': 2,
+			'Typing indicator': 3,
+			Behavior: 4,
+			Overlay: 5
+		});
+		await capture('t13-display-chat');
+
+		// Immersive: Floating bar lands between 03 Typing indicator and 06 Overlay on the left.
+		await page.getByRole('group', { name: 'Chat display mode' }).getByRole('button', { name: 'Immersive', exact: true }).click();
+		await expect(section('Floating bar')).toBeVisible();
+		await expect(sections).toHaveCount(6);
+		const immersiveTyping = await box('Typing indicator');
+		const floating = await box('Floating bar');
+		const immersiveOverlay = await box('Overlay');
+		const immersiveBehavior = await box('Behavior');
+		expect.soft(floating.left).toBeCloseTo(immersiveTyping.left, 0);
+		expect.soft(floating.width).toBeCloseTo(immersiveTyping.width, 0);
+		expect.soft(floating.top - immersiveTyping.bottom).toBeCloseTo(30, 0);
+		expect.soft(immersiveOverlay.left).toBeCloseTo(immersiveTyping.left, 0);
+		expect.soft(immersiveOverlay.width).toBeCloseTo(immersiveTyping.width, 0);
+		expect.soft(immersiveOverlay.top - floating.bottom).toBeCloseTo(30, 0);
+		expect.soft(immersiveOverlay.top).toBeLessThan(immersiveBehavior.bottom);
+		expect.soft(immersiveBehavior.left).toBeCloseTo(behavior.left, 0);
+		expect.soft(immersiveBehavior.top).toBeCloseTo(immersiveTyping.top, 0);
+		expect(Object.fromEntries(await sectionCounters(page, '.display-page .settings-section'))).toEqual({
+			Appearance: 1,
+			'Chat display': 2,
+			'Typing indicator': 3,
+			Behavior: 4,
+			'Floating bar': 5,
+			Overlay: 6
+		});
+		await capture('t13-display-immersive');
+
+		// Narrow: one column keeps the readable order Appearance, Chat display, Typing, Behavior, Floating, Overlay.
+		await page.setViewportSize({ width: 390, height: 1600 });
+		await expect.poll(async () => new Set(await sections.evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().left)))).size).toBe(1);
+		const narrowImmersive = ['Appearance', 'Chat display', 'Typing indicator', 'Behavior', 'Floating bar', 'Overlay'];
+		let previous = await box(narrowImmersive[0]);
+		for (const title of narrowImmersive.slice(1)) {
+			const current = await box(title);
+			expect.soft(current.left, title).toBeCloseTo(previous.left, 0);
+			expect.soft(current.top - previous.bottom, `${title} gap`).toBeCloseTo(30, 0);
+			expect.soft(current.top, title).toBeGreaterThan(previous.top);
+			previous = current;
+		}
+		await capture('t13-display-narrow-immersive');
+		await page
+			.getByRole('group', { name: 'Color mode' })
+			.getByRole('button', { name: 'System', exact: true })
+			.focus();
+		expect(await tabSections(page, 'Appearance', 6)).toEqual([
+			'Appearance',
+			'Chat display',
+			'Typing indicator',
+			'Behavior',
+			'Floating bar',
+			'Overlay'
+		]);
+
+		await page.getByRole('group', { name: 'Chat display mode' }).getByRole('button', { name: 'Chat window', exact: true }).click();
+		await expect(section('Floating bar')).toHaveCount(0);
+		await expect(sections).toHaveCount(5);
+		const narrowChat = ['Appearance', 'Chat display', 'Typing indicator', 'Behavior', 'Overlay'];
+		previous = await box(narrowChat[0]);
+		for (const title of narrowChat.slice(1)) {
+			const current = await box(title);
+			expect.soft(current.left, title).toBeCloseTo(previous.left, 0);
+			expect.soft(current.top - previous.bottom, `${title} gap`).toBeCloseTo(30, 0);
+			expect.soft(current.top, title).toBeGreaterThan(previous.top);
+			previous = current;
+		}
+		await capture('t13-display-narrow-chat');
+		await page
+			.getByRole('group', { name: 'Color mode' })
+			.getByRole('button', { name: 'System', exact: true })
+			.focus();
+		expect(await tabSections(page, 'Appearance', 5)).toEqual([
+			'Appearance',
+			'Chat display',
+			'Typing indicator',
+			'Behavior',
+			'Overlay'
+		]);
+	});
+}

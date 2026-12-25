@@ -53,6 +53,52 @@ async function capture(page: Page, name: string) {
 	if (dir) await page.screenshot({ animations: 'disabled', path: `${dir}/${name}.png` });
 }
 
+// Sections reached with Tab from an already focused control, in keyboard order.
+async function tabSections(page: Page, initial: string, expected: number) {
+	const seen = [initial];
+	for (let step = 0; step < 60 && seen.length < expected; step++) {
+		await page.keyboard.press('Tab');
+		const title = await page.evaluate(() => {
+			const active = document.activeElement;
+			const section = active?.closest('.settings-section');
+			return section?.querySelector('h3')?.textContent?.trim() ?? null;
+		});
+		if (title && !seen.includes(title)) seen.push(title);
+	}
+	return seen;
+}
+
+// Effective CSS counter value for every .settings-section in DOM order, applying
+// the same reset, increment and set order Chromium computes for counter().
+async function sectionCounters(page: Page, selector: string) {
+	return page.locator(selector).evaluateAll((sections) => {
+		const parse = (value: string, fallback?: number) => {
+			const match = value.match(/(?:^|\s)settings-card(?:\s+(-?\d+))?(?=\s|$)/);
+			if (!match) return fallback;
+			return match[1] ? Number(match[1]) : 0;
+		};
+		const first = sections[0];
+		let current = 0;
+		for (let node = first?.parentElement ?? null; node; node = node.parentElement) {
+			const style = getComputedStyle(node);
+			const reset = parse(style.counterReset);
+			if (reset !== undefined) {
+				current = reset;
+				break;
+			}
+		}
+		return sections.map((section) => {
+			const style = getComputedStyle(section);
+			const reset = parse(style.counterReset);
+			if (reset !== undefined) current = reset;
+			current += parse(style.counterIncrement, 0)!;
+			const set = parse(style.counterSet);
+			if (set !== undefined) current = set;
+			return [section.querySelector('h3')?.textContent?.trim() ?? '', current] as const;
+		});
+	});
+}
+
 test('the popover and Character settings share live stats and Profile saves edits', async ({ page }) => {
 	await openApp(page);
 	await page.evaluate(async () => {
@@ -186,13 +232,25 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(frame).toHaveCSS('max-width', '1040px');
 		const grid = frame.locator('.profile-sections.settings-columns');
 		await expect(grid).toBeVisible();
-		const sections = grid.locator(':scope > .settings-section');
+		const sections = grid.locator('.settings-section');
 		await expect(sections).toHaveCount(5);
+		const section = (title: string) =>
+			sections.filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+		const box = async (title: string) =>
+			section(title).evaluate(el => el.getBoundingClientRect().toJSON());
+		const counters = Object.fromEntries(await sectionCounters(page, '.profile-sections .settings-section'));
+		expect(counters).toEqual({
+			Identity: 1,
+			Appearance: 2,
+			Personality: 3,
+			'System prompt': 4,
+			Experience: 5
+		});
 		const paper = dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)';
-		for (const [i, title] of ['Identity', 'Appearance', 'Personality', 'System prompt', 'Experience'].entries()) {
-			const section = sections.nth(i);
-			const heading = section.getByRole('heading', { name: title, exact: true });
-			const card = section.locator(':scope > .settings-group');
+		for (const title of ['Identity', 'Appearance', 'Personality', 'System prompt', 'Experience']) {
+			const current = section(title);
+			const heading = current.getByRole('heading', { name: title, exact: true });
+			const card = current.locator(':scope > .settings-group');
 			await expect(card).toHaveCount(1);
 			await expect(heading).toHaveCSS('text-transform', 'uppercase');
 			await expect(heading).toHaveCSS('font-family', /JetBrains Mono/);
@@ -201,31 +259,85 @@ for (const theme of ['light', 'dark'] as const) {
 				return [style.content, style.color];
 			});
 			expect.soft(index).toEqual(['counter(settings-card, decimal-leading-zero) / ""', dark ? 'rgb(255, 122, 71)' : 'rgb(192, 58, 7)']);
-			expect.soft(await section.evaluate(el => getComputedStyle(el).counterIncrement)).toBe('settings-card 1');
-			expect.soft((await section.locator('header').boundingBox())!.y).toBeLessThan((await card.boundingBox())!.y);
-			await expect(section).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+			expect.soft(await current.evaluate(el => getComputedStyle(el).counterIncrement)).toBe('settings-card 1');
+			expect.soft((await current.locator('header').boundingBox())!.y).toBeLessThan((await card.boundingBox())!.y);
+			await expect(current).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 			await expect(card).toHaveCSS('background-color', paper);
 		}
-		const boxes = await sections.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
-		const [identity, appearance, personality, prompt, experience] = boxes;
+		const identity = await box('Identity');
+		const appearance = await box('Appearance');
+		const personality = await box('Personality');
+		const prompt = await box('System prompt');
+		const experience = await box('Experience');
 		expect.soft(identity.left).toBe(appearance.left);
 		expect.soft(experience.left).toBe(identity.left);
 		expect.soft(personality.left).toBe(prompt.left);
-		expect.soft(personality.left - identity.right).toBe(28);
-		expect.soft(appearance.top).toBeGreaterThan(identity.top);
-		expect.soft(experience.top).toBeGreaterThan(appearance.top);
-		await expect(sections.nth(1).locator('header')).toContainText('3 MODELS');
+		expect.soft(personality.left - identity.right).toBeCloseTo(28, 0);
+		expect.soft(personality.top).toBeCloseTo(identity.top, 0);
+		expect.soft(appearance.top - identity.bottom).toBeCloseTo(30, 0);
+		expect.soft(experience.top - appearance.bottom).toBeCloseTo(30, 0);
+		expect.soft(prompt.top - personality.bottom).toBeCloseTo(30, 0);
+		expect.soft(appearance.top).toBeLessThan(personality.bottom);
+		await expect(section('Appearance').locator('header')).toContainText('3 MODELS');
 		await capture(page, `character-profile-${theme}`);
 
 		await page.setViewportSize({ width: 1000, height: 844 });
 		await expect.poll(async () => new Set(await sections.evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().left)))).size).toBe(1);
 		await page.setViewportSize({ width: 390, height: 844 });
 		await expect.poll(async () => new Set(await sections.evaluateAll(els => els.map(el => Math.round(el.getBoundingClientRect().left)))).size).toBe(1);
-		const narrow = await sections.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
-		expect(narrow[1].top).toBeGreaterThan(narrow[0].top);
+		const narrow = [
+			await box('Identity'),
+			await box('Appearance'),
+			await box('Personality'),
+			await box('System prompt'),
+			await box('Experience')
+		];
+		for (let i = 0; i < narrow.length; i++) {
+			expect.soft(narrow[i].left).toBe(narrow[0].left);
+			if (i > 0) {
+				expect.soft(narrow[i].top).toBeGreaterThan(narrow[i - 1].top);
+				expect.soft(narrow[i].top - narrow[i - 1].bottom).toBeCloseTo(30, 0);
+			}
+		}
 		await capture(page, `character-profile-narrow-${theme}`);
 	});
 }
+
+test('T13 Character profile columns keep state, focus and controls across resize', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 1000 });
+	await openApp(page);
+	await page.goto('/app/settings/persona');
+	await waitForHydration(page);
+	const name = page.getByRole('textbox', { name: 'Character name', exact: true });
+	await name.fill('Aki');
+	await name.focus();
+	await expect(name).toBeFocused();
+	for (const width of [390, 1440]) {
+		await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+		await expect(name).toBeFocused();
+		await expect(name).toHaveValue('Aki');
+		await expect(page.locator('.profile-sections .settings-section')).toHaveCount(5);
+		await expect(page.locator('#character-name')).toHaveCount(1);
+		await expect(page.getByRole('textbox', { name: 'Core personality', exact: true })).toHaveCount(1);
+		await expect(page.getByRole('button', { name: 'Add Custom', exact: true })).toHaveCount(1);
+	}
+	await expect(page.locator('.profile-sections .settings-section h3')).toHaveText([
+		'Identity',
+		'Appearance',
+		'Personality',
+		'System prompt',
+		'Experience'
+	]);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await name.focus();
+	expect(await tabSections(page, 'Identity', 5)).toEqual([
+		'Identity',
+		'Appearance',
+		'Personality',
+		'System prompt',
+		'Experience'
+	]);
+});
 
 test('T9p Character controls use the V3 field, gallery and segmented recipes', async ({ page }) => {
 	await page.setViewportSize({ width: 1440, height: 1000 });

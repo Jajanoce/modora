@@ -46,40 +46,46 @@
 		{#snippet children(tab)}
 			{#if tab === 'profile'}
 				<div class="profile-sections settings-columns">
-					<SettingsSection title="Identity">
-						<div class="field-group">
-							<label class="field-label" for="character-name">Name</label>
-							<input id="character-name" class="settings-field" bind:value={page.formName} placeholder="Modora" aria-label="Character name" onblur={page.saveName} aria-describedby="character-name-hint" />
-							<p class="field-hint" id="character-name-hint">What you'll call your companion.</p>
-						</div>
-					</SettingsSection>
-					<SettingsSection title="Appearance">
-						{#snippet actions()}<span class="section-meta">{modelCount} {modelCount === 1 ? 'MODEL' : 'MODELS'}</span>{/snippet}
-						<AvatarGallery {page} />
-					</SettingsSection>
-					<SettingsSection title="Personality">
-						<div class="field-group">
-							<label class="field-label" for="character-personality">Core personality</label>
-							<textarea id="character-personality" class="settings-field" bind:value={page.formSystemPrompt} rows="6" onblur={page.saveSystemPrompt} placeholder="Personality, speaking style, and background..." aria-describedby="character-personality-hint"></textarea>
-							<p class="field-hint" id="character-personality-hint">How your companion speaks, behaves, and sees the world. Changes save when you leave the field.</p>
-						</div>
-					</SettingsSection>
-					<SettingsSection title="System prompt">
-						{#snippet actions()}
-							{#if page.formCustomSystemPrompt.trim()}<Button variant="ghost" size="sm" onclick={() => (page.resetPromptOpen = true)}>Reset to default</Button>
-							{:else}<Button variant="ghost" size="sm" onclick={startFromDefault}>Start from default</Button>{/if}
-						{/snippet}
-						<div class="field-group">
-							<label class="field-label" for="character-system-prompt">System prompt</label>
-							<textarea id="character-system-prompt" class="settings-field mono" bind:this={customPromptField} bind:value={page.formCustomSystemPrompt} rows="8" onblur={page.saveCustomSystemPrompt} placeholder={page.defaultRules} aria-describedby="character-system-prompt-hint"></textarea>
-							<p class="field-hint" id="character-system-prompt-hint">Replaces the built-in framing and rules at the top of every prompt, in both modes. Leave it empty to use the default. {'{{char}}'} becomes your companion's name and {'{{user}}'} becomes "the user", here and in Personality. Memory, mood, and the reply format are still added after this.</p>
-						</div>
-					</SettingsSection>
-					<SettingsSection title="Experience">
-						<div class="setting-row"><div class="setting-info"><span class="setting-label">Companion mode</span><span class="setting-desc">Dating sim includes relationship progression and events. Companion focuses on everyday conversation.</span></div>
-							<SegmentedControl label="App mode" value={page.appMode} onchange={page.requestModeChange} options={[{ value: 'companion', label: 'Companion', icon: 'sparkles' }, { value: 'dating_sim', label: 'Dating sim', icon: 'heart' }]} compact />
-						</div>
-					</SettingsSection>
+					<div class="profile-column profile-column--top-left">
+						<SettingsSection title="Identity">
+							<div class="field-group">
+								<label class="field-label" for="character-name">Name</label>
+								<input id="character-name" class="settings-field" bind:value={page.formName} placeholder="Modora" aria-label="Character name" onblur={page.saveName} aria-describedby="character-name-hint" />
+								<p class="field-hint" id="character-name-hint">What you'll call your companion.</p>
+							</div>
+						</SettingsSection>
+						<SettingsSection title="Appearance">
+							{#snippet actions()}<span class="section-meta">{modelCount} {modelCount === 1 ? 'MODEL' : 'MODELS'}</span>{/snippet}
+							<AvatarGallery {page} />
+						</SettingsSection>
+					</div>
+					<div class="profile-column profile-column--right">
+						<SettingsSection title="Personality">
+							<div class="field-group">
+								<label class="field-label" for="character-personality">Core personality</label>
+								<textarea id="character-personality" class="settings-field" bind:value={page.formSystemPrompt} rows="6" onblur={page.saveSystemPrompt} placeholder="Personality, speaking style, and background..." aria-describedby="character-personality-hint"></textarea>
+								<p class="field-hint" id="character-personality-hint">How your companion speaks, behaves, and sees the world. Changes save when you leave the field.</p>
+							</div>
+						</SettingsSection>
+						<SettingsSection title="System prompt">
+							{#snippet actions()}
+								{#if page.formCustomSystemPrompt.trim()}<Button variant="ghost" size="sm" onclick={() => (page.resetPromptOpen = true)}>Reset to default</Button>
+								{:else}<Button variant="ghost" size="sm" onclick={startFromDefault}>Start from default</Button>{/if}
+							{/snippet}
+							<div class="field-group">
+								<label class="field-label" for="character-system-prompt">System prompt</label>
+								<textarea id="character-system-prompt" class="settings-field mono" bind:this={customPromptField} bind:value={page.formCustomSystemPrompt} rows="8" onblur={page.saveCustomSystemPrompt} placeholder={page.defaultRules} aria-describedby="character-system-prompt-hint"></textarea>
+								<p class="field-hint" id="character-system-prompt-hint">Replaces the built-in framing and rules at the top of every prompt, in both modes. Leave it empty to use the default. {'{{char}}'} becomes your companion's name and {'{{user}}'} becomes "the user", here and in Personality. Memory, mood, and the reply format are still added after this.</p>
+							</div>
+						</SettingsSection>
+					</div>
+					<div class="profile-column profile-column--bottom-left">
+						<SettingsSection title="Experience">
+							<div class="setting-row"><div class="setting-info"><span class="setting-label">Companion mode</span><span class="setting-desc">Dating sim includes relationship progression and events. Companion focuses on everyday conversation.</span></div>
+								<SegmentedControl label="App mode" value={page.appMode} onchange={page.requestModeChange} options={[{ value: 'companion', label: 'Companion', icon: 'sparkles' }, { value: 'dating_sim', label: 'Dating sim', icon: 'heart' }]} compact />
+							</div>
+						</SettingsSection>
+					</div>
 				</div>
 			{:else}<StatsPanel {page} />{/if}
 		{/snippet}
@@ -95,16 +101,15 @@
 	confirmLabel="Reset" danger onCancel={() => (page.resetPromptOpen = false)} onConfirm={page.resetCustomSystemPrompt} />
 
 <style>
-	/* The shell owns the frame, columns and section cards; this page only sets its grid placement. */
+	/* The shell owns the frame, columns and section cards; this page groups the independent columns and keeps the numbering. */
 	.profile-sections.settings-columns { gap: 30px 28px; }
+	.profile-column { display: contents; }
 	@container (min-width: 900px) {
-		.profile-sections.settings-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-		/* Prototype pairing: 01 Identity, 02 Appearance, 05 Experience | 03 Personality, 04 System prompt. */
-		.profile-sections > :global(.settings-section:nth-child(1)) { grid-column: 1; grid-row: 1; }
-		.profile-sections > :global(.settings-section:nth-child(2)) { grid-column: 1; grid-row: 2; }
-		.profile-sections > :global(.settings-section:nth-child(5)) { grid-column: 1; grid-row: 3; }
-		.profile-sections > :global(.settings-section:nth-child(3)) { grid-column: 2; grid-row: 1; }
-		.profile-sections > :global(.settings-section:nth-child(4)) { grid-column: 2; grid-row: 2; }
+		.profile-sections.settings-columns { display: flow-root; }
+		.profile-column { display: flex; flex-direction: column; gap: 30px; min-width: 0; }
+		.profile-column--top-left { float: left; width: calc(50% - 14px); }
+		.profile-column--right { float: right; width: calc(50% - 14px); }
+		.profile-column--bottom-left { float: left; clear: left; width: calc(50% - 14px); margin-top: 30px; }
 	}
 	.field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 	.field-label { font: 700 10px/1.3 var(--font-display); letter-spacing: .15em; text-transform: uppercase; color: var(--ink-3); }

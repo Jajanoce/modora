@@ -32,6 +32,13 @@
 	display: grid; grid-template-columns: minmax(0, 1fr);
 	align-content: start; align-items: start; gap: 30px 28px;
 }
+/* Display groups Typing and (Floating bar +) Overlay on the left and Behavior on the right;
+   narrow mode keeps the natural DOM, visual and keyboard order. */
+.settings-layout .display-page .display-columns {
+	grid-column: 1 / -1;
+	display: flex; flex-direction: column; gap: 30px; min-width: 0;
+}
+.settings-layout .display-page .display-column { display: contents; }
 /* 320 + 460 + 28 for the grid, plus 72 for the frame and room for the scrollbar. */
 @container (min-width: 900px) {
 	.settings-layout :is(.settings-columns, .display-page) {
@@ -40,6 +47,13 @@
 	.settings-layout .display-page {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
+	.settings-layout .display-page .display-columns { display: flow-root; }
+	.settings-layout .display-page .display-column {
+		display: flex; flex-direction: column; gap: 30px; min-width: 0;
+	}
+	.settings-layout .display-page .display-column--top-left { float: left; width: calc(50% - 14px); }
+	.settings-layout .display-page .display-column--right { float: right; width: calc(50% - 14px); }
+	.settings-layout .display-page .display-column--bottom-left { float: left; clear: left; width: calc(50% - 14px); margin-top: 30px; }
 	/* TTS OmniVoice: Speech + Alternative stacked left, Primary spanning right. */
 	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) {
 		grid-template-areas: 's1 s2' 's3 s2';

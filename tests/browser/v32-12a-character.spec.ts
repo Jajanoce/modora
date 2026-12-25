@@ -57,10 +57,14 @@ test('V32-12a Character Profile uses underline tabs, equal columns, a two-column
 		await expect(inactive).toHaveCSS('color', t.ink3);
 		await expect(inactive).toHaveCSS('font-weight', '500');
 
-		const sections = page.locator('.profile-sections > .settings-section');
-		const boxes = await sections.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
-		expect(boxes[0].width).toBeCloseTo(boxes[2].width, 0);
-		expect(boxes[2].left - boxes[0].right).toBeCloseTo(28, 0);
+		const sections = page.locator('.profile-sections .settings-section');
+		await expect(sections).toHaveCount(5);
+		const box = async (title: string) =>
+			page.locator('.profile-sections .settings-section').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).evaluate((el) => el.getBoundingClientRect().toJSON());
+		const identity = await box('Identity');
+		const personality = await box('Personality');
+		expect(identity.width).toBeCloseTo(personality.width, 0);
+		expect(personality.left - identity.right).toBeCloseTo(28, 0);
 
 		const cards = page.locator('.gallery-grid .model-card');
 		await expect(cards).toHaveCount(4);

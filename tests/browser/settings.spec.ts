@@ -289,20 +289,27 @@ for (const theme of ['light', 'dark'] as const) {
 		await waitForHydration(page);
 		const dark = theme === 'dark';
 		const frame = page.locator('.display-page');
-		const sections = frame.locator(':scope > .settings-section');
+		const sections = frame.locator('.settings-section');
+		await expect(sections).toHaveCount(5);
+		const sectionByTitle = (title: string) =>
+			sections.filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+		const boxOf = async (title: string) =>
+			sectionByTitle(title).evaluate(el => el.getBoundingClientRect().toJSON());
 		await expect.soft(frame).toHaveCSS('overflow-y', 'visible', { timeout: 1000 });
 		await expect.soft(page.locator('.settings-content')).toHaveCSS('overflow-y', 'auto', { timeout: 1000 });
 		await expect.soft(frame).toHaveCSS('max-width', '1040px', { timeout: 1000 });
 		await expect.soft(frame).toHaveCSS('padding', '30px 36px 56px', { timeout: 1000 });
 		await expect.soft(frame).toHaveCSS('gap', '30px 28px', { timeout: 1000 });
-		const boxes = await sections.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
-		const [appearance, chat, typing, behavior] = boxes;
+		const appearance = await boxOf('Appearance');
+		const chat = await boxOf('Chat display');
+		const typing = await boxOf('Typing indicator');
+		const behavior = await boxOf('Behavior');
 		expect.soft(appearance.width).toBe(chat.width);
-		expect.soft(typing.y).toBe(behavior.y);
+		expect.soft(typing.top).toBe(behavior.top);
 		expect.soft(behavior.left - typing.right).toBe(28);
 		expect.soft(typing.width).toBeCloseTo((appearance.width - 28) * .5, 0);
-		for (const [i, title] of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior'].entries()) {
-			const section = sections.nth(i);
+		for (const title of ['Appearance', 'Chat display', 'Typing indicator', 'Behavior']) {
+			const section = sectionByTitle(title);
 			const heading = section.getByRole('heading', { name: title, exact: true });
 			const card = section.locator(':scope > .settings-group');
 			await expect.soft(heading).toHaveCSS('text-transform', 'uppercase', { timeout: 1000 });
@@ -321,8 +328,8 @@ for (const theme of ['light', 'dark'] as const) {
 			expect.soft((await section.locator('header').boundingBox())!.y).toBeLessThan((await card.boundingBox())!.y);
 			await expect.soft(section).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)', { timeout: 1000 });
 		}
-		const reset = sections.nth(1).getByRole('button', { name: 'Reset to defaults' });
-		await expect(sections.nth(1).locator('header').getByRole('button', { name: 'Reset to defaults' })).toBeVisible();
+		const reset = sectionByTitle('Chat display').getByRole('button', { name: 'Reset to defaults' });
+		await expect(sectionByTitle('Chat display').locator('header').getByRole('button', { name: 'Reset to defaults' })).toBeVisible();
 		await reset.click({ trial: true });
 
 		const back = page.getByRole('link', { name: 'Back', exact: true });
@@ -368,9 +375,11 @@ for (const theme of ['light', 'dark'] as const) {
 		};
 		await capture('display');
 		await page.setViewportSize({ width: 390, height: 844 });
-		const narrow = await sections.evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
-		expect(narrow[2].left).toBe(narrow[3].left);
-		expect(narrow[2].bottom).toBeLessThan(narrow[3].top);
+		const narrowTyping = await boxOf('Typing indicator');
+		const narrowBehavior = await boxOf('Behavior');
+		expect(narrowTyping.left).toBe(narrowBehavior.left);
+		expect(narrowTyping.bottom).toBeLessThan(narrowBehavior.top);
+		expect(narrowBehavior.top - narrowTyping.bottom).toBeCloseTo(30, 0);
 		await capture('display-narrow');
 		await page.setViewportSize({ width: 1440, height: 1000 });
 		await page.getByRole('link', { name: 'Animations', exact: true }).click();
