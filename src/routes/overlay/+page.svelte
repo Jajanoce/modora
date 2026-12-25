@@ -29,6 +29,7 @@
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { displayStore } from '$lib/stores/display.svelte';
 	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
+	import { createOverlayBorderApplier, setOverlayNoBorder } from '$lib/services/overlay-border';
 	import { setOverlayOpaque } from '$lib/services/overlay-opacity';
 	import { createOverlayAutoHide, type AutoHideState, type OverlayAutoHide } from './overlay-autohide';
 	import { isTauri, startDragging } from '$lib/services/platform';
@@ -222,6 +223,35 @@
 			if (retryTimer) clearTimeout(retryTimer);
 			window.removeEventListener('focus', onFocusChange);
 			window.removeEventListener('blur', onFocusChange);
+			void unlisten?.();
+		};
+	});
+
+	// Apply the saved overlay border on mount (retry once if not mapped yet) and
+	// when focus returns after hide/show remaps; retries read the current setting
+	// and teardown clears pending timers and listeners.
+	onMount(() => {
+		const applier = createOverlayBorderApplier({
+			isTauri,
+			readDisabled: () => displayStore.disableWindowBorder,
+			apply: setOverlayNoBorder,
+			retryMs: OVERLAY_RETRY_MS
+		});
+		const onFocusChange = () => applier.reapply();
+		applier.start();
+		window.addEventListener('focus', onFocusChange);
+		let disposed = false;
+		let unlisten: (() => void) | undefined;
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const stop = await getCurrentWindow().onFocusChanged(({ payload }) => {
+				if (payload) onFocusChange();
+			});
+			if (disposed) stop(); else unlisten = stop;
+		}).catch((error) => console.warn('[overlay-border] focus listener unavailable', error));
+		return () => {
+			disposed = true;
+			applier.dispose();
+			window.removeEventListener('focus', onFocusChange);
 			void unlisten?.();
 		};
 	});

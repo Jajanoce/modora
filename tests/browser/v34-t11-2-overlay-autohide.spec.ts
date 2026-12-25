@@ -7,22 +7,30 @@ const T = {
 	light: { ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)', btn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px' },
 	dark: { ink: 'rgba(236, 234, 228, 0.16)', edge: 'rgb(60, 59, 54)', plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)', btn: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px' }
 } as const;
-async function openOverlay(page: Page, options: { autoHide?: boolean; mode?: Mode; reducedMotion?: 'reduce' | 'no-preference'; opaqueFailFirst?: number } = {}) {
-	const { autoHide = false, mode = 'light', reducedMotion = 'no-preference', opaqueFailFirst = 0 } = options;
+async function openOverlay(page: Page, options: { autoHide?: boolean; border?: boolean; mode?: Mode; reducedMotion?: 'reduce' | 'no-preference'; opaqueFailFirst?: number; borderFailFirst?: number } = {}) {
+	const { autoHide = false, border = false, mode = 'light', reducedMotion = 'no-preference', opaqueFailFirst = 0, borderFailFirst = 0 } = options;
 	await page.setViewportSize({ width: 1280, height: 800 }); await page.emulateMedia({ colorScheme: mode === 'dark' ? 'dark' : 'light', reducedMotion });
-	await page.addInitScript(({ mode, autoHide }) => {
-		localStorage.setItem('colorMode', mode); localStorage.setItem('modora-display', JSON.stringify({ textRevealSpeed: 'off', autoHideControls: autoHide })); (globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
-	}, { mode, autoHide });
-	await page.addInitScript(({ opaqueFailFirst }) => {
+	await page.addInitScript(({ mode, autoHide, border }) => {
+		localStorage.setItem('colorMode', mode); localStorage.setItem('modora-display', JSON.stringify({ textRevealSpeed: 'off', autoHideControls: autoHide, disableWindowBorder: border })); (globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
+	}, { mode, autoHide, border });
+	await page.addInitScript(({ opaqueFailFirst, borderFailFirst }) => {
 		const opaque = { attempts: 0, calls: [] as boolean[] };
+		const border = { attempts: 0, calls: [] as Array<{ enabled: boolean; applied: boolean }> };
 		(globalThis as { __modoraOpaque?: typeof opaque }).__modoraOpaque = opaque;
+		(globalThis as { __modoraBorder?: typeof border }).__modoraBorder = border;
 		Object.assign(window, {
 			__TAURI_INTERNALS__: {
 				metadata: { currentWindow: { label: 'overlay' } }, transformCallback: () => 1,
-				async invoke(command: string) {
+				async invoke(command: string, args?: Record<string, unknown>) {
 					if (command === 'mod_host_projection') return { revision: 1, bubble: { owner: null, mode: 'observe' } };
 					if (command === 'set_overlay_no_blur') return true;
 					if (command === 'set_overlay_opaque') { const applied = ++opaque.attempts > opaqueFailFirst; opaque.calls.push(applied); return applied; }
+					if (command === 'set_overlay_no_border') {
+						const enabled = args?.enabled === true;
+						const applied = ++border.attempts > borderFailFirst;
+						border.calls.push({ enabled, applied });
+						return applied;
+					}
 					if (command === 'plugin:window|get_all_windows') return ['main', 'overlay'];
 					if (command === 'plugin:window|outer_position') return { x: 0, y: 0 };
 					if (command === 'plugin:window|scale_factor') return 1;
@@ -33,7 +41,7 @@ async function openOverlay(page: Page, options: { autoHide?: boolean; mode?: Mod
 			},
 			__TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }
 		});
-	}, { opaqueFailFirst });
+	}, { opaqueFailFirst, borderFailFirst });
 	await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort()); await page.goto('/overlay'); await waitForHydration(page, false);
 	await expect(page.locator('html')).toHaveClass(mode === 'dark' ? /dark/ : /^(?!.*dark)/);
 }
@@ -91,6 +99,54 @@ test('V34-T12 applies 100% overlay opacity on mount with one retry and on both f
 	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 	await expect.poll(calls).toEqual([false, true, true, true]);
 });
+test('V34-T14 overlay border applies on mount with one retry and reapplies on focus with the current setting', async ({ page }) => {
+	test.setTimeout(90_000);
+	await openOverlay(page, { border: true, borderFailFirst: 1 });
+	const calls = () => page.evaluate(() => (globalThis as { __modoraBorder?: { calls: Array<{ enabled: boolean; applied: boolean }> } }).__modoraBorder?.calls ?? []);
+	await expect.poll(calls).toEqual([
+		{ enabled: true, applied: false },
+		{ enabled: true, applied: true }
+	]);
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/display.svelte.ts';
+		const { displayStore } = await import(/* @vite-ignore */ path);
+		displayStore.setDisableWindowBorder(false);
+	});
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await expect.poll(calls).toEqual([
+		{ enabled: true, applied: false },
+		{ enabled: true, applied: true },
+		{ enabled: false, applied: true }
+	]);
+});
+
+test('V34-T14 overlay border focus listener is removed after client-side navigation away from the overlay', async ({ page }) => {
+	test.setTimeout(90_000);
+	await openOverlay(page, { border: false });
+	const calls = () => page.evaluate(() => (globalThis as { __modoraBorder?: { calls: Array<{ enabled: boolean; applied: boolean }> } }).__modoraBorder?.calls ?? []);
+	await expect.poll(calls).toEqual([{ enabled: false, applied: true }]);
+	// Switch to the browser navigation path so the overlay component unmounts
+	// client-side without reloading the page or losing the mock.
+	await page.evaluate(() => {
+		const target = window as unknown as Record<string, unknown>;
+		target.__savedTauriInternals = target.__TAURI_INTERNALS__;
+		target.__savedTauriEventInternals = target.__TAURI_EVENT_PLUGIN_INTERNALS__;
+		delete target.__TAURI_INTERNALS__;
+		delete target.__TAURI_EVENT_PLUGIN_INTERNALS__;
+	});
+	await page.getByRole('button', { name: 'Open Settings, keep avatar visible', exact: true }).click();
+	await expect(page).toHaveURL(/\/app\/settings/);
+	await expect(page.locator('.overlay-container')).toHaveCount(0);
+	await page.evaluate(() => {
+		const target = window as unknown as Record<string, unknown>;
+		target.__TAURI_INTERNALS__ = target.__savedTauriInternals;
+		target.__TAURI_EVENT_PLUGIN_INTERNALS__ = target.__savedTauriEventInternals;
+	});
+	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	await page.waitForTimeout(100);
+	expect(await calls()).toEqual([{ enabled: false, applied: true }]);
+});
+
 test('V34-T11.2 blurred auto-hide blocks hover and clicks and reduced motion hides and shows instantly', async ({ page }) => {
 	test.setTimeout(90_000);
 	await openOverlay(page, { autoHide: true, reducedMotion: 'reduce' });

@@ -178,7 +178,7 @@ pub fn run() {
                 CloseAction::Ignore => {}
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(overlay_blur::ordered_invoke_handler(tauri::generate_handler![
             show_overlay,
             toggle_overlay,
             quit_app,
@@ -212,7 +212,7 @@ pub fn run() {
             mod_host::runtime::mod_host_conversation_state,
             mod_host::runtime::mod_host_wake_stop_ack,
             mod_host::runtime::mod_host_set_wake_barge_in
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect(TAURI_STARTUP_ERROR);
 

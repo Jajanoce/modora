@@ -17,6 +17,7 @@ import {
 	DEFAULT_CHAT_BAR_ALIGNMENT,
 	DEFAULT_AUTO_HIDE_CONTROLS,
 	DEFAULT_DISABLE_BACKGROUND_BLUR,
+	DEFAULT_DISABLE_WINDOW_BORDER,
 	type CameraSettings,
 	type ChatDisplayMode,
 	type ChatWindowSplit,
@@ -79,6 +80,7 @@ export interface ParsedDisplaySettings {
 	generatedMoments: boolean;
 	autoHideControls: boolean;
 	disableBackgroundBlur: boolean;
+	disableWindowBorder: boolean;
 }
 
 /**
@@ -117,7 +119,8 @@ export function parseDisplaySettings(raw: unknown): ParsedDisplaySettings {
 			moodExpressions: true,
 			generatedMoments: true,
 			autoHideControls: DEFAULT_AUTO_HIDE_CONTROLS,
-			disableBackgroundBlur: DEFAULT_DISABLE_BACKGROUND_BLUR
+			disableBackgroundBlur: DEFAULT_DISABLE_BACKGROUND_BLUR,
+			disableWindowBorder: DEFAULT_DISABLE_WINDOW_BORDER
 		};
 	}
 
@@ -183,5 +186,5 @@ export function parseDisplaySettings(raw: unknown): ParsedDisplaySettings {
 		? parsed.chatBarAlignment
 		: DEFAULT_CHAT_BAR_ALIGNMENT;
 
-	return { keepScreenAwake: parsed.keepScreenAwake === true, moodExpressions: parsed.moodExpressions !== false, generatedMoments: parsed.generatedMoments !== false, autoHideControls: parsed.autoHideControls === true, disableBackgroundBlur: parsed.disableBackgroundBlur === true, camera, overlayCamera, physicsIntensity, lipSyncIntensity, sceneBackground, chatDisplayMode, chatWindowSplit, sidebarPosition, waitToneEnabled, typingIndicatorDelayMs, textRevealSpeed, chatBarAlignment };
+	return { keepScreenAwake: parsed.keepScreenAwake === true, moodExpressions: parsed.moodExpressions !== false, generatedMoments: parsed.generatedMoments !== false, autoHideControls: parsed.autoHideControls === true, disableBackgroundBlur: parsed.disableBackgroundBlur === true, disableWindowBorder: parsed.disableWindowBorder === true, camera, overlayCamera, physicsIntensity, lipSyncIntensity, sceneBackground, chatDisplayMode, chatWindowSplit, sidebarPosition, waitToneEnabled, typingIndicatorDelayMs, textRevealSpeed, chatBarAlignment };
 }

@@ -150,3 +150,32 @@ argv element (no shell; legacy `dispatch setprop` fails, top-level `setprop`
 returns `unknown request`):
 
     hyprctl dispatch 'hl.dsp.window.set_prop({ prop = "no_blur", value = 1|0, window = "address:<address>" })'
+
+### Overlay window border (T14)
+
+Display → Overlay `Disable window border` persists in the display store
+(default `false`, matching the other overlay switches) and syncs via `storage`.
+It calls `set_overlay_no_border(enabled)` and reuses the same Linux/Hyprland gate,
+`hyprctl clients -j` overlay address selection (same PID and `Modora Companion`
+title), fixed argv and 2 s timeout worker as T11. On Linux/Hyprland the overlay
+applies the saved value on mount (one retry when the window is not mapped yet)
+and on focus, so hide/show remapping re-applies the current setting; pending
+retries read the latest saved value and teardown clears timers and listeners.
+Outside Hyprland it is a safe no-op.
+
+Hyprland 0.57.2 has no `no_border` window property; the supported dynamic
+property is `border_size`. A string value `"0"` overrides the border for the
+overlay window only, and `"unset"` clears only the `PRIORITY_SET_PROP` override
+so rules and the configured default border return. The one-argument Lua
+dispatch (no shell, one fixed argv element):
+
+    hyprctl dispatch 'hl.dsp.window.set_prop({ prop = "border_size", value = "0", window = "address:<address>" })'
+    hyprctl dispatch 'hl.dsp.window.set_prop({ prop = "border_size", value = "unset", window = "address:<address>" })'
+
+Native border invocations are admitted synchronously into one process-wide FIFO
+queue at IPC command entry, and that worker runs the entire lookup plus dispatch
+serially, so an earlier request cannot overwrite a later request across the
+Settings and Overlay webviews.
+
+This never changes the global Hyprland configuration, overlay opacity (T12) or
+`no_blur` (T11).

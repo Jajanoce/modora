@@ -27,6 +27,7 @@ export const DEFAULT_TEXT_REVEAL_SPEED: TextRevealSpeed = 'normal';
 export const DEFAULT_CHAT_BAR_ALIGNMENT: ChatBarAlignment = 'center';
 export const DEFAULT_AUTO_HIDE_CONTROLS = false;
 export const DEFAULT_DISABLE_BACKGROUND_BLUR = false;
+export const DEFAULT_DISABLE_WINDOW_BORDER = false;
 
 /** Per-word reveal cadence for each speed; 0 disables the effect. */
 export const REVEAL_SPEED_MS: Record<TextRevealSpeed, number> = {

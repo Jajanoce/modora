@@ -14,6 +14,7 @@ import {
 	DEFAULT_CHAT_BAR_ALIGNMENT,
 	DEFAULT_AUTO_HIDE_CONTROLS,
 	DEFAULT_DISABLE_BACKGROUND_BLUR,
+	DEFAULT_DISABLE_WINDOW_BORDER,
 	REVEAL_SPEED_MS,
 	type CameraSettings,
 	type CameraProfile,
@@ -57,6 +58,7 @@ export {
 	DEFAULT_CHAT_BAR_ALIGNMENT,
 	DEFAULT_AUTO_HIDE_CONTROLS,
 	DEFAULT_DISABLE_BACKGROUND_BLUR,
+	DEFAULT_DISABLE_WINDOW_BORDER,
 	REVEAL_SPEED_MS
 };
 
@@ -93,6 +95,7 @@ function createDisplayStore() {
 	let generatedMoments = $state(true);
 	let autoHideControls = $state(DEFAULT_AUTO_HIDE_CONTROLS);
 	let disableBackgroundBlur = $state(DEFAULT_DISABLE_BACKGROUND_BLUR);
+	let disableWindowBorder = $state(DEFAULT_DISABLE_WINDOW_BORDER);
 
 	function applySavedSettings(saved: string | null) {
 		const parsed = parseDisplaySettings(saved);
@@ -114,6 +117,7 @@ function createDisplayStore() {
 		generatedMoments = parsed.generatedMoments;
 		autoHideControls = parsed.autoHideControls;
 		disableBackgroundBlur = parsed.disableBackgroundBlur;
+		disableWindowBorder = parsed.disableWindowBorder;
 	}
 	if (browser) {
 		applySavedSettings(localStorage.getItem(STORAGE_KEY));
@@ -146,7 +150,8 @@ function createDisplayStore() {
 					moodExpressions,
 					generatedMoments,
 					autoHideControls,
-					disableBackgroundBlur
+					disableBackgroundBlur,
+					disableWindowBorder
 				})
 			);
 		}
@@ -293,6 +298,11 @@ function createDisplayStore() {
 		save();
 	}
 
+	function setDisableWindowBorder(enabled: boolean) {
+		disableWindowBorder = enabled;
+		save();
+	}
+
 	return {
 		get keepScreenAwake() { return keepScreenAwake; },
 		setKeepScreenAwake(value: boolean) { keepScreenAwake = value; save(); },
@@ -344,6 +354,9 @@ function createDisplayStore() {
 		get disableBackgroundBlur() {
 			return disableBackgroundBlur;
 		},
+		get disableWindowBorder() {
+			return disableWindowBorder;
+		},
 		get textRevealSpeed() {
 			return textRevealSpeed;
 		},
@@ -366,6 +379,7 @@ function createDisplayStore() {
 		setWaitToneEnabled,
 		setAutoHideControls,
 		setDisableBackgroundBlur,
+		setDisableWindowBorder,
 		setTextRevealSpeed,
 		setChatBarAlignment
 	};

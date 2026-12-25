@@ -120,6 +120,7 @@ const unrelated = {
 	chatBarAlignment: 'left',
 	autoHideControls: false,
 	disableBackgroundBlur: false,
+	disableWindowBorder: false,
 	keepScreenAwake: true,
 	moodExpressions: false,
 	generatedMoments: false,
@@ -285,10 +286,18 @@ test('overlay settings default off, persist, and sync live from storage events',
 		close = loaded.close;
 		assert.equal(loaded.store.autoHideControls, false);
 		assert.equal(loaded.store.disableBackgroundBlur, false);
+		assert.equal(loaded.store.disableWindowBorder, false);
 		loaded.store.setAutoHideControls(true);
 		loaded.store.setDisableBackgroundBlur(true);
-		assert.equal(browser.writes, 2);
-		const expected = { ...unrelated, ...chatDefaults, autoHideControls: true, disableBackgroundBlur: true };
+		loaded.store.setDisableWindowBorder(true);
+		assert.equal(browser.writes, 3);
+		const expected = {
+			...unrelated,
+			...chatDefaults,
+			autoHideControls: true,
+			disableBackgroundBlur: true,
+			disableWindowBorder: true
+		};
 		assert.deepEqual(JSON.parse(browser.values.get(STORAGE_KEY)!), savedShape(expected));
 		await close();
 		loaded = await loadDisplayStore();
@@ -297,7 +306,8 @@ test('overlay settings default off, persist, and sync live from storage events',
 		browser.dispatchStorage(STORAGE_KEY, JSON.stringify({ ...unrelated, ...chatDefaults }));
 		assert.equal(loaded.store.autoHideControls, false);
 		assert.equal(loaded.store.disableBackgroundBlur, false);
-		assert.equal(browser.writes, 2);
+		assert.equal(loaded.store.disableWindowBorder, false);
+		assert.equal(browser.writes, 3);
 	} finally {
 		await close();
 		browser.restore();

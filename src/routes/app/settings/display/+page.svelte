@@ -15,6 +15,7 @@
 	import { Button, Icon } from '$lib/components/ui';
 	import { wakeLockStore } from '$lib/stores/wake-lock.svelte';
 	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
+	import { setOverlayNoBorder } from '$lib/services/overlay-border';
 	import { rangeProgress } from '$lib/utils/range-progress';
 	import {
 		LIPSYNC_INTENSITY_DEFAULT,
@@ -197,6 +198,13 @@
 					<span class="switch-control">
 						<span class="toggle-state" class:on={displayStore.disableBackgroundBlur} aria-hidden="true">{displayStore.disableBackgroundBlur ? 'ON' : 'OFF'}</span>
 						<Switch label="Disable background blur" checked={displayStore.disableBackgroundBlur} onchange={(checked) => { displayStore.setDisableBackgroundBlur(checked); void setOverlayNoBlur(checked); }} />
+					</span>
+				</div>
+				<div class="setting-row switch-row">
+					<div class="setting-info"><span class="setting-label">Disable window border</span><span class="setting-desc">Turn off the window border that Hyprland draws around the overlay window.</span></div>
+					<span class="switch-control">
+						<span class="toggle-state" class:on={displayStore.disableWindowBorder} aria-hidden="true">{displayStore.disableWindowBorder ? 'ON' : 'OFF'}</span>
+						<Switch label="Disable window border" checked={displayStore.disableWindowBorder} onchange={(checked) => { displayStore.setDisableWindowBorder(checked); void setOverlayNoBorder(checked); }} />
 					</span>
 				</div>
 			</SettingsSection>

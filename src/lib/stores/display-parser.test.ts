@@ -350,19 +350,27 @@ test('overlay settings default false and accept only explicit booleans', () => {
 		const result = parseDisplaySettings(raw as unknown);
 		assert.equal(result.autoHideControls, false);
 		assert.equal(result.disableBackgroundBlur, false);
+		assert.equal(result.disableWindowBorder, false);
 	}
 	for (const value of [undefined, null, 1, 'true', {}, []]) {
-		const result = parseDisplaySettings({ autoHideControls: value, disableBackgroundBlur: value });
+		const result = parseDisplaySettings({
+			autoHideControls: value,
+			disableBackgroundBlur: value,
+			disableWindowBorder: value
+		});
 		assert.equal(result.autoHideControls, false);
 		assert.equal(result.disableBackgroundBlur, false);
+		assert.equal(result.disableWindowBorder, false);
 	}
 	const parsed = parseDisplaySettings(JSON.stringify({
 		autoHideControls: true,
 		disableBackgroundBlur: true,
+		disableWindowBorder: true,
 		keepScreenAwake: true
 	}));
 	assert.equal(parsed.autoHideControls, true);
 	assert.equal(parsed.disableBackgroundBlur, true);
+	assert.equal(parsed.disableWindowBorder, true);
 	assert.equal(parsed.keepScreenAwake, true);
 	assert.deepEqual(parseDisplaySettings(JSON.stringify(parsed)), parsed);
 });
