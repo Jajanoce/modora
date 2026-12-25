@@ -14,12 +14,10 @@ for (const side of ['left', 'right']) {
 		const canvas = page.locator('.stage-container canvas').first();
 		const box = (await panel.boundingBox())!;
 		const scene = (await stage.boundingBox())!;
-		const mobile = page.viewportSize()!.width <= 720;
 		await expect(canvas).toBeVisible();
 		expect((await canvas.boundingBox())!.width).toBe(page.viewportSize()!.width);
 		expect((await canvas.boundingBox())!.height).toBe(page.viewportSize()!.height);
-		if (mobile) expect(scene.y + scene.height).toBeLessThanOrEqual(box.y + 1);
-		else if (side === 'left') expect(box.x + box.width).toBeLessThanOrEqual(scene.x + 1);
+		if (side === 'left') expect(box.x + box.width).toBeLessThanOrEqual(scene.x + 1);
 		else expect(scene.x + scene.width).toBeLessThanOrEqual(box.x + 1);
 		expect(box.x).toBeGreaterThanOrEqual(0);
 		expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
@@ -49,7 +47,7 @@ test('camera pan persists and reset clears only the main profile', async ({ page
 	await expect(pan).toHaveValue('0.5');
 	await page.getByRole('button', { name: 'Reset camera', exact: true }).click();
 	await expect(pan).toHaveValue('0');
-	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('utsuwa-display')!));
+	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!));
 	expect(saved.overlayCamera.panX).toBe(-0.5);
 });
 
@@ -69,7 +67,7 @@ test('overlay keeps its own camera controls and compact chat when the main layou
 	await expect(pan).toHaveValue('-0.5');
 	await pan.focus();
 	await pan.press('ArrowRight');
-	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('utsuwa-display')!));
+	const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('modora-display')!));
 	expect(saved.overlayCamera.panX).toBe(-0.45);
 	expect(saved.camera.panX).toBe(0.25);
 	await expect(page.locator('.chat-window.docked')).toHaveCount(0);
@@ -110,7 +108,7 @@ for (const layout of [undefined, 'floating']) {
 	}) => {
 		await page.setViewportSize({ width: 390, height: 844 });
 		await openApp(page, { chatDisplayMode: 'sidebar', chatWindowLayout: layout });
-		const savedGeometry = await page.evaluate(() => localStorage.getItem('utsuwa-chat-panel'));
+		const savedGeometry = await page.evaluate(() => localStorage.getItem('modora-chat-panel'));
 		await page.evaluate(() => {
 			Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 420 });
 			window.visualViewport!.dispatchEvent(new Event('resize'));
@@ -129,7 +127,7 @@ for (const layout of [undefined, 'floating']) {
 			.getByRole('button', { name: 'Send message', exact: true })
 			.boundingBox())!;
 		expect(send.y + send.height).toBeLessThanOrEqual(420);
-		expect(await page.evaluate(() => localStorage.getItem('utsuwa-chat-panel'))).toBe(
+		expect(await page.evaluate(() => localStorage.getItem('modora-chat-panel'))).toBe(
 			savedGeometry
 		);
 	});
@@ -138,7 +136,7 @@ for (const layout of [undefined, 'floating']) {
 test('old floating preferences cannot restore dragging or resizing', async ({ page }) => {
 	await openApp(page, { chatDisplayMode: 'sidebar', chatWindowLayout: 'floating' });
 	await page.evaluate(() =>
-		localStorage.setItem('utsuwa-chat-panel', JSON.stringify({ x: -900, y: -900, w: 20, h: 20 }))
+		localStorage.setItem('modora-chat-panel', JSON.stringify({ x: -900, y: -900, w: 20, h: 20 }))
 	);
 	await page.reload();
 	await waitForHydration(page);
@@ -197,7 +195,7 @@ test('only settings switch between the persistent window and immersive bar', asy
 	const modes = page.getByRole('group', { name: 'Chat display mode' });
 	await expect(modes.getByRole('button')).toHaveCount(2);
 	await modes.getByRole('button', { name: 'Immersive', exact: true }).click();
-	await page.getByRole('link', { name: 'Utsuwa home', exact: true }).click();
+	await page.getByRole('link', { name: 'Modora home', exact: true }).click();
 	await expect(panel).not.toBeVisible();
 	await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveValue(
 		'Keep my draft'
@@ -206,7 +204,7 @@ test('only settings switch between the persistent window and immersive bar', asy
 	await page.getByRole('button', { name: 'Settings', exact: true }).click();
 	await page.getByRole('link', { name: 'Display', exact: true }).click();
 	await modes.getByRole('button', { name: 'Chat window', exact: true }).click();
-	await page.getByRole('link', { name: 'Utsuwa home', exact: true }).click();
+	await page.getByRole('link', { name: 'Modora home', exact: true }).click();
 	await expect(panel).toBeVisible();
 	const input = panel.getByRole('textbox', { name: 'Message', exact: true });
 	await expect(input).toHaveValue('Keep my draft');

@@ -16,7 +16,7 @@ function avatarEnabled() {
 export async function openApp(page: Page, display: Record<string, unknown> = {}, completeOnboarding = true) {
 	if (!avatarEnabled()) {
 		await page.context().addInitScript(() => {
-			(globalThis as { __utsuwaE2eNoAvatar?: boolean }).__utsuwaE2eNoAvatar = true;
+			(globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar = true;
 		});
 	}
 	await page.route(/huggingface\.co|cdn-lfs|cdn\.jsdelivr\.net/, (route) => route.abort());
@@ -29,7 +29,7 @@ export async function openApp(page: Page, display: Record<string, unknown> = {},
 		await characterStore.loadState();
 		if (completeOnboarding) await characterStore.markOnboardingComplete();
 		await characterStore.save(true);
-		localStorage.setItem('utsuwa-display', JSON.stringify({ textRevealSpeed: 'off', ...settings }));
+		localStorage.setItem('modora-display', JSON.stringify({ textRevealSpeed: 'off', ...settings }));
 		// Exercise the normal cached-preview state. The active avatar still loads
 		// and renders; unrelated thumbnail generation is not part of these UI tests.
 		const galleryPath = '/src/lib/stores/vrm-gallery.svelte.ts';

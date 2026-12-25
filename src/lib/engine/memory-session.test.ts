@@ -16,7 +16,7 @@ test('recorded turns reach other windows and remote turns land in working memory
 	`;
 	const server = await createServer({
 		root, configFile: false, server: { middlewareMode: true }, appType: 'custom',
-		cacheDir: '/tmp/utsuwa-memory-session-test-cache',
+		cacheDir: '/tmp/modora-memory-session-test-cache',
 		resolve: { alias: [
 			{ find: '$lib/services/storage/memory', replacement: '\0memory-test:storage' },
 			{ find: '$lib', replacement: `${root}/src/lib` }
@@ -30,7 +30,7 @@ test('recorded turns reach other windows and remote turns land in working memory
 	});
 	try {
 		const mod = await server.ssrLoadModule('/src/lib/engine/memory-session.ts');
-		const peer = new BroadcastChannel('utsuwa-memory');
+		const peer = new BroadcastChannel('modora-memory');
 		try {
 			const received: unknown[] = [];
 			peer.onmessage = (e) => received.push(e.data);

@@ -7,7 +7,7 @@ function savedCharacter(page: Page) {
 	return page.evaluate(
 		() =>
 			new Promise<Record<string, unknown> | undefined>((resolve) => {
-				const open = indexedDB.open('utsuwa-db');
+				const open = indexedDB.open('modora-db');
 				open.onsuccess = () => {
 					const read = open.result.transaction('characterStates').objectStore('characterStates').getAll();
 					read.onsuccess = () => {

@@ -46,7 +46,7 @@
 				<div class="profile-sections">
 					<SettingsSection title="Identity">
 						<div class="setting-row"><div class="setting-info"><label class="setting-label" for="character-name">Name</label><span class="setting-desc">What you'll call your companion.</span></div>
-							<input id="character-name" class="settings-field name-field" bind:value={page.formName} placeholder="Utsuwa" aria-label="Character name" onblur={page.saveName} />
+							<input id="character-name" class="settings-field name-field" bind:value={page.formName} placeholder="Modora" aria-label="Character name" onblur={page.saveName} />
 						</div>
 					</SettingsSection>
 					<SettingsSection title="Appearance"><AvatarGallery {page} /></SettingsSection>

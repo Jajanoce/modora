@@ -1,6 +1,6 @@
 /* Adapted from T3 Code. See THIRD_PARTY_NOTICES.md for source and license.
    Root scoping also themes dialogs and menus portaled to body. */
-html:has(.app, .overlay-app, .docs-site) {
+html:has(.app, .overlay-app) {
 	color-scheme: light;
 	--t3-canvas: #fcfcfc;
 	--t3-surface: #f3f3f5;
@@ -38,7 +38,7 @@ html:has(.app, .overlay-app, .docs-site) {
 	--t3-warning-surface: #fcf4e8;
 }
 
-html.dark:has(.app, .overlay-app, .docs-site) {
+html.dark:has(.app, .overlay-app) {
 	color-scheme: dark;
 	--t3-canvas: #0a0a0a;
 	--t3-surface: #171717;
@@ -69,7 +69,7 @@ html.dark:has(.app, .overlay-app, .docs-site) {
 	--t3-warning-surface: #312108;
 }
 
-html:has(.app, .overlay-app, .docs-site) {
+html:has(.app, .overlay-app) {
 	--bg-page: var(--t3-canvas);
 	--bg-primary: var(--t3-surface);
 	--bg-secondary: var(--t3-accent-surface);
@@ -117,7 +117,7 @@ html:has(.app, .overlay-app, .docs-site) {
 	font-family: var(--font-sans);
 }
 
-html:has(.app, .overlay-app, .docs-site) body {
+html:has(.app, .overlay-app) body {
 	font-family: var(--font-sans);
 	font-size: 14px;
 	-webkit-font-smoothing: antialiased;
@@ -125,7 +125,7 @@ html:has(.app, .overlay-app, .docs-site) body {
 
 /* The one button family: T3 geometry, neutral fills, primary, ghost, and danger.
    Layout stays at class specificity so components can still hide or restack a .btn. */
-:where(html:has(.app, .overlay-app, .docs-site)) .btn {
+:where(html:has(.app, .overlay-app)) .btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -134,7 +134,7 @@ html:has(.app, .overlay-app, .docs-site) body {
 	white-space: nowrap;
 	cursor: pointer;
 }
-html:has(.app, .overlay-app, .docs-site) .btn {
+html:has(.app, .overlay-app) .btn {
 	gap: 8px;
 	min-height: 32px;
 	padding: 5px 11px;
@@ -146,39 +146,39 @@ html:has(.app, .overlay-app, .docs-site) .btn {
 	box-shadow: none;
 	transition: background 150ms, box-shadow 150ms, transform 100ms;
 }
-html:has(.app, .overlay-app, .docs-site) .btn-sm { min-height: 28px; padding: 3px 9px; font-size: 13px; }
-html:has(.app, .overlay-app, .docs-site) .btn-lg { min-height: 36px; padding: 7px 13px; }
-:where(html:has(.app, .overlay-app, .docs-site)) .btn-block { width: 100%; }
-html:has(.app, .overlay-app, .docs-site) .btn-primary {
+html:has(.app, .overlay-app) .btn-sm { min-height: 28px; padding: 3px 9px; font-size: 13px; }
+html:has(.app, .overlay-app) .btn-lg { min-height: 36px; padding: 7px 13px; }
+:where(html:has(.app, .overlay-app)) .btn-block { width: 100%; }
+html:has(.app, .overlay-app) .btn-primary {
 	background: var(--accent);
 	border-color: var(--accent);
 	color: var(--accent-contrast);
 }
-html:has(.app, .overlay-app, .docs-site) .btn-primary:hover:not(:disabled) { background: var(--accent-hover); box-shadow: none; }
-html:has(.app, .overlay-app, .docs-site) .btn-secondary {
+html:has(.app, .overlay-app) .btn-primary:hover:not(:disabled) { background: var(--accent-hover); box-shadow: none; }
+html:has(.app, .overlay-app) .btn-secondary {
 	background: var(--control-bg);
 	color: var(--text-primary);
 }
-html:has(.app, .overlay-app, .docs-site) .btn-secondary:hover:not(:disabled) { background: var(--control-hover); }
-html:has(.app, .overlay-app, .docs-site) .btn-secondary:is([aria-pressed="true"], [aria-expanded="true"]) {
+html:has(.app, .overlay-app) .btn-secondary:hover:not(:disabled) { background: var(--control-hover); }
+html:has(.app, .overlay-app) .btn-secondary:is([aria-pressed="true"], [aria-expanded="true"]) {
 	background: var(--control-selected);
 	color: var(--text-primary);
 }
-html:has(.app, .overlay-app, .docs-site) .btn-ghost { color: var(--text-secondary); background: transparent; }
-html:has(.app, .overlay-app, .docs-site) .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-secondary); }
-html:has(.app, .overlay-app, .docs-site) .btn-danger { background: var(--color-error-fill); color: var(--color-error-contrast); }
-html:has(.app, .overlay-app, .docs-site) .btn-danger:hover:not(:disabled) { filter: brightness(0.94); }
-html:has(.app, .overlay-app, .docs-site) .btn-icon { flex: 0 0 auto; width: 32px; height: 32px; padding: 0; }
-html:has(.app, .overlay-app, .docs-site) .btn:disabled { opacity: 0.64; cursor: not-allowed; }
-html:has(.app, .overlay-app, .docs-site) .btn:active:not(:disabled) { transform: scale(0.97); }
+html:has(.app, .overlay-app) .btn-ghost { color: var(--text-secondary); background: transparent; }
+html:has(.app, .overlay-app) .btn-ghost:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-secondary); }
+html:has(.app, .overlay-app) .btn-danger { background: var(--color-error-fill); color: var(--color-error-contrast); }
+html:has(.app, .overlay-app) .btn-danger:hover:not(:disabled) { filter: brightness(0.94); }
+html:has(.app, .overlay-app) .btn-icon { flex: 0 0 auto; width: 32px; height: 32px; padding: 0; }
+html:has(.app, .overlay-app) .btn:disabled { opacity: 0.64; cursor: not-allowed; }
+html:has(.app, .overlay-app) .btn:active:not(:disabled) { transform: scale(0.97); }
 @media (pointer: coarse) {
-	html:has(.app, .overlay-app, .docs-site) .btn { min-height: 44px; }
-	html:has(.app, .overlay-app, .docs-site) .btn-icon { width: 44px; height: 44px; }
+	html:has(.app, .overlay-app) .btn { min-height: 44px; }
+	html:has(.app, .overlay-app) .btn-icon { width: 44px; height: 44px; }
 }
 
 /* Composite inputs show focus on their container, not the inner text field. */
-html:has(.app, .overlay-app, .docs-site) :where(button, a, input, select, textarea):not(:where(.chat-input textarea, .settings-search input)):focus-visible {
+html:has(.app, .overlay-app) :where(button, a, input, select, textarea):not(:where(.chat-input textarea, .settings-search input)):focus-visible {
 	outline: 2px solid var(--t3-focus);
 	outline-offset: 2px;
 }
-html:has(.app, .overlay-app, .docs-site) :where(input, textarea, select) { accent-color: var(--accent); }
+html:has(.app, .overlay-app) :where(input, textarea, select) { accent-color: var(--accent); }

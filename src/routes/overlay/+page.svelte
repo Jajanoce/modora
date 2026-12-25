@@ -23,13 +23,17 @@
 	import { chatStore } from '$lib/stores/chat.svelte';
 	import { settingsStore } from '$lib/stores/settings.svelte';
 	import { modulesStore } from '$lib/stores/modules.svelte';
-	import { ttsStore } from '$lib/stores/tts.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
 	import { DEFAULT_SETTINGS_PATH, OPEN_SETTINGS_EVENT } from '$lib/services/platform/settings-nav';
-	import { sendCompanionMessage, type SendCompanionMessageOptions } from '$lib/services/chat/companion-chat';
+	import {
+		companionConversationFlags,
+		connectCompanionConversation,
+		sendCompanionMessage,
+		type SendCompanionMessageOptions
+	} from '$lib/services/chat/companion-chat';
 	import { type ThinkingPhase } from '$lib/services/chat/chat-phase';
 	import { type PreparedImage } from '$lib/services/storage/keepsakes';
 	import { STORAGE_INVENTORY } from '$lib/db/storage-inventory';
@@ -155,6 +159,21 @@
 	// Read-only projection (ADR-001): the overlay never mutates or lists mod state.
 	onMount(() => modHostStore.start());
 
+	// The host routes Wake Word intents to the active chat window; this window
+	// also reports its own TTS/confirmation flags for the host suppression guard.
+	let modConversation = $state.raw<ReturnType<typeof connectCompanionConversation>>();
+	onMount(() => {
+		const conversation = connectCompanionConversation(
+			isTauri(),
+			(text) => handleSend(text)
+		);
+		modConversation = conversation;
+		return () => conversation.dispose();
+	});
+	$effect(() => {
+		modConversation?.update(companionConversationFlags());
+	});
+
 	// Handle drag for Tauri window
 	function handleDragStart(e: MouseEvent) {
 		if (isTauri() && !positionLocked && !resizing) {
@@ -212,7 +231,7 @@
 
 			await mainWindow.show();
 			await mainWindow.setFocus();
-			if (openSettings) await mainWindow.emitTo('main', 'utsuwa-open-character-settings');
+			if (openSettings) await mainWindow.emitTo('main', 'modora-open-character-settings');
 
 			const overlay = getCurrentWindow();
 			await overlay.hide();
@@ -317,8 +336,8 @@
 				class:rail-btn-danger={quitArmed}
 				onclick={() => quitConfirm.request()}
 				onblur={() => quitConfirm.cancel()}
-				aria-label={quitArmed ? 'Click again to quit Utsuwa' : 'Quit Utsuwa'}
-				title={quitArmed ? 'Click again to quit' : 'Quit Utsuwa'}
+				aria-label={quitArmed ? 'Click again to quit Modora' : 'Quit Modora'}
+				title={quitArmed ? 'Click again to quit' : 'Quit Modora'}
 			>
 				<Icon name="power" size={15} />
 			</button>

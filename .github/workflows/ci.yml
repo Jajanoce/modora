@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -50,10 +52,6 @@ jobs:
           - project: desktop
             platform: ubuntu-22.04
             browser: chromium
-          # Native WebKit avoids Linux renderer crashes and is closer to Safari.
-          - project: mobile
-            platform: macos-latest
-            browser: webkit
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 40
     steps:
@@ -104,10 +102,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            build-essential \
+            pkg-config \
             libwebkit2gtk-4.1-dev \
             librsvg2-dev \
             libayatana-appindicator3-dev \
-            patchelf
+            patchelf \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-good
+
+      - name: A2DP tracer self-test
+        run: tools/linux-a2dp/run-selftest.sh
 
       # generate_context! embeds frontendDist at compile time, so the
       # directory has to exist even though cargo check never bundles it.

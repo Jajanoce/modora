@@ -33,7 +33,7 @@ export interface DBReminder extends Omit<Reminder, 'id'> {
 const LEGACY_PERSONA_CARDS_KEY = STORAGE_INVENTORY.localStorage.legacyPersonaCards;
 const LEGACY_PERSONA_ACTIVE_KEY = STORAGE_INVENTORY.localStorage.legacyPersonaActiveId;
 
-class UtsuwaDatabase extends Dexie {
+class ModoraDatabase extends Dexie {
 	characterStates!: EntityTable<DBCharacterState, 'id'>;
 	facts!: EntityTable<DBFact, 'id'>;
 	sessions!: EntityTable<DBSessionSummary, 'id'>;
@@ -75,9 +75,9 @@ class UtsuwaDatabase extends Dexie {
 					existingStates[0];
 
 				// Read persona from localStorage
-				let personaName = 'Utsuwa';
+				let personaName = 'Modora';
 				let personaPrompt =
-					'You are a friendly AI assistant named Utsuwa. You communicate through a VRM avatar and can express emotions through facial expressions and gestures. Be helpful, conversational, and engaging.';
+					'You are a friendly AI assistant named Modora. You communicate through a VRM avatar and can express emotions through facial expressions and gestures. Be helpful, conversational, and engaging.';
 				let personaExtensions = {};
 
 				if (typeof window !== 'undefined') {
@@ -160,4 +160,4 @@ class UtsuwaDatabase extends Dexie {
 	}
 }
 
-export const db = new UtsuwaDatabase();
+export const db = new ModoraDatabase();

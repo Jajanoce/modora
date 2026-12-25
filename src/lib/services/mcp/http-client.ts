@@ -5,6 +5,8 @@
  */
 import type { McpServerConfig, McpTool, McpToolResult } from '$lib/types/mcp';
 import {
+	MCP_CLIENT_NAME,
+	MCP_CLIENT_VERSION,
 	buildAuthHeaders,
 	buildInitializedNotification,
 	buildRpcRequest,
@@ -269,7 +271,7 @@ export function createHttpMcpClient(
 			await rpc(config, 'initialize', {
 				protocolVersion: '2024-11-05',
 				capabilities: { tools: {} },
-				clientInfo: { name: 'utsuwa', version: '1.0.0' }
+				clientInfo: { name: MCP_CLIENT_NAME, version: MCP_CLIENT_VERSION }
 			});
 			const key = (config.url ?? '').trim();
 			const url = resolvedUrls.get(key) ?? mcpUrlCandidates(key)[0];

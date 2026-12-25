@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Ideas and questions (Discussions)
+    url: https://github.com/Jajanoce/modora/discussions
+    about: Share ideas, ask questions, or talk through suggestions with the community.
+  - name: Wake Word mod issues
+    url: https://github.com/Jajanoce/wake-word/issues
+    about: Report bugs or suggest improvements for the Wake Word mod.
+  - name: Bubble Control mod issues
+    url: https://github.com/Jajanoce/bubble-control/issues
+    about: Report bugs or suggest improvements for the Bubble Control mod.

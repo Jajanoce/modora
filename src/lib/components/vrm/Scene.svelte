@@ -86,9 +86,11 @@
 		const observer = new MutationObserver(checkDarkMode);
 		observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
-		// Photo-mode capture: render one supersampled frame in place (the canvas
-		// has preserveDrawingBuffer), composite background and frame on a 2D
-		// canvas, and hand back a PNG blob. Restores the live pixel ratio after.
+		// Photo-mode capture: render one supersampled frame in place and read the
+		// canvas synchronously in the same task before any await, so it works even
+		// when preserveDrawingBuffer is off (gated overlay). Composite background
+		// and frame on a 2D canvas and hand back a PNG blob. Restores the live
+		// pixel ratio after.
 		const unregisterCapture = photomodeStore.registerCapture(async (options: CaptureOptions) => {
 			if (!renderer || !scene || !camera.current) return null;
 			const glCanvas = renderer.domElement;
@@ -200,7 +202,8 @@
 			if (scene) {
 				scene.background = null;
 			}
-			// Ensure renderer clears to transparent
+			// Ensure renderer clears to transparent (the gated overlay already
+			// set this at renderer creation so the first frame is transparent)
 			if (renderer) {
 				renderer.setClearColor(0x000000, 0);
 			}

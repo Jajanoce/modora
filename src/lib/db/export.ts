@@ -214,10 +214,10 @@ export async function importSave(
 						// Build merged character state
 						const mergedState = {
 					// Persona fields from persona or defaults
-					name: (firstPersona?.name as string) || 'Utsuwa',
+					name: (firstPersona?.name as string) || 'Modora',
 					systemPrompt:
 						(firstPersona?.systemPrompt as string) ||
-						'You are a friendly AI assistant named Utsuwa.',
+						'You are a friendly AI assistant named Modora.',
 					extensions: (firstPersona?.extensions as Record<string, unknown>) || {},
 					// Character fields from state or defaults
 					mood: (firstCharState?.mood as MoodState) || {
@@ -317,13 +317,13 @@ export function validateSaveFile(json: unknown): SaveFile | LegacySaveFile | nul
 export function getSaveFilePreview(saveFile: SaveFile | LegacySaveFile): SaveFilePreview {
 	const isV2 = saveFile.version.startsWith('2.');
 
-	let characterName = 'Utsuwa';
+	let characterName = 'Modora';
 	if (isV2) {
 		const v2 = saveFile as SaveFile;
-		characterName = v2.data.character?.name || 'Utsuwa';
+		characterName = v2.data.character?.name || 'Modora';
 	} else {
 		const v1 = saveFile as LegacySaveFile;
-		characterName = (v1.data.personas?.[0]?.name as string) || 'Utsuwa';
+		characterName = (v1.data.personas?.[0]?.name as string) || 'Modora';
 	}
 
 	return {
@@ -349,7 +349,7 @@ export async function downloadSaveFile(
 	// Date plus time so two exports on the same day never overwrite each other
 	// on desktop, where the file is written directly instead of auto-renamed.
 	const stamp = new Date().toISOString().slice(0, 16).replace('T', '-').replace(':', '');
-	const filename = `utsuwa-save-${stamp}.json`;
+	const filename = `modora-save-${stamp}.json`;
 	const savedToDownloads = await saveToDownloads(filename, blob);
 	return { filename, savedToDownloads };
 }

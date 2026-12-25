@@ -82,12 +82,17 @@
 	// Mood, flash, and blink layers; blink timing carries across model switches
 	let face = createFaceState();
 
-	const { renderer, camera } = useThrelte();
+	const { renderer, camera, scene } = useThrelte();
 
-	// Generate thumbnail from the current 3D render
+	// Generate thumbnail from the current 3D render. Render immediately before
+	// reading the canvas in the same task so this also works when the gated
+	// overlay drops preserveDrawingBuffer; the live buffer may already be cleared
+	// by the time the 500 ms fallback timer runs.
 	function generateThumbnail(modelId: string | null) {
 		const canvas = renderer?.domElement;
-		if (!canvas) return;
+		const activeCamera = camera.current;
+		if (!canvas || !activeCamera) return;
+		renderer.render(scene, activeCamera);
 		const dataUrl = renderThumbnail(canvas);
 		if (dataUrl) vrmGalleryStore.setModelPreview(modelId, dataUrl);
 	}
@@ -312,7 +317,7 @@
 	$effect(() => {
 		if (!url) return;
 		// Browser tests skip the avatar unless they assert on it. Dev server only.
-		if (import.meta.env.DEV && (globalThis as { __utsuwaE2eNoAvatar?: boolean }).__utsuwaE2eNoAvatar) return;
+		if (import.meta.env.DEV && (globalThis as { __modoraE2eNoAvatar?: boolean }).__modoraE2eNoAvatar) return;
 
 		// Capture the model this load belongs to, so a fast switch can't save this
 		// render under a different model's id.

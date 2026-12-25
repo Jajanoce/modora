@@ -1,9 +1,16 @@
 use std::{ffi::OsString, sync::Arc};
 use tauri::Manager;
 
+mod gst_env;
+mod linux_a2dp;
 mod mod_host;
+mod platform_env;
+mod webkit_env;
 mod window_policy;
-use mod_host::runtime::{mods_dir, AppEvents, ConversationState, ModHostState, OriginPolicy};
+use mod_host::runtime::{
+    clear_conversation_window, mods_dir, AppEvents, ConversationReports, ConversationState,
+    ModHostState, OriginPolicy,
+};
 use window_policy::{close_action, CloseAction, WindowEventKind};
 
 // Preserve the Core startup prefix from 6b3f184, restored by 6574ceb.
@@ -42,6 +49,12 @@ fn toggle_overlay(app: tauri::AppHandle) -> Result<bool, String> {
     }
 }
 
+/// Returns the cached environment-gated workaround flags for the frontend.
+#[tauri::command]
+fn platform_workarounds() -> platform_env::PlatformWorkarounds {
+    platform_env::environment().workarounds
+}
+
 /// Ends the application from the UI (main window button or overlay rail). Runs Tauri's normal
 /// exit sequence, which closes every window and their WebKit processes.
 #[tauri::command]
@@ -66,6 +79,27 @@ fn dismiss_overlay(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Compute and log the Linux environment gates once before any window or
+    // workaround path runs; later tasks read the same cached detection.
+    let environment = platform_env::environment();
+    // Repair a broken AppImage GStreamer plugin scanner pointer before any
+    // WebKit process starts; this only touches GST_PLUGIN_SCANNER* when the
+    // configured path does not exist inside APPDIR.
+    gst_env::configure_startup_environment();
+    // Apply the Bluetooth A2DP compatibility environment before the Tauri
+    // builder creates any WebKit process, so the WebProcess inherits it.
+    linux_a2dp::configure_startup_environment(environment.workarounds.a2dp_compat_eligible);
+    // Apply the NVIDIA WebKit WebGL GBM workaround before any WebKit process
+    // starts, using the same detected environment gate.
+    webkit_env::configure_startup_environment(
+        environment.workarounds.webkit_compositing,
+        platform_env::nvidia_present(),
+    );
+    // The environment is now final. Warm the GStreamer registry on a background
+    // thread so the first WebProcess audio pipeline reads a populated cache
+    // instead of blocking its UI on a full plugin scan. Failures are ignored.
+    gst_env::start_registry_warmup();
+
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
@@ -108,10 +142,14 @@ pub fn run() {
                 Err(_) => ModHostState::unavailable("E_STORAGE", policy, events),
             };
             // Seed the ordered mailbox with the current flags before any command
-            // can report a transition, then manage both halves.
+            // can report a transition, then manage both halves and the per-window
+            // aggregation used by trusted chat windows.
             let conversation = ConversationState::default();
+            let reports = ConversationReports::default();
+            mod_host::runtime::attach_reports(&state, &reports);
             mod_host::runtime::attach_conversation(&state, &conversation);
             app.manage(state);
+            app.manage(reports);
             app.manage(conversation);
             Ok(())
         })
@@ -123,7 +161,10 @@ pub fn run() {
             }
             let kind = match event {
                 tauri::WindowEvent::CloseRequested { .. } => WindowEventKind::CloseRequested,
-                tauri::WindowEvent::Destroyed => WindowEventKind::Destroyed,
+                tauri::WindowEvent::Destroyed => {
+                    clear_conversation_window(window.app_handle(), window.label());
+                    WindowEventKind::Destroyed
+                }
                 _ => WindowEventKind::Other,
             };
             let overlay_visible = window
@@ -152,6 +193,7 @@ pub fn run() {
             show_overlay,
             toggle_overlay,
             quit_app,
+            platform_workarounds,
             mod_host::runtime::mod_host_get_snapshot,
             mod_host::runtime::mod_host_list,
             mod_host::runtime::mod_host_projection,
@@ -178,7 +220,9 @@ pub fn run() {
             mod_host::runtime::mod_host_process_pause,
             mod_host::runtime::mod_host_process_resume,
             mod_host::runtime::mod_host_process_status,
-            mod_host::runtime::mod_host_conversation_state
+            mod_host::runtime::mod_host_conversation_state,
+            mod_host::runtime::mod_host_wake_stop_ack,
+            mod_host::runtime::mod_host_set_wake_barge_in
         ])
         .build(tauri::generate_context!())
         .expect(TAURI_STARTUP_ERROR);
@@ -200,9 +244,9 @@ mod tests {
 
     #[test]
     fn safe_mode_requires_the_explicit_launch_flag() {
-        assert!(!mod_safe_mode_requested(["utsuwa".into()]));
+        assert!(!mod_safe_mode_requested(["modora".into()]));
         assert!(mod_safe_mode_requested([
-            "utsuwa".into(),
+            "modora".into(),
             "--mod-safe-mode".into()
         ]));
         assert!(!mod_safe_mode_requested(["--mod-safe-mode=false".into()]));

@@ -116,7 +116,7 @@
 		<div class="setting-row">
 			<div class="setting-info">
 				<span class="setting-label">Keep screen awake</span>
-				<span class="setting-desc">Keep the display on while Utsuwa is visible. This can use more battery.</span>
+				<span class="setting-desc">Keep the display on while Modora is visible. This can use more battery.</span>
 				<span class="setting-desc" role="status">
 					{#if wakeLockStore.status === 'unsupported'}Not supported in this browser or desktop webview.
 					{:else if wakeLockStore.status === 'active'}Active. The display is staying awake.

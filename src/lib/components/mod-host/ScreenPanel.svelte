@@ -285,3 +285,16 @@
 		<button type="button" class="btn btn-sm btn-secondary" disabled={canceledWrite} onclick={reload}>{m.mod_host_screen_reload()}</button>
 	{/if}
 </details>
+
+<style>
+	details { margin: 0; }
+	summary { cursor: pointer; font-size: 14px; font-weight: 500; color: var(--text-secondary); }
+	details[open] > summary { margin-bottom: 12px; color: var(--text-primary); }
+	section { display: flex; flex-direction: column; gap: 12px; }
+	h4 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+	ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+	li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-secondary); font-size: 13px; color: var(--text-primary); }
+	li > .hint { flex-basis: 100%; margin: 0; color: var(--text-secondary); }
+	p[role='alert'] { margin: 0; font-size: 13px; color: var(--color-error); }
+	details > button { align-self: flex-start; margin-top: 12px; }
+</style>

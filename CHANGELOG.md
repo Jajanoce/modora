@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Modora — fork of Utsuwa
+
+Modora is a modified version (fork) of [Utsuwa](https://github.com/JuiceBoxxGames/utsuwa) by Juice Boxx Games, licensed under AGPL-3.0-or-later. Modora is not affiliated with or endorsed by the upstream authors. Entries below this note document the upstream Utsuwa project and retain their original references and links.
+
 ## [0.21.4] - 2026-11-07
 
 Local and custom providers that refused the desktop app now connect.

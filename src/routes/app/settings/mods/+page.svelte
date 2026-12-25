@@ -7,11 +7,14 @@
 	import ModSettingsForm from '$lib/components/mod-host/ModSettingsForm.svelte';
 	import ProcessControls from '$lib/components/mod-host/ProcessControls.svelte';
 	import ScreenPanel from '$lib/components/mod-host/ScreenPanel.svelte';
+	import Switch from '$lib/components/ui/Switch.svelte';
 	import { subscribeModHostProcess } from '$lib/services/mod-host/process-events';
 	import { isProcessView, mergeProcessView } from '$lib/services/mod-host/process';
 	import type { ImportCandidate, ModHostSnapshot, ModView, ProcessView } from '$lib/services/mod-host/types';
 	import { isTauri } from '$lib/services/platform/platform';
+	import { WAKE_BARGE_IN_MOD_ID } from '$lib/services/platform/wake-barge-in';
 	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
+	import { wakeBargeIn } from '$lib/stores/wake-barge-in.svelte';
 	import * as m from '$lib/paraglide/messages';
 
 	const client = createModHostClient();
@@ -40,12 +43,13 @@
 
 	onMount(() => {
 		let mounted = true;
+		const stopWakeBargeIn = wakeBargeIn.listen();
 		if (isTauri()) {
 			void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
 				if (mounted) mainWindow = getCurrentWindow().label === 'main';
 			}).catch(() => { /* Keep IPC disabled when window identity is unavailable. */ });
 		}
-		return () => { mounted = false; generation++; };
+		return () => { mounted = false; generation++; stopWakeBargeIn(); };
 	});
 
 	async function run<T>(operation: (current: () => boolean) => Promise<ModHostResult<T>>, apply: (value: T) => void) {
@@ -236,44 +240,71 @@
 </script>
 
 <div class="page">
-	<header class="page-header">
-		<h2>Mods</h2>
-		<p>Manage local mod packages and inspect their provenance.</p>
+	<header class="page-header mods-header">
+		<div class="mods-heading">
+			<h2>Mods</h2>
+			<p>Manage local mod packages and inspect their provenance.</p>
+		</div>
+		{#if modsDeveloperMode.enabled && mainWindow}
+			<div class="header-actions">
+				<button type="button" class="btn btn-sm btn-secondary" disabled={busy} onclick={refresh}>Refresh</button>
+				{#if !showImport}
+					<button type="button" class="btn btn-sm btn-primary" disabled={busy || !snapshot} onclick={() => { showImport = true; }}>
+						Import package
+					</button>
+				{/if}
+			</div>
+		{/if}
 	</header>
 	{#if !modsDeveloperMode.enabled}
-		<p>Enable Mods administration in Developer settings.</p>
+		<p class="page-note">Enable Mods administration in Developer settings.</p>
 	{:else if !mainWindow}
-		<p>Mods administration is available only in the main desktop window.</p>
+		<p class="page-note">Mods administration is available only in the main desktop window.</p>
 	{:else}
 		{#if error}<p role="alert">{error}</p>{/if}
-		<button type="button" class="btn btn-sm btn-secondary" disabled={busy} onclick={refresh}>Refresh</button>
 		{#if snapshot && showImport}
 			<ImportDialog {busy} revision={snapshot.revision} {installed}
 				inspect={(path, accept) => { void run(() => client.inspectImport(path), accept); }}
 				approve={approvePackage} close={() => { showImport = false; error = ''; }} />
-		{:else}
-			<button type="button" class="btn btn-sm btn-primary" disabled={busy || !snapshot} onclick={() => { showImport = true; }}>
-				Import package
-			</button>
 		{/if}
-		{#if snapshot?.mods.length === 0}<p>No installed mods.</p>{/if}
+		{#if snapshot?.mods.length === 0}<p class="empty-state">No installed mods.</p>{/if}
 		{#each snapshot?.mods ?? [] as mod (mod.id)}
-			<section class="section" aria-label={mod.id}>
-				<h3>{mod.id}</h3>
-				<p>{mod.version} · <span>{mod.disabled ? 'Disabled' : mod.active ? 'Active' : 'Inactive'}</span></p>
-				{#if mod.disabled}<p>{m[modHostErrorMessageKey(mapModHostError(mod.disabled))]()}</p>{/if}
-				<dl>
-					<dt>Source</dt><dd>{mod.provenance.source}</dd>
-					<dt>Imported</dt><dd>{new Date(mod.provenance.importedAt * 1000).toLocaleString()}</dd>
-					<dt>Approval</dt><dd>{mod.provenance.approval}</dd>
-				</dl>
-				<details>
-					<summary>{m.mod_host_integrity_label()}</summary>
-					<code>{mod.provenance.digest}</code>
-				</details>
-				<button type="button" class="btn btn-sm btn-secondary" disabled={busy || !!mod.disabled} onclick={() => toggle(mod)}>
-					{mod.active ? 'Deactivate' : 'Activate'}
-				</button>
+			<section class="section mod-card" aria-label={mod.id}>
+				<header class="mod-header">
+					<div class="mod-heading">
+						<h3>{mod.id}</h3>
+						<span class="mod-version">Version {mod.version}</span>
+					</div>
+					<span class="ui-badge mod-status" class:status-active={mod.active && !mod.disabled} class:status-disabled={!!mod.disabled}>
+						{mod.disabled ? 'Disabled' : mod.active ? 'Active' : 'Inactive'}
+					</span>
+				</header>
+				{#if mod.disabled}<p class="mod-disabled">{m[modHostErrorMessageKey(mapModHostError(mod.disabled))]()}</p>{/if}
+				{#if mod.id === WAKE_BARGE_IN_MOD_ID}
+					<div class="setting-row">
+						<div class="setting-info">
+							<span class="setting-label">{m.wake_barge_in_label()}</span>
+							<span class="setting-desc">{m.wake_barge_in_desc()}</span>
+						</div>
+						<Switch
+							label={m.wake_barge_in_label()}
+							checked={wakeBargeIn.enabled}
+							onchange={wakeBargeIn.setEnabled}
+						/>
+					</div>
+					{#if wakeBargeIn.warning}<p role="alert">{wakeBargeIn.warning === 'remove' ? m.wake_barge_in_off_unsaved() : m.wake_barge_in_enable_unsaved()}</p>{/if}
+				{/if}
+				<div class="mod-provenance">
+					<dl class="meta-list">
+						<div class="meta-row"><dt>Source</dt><dd>{mod.provenance.source}</dd></div>
+						<div class="meta-row"><dt>Imported</dt><dd>{new Date(mod.provenance.importedAt * 1000).toLocaleString()}</dd></div>
+						<div class="meta-row"><dt>Approval</dt><dd>{mod.provenance.approval}</dd></div>
+					</dl>
+					<details class="mod-details">
+						<summary>{m.mod_host_integrity_label()}</summary>
+						<code>{mod.provenance.digest}</code>
+					</details>
+				</div>
 				{#if mod.kind === 'process'}
 					{@const view = processes[mod.id] ?? mod.process}
 					{#if view}
@@ -294,14 +325,19 @@
 				{/if}
 				{#if snapshot}
 					{@const revision = snapshot.revision}
-					<button type="button" class="btn btn-sm btn-secondary" disabled={busy}
-						onclick={() => runSnapshot(() => client.rollback(mod.id, revision))}>Rollback</button>
-					<button type="button" class="btn btn-sm btn-secondary" disabled={busy}
-						onclick={() => runSnapshot(() => client.uninstall(mod.id, revision))}>Uninstall</button>
 					{#if mod.settingsSchema && Object.keys(mod.settingsSchema).length}
 						<ModSettingsForm schema={mod.settingsSchema} values={mod.settings} disabled={busy || !!mod.disabled}
 							save={(settings) => { void runSnapshot(() => client.setSettings(mod.id, settings, revision)); }} />
 					{/if}
+					<div class="mod-lifecycle">
+						<button type="button" class="btn btn-sm btn-secondary" disabled={busy || !!mod.disabled} onclick={() => toggle(mod)}>
+							{mod.active ? 'Deactivate' : 'Activate'}
+						</button>
+						<button type="button" class="btn btn-sm btn-secondary" disabled={busy}
+							onclick={() => runSnapshot(() => client.rollback(mod.id, revision))}>Rollback</button>
+						<button type="button" class="btn btn-sm btn-ghost mod-uninstall" disabled={busy}
+							onclick={() => runSnapshot(() => client.uninstall(mod.id, revision))}>Uninstall</button>
+					</div>
 				{/if}
 			</section>
 		{/each}
@@ -310,8 +346,31 @@
 </div>
 
 <style>
-	dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; }
-	dd { margin: 0; }
-	details { margin-block: .5rem; }
-	code { overflow-wrap: anywhere; }
+	.mods-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+	.mods-heading { min-width: 0; }
+	.header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+	.page-note { margin: 0; padding: 0 16px; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+	.empty-state { margin: 0; padding: 0 16px; font-size: 13px; color: var(--text-secondary); }
+	.mod-card { display: flex; flex-direction: column; gap: 16px; }
+	.mod-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+	.mod-heading { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+	.mod-heading h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--text-primary); overflow-wrap: anywhere; }
+	.mod-version { font-size: 13px; color: var(--text-secondary); }
+	.mod-header .mod-status { min-height: 22px; padding: 0 8px; border-radius: var(--radius-full); font-size: 12px; }
+	.mod-status.status-active { background: color-mix(in srgb, var(--color-success) 14%, transparent); color: var(--color-success); }
+	.mod-status.status-disabled { background: color-mix(in srgb, var(--color-warning) 16%, transparent); color: var(--color-warning); }
+	.mod-disabled { margin: 0; padding: 10px 12px; border-radius: var(--radius-control); background: var(--color-error-bg); color: var(--color-error-text); font-size: 13px; line-height: 1.45; }
+	.mod-provenance { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-secondary); }
+	.meta-list { display: flex; flex-direction: column; margin: 0; }
+	.meta-row { display: grid; grid-template-columns: minmax(72px, max-content) minmax(0, 1fr); gap: 12px; padding: 6px 0; font-size: 13px; line-height: 1.45; }
+	.meta-row + .meta-row { border-top: 1px solid var(--border-subtle); }
+	.meta-row dt { color: var(--text-secondary); }
+	.meta-row dd { margin: 0; min-width: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+	.mod-details { margin: 0; font-size: 13px; color: var(--text-secondary); }
+	.mod-details summary { cursor: pointer; }
+	.mod-details code { display: block; margin-top: 8px; padding: 8px 10px; border-radius: var(--radius-badge); background: var(--control-bg); color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+	.mod-lifecycle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+	.mod-lifecycle .mod-uninstall { color: var(--color-error-text); }
+	.mod-lifecycle .mod-uninstall:hover:not(:disabled) { background: var(--color-error-bg); color: var(--color-error-text); }
+	@media (max-width: 640px) { .mods-header { padding: 0; } .mod-header { flex-direction: column; } }
 </style>

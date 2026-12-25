@@ -168,18 +168,117 @@ export async function generateVrmThumbnail(url: string): Promise<string | null> 
 
 /**
  * Pre-generate thumbnails for all models that don't have one yet.
+ *
+ * One shared run at a time: mounts that overlap join the active run instead of
+ * starting a second loader and throwing away the work. A mounted caller can
+ * unsubscribe by reporting itself cancelled; once nobody is left the run stops
+ * after the model currently being generated, and the next mount resumes with
+ * queued models without regenerating the one already in flight.
  */
-export async function preGenerateThumbnails(
-	models: Array<{ id: string; url: string; previewUrl?: string }>,
-	onThumbnailGenerated: (modelId: string, dataUrl: string) => void
-): Promise<void> {
-	for (const model of models) {
-		// Skip if already has a preview
-		if (model.previewUrl) continue;
+export interface ThumbnailModel {
+	id: string;
+	url: string;
+	previewUrl?: string;
+}
 
-		const thumbnail = await generateVrmThumbnail(model.url);
-		if (thumbnail) {
-			onThumbnailGenerated(model.id, thumbnail);
+export type ThumbnailGenerator = (url: string) => Promise<string | null>;
+
+export interface PreGenerateOptions {
+	isCancelled?: () => boolean;
+}
+
+interface ThumbnailSubscriber {
+	onThumbnailGenerated: (modelId: string, dataUrl: string) => void;
+	isCancelled: () => boolean;
+	models: ThumbnailModel[];
+}
+
+interface ThumbnailRun {
+	queue: Set<string>;
+	subscribers: Set<ThumbnailSubscriber>;
+	promise: Promise<void>;
+}
+
+export function createThumbnailPreGenerator(generate: ThumbnailGenerator) {
+	let activeRun: ThumbnailRun | null = null;
+
+	return function preGenerateThumbnails(
+		models: ThumbnailModel[],
+		onThumbnailGenerated: (modelId: string, dataUrl: string) => void,
+		options: PreGenerateOptions = {}
+	): Promise<void> {
+		const isCancelled = options.isCancelled ?? (() => false);
+		if (isCancelled()) return Promise.resolve();
+
+		const subscriber: ThumbnailSubscriber = {
+			onThumbnailGenerated,
+			isCancelled,
+			models: []
+		};
+		const enqueue = (run: ThumbnailRun) => {
+			for (const model of models) {
+				if (model.previewUrl) continue;
+				subscriber.models.push(model);
+				run.queue.add(model.url);
+			}
+			run.subscribers.add(subscriber);
+		};
+
+		if (activeRun) {
+			enqueue(activeRun);
+			return activeRun.promise;
 		}
-	}
+		if (!models.some((model) => !model.previewUrl)) return Promise.resolve();
+
+		const run: ThumbnailRun = {
+			queue: new Set(),
+			subscribers: new Set(),
+			promise: Promise.resolve()
+		};
+		enqueue(run);
+		activeRun = run;
+		run.promise = (async () => {
+			try {
+				while (run.queue.size > 0) {
+					for (const current of [...run.subscribers]) {
+						if (current.isCancelled()) run.subscribers.delete(current);
+					}
+					if (run.subscribers.size === 0) break;
+
+					const url = run.queue.values().next().value!;
+					let dataUrl: string | null = null;
+					try {
+						dataUrl = await generate(url);
+					} catch (error) {
+						console.error('Error generating thumbnail:', error);
+					}
+					run.queue.delete(url);
+					if (!dataUrl) continue;
+
+					for (const current of [...run.subscribers]) {
+						if (current.isCancelled()) {
+							run.subscribers.delete(current);
+							continue;
+						}
+						for (const model of current.models) {
+							if (model.url === url) current.onThumbnailGenerated(model.id, dataUrl);
+						}
+					}
+				}
+			} finally {
+				if (activeRun === run) activeRun = null;
+			}
+		})();
+		return run.promise;
+	};
+}
+
+const runPreGeneration = createThumbnailPreGenerator(generateVrmThumbnail);
+
+export function preGenerateThumbnails(
+	models: ThumbnailModel[],
+	onThumbnailGenerated: (modelId: string, dataUrl: string) => void,
+	options?: PreGenerateOptions
+): Promise<void> {
+	return runPreGeneration(models, onThumbnailGenerated, options);
 }

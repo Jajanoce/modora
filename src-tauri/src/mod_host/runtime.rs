@@ -23,14 +23,148 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{Emitter, Url};
+use tauri::{Emitter, EventTarget, Manager, Url};
 
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
 const STORAGE: &str = "E_STORAGE";
+const WAKE_STOP: &str = "E_WAKE_STOP";
+/// Same bounded lifetime as the broker's T3 wake handoff.
+const WAKE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Event delivered only to the one speaking window that owns a trusted wake stop.
+pub(crate) const WAKE_STOP_EVENT: &str = "mod-host-wake-stop";
+
+/// Window targeted by a wake-stop notice. It is derived from trusted conversation
+/// reports and never from focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WakeStopTarget {
+    Main,
+    Overlay,
+}
+
+impl WakeStopTarget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Overlay => "overlay",
+        }
+    }
+
+    fn event_target(self) -> EventTarget {
+        EventTarget::webview_window(self.label())
+    }
+}
+
+/// Targeted wake-stop payload. The token is opaque, host-pending and one-shot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WakeStopEvent {
+    pub(crate) token: String,
+    pub(crate) playback_generation: u64,
+    pub(crate) playback_instance: String,
+}
+
+/// Opaque playback identity supplied optionally by trusted conversation reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlaybackIdentity {
+    pub(crate) generation: u64,
+    pub(crate) instance: String,
+}
+
+const MAX_PLAYBACK_INSTANCE_BYTES: usize = 128;
+
+impl PlaybackIdentity {
+    /// Backward-compatible optional identity. Both parts are required while
+    /// speaking; zero generation, empty/whitespace/control/non-ASCII or
+    /// oversized instances are invalid and never eligible.
+    fn parse(generation: Option<u64>, instance: Option<String>) -> Option<Self> {
+        let generation = generation?;
+        let instance = instance?;
+        if generation == 0
+            || instance.is_empty()
+            || instance.len() > MAX_PLAYBACK_INSTANCE_BYTES
+            || !instance.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return None;
+        }
+        Some(Self {
+            generation,
+            instance,
+        })
+    }
+}
+
+/// Presence of the optional identity fields on a conversation report. Legacy
+/// reports omit both; a partial or malformed pair is invalid, never eligible.
+enum ReportedPlayback {
+    Missing,
+    Invalid,
+    Valid(PlaybackIdentity),
+}
+
+impl ReportedPlayback {
+    fn parse(generation: Option<u64>, instance: Option<String>) -> Self {
+        match (generation, instance) {
+            (None, None) => Self::Missing,
+            (generation, instance) => match PlaybackIdentity::parse(generation, instance) {
+                Some(identity) => Self::Valid(identity),
+                None => Self::Invalid,
+            },
+        }
+    }
+}
+
+static NEXT_WAKE_STOP_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_wake_stop_token() -> Option<String> {
+    let mut current = NEXT_WAKE_STOP_TOKEN.load(Ordering::Relaxed);
+    loop {
+        if current == u64::MAX {
+            return None;
+        }
+        match NEXT_WAKE_STOP_TOKEN.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Some(format!("wake-stop-{current}")),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingWakeStop {
+    token: String,
+    window: Role,
+    playback: PlaybackIdentity,
+    notice: WakeBargeInNotice,
+    worker_generation: u64,
+    deadline: Instant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WakeStopHandoffGuard {
+    window: Role,
+    playback: PlaybackIdentity,
+    notice: WakeBargeInNotice,
+    worker_generation: u64,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct WakeStopHostState {
+    pending: Option<PendingWakeStop>,
+    handoff: Option<WakeStopHandoffGuard>,
+}
 
 /// Event published after every committed revision. The payload carries only the
 /// revision; snapshots are re-read through an authenticated command.
@@ -218,6 +352,7 @@ pub(crate) struct Invalidation {
 pub(crate) use super::process::facade::ConversationState;
 use super::process::facade::{
     ConversationBridge, ConversationFlags, ConversationSink, Intent, TurnRequested,
+    WakeBargeInNotice,
 };
 
 pub(crate) trait InvalidationSink: Send + Sync {
@@ -227,6 +362,97 @@ pub(crate) trait InvalidationSink: Send + Sync {
     fn process(&self, _: &str, _: ProcessView) {}
     /// One accepted conversation intent. It never bumps the registry revision.
     fn intent(&self, _: Intent) {}
+    /// One targeted wake-stop notice; false means the delivery failed.
+    fn wake_stop(&self, _: WakeStopTarget, _: WakeStopEvent) -> bool {
+        true
+    }
+}
+
+/// The single webview that receives an accepted conversation intent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntentTarget {
+    Main,
+    Overlay,
+}
+
+impl IntentTarget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Overlay => "overlay",
+        }
+    }
+
+    fn event_target(self) -> EventTarget {
+        EventTarget::webview_window(self.label())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowState {
+    present: bool,
+    visible: bool,
+    minimized: bool,
+    focused: bool,
+}
+
+impl WindowState {
+    fn absent() -> Self {
+        Self {
+            present: false,
+            visible: false,
+            minimized: false,
+            focused: false,
+        }
+    }
+
+    fn is_chat_candidate(self) -> bool {
+        self.present && self.visible && !self.minimized
+    }
+}
+
+fn window_state(app: &tauri::AppHandle, label: &str) -> WindowState {
+    let Some(window) = app.get_webview_window(label) else {
+        return WindowState::absent();
+    };
+    WindowState {
+        present: true,
+        visible: window.is_visible().unwrap_or(false),
+        minimized: window.is_minimized().unwrap_or(false),
+        focused: window.is_focused().unwrap_or(false),
+    }
+}
+
+/// Chooses one visible, non-minimized chat window. A focused candidate wins
+/// when both windows are visible; otherwise a visible overlay remains the
+/// deliberate fallback because it may be non-focusable or click-through.
+/// An existing hidden/minimized main is the last fallback; an absent main yields none.
+fn intent_target(main: WindowState, overlay: WindowState) -> Option<IntentTarget> {
+    let main_present = main.present;
+    let main = main.is_chat_candidate().then_some(main);
+    let overlay = overlay.is_chat_candidate().then_some(overlay);
+    if main.is_some_and(|window| window.focused) {
+        Some(IntentTarget::Main)
+    } else if overlay.is_some_and(|window| window.focused) {
+        Some(IntentTarget::Overlay)
+    } else if overlay.is_some() {
+        Some(IntentTarget::Overlay)
+    } else if main_present {
+        Some(IntentTarget::Main)
+    } else {
+        None
+    }
+}
+
+fn deliver_intent<T>(
+    main: WindowState,
+    overlay: WindowState,
+    intent: T,
+    mut emit: impl FnMut(IntentTarget, T),
+) {
+    if let Some(target) = intent_target(main, overlay) {
+        emit(target, intent);
+    }
 }
 
 pub(crate) struct AppEvents {
@@ -262,7 +488,227 @@ impl InvalidationSink for AppEvents {
 
     // Reached from the slot's outbox after the lock is released.
     fn intent(&self, intent: Intent) {
-        let _ = self.app.emit_to("main", "mod-host-intent", intent);
+        let main = window_state(&self.app, "main");
+        let overlay = window_state(&self.app, "overlay");
+        deliver_intent(main, overlay, intent, |target, intent| {
+            let _ = self.app.emit_to(target.event_target(), "mod-host-intent", intent);
+        });
+    }
+
+    fn wake_stop(&self, target: WakeStopTarget, event: WakeStopEvent) -> bool {
+        self.app
+            .emit_to(target.event_target(), WAKE_STOP_EVENT, event)
+            .is_ok()
+    }
+}
+
+/// Per-window conversation flags and optional playback identity. Each trusted
+/// chat window owns only its own slot, so one window's idle report cannot clear
+/// the other window's busy state. Identity is ineligible when missing or invalid.
+pub(crate) struct ConversationReports {
+    inner: ConversationWindowsHandle,
+}
+
+type ConversationWindowsHandle = Arc<Mutex<ConversationWindows>>;
+
+impl Default for ConversationReports {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(ConversationWindows::default())),
+        }
+    }
+}
+
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+struct WindowConversationReport {
+    flags: ConversationFlags,
+    playback: Option<PlaybackIdentity>,
+}
+
+#[derive(Default, Clone, Debug)]
+struct ConversationWindows {
+    main: WindowConversationReport,
+    overlay: WindowConversationReport,
+}
+
+#[derive(Clone, Debug)]
+struct WindowReportTransition {
+    role: Role,
+    previous: WindowConversationReport,
+    current: WindowConversationReport,
+    cleared: bool,
+}
+
+impl WindowReportTransition {
+    fn started_new_playback(&self) -> bool {
+        self.current.flags.speaking
+            && (!self.previous.flags.speaking || self.previous.playback != self.current.playback)
+    }
+}
+
+impl ConversationWindows {
+    fn aggregate(&self) -> ConversationFlags {
+        ConversationFlags {
+            speaking: self.main.flags.speaking || self.overlay.flags.speaking,
+            confirmation_pending: self.main.flags.confirmation_pending
+                || self.overlay.flags.confirmation_pending,
+        }
+    }
+
+    fn report(&self, role: Role) -> Option<&WindowConversationReport> {
+        match role {
+            Role::Main => Some(&self.main),
+            Role::Overlay => Some(&self.overlay),
+            Role::Other => None,
+        }
+    }
+
+    fn report_mut(&mut self, role: Role) -> Option<&mut WindowConversationReport> {
+        match role {
+            Role::Main => Some(&mut self.main),
+            Role::Overlay => Some(&mut self.overlay),
+            Role::Other => None,
+        }
+    }
+
+    fn update(
+        &mut self,
+        role: Role,
+        flags: ConversationFlags,
+        playback: ReportedPlayback,
+    ) -> WindowReportTransition {
+        let previous = self.report(role).cloned().unwrap_or_default();
+        let next_playback = match (flags.speaking, playback) {
+            (_, ReportedPlayback::Valid(identity)) => Some(identity),
+            (true, ReportedPlayback::Missing | ReportedPlayback::Invalid) => None,
+            // A legacy stop report omits both optional fields: retain the last
+            // identity so a normal stop is distinguishable from a new mount.
+            (false, ReportedPlayback::Missing) => previous.playback.clone(),
+            (false, ReportedPlayback::Invalid) => None,
+        };
+        let slot = self.report_mut(role).expect("trusted chat role");
+        slot.flags = flags;
+        slot.playback = next_playback;
+        WindowReportTransition {
+            role,
+            previous,
+            current: slot.clone(),
+            cleared: false,
+        }
+    }
+
+    fn clear(&mut self, role: Role) -> WindowReportTransition {
+        let previous = self.report(role).cloned().unwrap_or_default();
+        let slot = self.report_mut(role).expect("trusted chat role");
+        *slot = WindowConversationReport::default();
+        WindowReportTransition {
+            role,
+            previous,
+            current: slot.clone(),
+            cleared: true,
+        }
+    }
+
+    fn speaking_roles(&self) -> Vec<Role> {
+        let mut roles = Vec::new();
+        if self.main.flags.speaking {
+            roles.push(Role::Main);
+        }
+        if self.overlay.flags.speaking {
+            roles.push(Role::Overlay);
+        }
+        roles
+    }
+
+    /// The single currently speaking window with a valid playback identity.
+    /// Ambiguity, confirmation and missing/invalid identity yield none.
+    fn wake_stop_target(&self) -> Option<(Role, PlaybackIdentity)> {
+        if self.aggregate().confirmation_pending {
+            return None;
+        }
+        let speaking = self.speaking_roles();
+        if speaking.len() != 1 {
+            return None;
+        }
+        let role = speaking[0];
+        let report = self.report(role)?;
+        if report.flags.confirmation_pending {
+            return None;
+        }
+        Some((role, report.playback.clone()?))
+    }
+}
+
+fn chat_role(role: Role) -> Result<Role, &'static str> {
+    match role {
+        Role::Main | Role::Overlay => Ok(role),
+        Role::Other => Err(UNAUTHORIZED),
+    }
+}
+
+fn label_role(label: &str) -> Option<Role> {
+    match label {
+        "main" => Some(Role::Main),
+        "overlay" => Some(Role::Overlay),
+        _ => None,
+    }
+}
+
+fn wake_stop_target_for(role: Role) -> Option<WakeStopTarget> {
+    match role {
+        Role::Main => Some(WakeStopTarget::Main),
+        Role::Overlay => Some(WakeStopTarget::Overlay),
+        Role::Other => None,
+    }
+}
+
+impl ConversationReports {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, ConversationWindows>, &'static str> {
+        self.inner.lock().map_err(|_| STORAGE)
+    }
+
+    fn report(
+        &self,
+        caller: Caller,
+        conversation: &ConversationState,
+        flags: ConversationFlags,
+    ) -> Result<(), &'static str> {
+        let role = chat_role(caller.role)?;
+        let aggregate = {
+            let mut windows = self.lock()?;
+            windows.update(role, flags, ReportedPlayback::Missing);
+            windows.aggregate()
+        };
+        conversation.report(aggregate);
+        Ok(())
+    }
+
+    fn clear_window(&self, label: &str, conversation: &ConversationState) {
+        let Some(role) = label_role(label) else {
+            return;
+        };
+        let aggregate = match self.lock() {
+            Ok(mut windows) => {
+                windows.clear(role);
+                windows.aggregate()
+            }
+            Err(_) => return,
+        };
+        conversation.report(aggregate);
+    }
+}
+
+pub(crate) fn clear_conversation_window(app: &tauri::AppHandle, label: &str) {
+    let Some(reports) = app.try_state::<ConversationReports>() else {
+        return;
+    };
+    let Some(conversation) = app.try_state::<ConversationState>() else {
+        return;
+    };
+    if let Some(state) = app.try_state::<ModHostState>() {
+        clear_conversation_window_at(label, &reports, &conversation, &state, Instant::now());
+    } else {
+        reports.clear_window(label, &conversation);
     }
 }
 
@@ -316,6 +762,7 @@ struct Slot {
     process: ProcessRuntime,
     startup_error: Option<&'static str>,
     events: Outbox,
+    wake_stop: WakeStopHostState,
     shutting_down: bool,
 }
 
@@ -331,6 +778,7 @@ enum Notification {
     Revision(u64),
     Process(String, ProcessView),
     Intent(Intent),
+    WakeStop(WakeStopTarget, WakeStopEvent),
 }
 
 /// Tick cadence for automatic restarts and health. Tests advance the same path
@@ -357,6 +805,8 @@ pub(crate) struct ModHostState {
     sink: Arc<dyn InvalidationSink>,
     /// Ordered flag changes waiting for the owner's next tick.
     conversation: Arc<ConversationMailbox>,
+    /// Shared per-window conversation reports attached by the registered setup.
+    wake_reports: Arc<Mutex<Option<ConversationWindowsHandle>>>,
     ticker: Mutex<Option<Ticker>>,
 }
 
@@ -382,11 +832,13 @@ impl ModHostState {
                 process: ProcessRuntime::new(safe_mode),
                 startup_error,
                 events: Outbox::default(),
+                wake_stop: WakeStopHostState::default(),
                 shutting_down: false,
             })),
             policy,
             sink,
             conversation: Arc::new(ConversationMailbox::default()),
+            wake_reports: Arc::new(Mutex::new(None)),
             ticker: Mutex::new(None),
         }
         .started()
@@ -403,11 +855,13 @@ impl ModHostState {
                 process: ProcessRuntime::new(false),
                 startup_error: Some(error),
                 events: Outbox::default(),
+                wake_stop: WakeStopHostState::default(),
                 shutting_down: false,
             })),
             policy,
             sink,
             conversation: Arc::new(ConversationMailbox::default()),
+            wake_reports: Arc::new(Mutex::new(None)),
             ticker: Mutex::new(None),
         }
         .started()
@@ -418,11 +872,19 @@ impl ModHostState {
         let inner = Arc::clone(&self.inner);
         let sink = Arc::clone(&self.sink);
         let conversation = Arc::clone(&self.conversation);
+        let wake_reports = Arc::clone(&self.wake_reports);
         let handle = thread::spawn(move || loop {
             if signal.recv_timeout(TICK_INTERVAL).is_ok() {
                 break;
             }
-            tick(&inner, sink.as_ref(), &conversation, Instant::now());
+            let reports = wake_reports.lock().ok().and_then(|attached| attached.clone());
+            tick(
+                &inner,
+                sink.as_ref(),
+                &conversation,
+                reports.as_ref(),
+                Instant::now(),
+            );
         });
         if let Ok(mut ticker) = self.ticker.lock() {
             *ticker = Some(Ticker { cancel, handle });
@@ -437,7 +899,31 @@ impl ModHostState {
 
     #[cfg(test)]
     pub(crate) fn advance_process(&self, now: Instant) {
-        tick(&self.inner, self.sink.as_ref(), &self.conversation, now);
+        let reports = self
+            .wake_reports
+            .lock()
+            .ok()
+            .and_then(|attached| attached.clone());
+        tick(
+            &self.inner,
+            self.sink.as_ref(),
+            &self.conversation,
+            reports.as_ref(),
+            now,
+        );
+    }
+
+    pub(in crate::mod_host) fn set_wake_barge_in(&self, enabled: bool) {
+        if let Ok(mut slot) = self.inner.lock() {
+            slot.process.set_wake_barge_in(enabled);
+            if !enabled {
+                slot.wake_stop.pending = None;
+                slot.wake_stop.handoff = None;
+            } else {
+                let Slot { host, process, wake_stop, .. } = &mut *slot;
+                prune_wake_stop(host.as_ref(), process, wake_stop, None);
+            }
+        }
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -469,7 +955,7 @@ impl ModHostState {
     ) -> Result<Snapshot, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let Slot { host, process, events, .. } = &mut *guard;
+        let Slot { host, process, wake_stop, events, .. } = &mut *guard;
         let host = host.as_mut().ok_or(startup_error)?;
         let before = host.get_snapshot().revision;
         let mut result = operation(host, process);
@@ -479,6 +965,7 @@ impl ModHostState {
         // A failed post-rename durability sync still leaves the new revision
         // visible, so it must be published even when the command reports an error.
         let after = host.get_snapshot().revision;
+        prune_wake_stop(Some(host), process, wake_stop, None);
         let queued = process.take_pending();
         let intents = process.take_intents();
         let elected = enqueue(
@@ -486,6 +973,7 @@ impl ModHostState {
             (after > before).then_some(after),
             queued,
             intents,
+            Vec::new(),
         );
         drop(guard);
         if elected {
@@ -510,12 +998,13 @@ impl ModHostState {
     ) -> Result<R, &'static str> {
         let mut guard = self.inner.lock().map_err(|_| STORAGE)?;
         let startup_error = guard.startup_error.unwrap_or(STORAGE);
-        let Slot { host, process, events, shutting_down, .. } = &mut *guard;
+        let Slot { host, process, wake_stop, events, shutting_down, .. } = &mut *guard;
         let host = host.as_ref().ok_or(startup_error)?;
         let result = operation(host, process, *shutting_down);
+        prune_wake_stop(Some(host), process, wake_stop, None);
         let queued = process.take_pending();
         let intents = process.take_intents();
-        let elected = enqueue(events, None, queued, intents);
+        let elected = enqueue(events, None, queued, intents, Vec::new());
         drop(guard);
         if elected {
             self.flush();
@@ -982,6 +1471,8 @@ impl ModHostState {
             thread::sleep(Duration::from_millis(10));
         }
         if let Ok(mut guard) = self.inner.lock() {
+            guard.wake_stop.pending = None;
+            guard.wake_stop.handoff = None;
             let confirmed = guard.process.shutdown();
             if let Some(host) = guard.host.as_mut() {
                 host.finish(confirmed);
@@ -1042,12 +1533,13 @@ fn tick(
     inner: &Mutex<Slot>,
     sink: &dyn InvalidationSink,
     conversation: &ConversationMailbox,
+    reports: Option<&ConversationWindowsHandle>,
     now: Instant,
 ) {
     // Phase one: the reservation, published as `starting` and left to this caller.
-    let (elected, restarts) = match inner.lock() {
+    let (elected, restarts, wake_notice) = match inner.lock() {
         Ok(mut slot) if !slot.shutting_down => {
-            let Slot { host, process, events, .. } = &mut *slot;
+            let Slot { host, process, wake_stop, events, .. } = &mut *slot;
             // Every flag change is applied in call order before the drive, and
             // its authorisation fence reads the same committed registry state.
             for flags in conversation.drain() {
@@ -1059,7 +1551,10 @@ fn tick(
             let restarts = process.take_restarts();
             let queued = process.take_pending();
             let intents = process.take_intents();
-            (enqueue(events, None, queued, intents), restarts)
+            prune_wake_stop(host.as_ref(), process, wake_stop, Some(now));
+            let wake_notice = process.take_wake_barge_in();
+            let elected = enqueue(events, None, queued, intents, Vec::new());
+            (elected, restarts, wake_notice)
         }
         _ => return,
     };
@@ -1091,6 +1586,199 @@ fn tick(
             mutate_process(inner, sink, |_, process, _| process.discarded(&id, reaped));
         }
     }
+    if let Some(notice) = wake_notice {
+        if let Some(reports) = reports {
+            route_wake_stop(inner, sink, reports, notice, now);
+        }
+    }
+}
+
+/// Prunes host wake-stop state whose worker or handoff is no longer current;
+/// `now` additionally enforces both bounded deadlines when present.
+fn prune_wake_stop(
+    host: Option<&Host>,
+    process: &mut ProcessRuntime,
+    wake_stop: &mut WakeStopHostState,
+    now: Option<Instant>,
+) {
+    if let Some(pending) = wake_stop.pending.take() {
+        let live = now.is_none_or(|now| now < pending.deadline)
+            && process.wake_stop_worker_generation(host, &pending.notice)
+                == Some(pending.worker_generation);
+        if live {
+            wake_stop.pending = Some(pending);
+        }
+    }
+    if let Some(guard) = wake_stop.handoff.take() {
+        let process_pending = process.wake_handoff_pending();
+        let live = now.is_none_or(|now| now < guard.deadline)
+            && process_pending
+            && process.wake_barge_in_authorized(host);
+        if live {
+            wake_stop.handoff = Some(guard);
+        } else if process_pending {
+            process.cancel_wake_handoff();
+        }
+    }
+}
+
+fn reconcile_wake_stop_report(
+    slot: &mut Slot,
+    windows: &ConversationWindows,
+    transition: WindowReportTransition,
+    now: Instant,
+) {
+    let Slot { host, process, wake_stop, .. } = slot;
+    let host = host.as_ref();
+    let confirmation = windows.aggregate().confirmation_pending;
+    let speaking = windows.speaking_roles();
+    let conflict = speaking.len() > 1;
+
+    if transition.cleared {
+        let role = transition.role;
+        let bound = wake_stop.pending.as_ref().is_some_and(|pending| pending.window == role)
+            || wake_stop
+                .handoff
+                .as_ref()
+                .is_some_and(|guard| guard.window == role);
+        if bound {
+            wake_stop.pending = None;
+            wake_stop.handoff = None;
+            process.invalidate_wake_playback(now);
+        }
+    } else if transition.started_new_playback() {
+        wake_stop.pending = None;
+        wake_stop.handoff = None;
+        process.invalidate_wake_playback(now);
+    }
+
+    if let Some(pending) = wake_stop.pending.take() {
+        let target_ok = windows
+            .wake_stop_target()
+            .is_some_and(|(role, identity)| role == pending.window && identity == pending.playback);
+        let valid = !confirmation
+            && !conflict
+            && now < pending.deadline
+            && target_ok
+            && process.wake_stop_worker_generation(host, &pending.notice)
+                == Some(pending.worker_generation);
+        if valid {
+            wake_stop.pending = Some(pending);
+        }
+    }
+
+    if let Some(guard) = wake_stop.handoff.take() {
+        let process_pending = process.wake_handoff_pending();
+        let report = windows.report(guard.window);
+        let identity_matches = report.is_some_and(|report| {
+            report.playback.as_ref() == Some(&guard.playback)
+        });
+        let phase_matches = match speaking.as_slice() {
+            [] => report.is_some_and(|report| !report.flags.speaking),
+            [role] => {
+                *role == guard.window
+                    && report.is_some_and(|report| {
+                        report.flags.speaking && !report.flags.confirmation_pending
+                    })
+            }
+            _ => false,
+        };
+        let valid = process_pending
+            && process.wake_barge_in_authorized(host)
+            && now < guard.deadline
+            && !confirmation
+            && !conflict
+            && identity_matches
+            && phase_matches;
+        if valid {
+            wake_stop.handoff = Some(guard);
+        } else if process_pending {
+            process.cancel_wake_handoff();
+        }
+    }
+}
+
+fn apply_report_reconcile(
+    state: &ModHostState,
+    windows: &ConversationWindows,
+    transition: WindowReportTransition,
+    now: Instant,
+) -> Result<bool, &'static str> {
+    let mut slot = state.inner.lock().map_err(|_| STORAGE)?;
+    reconcile_wake_stop_report(&mut slot, windows, transition, now);
+    let queued = slot.process.take_pending();
+    let intents = slot.process.take_intents();
+    Ok(enqueue(
+        &mut slot.events,
+        None,
+        queued,
+        intents,
+        Vec::new(),
+    ))
+}
+
+fn route_wake_stop(
+    inner: &Mutex<Slot>,
+    sink: &dyn InvalidationSink,
+    reports: &ConversationWindowsHandle,
+    notice: WakeBargeInNotice,
+    now: Instant,
+) {
+    let elected = {
+        let windows = match reports.lock() {
+            Ok(windows) => windows,
+            Err(_) => return,
+        };
+        let Some((role, playback)) = windows.wake_stop_target() else {
+            return;
+        };
+        let Some(target) = wake_stop_target_for(role) else {
+            return;
+        };
+        let mut guard = match inner.lock() {
+            Ok(slot) => slot,
+            Err(_) => return,
+        };
+        let Slot { host, process, wake_stop, events, .. } = &mut *guard;
+        prune_wake_stop(host.as_ref(), process, wake_stop, Some(now));
+        if wake_stop.pending.is_some() {
+            return;
+        }
+        let Some(worker_generation) =
+            process.wake_stop_worker_generation(host.as_ref(), &notice)
+        else {
+            return;
+        };
+        let Some(token) = next_wake_stop_token() else {
+            return;
+        };
+        let Some(deadline) = now.checked_add(WAKE_STOP_TIMEOUT) else {
+            return;
+        };
+        let event = WakeStopEvent {
+            token: token.clone(),
+            playback_generation: playback.generation,
+            playback_instance: playback.instance.clone(),
+        };
+        wake_stop.pending = Some(PendingWakeStop {
+            token,
+            window: role,
+            playback,
+            notice,
+            worker_generation,
+            deadline,
+        });
+        enqueue(
+            events,
+            None,
+            Vec::new(),
+            Vec::new(),
+            vec![(target, event)],
+        )
+    };
+    if elected {
+        drain(inner, sink);
+    }
 }
 
 /// One process operation under the slot lock, published only after the lock is
@@ -1101,12 +1789,13 @@ fn mutate_process<R>(
     operation: impl FnOnce(Option<&Host>, &mut ProcessRuntime, bool) -> R,
 ) -> Option<R> {
     let mut guard = inner.lock().ok()?;
-    let Slot { host, process, events, shutting_down, .. } = &mut *guard;
+    let Slot { host, process, wake_stop, events, shutting_down, .. } = &mut *guard;
     let shutting_down = *shutting_down;
     let result = operation(host.as_ref(), process, shutting_down);
+    prune_wake_stop(host.as_ref(), process, wake_stop, None);
     let queued = process.take_pending();
     let intents = process.take_intents();
-    let elected = enqueue(events, None, queued, intents);
+    let elected = enqueue(events, None, queued, intents, Vec::new());
     drop(guard);
     if elected {
         drain(inner, sink);
@@ -1122,10 +1811,16 @@ fn enqueue(
     revision: Option<u64>,
     queued: Vec<(String, ProcessView)>,
     intents: Vec<Intent>,
+    wake_stops: Vec<(WakeStopTarget, WakeStopEvent)>,
 ) -> bool {
     events.pending.extend(revision.map(Notification::Revision));
     events.pending.extend(queued.into_iter().map(|(id, view)| Notification::Process(id, view)));
     events.pending.extend(intents.into_iter().map(Notification::Intent));
+    events.pending.extend(
+        wake_stops
+            .into_iter()
+            .map(|(target, event)| Notification::WakeStop(target, event)),
+    );
     if events.draining {
         return false;
     }
@@ -1153,6 +1848,21 @@ fn drain(inner: &Mutex<Slot>, sink: &dyn InvalidationSink) {
                 Notification::Revision(revision) => sink.publish(revision),
                 Notification::Process(id, view) => sink.process(&id, view),
                 Notification::Intent(intent) => sink.intent(intent),
+                Notification::WakeStop(target, event) => {
+                    let token = event.token.clone();
+                    if !sink.wake_stop(target, event) {
+                        if let Ok(mut slot) = inner.lock() {
+                            if slot
+                                .wake_stop
+                                .pending
+                                .as_ref()
+                                .is_some_and(|pending| pending.token == token)
+                            {
+                                slot.wake_stop.pending = None;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1287,14 +1997,161 @@ pub(crate) fn companion_turn_boundary(
         .map_err(str::to_owned)
 }
 
-fn report_conversation_state(
+fn set_wake_barge_in_for(
     caller: Caller,
-    state: &ConversationState,
-    flags: ConversationFlags,
+    state: &ModHostState,
+    enabled: bool,
 ) -> Result<(), &'static str> {
     caller.require_main()?;
-    state.report(flags);
+    state.set_wake_barge_in(enabled);
     Ok(())
+}
+
+fn report_conversation_state(
+    caller: Caller,
+    reports: &ConversationReports,
+    conversation: &ConversationState,
+    flags: ConversationFlags,
+) -> Result<(), &'static str> {
+    reports.report(caller, conversation, flags)
+}
+
+pub(crate) fn attach_reports(state: &ModHostState, reports: &ConversationReports) {
+    if let Ok(mut attached) = state.wake_reports.lock() {
+        *attached = Some(Arc::clone(&reports.inner));
+    }
+}
+
+fn report_conversation_state_tracked(
+    caller: Caller,
+    reports: &ConversationReports,
+    conversation: &ConversationState,
+    state: &ModHostState,
+    flags: ConversationFlags,
+    generation: Option<u64>,
+    instance: Option<String>,
+    now: Instant,
+) -> Result<(), &'static str> {
+    let role = chat_role(caller.role)?;
+    let playback = ReportedPlayback::parse(generation, instance);
+    let (aggregate, drain) = {
+        let mut windows = reports.lock()?;
+        let transition = windows.update(role, flags, playback);
+        let drain = apply_report_reconcile(state, &windows, transition, now)?;
+        (windows.aggregate(), drain)
+    };
+    conversation.report(aggregate);
+    if drain {
+        state.flush();
+    }
+    Ok(())
+}
+
+fn acknowledge_wake_stop_at(
+    caller: &Caller,
+    reports: &ConversationReports,
+    state: &ModHostState,
+    token: &str,
+    now: Instant,
+) -> Result<(), &'static str> {
+    let role = chat_role(caller.role)?;
+    if token.is_empty() {
+        return Err(WAKE_STOP);
+    }
+    let (result, elected) = {
+        let windows = reports.lock()?;
+        let mut slot = state.inner.lock().map_err(|_| STORAGE)?;
+        let (pending_window, pending_playback, pending_notice, pending_generation, pending_deadline) = {
+            let Some(pending) = slot.wake_stop.pending.as_ref() else {
+                return Err(WAKE_STOP);
+            };
+            if pending.window != role {
+                return Err(UNAUTHORIZED);
+            }
+            if pending.token != token {
+                return Err(WAKE_STOP);
+            }
+            (
+                pending.window,
+                pending.playback.clone(),
+                pending.notice.clone(),
+                pending.worker_generation,
+                pending.deadline,
+            )
+        };
+        let report_ok = now < pending_deadline
+            && !windows.aggregate().confirmation_pending
+            && windows.wake_stop_target().is_some_and(|(target_role, identity)| {
+                target_role == pending_window && identity == pending_playback
+            })
+            && windows.report(role).is_some_and(|report| {
+                report.flags.speaking
+                    && !report.flags.confirmation_pending
+                    && report.playback.as_ref() == Some(&pending_playback)
+            });
+        let Slot { host, process, wake_stop, events, .. } = &mut *slot;
+        let worker_ok = report_ok
+            && process.wake_stop_worker_generation(host.as_ref(), &pending_notice)
+                == Some(pending_generation);
+        if !worker_ok {
+            wake_stop.pending = None;
+            return Err(WAKE_STOP);
+        }
+        let Some(deadline) = now.checked_add(WAKE_STOP_TIMEOUT) else {
+            wake_stop.pending = None;
+            return Err(WAKE_STOP);
+        };
+        let Some(pending) = wake_stop.pending.take() else {
+            return Err(WAKE_STOP);
+        };
+        let accepted = process.acknowledge_wake_barge_in(host.as_ref(), &pending.notice, now);
+        if accepted {
+            wake_stop.handoff = Some(WakeStopHandoffGuard {
+                window: pending.window,
+                playback: pending.playback,
+                notice: pending.notice,
+                worker_generation: pending.worker_generation,
+                deadline,
+            });
+        }
+        let queued = process.take_pending();
+        let intents = process.take_intents();
+        let elected = enqueue(events, None, queued, intents, Vec::new());
+        let result = if accepted { Ok(()) } else { Err(WAKE_STOP) };
+        (result, elected)
+    };
+    if elected {
+        state.flush();
+    }
+    result
+}
+
+fn clear_conversation_window_at(
+    label: &str,
+    reports: &ConversationReports,
+    conversation: &ConversationState,
+    state: &ModHostState,
+    now: Instant,
+) {
+    let Some(role) = label_role(label) else {
+        return;
+    };
+    let mut drain = false;
+    let aggregate = {
+        let mut windows = match reports.lock() {
+            Ok(windows) => windows,
+            Err(_) => return,
+        };
+        let transition = windows.clear(role);
+        if let Ok(elected) = apply_report_reconcile(state, &windows, transition, now) {
+            drain = elected;
+        }
+        windows.aggregate()
+    };
+    conversation.report(aggregate);
+    if drain {
+        state.flush();
+    }
 }
 
 #[tauri::command]
@@ -1302,50 +2159,271 @@ pub(crate) fn mod_host_conversation_state(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, ModHostState>,
     conversation: tauri::State<'_, ConversationState>,
+    reports: tauri::State<'_, ConversationReports>,
     speaking: bool,
     confirmation_pending: bool,
+    playback_generation: Option<u64>,
+    playback_instance: Option<String>,
 ) -> Result<(), String> {
     let caller = caller_for(&window, &state)?;
-    report_conversation_state(
+    report_conversation_state_tracked(
         caller,
+        &reports,
         &conversation,
+        &state,
         ConversationFlags {
             speaking,
             confirmation_pending,
         },
+        playback_generation,
+        playback_instance,
+        Instant::now(),
     )
     .map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_wake_stop_ack(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    reports: tauri::State<'_, ConversationReports>,
+    token: String,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    acknowledge_wake_stop_at(&caller, &reports, &state, &token, Instant::now())
+        .map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub(crate) fn mod_host_set_wake_barge_in(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, ModHostState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let caller = caller_for(&window, &state)?;
+    set_wake_barge_in_for(caller, &state, enabled).map_err(str::to_owned)
 }
 
 #[cfg(test)]
 mod conversation_access_tests {
     use super::*;
 
-    #[test]
-    fn only_the_authenticated_main_can_report_conversation_flags() {
+    fn local_caller(label: &str) -> Caller {
         let policy = OriginPolicy::for_tests(&["tauri://localhost"]);
         let local = Url::parse("tauri://localhost/app").unwrap();
+        Caller::from_parts(label, &local, &policy).unwrap()
+    }
+
+    fn flags(speaking: bool, confirmation_pending: bool) -> ConversationFlags {
+        ConversationFlags {
+            speaking,
+            confirmation_pending,
+        }
+    }
+
+    #[test]
+    fn main_and_overlay_can_report_authenticated_flags_while_others_are_denied() {
+        let policy = OriginPolicy::for_tests(&["tauri://localhost"]);
         let external = Url::parse("https://example.invalid/app").unwrap();
-        let flags = ConversationFlags {
-            speaking: true,
-            confirmation_pending: true,
-        };
+        let busy = flags(true, true);
         let state = ConversationState::default();
-        for label in ["overlay", "other"] {
-            let caller = Caller::from_parts(label, &local, &policy).unwrap();
+        let reports = ConversationReports::default();
+        for label in ["other", "popup"] {
             assert_eq!(
-                report_conversation_state(caller, &state, flags),
+                report_conversation_state(local_caller(label), &reports, &state, busy),
                 Err("E_UNAUTHORIZED")
             );
             assert_eq!(state.flags(), ConversationFlags::default());
         }
+        for label in ["main", "overlay"] {
+            assert_eq!(
+                Caller::from_parts(label, &external, &policy).err(),
+                Some("E_UNAUTHORIZED")
+            );
+        }
         assert_eq!(
-            Caller::from_parts("main", &external, &policy).err(),
-            Some("E_UNAUTHORIZED")
+            report_conversation_state(local_caller("main"), &reports, &state, busy),
+            Ok(())
         );
-        let main = Caller::from_parts("main", &local, &policy).unwrap();
-        assert_eq!(report_conversation_state(main, &state, flags), Ok(()));
-        assert_eq!(state.flags(), flags);
+        assert_eq!(state.flags(), busy);
+        assert_eq!(
+            report_conversation_state(local_caller("overlay"), &reports, &state, busy),
+            Ok(())
+        );
+        assert_eq!(state.flags(), busy);
+    }
+
+    #[test]
+    fn reports_aggregate_across_windows_without_one_clearing_the_other() {
+        let state = ConversationState::default();
+        let reports = ConversationReports::default();
+        report_conversation_state(local_caller("main"), &reports, &state, flags(true, false)).unwrap();
+        assert_eq!(state.flags(), flags(true, false));
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, false)).unwrap();
+        assert_eq!(state.flags(), flags(true, false), "overlay idle must not clear main speaking");
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, true)).unwrap();
+        assert_eq!(state.flags(), flags(true, true));
+        report_conversation_state(local_caller("main"), &reports, &state, flags(false, false)).unwrap();
+        assert_eq!(state.flags(), flags(false, true), "main idle must not clear overlay confirmation");
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, false)).unwrap();
+        assert_eq!(state.flags(), flags(false, false));
+    }
+
+    #[test]
+    fn clearing_a_destroyed_window_only_removes_its_own_busy_state() {
+        let state = ConversationState::default();
+        let reports = ConversationReports::default();
+        report_conversation_state(local_caller("main"), &reports, &state, flags(true, false)).unwrap();
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(false, true)).unwrap();
+        assert_eq!(state.flags(), flags(true, true));
+        reports.clear_window("overlay", &state);
+        assert_eq!(state.flags(), flags(true, false), "overlay cleanup keeps main busy");
+        reports.clear_window("main", &state);
+        assert_eq!(state.flags(), flags(false, false));
+        report_conversation_state(local_caller("overlay"), &reports, &state, flags(true, false)).unwrap();
+        reports.clear_window("main", &state);
+        assert_eq!(state.flags(), flags(true, false), "clearing main keeps overlay busy");
+        reports.clear_window("other", &state);
+        assert_eq!(state.flags(), flags(true, false), "unknown labels cannot clear tracked windows");
+        reports.clear_window("overlay", &state);
+        assert_eq!(state.flags(), flags(false, false));
+    }
+}
+
+#[cfg(test)]
+mod intent_routing_tests {
+    use super::{deliver_intent, intent_target, EventTarget, IntentTarget, WindowState};
+
+    fn window(visible: bool, minimized: bool, focused: bool) -> WindowState {
+        WindowState {
+            present: true,
+            visible,
+            minimized,
+            focused,
+        }
+    }
+
+    fn unavailable() -> WindowState {
+        WindowState::absent()
+    }
+
+    fn delivered(states: &[(WindowState, WindowState)]) -> Vec<(usize, IntentTarget)> {
+        let mut deliveries = Vec::new();
+        for (index, &(main, overlay)) in states.iter().enumerate() {
+            deliver_intent(main, overlay, index, |target, intent| {
+                deliveries.push((intent, target));
+            });
+        }
+        deliveries
+    }
+
+    #[test]
+    fn focused_visible_main_wins_when_both_windows_are_shown() {
+        assert_eq!(
+            intent_target(window(true, false, true), window(true, false, false)),
+            Some(IntentTarget::Main)
+        );
+        assert_eq!(
+            intent_target(window(true, false, false), window(true, false, true)),
+            Some(IntentTarget::Overlay)
+        );
+    }
+
+    #[test]
+    fn visible_overlay_without_focus_is_the_deliberate_fallback() {
+        assert_eq!(
+            intent_target(window(true, false, false), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+        assert_eq!(
+            intent_target(window(false, false, false), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+        assert_eq!(
+            intent_target(unavailable(), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+    }
+
+    #[test]
+    fn visible_main_receives_when_the_overlay_is_hidden_minimized_or_unavailable() {
+        for overlay in [
+            window(false, false, false),
+            window(true, true, false),
+            unavailable(),
+        ] {
+            assert_eq!(
+                intent_target(window(true, false, false), overlay),
+                Some(IntentTarget::Main)
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_or_minimized_main_is_the_single_delivery_fallback_without_an_eligible_overlay() {
+        assert_eq!(
+            intent_target(window(true, true, true), window(false, false, true)),
+            Some(IntentTarget::Main)
+        );
+        assert_eq!(
+            intent_target(window(false, false, true), window(true, true, true)),
+            Some(IntentTarget::Main)
+        );
+        assert_eq!(intent_target(unavailable(), unavailable()), None);
+        assert_eq!(
+            delivered(&[(window(false, false, false), window(false, false, false))]),
+            [(0, IntentTarget::Main)]
+        );
+        assert_eq!(
+            intent_target(window(true, false, false), window(true, true, true)),
+            Some(IntentTarget::Main)
+        );
+        assert_eq!(
+            intent_target(window(true, true, true), window(true, false, false)),
+            Some(IntentTarget::Overlay)
+        );
+    }
+
+    #[test]
+    fn switching_to_the_overlay_and_back_delivers_each_intent_exactly_once() {
+        let deliveries = delivered(&[
+            (window(true, false, true), window(false, false, false)),
+            (window(true, false, false), window(true, false, true)),
+            (window(true, false, false), window(true, false, true)),
+            (window(true, false, true), window(false, false, false)),
+        ]);
+        assert_eq!(
+            deliveries,
+            [
+                (0, IntentTarget::Main),
+                (1, IntentTarget::Overlay),
+                (2, IntentTarget::Overlay),
+                (3, IntentTarget::Main),
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_main_fallback_is_single_and_absent_main_receives_nothing() {
+        assert_eq!(intent_target(window(false, false, false), unavailable()), Some(IntentTarget::Main));
+        assert_eq!(intent_target(unavailable(), window(true, true, false)), None);
+        assert_eq!(
+            delivered(&[
+                (window(false, false, false), unavailable()),
+                (unavailable(), window(true, true, false)),
+            ]),
+            [(0, IntentTarget::Main)]
+        );
+        assert_eq!(IntentTarget::Main.label(), "main");
+        assert_eq!(IntentTarget::Overlay.label(), "overlay");
+        assert_eq!(
+            IntentTarget::Main.event_target(),
+            EventTarget::webview_window("main")
+        );
+        assert_eq!(
+            IntentTarget::Overlay.event_target(),
+            EventTarget::webview_window("overlay")
+        );
     }
 }
 
@@ -1739,6 +2817,7 @@ mod tests {
         revisions: std::sync::Mutex<Vec<u64>>,
         process: std::sync::Mutex<Vec<(String, ProcessView)>>,
         intents: std::sync::Mutex<Vec<Intent>>,
+        wake_stops: std::sync::Mutex<Vec<(WakeStopTarget, WakeStopEvent)>>,
         /// Pauses the next process publish until the test releases it, proving
         /// that no slot lock is held while a sink runs. `skip_next` lets one
         /// publish through first, so a test can park on a later event.
@@ -1755,6 +2834,7 @@ mod tests {
                 revisions: std::sync::Mutex::new(Vec::new()),
                 process: std::sync::Mutex::new(Vec::new()),
                 intents: std::sync::Mutex::new(Vec::new()),
+                wake_stops: std::sync::Mutex::new(Vec::new()),
                 pause: std::sync::atomic::AtomicBool::new(false),
                 skip_next: std::sync::atomic::AtomicBool::new(false),
                 pause_revision: std::sync::atomic::AtomicBool::new(false),
@@ -1784,10 +2864,15 @@ mod tests {
             self.intents.lock().unwrap().clone()
         }
 
+        fn wake_stops(&self) -> Vec<(WakeStopTarget, WakeStopEvent)> {
+            self.wake_stops.lock().unwrap().clone()
+        }
+
         fn clear(&self) {
             self.revisions.lock().unwrap().clear();
             self.process.lock().unwrap().clear();
             self.intents.lock().unwrap().clear();
+            self.wake_stops.lock().unwrap().clear();
         }
     }
 
@@ -1813,6 +2898,11 @@ mod tests {
 
         fn intent(&self, intent: Intent) {
             self.intents.lock().unwrap().push(intent);
+        }
+
+        fn wake_stop(&self, target: WakeStopTarget, event: WakeStopEvent) -> bool {
+            self.wake_stops.lock().unwrap().push((target, event));
+            true
         }
     }
 
@@ -6379,4 +7469,667 @@ mod tests {
         assert!(sink.revisions().is_empty() && sink.phases().is_empty() && sink.intents().is_empty());
     }
     // T5B_END
+
+    fn report_host_playback(
+        caller: Caller,
+        reports: &ConversationReports,
+        conversation: &ConversationState,
+        state: &ModHostState,
+        speaking: bool,
+        confirmation_pending: bool,
+        generation: Option<u64>,
+        instance: Option<&str>,
+    ) -> Result<(), &'static str> {
+        report_conversation_state_tracked(
+            caller,
+            reports,
+            conversation,
+            state,
+            ConversationFlags {
+                speaking,
+                confirmation_pending,
+            },
+            generation,
+            instance.map(str::to_owned),
+            Instant::now(),
+        )
+    }
+
+    #[test]
+    fn wake_stop_playback_identity_validation_rejects_missing_and_invalid_values() {
+        let valid = PlaybackIdentity::parse(Some(1), Some("mount-a".into())).unwrap();
+        assert_eq!((valid.generation, valid.instance.as_str()), (1, "mount-a"));
+        assert!(PlaybackIdentity::parse(
+            Some(2),
+            Some("4f0a8c1e-2f34-4d8a-9b0a-0123456789ab".into())
+        )
+        .is_some());
+        for (generation, instance) in [
+            (None, Some("mount-a".to_owned())),
+            (Some(1), None),
+            (Some(0), Some("mount-a".to_owned())),
+            (Some(1), Some(String::new())),
+            (Some(1), Some("has space".to_owned())),
+            (Some(1), Some("line\nbreak".to_owned())),
+            (Some(1), Some("non-ascii-\u{e9}".to_owned())),
+            (Some(1), Some("x".repeat(129))),
+        ] {
+            let label = format!("{generation:?} / {instance:?}");
+            assert!(PlaybackIdentity::parse(generation, instance).is_none(), "{label}");
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const WAKE_HOST_ID: &str = "modora.wake";
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    struct WakeHost {
+        state: Arc<ModHostState>,
+        sink: Arc<RecordingSink>,
+        worker: Arc<TestWorker>,
+        reports: ConversationReports,
+        conversation: ConversationState,
+        _temp: tempfile::TempDir,
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    impl WakeHost {
+        fn new(mode: &'static str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source");
+            fs::create_dir_all(source.join("bin")).unwrap();
+            let entry = source.join("bin/worker");
+            fs::write(&entry, b"fixture worker").unwrap();
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+            let bytes = serde_json::to_vec(&json!({
+                "schemaVersion": 2, "kind": "process", "id": WAKE_HOST_ID,
+                "version": "1.0.0", "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+                "entry": "bin/worker",
+                "platforms": [{"os": "linux", "arch": std::env::consts::ARCH,
+                    "digest": sha256(b"fixture worker")}],
+                "capabilities": ["audio.frames", "status.publish", "conversation.intent"],
+                "settings": {},
+            }))
+            .unwrap();
+            let path = source.join("mod.json");
+            fs::write(&path, &bytes).unwrap();
+            let (state, sink) = start(&temp.path().join("host"));
+            let installed = install_fixture(&state, &path, &bytes, 0);
+            state.activate(&main_caller(), WAKE_HOST_ID, installed).unwrap();
+            let worker = state.with_process(|runtime| {
+                runtime.inject_fixture_for(
+                    WAKE_HOST_ID,
+                    move |_| mode,
+                    &["status.publish", "conversation.intent"],
+                )
+            });
+            let conversation = ConversationState::default();
+            let reports = ConversationReports::default();
+            attach_reports(&state, &reports);
+            attach_conversation(&state, &conversation);
+            Self {
+                state,
+                sink,
+                worker,
+                reports,
+                conversation,
+                _temp: temp,
+            }
+        }
+
+        fn enabled(mode: &'static str) -> Self {
+            let host = Self::new(mode);
+            host.state.set_wake_barge_in(true);
+            host
+        }
+
+        fn report(
+            &self,
+            label: &str,
+            speaking: bool,
+            confirmation_pending: bool,
+            generation: Option<u64>,
+            instance: Option<&str>,
+        ) {
+            report_host_playback(
+                caller(label),
+                &self.reports,
+                &self.conversation,
+                &self.state,
+                speaking,
+                confirmation_pending,
+                generation,
+                instance,
+            )
+            .unwrap();
+        }
+
+        fn ack(&self, label: &str, token: &str, now: Instant) -> Result<(), &'static str> {
+            acknowledge_wake_stop_at(
+                &caller(label),
+                &self.reports,
+                &self.state,
+                token,
+                now,
+            )
+        }
+
+        fn ack_now(&self, label: &str, token: &str) -> Result<(), &'static str> {
+            self.ack(label, token, Instant::now())
+        }
+
+        fn clear(&self, label: &str) {
+            clear_conversation_window_at(
+                label,
+                &self.reports,
+                &self.conversation,
+                &self.state,
+                Instant::now(),
+            );
+        }
+
+        fn start(&self) {
+            self.state.process_start(&main_caller(), WAKE_HOST_ID).unwrap();
+        }
+
+        fn stop(&self) {
+            self.state.process_stop(&main_caller(), WAKE_HOST_ID).unwrap();
+            self.worker.assert_reaped();
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.worker.data().join(name).exists()
+        }
+
+        fn text(&self, name: &str) -> String {
+            fs::read_to_string(self.worker.data().join(name)).unwrap()
+        }
+
+        fn until(&self, message: &str, mut ready: impl FnMut(&Self) -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                self.state.advance_process(Instant::now());
+                if ready(self) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "{message}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn quiet(&self, count: usize) {
+            for _ in 0..count {
+                self.state.advance_process(Instant::now());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        fn wait_file(&self, name: &str, message: &str) {
+            self.until(message, |host| host.has(name));
+        }
+
+        fn wait_event(&self) -> (WakeStopTarget, WakeStopEvent) {
+            self.until("wake-stop was not routed", |host| {
+                !host.sink.wake_stops().is_empty()
+            });
+            self.sink.wake_stops()[0].clone()
+        }
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wait_until(state: &ModHostState, message: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            state.advance_process(Instant::now());
+            if ready() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{message}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_routes_to_the_single_speaking_window_without_focus() {
+        for (label, target) in [
+            ("main", WakeStopTarget::Main),
+            ("overlay", WakeStopTarget::Overlay),
+        ] {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report(label, true, false, Some(1), Some("mount-a"));
+            host.start();
+            host.wait_event();
+            host.quiet(4);
+            let stops = host.sink.wake_stops();
+            assert_eq!(stops.len(), 1, "{label}");
+            let (got_target, event) = stops[0].clone();
+            assert_eq!(got_target, target, "{label}");
+            assert_eq!(
+                serde_json::to_value(&event).unwrap(),
+                json!({
+                    "token": event.token,
+                    "playbackGeneration": 1,
+                    "playbackInstance": "mount-a",
+                })
+            );
+            assert!(!event.token.is_empty());
+            assert_ne!(event.token, WAKE_HOST_ID);
+            assert!(!event.token.contains("mount-a"));
+            assert_eq!(host.text("wake-granted"), "1");
+            assert_eq!(host.text("wake-emitted"), "1");
+            assert!(!host.has("capture-received"));
+            host.stop();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_default_off_and_missing_or_invalid_identity_are_not_eligible() {
+        // Default-off gate: ordinary speaking never routes a wake stop.
+        let host = WakeHost::new("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        host.quiet(12);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("wake-granted"));
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        for (generation, instance) in [
+            (None, None),
+            (Some(1), None),
+            (None, Some("mount-a")),
+            (Some(0), Some("mount-a")),
+            (Some(1), Some("")),
+            (Some(1), Some("has space")),
+            (Some(1), Some("non-ascii-\u{e9}")),
+        ] {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, generation, instance);
+            host.start();
+            host.wait_file("wake-emitted", "fixture never emitted its wake");
+            host.quiet(6);
+            assert!(
+                host.sink.wake_stops().is_empty(),
+                "{generation:?} / {instance:?}"
+            );
+            assert!(!host.has("capture-received"));
+            assert!(host.sink.intents().is_empty());
+            assert_eq!(host.ack_now("main", "wake-stop-1"), Err("E_WAKE_STOP"));
+            host.stop();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_ambiguous_owner_and_pending_confirmation_fail_closed() {
+        // Both trusted chat windows reporting playback is ambiguous.
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, false, Some(1), Some("main-instance"));
+        host.report("overlay", true, false, Some(1), Some("overlay-instance"));
+        host.start();
+        host.wait_file("wake-emitted", "fixture never emitted its wake");
+        host.quiet(6);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        // Pending confirmation before playback never admits wake-only.
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, true, Some(1), Some("mount-a"));
+        host.start();
+        host.quiet(10);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("wake-granted"));
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        // Confirmation or a conflicting owner invalidates an already routed notice.
+        for case in ["confirmation", "conflict"] {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, Some(1), Some("mount-a"));
+            host.start();
+            let (_, event) = host.wait_event();
+            if case == "confirmation" {
+                host.report("main", true, true, Some(1), Some("mount-a"));
+            } else {
+                host.report("overlay", true, false, Some(1), Some("overlay-instance"));
+            }
+            assert_eq!(
+                host.ack_now("main", &event.token),
+                Err("E_WAKE_STOP"),
+                "{case}"
+            );
+            host.quiet(4);
+            assert!(!host.has("capture-received"), "{case}");
+            assert!(host.sink.intents().is_empty(), "{case}");
+            host.stop();
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_ack_is_window_authenticated_one_shot_and_preserves_speaking() {
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        let (_, event) = host.wait_event();
+        let token = event.token.clone();
+        // A duplicate identical report is idempotent and keeps the pending token.
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.quiet(2);
+        assert_eq!(host.sink.wake_stops().len(), 1);
+        let now = Instant::now();
+        assert_eq!(host.ack("overlay", &token, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(host.ack("popup", &token, now), Err("E_UNAUTHORIZED"));
+        assert_eq!(host.ack("main", "", now), Err("E_WAKE_STOP"));
+        assert_eq!(host.ack("main", "stale-token", now), Err("E_WAKE_STOP"));
+        assert!(!host.has("lease-revoked"));
+        assert!(!host.has("capture-received"));
+
+        assert_eq!(host.ack("main", &token, now), Ok(()));
+        assert_eq!(host.ack("main", &token, now), Err("E_WAKE_STOP"));
+        assert_eq!(
+            host.conversation.flags(),
+            ConversationFlags {
+                speaking: true,
+                confirmation_pending: false
+            },
+            "ack must preserve speaking until the trusted stop report"
+        );
+        host.wait_file("lease-revoked", "TTS revoke never reached the worker");
+        host.quiet(6);
+        assert_eq!(host.text("wake-granted"), "1");
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        assert_eq!(host.conversation.flags().speaking, true);
+
+        host.report("main", false, false, None, None);
+        host.wait_file("capture-received", "handoff did not capture the fresh epoch");
+        host.until("accepted intent was not published", |host| {
+            !host.sink.intents().is_empty()
+        });
+        host.quiet(4);
+        let intents = host.sink.intents();
+        assert_eq!(intents.len(), 1);
+        assert_eq!(
+            (
+                intents[0].mod_id.as_str(),
+                intents[0].lease,
+                intents[0].text.as_str()
+            ),
+            (WAKE_HOST_ID, 2, "  wake capture  ")
+        );
+        assert_eq!(host.text("capture-received"), "2");
+        assert_eq!(host.text("capture-count"), "1");
+        assert_eq!(host.text("wake-granted"), "2");
+        assert_eq!(host.text("wake-emitted"), "1");
+        assert_eq!(host.sink.wake_stops().len(), 1);
+        assert_eq!(host.ack_now("main", &token), Err("E_WAKE_STOP"));
+        host.stop();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_pending_is_invalidated_by_new_generation_expiry_clear_and_worker_loss() {
+        let armed = || {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, Some(1), Some("mount-a"));
+            host.start();
+            let (_, event) = host.wait_event();
+            (host, event)
+        };
+
+        // True -> true playback identity change invalidates the pending notice.
+        let (host, event) = armed();
+        host.report("main", true, false, Some(2), Some("mount-a"));
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.wait_file(
+            "lease-revoked",
+            "new playback did not revoke the old wake-only epoch",
+        );
+        host.report("main", false, false, None, None);
+        host.quiet(8);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+
+        // Stopping the wake worker clears the pending token.
+        let (host, event) = armed();
+        host.stop();
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        assert!(!host.has("capture-received"));
+
+        // Registry invalidation (deactivation) also fences and clears the pending token.
+        let (host, event) = armed();
+        let revision = host.state.snapshot(&main_caller()).unwrap().revision;
+        host.state
+            .deactivate(&main_caller(), WAKE_HOST_ID, revision)
+            .unwrap();
+        host.worker.assert_reaped();
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        assert!(!host.has("capture-received"));
+
+        // Destroying the reporting window clears the pending token.
+        let (host, event) = armed();
+        host.clear("main");
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.quiet(4);
+        assert!(!host.has("capture-received"));
+        host.stop();
+
+        // Expiry bounds the one-shot acknowledgment before any T3 handoff.
+        let (host, event) = armed();
+        let expired = Instant::now()
+            + crate::mod_host::process::broker::WAKE_HANDOFF_TIMEOUT
+            + Duration::from_secs(1);
+        assert_eq!(host.ack("main", &event.token, expired), Err("E_WAKE_STOP"));
+        host.quiet(4);
+        assert!(!host.has("lease-revoked"));
+        assert!(!host.has("capture-received"));
+        host.stop();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_handoff_is_invalidated_by_new_playback_conflict_and_clear() {
+        let armed = || {
+            let host = WakeHost::enabled("wake-handoff");
+            host.report("main", true, false, Some(1), Some("mount-a"));
+            host.start();
+            let (_, event) = host.wait_event();
+            (host, event)
+        };
+        let acked = || {
+            let (host, event) = armed();
+            assert_eq!(host.ack_now("main", &event.token), Ok(()));
+            (host, event)
+        };
+
+        // A true -> true playback change while the old revoke is still finishing.
+        let (host, event) = acked();
+        host.report("main", true, false, Some(2), Some("mount-a"));
+        host.report("main", false, false, None, None);
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.stop();
+
+        // A new playback after the suspend/handoff state is already materialized.
+        let (host, _) = acked();
+        host.wait_file("lease-revoked", "TTS revoke never reached the worker");
+        host.quiet(4);
+        host.report("main", true, false, Some(2), Some("mount-a"));
+        host.report("main", false, false, None, None);
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+
+        // A conflicting speaking owner cancels the accepted handoff.
+        let (host, _) = acked();
+        host.report("overlay", true, false, Some(1), Some("overlay-instance"));
+        host.report("main", false, false, None, None);
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+
+        // Closing the target window cancels the accepted handoff.
+        let (host, _) = acked();
+        host.clear("main");
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_reload_identity_change_on_stop_cancels_accepted_handoff() {
+        let host = WakeHost::enabled("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        let (_, event) = host.wait_event();
+        assert_eq!(host.ack_now("main", &event.token), Ok(()));
+        // A reloaded/mounted window reports idle with a new playback identity.
+        host.report("main", false, false, Some(1), Some("mount-b"));
+        host.quiet(10);
+        assert!(!host.has("capture-received"));
+        assert!(host.sink.intents().is_empty());
+        host.stop();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_stop_legacy_conversation_reporting_dedupe_and_routing_are_unchanged() {
+        let (_process, state, sink, worker) = conversation_fixture("conversation");
+        let conversation = ConversationState::default();
+        let reports = ConversationReports::default();
+        attach_reports(&state, &reports);
+        attach_conversation(&state, &conversation);
+        let report = |label: &str, speaking: bool, confirmation_pending: bool| {
+            report_host_playback(
+                caller(label),
+                &reports,
+                &conversation,
+                &state,
+                speaking,
+                confirmation_pending,
+                None,
+                None,
+            )
+            .unwrap();
+        };
+        state.process_start(&main_caller(), "fixture.worker").unwrap();
+        wait_until(&state, "first ordinary intent never arrived", || {
+            sink.intents().len() >= 1
+        });
+        // Legacy flags without playback identity still suspend and fence TTS.
+        report("main", true, false);
+        state.advance_process(Instant::now());
+        state.with_process(|runtime| runtime.ping("fixture.worker", 1));
+        wait_until(&state, "legacy TTS suspension never settled", || {
+            state.process_status(&main_caller()).unwrap().processes[0]
+                .process
+                .mic
+                == "tts-suspended"
+        });
+        assert_eq!(sink.intents().len(), 1);
+        assert!(sink.wake_stops().is_empty());
+        // An idle report from the other window does not clear the speaking slot.
+        report("overlay", false, false);
+        assert!(conversation.flags().speaking);
+        report("main", false, false);
+        wait_until(&state, "ordinary routing did not resume", || {
+            sink.intents().len() >= 2
+        });
+        assert_eq!(
+            sink.intents()
+                .iter()
+                .map(|intent| (intent.lease, intent.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(1, "  synthetic transcript  "), (2, "  synthetic transcript  ")]
+        );
+        assert!(sink.wake_stops().is_empty());
+        state.process_stop(&main_caller(), "fixture.worker").unwrap();
+        worker.assert_reaped();
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn wake_barge_in_command_is_default_off_main_only_and_clears_when_disabled() {
+        fn gate_open(state: &ModHostState) -> bool {
+            state
+                .read(|host, process| Ok(process.wake_barge_in_authorized(Some(host))))
+                .unwrap()
+        }
+
+        // Default stays off: speaking playback never routes a wake stop until a trusted command.
+        let host = WakeHost::new("wake-handoff");
+        host.report("main", true, false, Some(1), Some("mount-a"));
+        host.start();
+        host.quiet(8);
+        assert!(host.sink.wake_stops().is_empty());
+        assert!(!host.has("wake-granted"));
+        assert!(!gate_open(&host.state));
+
+        // Non-main window labels are rejected before the gate can change.
+        for label in ["popup", "overlay"] {
+            assert_eq!(
+                set_wake_barge_in_for(caller(label), &host.state, true),
+                Err("E_UNAUTHORIZED"),
+                "{label}"
+            );
+        }
+        host.quiet(8);
+        assert!(!gate_open(&host.state));
+        assert!(host.sink.wake_stops().is_empty());
+
+        // The authoritative main caller enables the gate and the speaking window routes.
+        assert_eq!(
+            set_wake_barge_in_for(caller("main"), &host.state, true),
+            Ok(())
+        );
+        let (target, event) = host.wait_event();
+        assert_eq!(target, WakeStopTarget::Main);
+        assert!(gate_open(&host.state));
+
+        // Non-main callers cannot disable the open gate either.
+        assert_eq!(
+            set_wake_barge_in_for(caller("overlay"), &host.state, false),
+            Err("E_UNAUTHORIZED")
+        );
+        assert!(gate_open(&host.state));
+
+        // Main disabling takes effect immediately and clears the pending stop.
+        assert_eq!(
+            set_wake_barge_in_for(caller("main"), &host.state, false),
+            Ok(())
+        );
+        assert!(!gate_open(&host.state));
+        assert_eq!(host.ack_now("main", &event.token), Err("E_WAKE_STOP"));
+        host.stop();
+
+        // Overlay cannot change the gate, while a main-enabled gate still routes overlay playback.
+        let overlay = WakeHost::new("wake-handoff");
+        assert_eq!(
+            set_wake_barge_in_for(caller("overlay"), &overlay.state, true),
+            Err("E_UNAUTHORIZED")
+        );
+        assert!(!gate_open(&overlay.state));
+        assert_eq!(
+            set_wake_barge_in_for(caller("main"), &overlay.state, true),
+            Ok(())
+        );
+        overlay.report("overlay", true, false, Some(1), Some("mount-a"));
+        overlay.start();
+        let (target, event) = overlay.wait_event();
+        assert_eq!(target, WakeStopTarget::Overlay);
+        assert_eq!(overlay.ack_now("overlay", &event.token), Ok(()));
+        overlay.stop();
+    }
 }

@@ -902,7 +902,7 @@ test('does not split decimals, versions, domains or abbreviations', () => {
 	assert.deepEqual(spokenTexts(['The price is 3.5 dollars today.']), ['The price is 3.5 dollars today.']);
 	assert.deepEqual(spokenTexts(['The price is 3', '.5 dollars today.']), ['The price is 3.5 dollars today.']);
 	assert.deepEqual(spokenTexts(['Update to version 0.21.2 now.']), ['Update to version 0.21.2 now.']);
-	assert.deepEqual(spokenTexts(['Visit utsuwa.ai for details.']), ['Visit utsuwa.ai for details.']);
+	assert.deepEqual(spokenTexts(['Visit modora.dev for details.']), ['Visit modora.dev for details.']);
 	assert.deepEqual(spokenTexts(['Fruit, e.g. apples, is good.']), ['Fruit, e.g.', 'apples, is good.']);
 	assert.deepEqual(spokenTexts(['Well... maybe later.']), ['Well...', 'maybe later.']);
 });

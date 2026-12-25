@@ -5,7 +5,7 @@ test('app dialogs trap focus, close with Escape, and nested photos leave the boa
 	test.setTimeout(90_000);
 	await openApp(page);
 	await page.getByRole('button', { name: 'App info', exact: true }).click();
-	const about = page.getByRole('dialog', { name: 'About Utsuwa', exact: true });
+	const about = page.getByRole('dialog', { name: 'About Modora', exact: true });
 	await expect(about).toBeVisible();
 	await expect(about.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
 	// Safari uses Option+Tab to include links in sequential keyboard navigation.

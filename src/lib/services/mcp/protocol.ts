@@ -7,7 +7,7 @@ import type { McpAuth, McpServerError, McpToolImage } from '$lib/types/mcp';
 import { isRasterImageMimeType } from '../../utils/image-mime.ts';
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
-export const MCP_CLIENT_NAME = 'utsuwa';
+export const MCP_CLIENT_NAME = 'modora';
 export const MCP_CLIENT_VERSION = '1.0.0';
 
 let rpcIdCounter = 1;

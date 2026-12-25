@@ -355,7 +355,7 @@ export class StreamingSpeechBuffer {
 		}
 
 		// Emit up to the first sentence boundary so TTS can start immediately.
-		// A "." needs whitespace after it so "3.5", "0.21.2" and "utsuwa.ai"
+		// A "." needs whitespace after it so "3.5", "0.21.2" and "modora.dev"
 		// stay whole; a "." ending the buffer waits for the next chunk or flush.
 		const sentenceEnd = /[.!?…]*[!?…]\s*|\.+\s+|[。！？]\s*/;
 		const m = sentenceEnd.exec(text);

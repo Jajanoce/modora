@@ -256,7 +256,7 @@ test('a screens mod lazily loads its declared screen and marks the selected reco
 	const selected = rows.filter({ hasText: 'Beta' });
 	await expect(selected).toHaveAttribute('aria-current', 'true');
 	const marker = selected.locator('span');
-	await expect(marker).toHaveClass('ui-badge');
+	await expect(marker).toHaveClass(/(?:^|\s)ui-badge(?:\s|$)/);
 	await expect(marker).toHaveText('Selected');
 	await expect(selected).toContainText('Beta Selected');
 	await expect(rows.filter({ hasText: 'Alpha' })).not.toHaveAttribute('aria-current', 'true');
@@ -673,7 +673,7 @@ test('Delete requires a two-step confirmation before removing the record', async
 	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
 	const prompt = card.getByText('Delete Alpha?', { exact: true });
 	await expect(prompt).toBeVisible();
-	await expect(prompt).toHaveClass('hint');
+	await expect(prompt).toHaveClass(/(?:^|\s)hint(?:\s|$)/);
 	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toBeVisible();
 	expect(await screenWrites(page)).toEqual([]);
 	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
