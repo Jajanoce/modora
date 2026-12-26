@@ -378,6 +378,39 @@ test('accepted turn snapshots finish while deactivation and special invalidation
 	expect(await storage()).toBe(beforeStorage);
 });
 
+test('v4 profile manager id-set record values project idle, gesture and poses roles', async ({ page }) => {
+	const { companion } = JSON.parse(readFileSync(new URL('./fixtures/v4-profile-manager.json', import.meta.url), 'utf8')) as { companion: Record<string, string> };
+	await installCompanionStub(page);
+	await openApp(page);
+	const values = {
+		'display-name': 'Aki', 'character-brief': 'Calm', 'voice-id': 'alloy-voice', 'avatar-id': 'default-vita',
+		'idle-set': ['idle_2', 'idle_3'], 'thinking-clip': 'vrma_02', 'gesture-set': ['vrma_02', 'vrma_05'],
+		'photo-poses': ['wave', 'rest'], enabled: true,
+	};
+	const idSetRoles = ['animations.idle', 'animations.gesture', 'poses'];
+	const roles = Object.fromEntries(Object.entries(companion).map(([role, field]) => {
+		const raw = values[field as keyof typeof values];
+		return [role, idSetRoles.includes(role) ? (Array.isArray(raw) ? raw : []) : (typeof raw === 'string' && raw.trim() ? raw : null)];
+	}));
+	await page.evaluate(([revision, value]) => {
+		(window as unknown as { companionStub: AvatarStub }).companionStub.set(revision, value, false);
+	}, [2, roles] as const);
+	await expect.poll(async () => companionState(page)).toEqual({ revision: 2, roles, warnings: [] });
+	const projected = () => page.evaluate(async () => {
+		const paths = ['/src/lib/stores/mod-host.svelte.ts', '/src/lib/stores/vrm.svelte.ts', '/src/lib/stores/animation-library.svelte.ts'];
+		const [{ modHostStore }, { vrmStore }, { animationLibraryStore }] = await Promise.all(paths.map((path) => import(/* @vite-ignore */ path)));
+		return {
+			revision: modHostStore.companionView?.revision ?? null,
+			roles: modHostStore.companionView?.roles ?? null,
+			ready: animationLibraryStore.isReady,
+			idle: [...vrmStore.idleAnimationUrls],
+		};
+	});
+	await expect.poll(async () => projected()).toMatchObject({
+		revision: 2, roles, ready: true, idle: ['/animations/idle_2.vrma', '/animations/idle_3.vrma'],
+	});
+});
+
 test('both v4 fixture layouts render absent, unset and unresolved views without writing global storage', async ({ page }) => {
 	const layouts = ['v4-profile-manager.json', 'v4-persona-studio.json'].map((name) => ({
 		name, companion: (JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')) as { companion: Record<string, string> }).companion

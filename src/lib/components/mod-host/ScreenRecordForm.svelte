@@ -4,12 +4,14 @@
 	import {
 		classifyScreenIssues,
 		screenFormToValues,
+		screenIdSetIssues,
 		screenValuesIssues,
 		utf8ByteLength,
 		type ScreenFieldIssue,
 		type ScreenFormState,
+		type ScreenIdSetIssueReason,
 	} from '$lib/services/mod-host/screens';
-	import type { ScreenField } from '$lib/services/mod-host/types';
+	import type { ScreenField, ScreenIdSetField } from '$lib/services/mod-host/types';
 	import * as m from '$lib/paraglide/messages';
 
 	interface Props {
@@ -21,8 +23,11 @@
 		cancel: () => void;
 	}
 	let { fields, initial, pending, error, save, cancel }: Props = $props();
+	const uid = $props.id();
 	let raw = $state<ScreenFormState>(untrack(() => ({ ...initial })));
+	let typed = $state<Record<string, string>>({});
 	let issues = $state<Record<string, ScreenFieldIssue>>({});
+	let idSetIssues = $state<Record<string, ScreenIdSetIssueReason>>({});
 	let unknownIssue = $state(false);
 
 	function textValue(id: string): string {
@@ -30,13 +35,81 @@
 		return typeof value === 'string' ? value : '';
 	}
 
-	function setValue(id: string, value: string | boolean) {
+	function idSetValue(id: string): string[] {
+		const value = raw[id];
+		return Array.isArray(value) ? value : [];
+	}
+
+	function idSetInputId(id: string): string {
+		return `${uid}-id-set-${id}`;
+	}
+
+	function focusIdSetInput(id: string) {
+		if (typeof document === 'undefined') return;
+		(document.getElementById(idSetInputId(id)) as HTMLInputElement | null)?.focus();
+	}
+
+	function clearIdSetIssue(id: string) {
+		if (!Object.hasOwn(idSetIssues, id)) return;
+		const next = { ...idSetIssues };
+		delete next[id];
+		idSetIssues = next;
+	}
+
+	function setValue(id: string, value: string | boolean | string[]) {
 		raw = { ...raw, [id]: value };
 		unknownIssue = false;
 		if (Object.hasOwn(issues, id)) {
 			const next = { ...issues };
 			delete next[id];
 			issues = next;
+		}
+	}
+
+	function typeIdSet(id: string, value: string) {
+		typed = { ...typed, [id]: value };
+		clearIdSetIssue(id);
+	}
+
+	function addIdSetItem(field: ScreenIdSetField) {
+		if (pending) return;
+		const items = idSetValue(field.id);
+		const candidate = typed[field.id] ?? '';
+		const found = screenIdSetIssues([...items, candidate], field);
+		const itemIssue = found.find((entry) => entry.index === items.length);
+		const reason: ScreenIdSetIssueReason | undefined = found.some((entry) => entry.reason === 'bounds')
+			? 'bounds'
+			: itemIssue?.reason
+				?? (found.some((entry) => entry.reason === 'too-many')
+					? 'too-many'
+					: found.find((entry) => entry.index !== undefined)?.reason ?? found[0]?.reason);
+		if (reason) {
+			idSetIssues = { ...idSetIssues, [field.id]: reason };
+			focusIdSetInput(field.id);
+			return;
+		}
+		clearIdSetIssue(field.id);
+		typed = { ...typed, [field.id]: '' };
+		setValue(field.id, [...items, candidate]);
+		focusIdSetInput(field.id);
+	}
+
+	function removeIdSetItem(field: ScreenIdSetField, index: number) {
+		if (pending) return;
+		clearIdSetIssue(field.id);
+		setValue(field.id, idSetValue(field.id).filter((_, itemIndex) => itemIndex !== index));
+		focusIdSetInput(field.id);
+	}
+
+	function idSetErrorMessage(reason: ScreenIdSetIssueReason | undefined, field: ScreenIdSetField): string {
+		switch (reason) {
+			case 'empty': return m.mod_host_screen_id_set_error_empty();
+			case 'too-many': return m.mod_host_screen_id_set_error_max({ max: field.maxItems });
+			case 'too-long': return m.mod_host_screen_id_set_error_length({ max: field.maxItemLength });
+			case 'duplicate': return m.mod_host_screen_id_set_error_duplicate();
+			case 'bounds': return m[modHostErrorMessageKey('E_SCHEMA')]();
+			case undefined: return '';
+			default: return m.mod_host_screen_id_set_error_invalid();
 		}
 	}
 
@@ -66,6 +139,42 @@
 							onchange={(event) => setValue(field.id, event.currentTarget.checked)} disabled={pending}
 							aria-invalid={issue ? 'true' : undefined} />
 					</label>
+				{:else if field.type === 'id-set'}
+					<div class="ai-field id-set-field">
+						<label class="settings-label" for={idSetInputId(field.id)}>{field.label}</label>
+						<div class="id-set-control" role="group" aria-label={field.label}>
+							{#if idSetValue(field.id).length > 0}
+								<ul class="id-set-chips">
+									{#each idSetValue(field.id) as item, index (`${index}-${item}`)}
+										<li class="id-set-chip">
+											<span>{item}</span>
+											<button type="button" class="id-set-remove" aria-label={m.mod_host_screen_id_set_remove({ item })}
+												disabled={pending} onclick={() => removeIdSetItem(field, index)}>×</button>
+										</li>
+									{/each}
+								</ul>
+							{/if}
+							<div class="id-set-row">
+								<input id={idSetInputId(field.id)} type="text" class="settings-field" name={`${field.id}-new`}
+									value={typed[field.id] ?? ''} autocomplete="off" spellcheck="false"
+									oninput={(event) => typeIdSet(field.id, event.currentTarget.value)}
+									onkeydown={(event) => {
+										if (event.key === 'Enter' && !event.isComposing) {
+											event.preventDefault();
+											addIdSetItem(field);
+										}
+									}}
+									disabled={pending}
+									aria-invalid={idSetIssues[field.id] || issue ? 'true' : undefined} />
+								<button type="button" class="btn btn-sm btn-secondary" disabled={pending}
+									onclick={() => addIdSetItem(field)}>{m.mod_host_screen_id_set_add()}</button>
+							</div>
+							<span class="hint id-set-count">{m.mod_host_screen_id_set_count({ count: idSetValue(field.id).length, max: field.maxItems })}</span>
+							{#if idSetIssues[field.id]}
+								<p role="alert">{idSetErrorMessage(idSetIssues[field.id], field)}</p>
+							{/if}
+						</div>
+					</div>
 				{:else}
 					<label class="ai-field">
 						<span class="settings-label">{field.label}</span>
@@ -117,4 +226,15 @@
 	.hint { margin: 0; color: var(--text-secondary); }
 	p[role='alert'] { margin: 0; font-size: 13px; color: var(--color-error); }
 	.form-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+	.id-set-control { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+	.id-set-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; }
+	.id-set-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-secondary); font-size: 13px; color: var(--text-primary); }
+	.id-set-remove { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--text-secondary); font-size: 15px; line-height: 1; cursor: pointer; }
+	.id-set-remove:hover:not(:disabled) { color: var(--color-error); background: color-mix(in srgb, var(--color-error) 12%, transparent); }
+	.id-set-remove:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+	.id-set-remove:disabled { opacity: 0.5; cursor: not-allowed; }
+	.id-set-row { display: flex; gap: 8px; align-items: center; }
+	.id-set-row .settings-field { flex: 1; min-width: 0; }
+	.id-set-row .btn { flex-shrink: 0; }
+	.id-set-count { align-self: flex-start; }
 </style>

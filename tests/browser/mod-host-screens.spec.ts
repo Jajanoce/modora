@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Locator } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { openApp, waitForHydration } from './helpers';
 
 type ScreenRecord = { id: string; values: Record<string, unknown> };
@@ -7,9 +8,26 @@ type FieldStub =
 	| { type: 'boolean'; id: string; label: string; required: boolean; default: boolean }
 	| { type: 'integer'; id: string; label: string; required: boolean; min: number; max: number; default: number }
 	| { type: 'string' | 'text'; id: string; label: string; required: boolean; maxLength: number; default: string }
-	| { type: 'enum'; id: string; label: string; required: boolean; values: string[]; default: string };
+	| { type: 'enum'; id: string; label: string; required: boolean; values: string[]; default: string }
+	| { type: 'id-set'; id: string; label: string; required: boolean; maxItems: number; maxItemLength: number; default: string[] };
 
 type ScreenActionStub = 'create' | 'edit' | 'delete' | 'select';
+
+type ProfileFixture = {
+	capabilities: string[];
+	companion: Record<string, string>;
+	screen: { id: string; title: string; titleField: string; maxRecords: number; fields: FieldStub[]; actions: ScreenActionStub[] };
+};
+
+const profileFixture = JSON.parse(readFileSync(new URL('./fixtures/v4-profile-manager.json', import.meta.url), 'utf8')) as ProfileFixture;
+const profileFields = (): FieldStub[] => profileFixture.screen.fields.map((field) => ({ ...field, required: field.required ?? false }));
+const idSetGroup = (form: Locator, label: string) => form.getByRole('group', { name: label, exact: true });
+async function addIdSet(form: Locator, label: string, value: string) {
+	const group = idSetGroup(form, label);
+	await group.getByRole('textbox', { name: label, exact: true }).fill(value);
+	await group.getByRole('button', { name: 'Add', exact: true }).click();
+}
+
 type ScriptedWrite = { error?: string; hang?: boolean; id?: string };
 
 type ScriptedResponse = {
@@ -56,6 +74,7 @@ type StubOptions = {
 	draft?: Record<string, unknown>;
 	capabilities?: string[];
 	companion?: Partial<CompanionViewStub>;
+	projection?: Record<string, string>;
 	nextApply?: CompanionOutcome[];
 	nextClear?: CompanionOutcome[];
 };
@@ -195,10 +214,22 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 					}
 					if (command === 'mod_host_companion_view') return structuredClone(stub.companion);
 					if (command === 'mod_host_companion_apply') {
-						settle(stub.nextApply, () => Object.assign(stub.companion, {
-							owner: String(args?.id), provenance: 'local' as const, roles: { name: 'Aki' },
-							status: { applied: true, pending: null }, revision: stub.companion.revision + 1,
-						}));
+						settle(stub.nextApply, () => {
+							const roles = options.projection
+								? Object.fromEntries(Object.entries(options.projection).map(([role, field]) => {
+									const record = stub.records.find((item) => item.id === String(args?.recordId));
+									const raw = record?.values[field];
+									const isIdSet = role === 'animations.idle' || role === 'animations.gesture' || role === 'poses';
+									return [role, isIdSet
+										? (Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : [])
+										: (typeof raw === 'string' && raw.trim() ? raw : null)];
+								}))
+								: { name: 'Aki' };
+							Object.assign(stub.companion, {
+								owner: String(args?.id), provenance: 'local' as const, roles,
+								status: { applied: true, pending: null }, revision: stub.companion.revision + 1,
+							});
+						});
 						return null;
 					}
 					if (command === 'mod_host_companion_clear') {
@@ -1463,4 +1494,248 @@ test('v3 screens mods render no companion controls or companion calls', async ({
 	await expect(card.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
 	const names = await page.evaluate(() => (window as unknown as { screenStub: ScreenStub }).screenStub.requests.map(([name]) => name));
 	expect(names.filter((name) => name.startsWith('mod_host_companion_'))).toEqual([]);
+});
+
+test('v4 profile fixture creates a record with id-set values via Add and Enter without submitting', async ({ page }) => {
+	const card = await openMods(page, {
+		title: profileFixture.screen.title,
+		titleField: profileFixture.screen.titleField,
+		fields: profileFields(),
+		actions: profileFixture.screen.actions,
+		records: [],
+		capabilities: profileFixture.capabilities,
+	});
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name', { exact: true }).fill('Profile One');
+	const idle = idSetGroup(form, 'Idle');
+	const idleInput = idle.getByRole('textbox', { name: 'Idle', exact: true });
+	await expect(idle.getByText('0 / 4', { exact: true })).toBeVisible();
+	await idleInput.fill('idle_2');
+	await idle.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(idle.getByRole('button', { name: 'Remove idle_2', exact: true })).toBeVisible();
+	await expect(idle.getByText('1 / 4', { exact: true })).toBeVisible();
+	await expect(idleInput).toHaveValue('');
+	await expect(idleInput).toBeFocused();
+	await idleInput.fill('idle_3');
+	await idleInput.press('Enter');
+	await expect(idle.getByRole('button', { name: 'Remove idle_3', exact: true })).toBeVisible();
+	await expect(idle.getByText('2 / 4', { exact: true })).toBeVisible();
+	await expect(card.locator('form')).toHaveCount(1);
+	expect(await screenWrites(page)).toEqual([]);
+	await addIdSet(form, 'Gesture', 'vrma_02');
+	await addIdSet(form, 'Photo poses', 'wave');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Profile One']);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3,
+			values: {
+				'display-name': 'Profile One', 'idle-set': ['idle_2', 'idle_3'],
+				'gesture-set': ['vrma_02'], 'photo-poses': ['wave'], enabled: false,
+			},
+		}],
+	]);
+});
+
+test('id-set add validation rejects duplicate, maxItems, length and invalid IDs while keeping the typed draft', async ({ page }) => {
+	const card = await openMods(page, {
+		title: profileFixture.screen.title,
+		titleField: profileFixture.screen.titleField,
+		fields: profileFields(),
+		actions: profileFixture.screen.actions,
+		records: [],
+		capabilities: profileFixture.capabilities,
+	});
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name', { exact: true }).fill('Draft Name');
+	const idle = idSetGroup(form, 'Idle');
+	const idleInput = idle.getByRole('textbox', { name: 'Idle', exact: true });
+	await idleInput.fill('idle_1');
+	await idle.getByRole('button', { name: 'Add', exact: true }).click();
+	await idleInput.fill('idle_1');
+	await idle.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(idle.getByRole('alert')).toHaveText('This ID is already in the list.');
+	await expect(idleInput).toHaveValue('idle_1');
+	await expect(idleInput).toBeFocused();
+	await expect(idle.getByRole('button', { name: 'Remove idle_1', exact: true })).toHaveCount(1);
+	await expect(idle.getByText('1 / 4', { exact: true })).toBeVisible();
+	for (const id of ['idle_2', 'idle_3', 'idle_4']) {
+		await idleInput.fill(id);
+		await idleInput.press('Enter');
+	}
+	await expect(idle.getByText('4 / 4', { exact: true })).toBeVisible();
+	await idleInput.fill('idle_5');
+	await idle.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(idle.getByRole('alert')).toHaveText('At most 4 items are allowed.');
+	await expect(idleInput).toHaveValue('idle_5');
+	await expect(idleInput).toBeFocused();
+	await expect(idle.getByText('4 / 4', { exact: true })).toBeVisible();
+	await expect(idle.getByRole('button', { name: 'Remove idle_5', exact: true })).toHaveCount(0);
+	await idle.getByRole('button', { name: 'Remove idle_4', exact: true }).click();
+	await expect(idle.getByText('3 / 4', { exact: true })).toBeVisible();
+	await expect(idleInput).toBeFocused();
+	await expect(idleInput).toHaveValue('idle_5');
+	await idle.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(idle.getByText('4 / 4', { exact: true })).toBeVisible();
+	await expect(idle.getByRole('button', { name: 'Remove idle_5', exact: true })).toBeVisible();
+	await expect(idleInput).toHaveValue('');
+
+	const gesture = idSetGroup(form, 'Gesture');
+	const gestureInput = gesture.getByRole('textbox', { name: 'Gesture', exact: true });
+	await gestureInput.fill('é'.repeat(17));
+	await gesture.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(gesture.getByRole('alert')).toHaveText('Each ID must be at most 32 bytes.');
+	await expect(gestureInput).toHaveValue('é'.repeat(17));
+	await expect(gestureInput).toBeFocused();
+	await expect(gesture.getByText('0 / 8', { exact: true })).toBeVisible();
+	await gestureInput.fill('g'.repeat(32));
+	await gestureInput.press('Enter');
+	await expect(gesture.getByRole('button', { name: `Remove ${'g'.repeat(32)}`, exact: true })).toBeVisible();
+	await expect(gesture.getByText('1 / 8', { exact: true })).toBeVisible();
+	await gestureInput.fill('g'.repeat(33));
+	await gesture.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(gesture.getByRole('alert')).toHaveText('Each ID must be at most 32 bytes.');
+	await expect(gestureInput).toHaveValue('g'.repeat(33));
+	await expect(gesture.getByText('1 / 8', { exact: true })).toBeVisible();
+
+	const poses = idSetGroup(form, 'Photo poses');
+	const posesInput = poses.getByRole('textbox', { name: 'Photo poses', exact: true });
+	await poses.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(poses.getByRole('alert')).toHaveText('Enter an ID first.');
+	for (const bad of ['bad id', '.hidden', 'a..b']) {
+		await posesInput.fill(bad);
+		await posesInput.press('Enter');
+		await expect(poses.getByRole('alert')).toHaveText("Use only letters, digits, '.', '_' and '-'; no leading, trailing or repeated dots.");
+		await expect(posesInput).toHaveValue(bad);
+		await expect(posesInput).toBeFocused();
+		await expect(poses.getByText('0 / 8', { exact: true })).toBeVisible();
+	}
+	await posesInput.fill('pose.one');
+	await posesInput.press('Enter');
+	await expect(poses.getByRole('button', { name: 'Remove pose.one', exact: true })).toBeVisible();
+	await expect(poses.getByRole('alert')).toHaveCount(0);
+	await expect(posesInput).toHaveValue('');
+	await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Draft Name');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Draft Name']);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3,
+			values: {
+				'display-name': 'Draft Name', 'idle-set': ['idle_1', 'idle_2', 'idle_3', 'idle_5'],
+				'gesture-set': ['g'.repeat(32)], 'photo-poses': ['pose.one'], enabled: false,
+			},
+		}],
+	]);
+});
+
+test('v4 profile fixture editing keeps id-set arrays intact and removing every item saves []', async ({ page }) => {
+	const card = await openMods(page, {
+		title: profileFixture.screen.title,
+		titleField: profileFixture.screen.titleField,
+		fields: profileFields(),
+		actions: profileFixture.screen.actions,
+		capabilities: profileFixture.capabilities,
+		records: [{
+			id: 'r1',
+			values: {
+				'display-name': 'Alpha', 'idle-set': ['idle_2', 'idle_3'], 'gesture-set': ['vrma_02'],
+				'photo-poses': ['wave', 'rest'], enabled: true,
+			},
+		}],
+	});
+	await openPanel(card);
+	await row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true }).click();
+	let form = card.locator('form');
+	await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Alpha');
+	const idle = idSetGroup(form, 'Idle');
+	await expect(idle.getByText('2 / 4', { exact: true })).toBeVisible();
+	await expect(idle.getByRole('button', { name: 'Remove idle_2', exact: true })).toBeVisible();
+	await expect(idle.getByRole('button', { name: 'Remove idle_3', exact: true })).toBeVisible();
+	await expect(idSetGroup(form, 'Gesture').getByRole('button', { name: 'Remove vrma_02', exact: true })).toBeVisible();
+	await expect(idSetGroup(form, 'Photo poses').getByRole('button', { name: 'Remove wave', exact: true })).toBeVisible();
+	await expect(idSetGroup(form, 'Photo poses').getByRole('button', { name: 'Remove rest', exact: true })).toBeVisible();
+	await form.getByLabel('Name', { exact: true }).fill('Alpha 2');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha 2']);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_edit', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1',
+			values: {
+				'display-name': 'Alpha 2', 'idle-set': ['idle_2', 'idle_3'],
+				'gesture-set': ['vrma_02'], 'photo-poses': ['wave', 'rest'], enabled: true,
+			},
+		}],
+	]);
+	await row(card, 'Alpha 2').getByRole('button', { name: 'Edit', exact: true }).click();
+	form = card.locator('form');
+	const idleEdit = idSetGroup(form, 'Idle');
+	for (const item of ['idle_2', 'idle_3']) await idleEdit.getByRole('button', { name: `Remove ${item}`, exact: true }).click();
+	await expect(idleEdit.getByText('0 / 4', { exact: true })).toBeVisible();
+	await expect(idleEdit.getByRole('textbox', { name: 'Idle', exact: true })).toBeFocused();
+	const gesture = idSetGroup(form, 'Gesture');
+	await gesture.getByRole('button', { name: 'Remove vrma_02', exact: true }).click();
+	const poses = idSetGroup(form, 'Photo poses');
+	for (const item of ['wave', 'rest']) await poses.getByRole('button', { name: `Remove ${item}`, exact: true }).click();
+	await expect(gesture.getByText('0 / 8', { exact: true })).toBeVisible();
+	await expect(poses.getByText('0 / 8', { exact: true })).toBeVisible();
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_edit', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1',
+			values: {
+				'display-name': 'Alpha 2', 'idle-set': ['idle_2', 'idle_3'],
+				'gesture-set': ['vrma_02'], 'photo-poses': ['wave', 'rest'], enabled: true,
+			},
+		}],
+		['mod_host_screen_edit', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 4, recordId: 'r1',
+			values: {
+				'display-name': 'Alpha 2', 'idle-set': [], 'gesture-set': [], 'photo-poses': [], enabled: true,
+			},
+		}],
+	]);
+});
+
+test('v4 profile fixture projects applied id-set record roles to the companion', async ({ page }) => {
+	const record = {
+		'display-name': 'Aki', 'character-brief': 'Calm', 'voice-id': 'alloy-voice', 'avatar-id': 'default-vita',
+		'idle-set': ['idle_2', 'idle_3'], 'thinking-clip': 'vrma_02', 'gesture-set': ['vrma_02', 'vrma_05'],
+		'photo-poses': ['wave', 'rest'], enabled: true,
+	};
+	const card = await openMods(page, {
+		title: profileFixture.screen.title,
+		titleField: profileFixture.screen.titleField,
+		fields: profileFields(),
+		actions: profileFixture.screen.actions,
+		records: [{ id: 'r1', values: record }],
+		selection: 'r1',
+		capabilities: profileFixture.capabilities,
+		projection: profileFixture.companion,
+	});
+	await openPanel(card);
+	const region = companionRegion(card);
+	await expect(region.getByText('Not applied', { exact: true })).toBeVisible();
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText('Applied', { exact: true })).toBeVisible();
+	await expect(region.getByText('Owner: local.screens', { exact: true })).toBeVisible();
+	const expectedRoles = {
+		name: 'Aki', personality: 'Calm', voice: 'alloy-voice', avatar: 'default-vita',
+		'animations.idle': ['idle_2', 'idle_3'], 'animations.thinking': 'vrma_02',
+		'animations.gesture': ['vrma_02', 'vrma_05'], poses: ['wave', 'rest'],
+	};
+	const companion = await page.evaluate(() => structuredClone((window as unknown as { screenStub: ScreenStub }).screenStub.companion));
+	expect(companion.roles).toEqual(expectedRoles);
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toEqual([
+		['mod_host_companion_apply', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1',
+			takeover: false, expectedOwner: null, expectedAppliedRevision: null,
+		}],
+	]);
+	expect(await screenWrites(page)).toEqual([]);
 });
