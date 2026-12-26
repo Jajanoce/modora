@@ -106,6 +106,12 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_opener::init())
+        .register_uri_scheme_protocol("modora-mod", |ctx, request| {
+            match ctx.app_handle().try_state::<ModHostState>() {
+                Some(state) => mod_host::ui_protocol::handle(&state, &request),
+                None => mod_host::ui_protocol::unavailable(),
+            }
+        })
         // A committed page load replaces that window's document, so retire its
         // prior credential/turn before the new document handshakes. Only the
         // committed signal is safe without document identity: Finished, URL,

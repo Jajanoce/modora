@@ -1,7 +1,7 @@
 use super::{
     companion::{self, AppliedBaseline, AppliedSnapshot, CompanionPending, CompanionWarning, PendingApply, PendingCompanionChoice, RoleValue, SnapshotOwner, SnapshotSource},
     import::{self, Candidate},
-    manifest::{self, CompanionRole, Manifest, ModKind, ProcessManifest, Setting},
+    manifest::{self, CompanionRole, Manifest, ModKind, ProcessManifest, Setting, UiSpec},
     process::runtime::ProcessView,
     records::{self, RecordsDocument},
     screen::{Action, Screen},
@@ -83,11 +83,16 @@ pub(crate) struct ModView {
     /// Runtime-only projection; absent for v1 mods.
     #[serde(skip_serializing_if = "Option::is_none", skip_deserializing)]
     pub(crate) process: Option<ProcessView>,
+    /// Declared v5 `ui/` entry; omitted for v1-v4 and for mods without a ui
+    /// bundle, matching the existing optional projection fields. A v5 package
+    /// always carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ui_entry: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct State {
+pub(super) struct State {
     #[serde(default)]
     revision: u64,
     #[serde(default)]
@@ -97,6 +102,16 @@ struct State {
     /// Revoked exact-byte digests per mod; revoking again must never forget one.
     #[serde(default)]
     revocations: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl State {
+    /// Exact id+version digest of a committed active screens package, for the
+    /// store-level read API; runtime-only gates are applied by `Host`.
+    pub(super) fn active_screens_digest(&self, id: &str, version: &str) -> Option<&str> {
+        let installed = self.mods.get(id)?;
+        (installed.active && installed.kind == ModKind::Screens && installed.version == version)
+            .then_some(installed.digest.as_str())
+    }
 }
 
 fn is_contribution_kind(kind: &ModKind) -> bool {
@@ -120,6 +135,14 @@ struct Installed {
     schema: BTreeMap<String, Setting>,
     settings: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_entry: Option<String>,
+    /// Validated v5 `ui/` declaration carried with the committed record so the
+    /// read-only protocol can resolve the active bundle without hashing or
+    /// touching the filesystem under the host lock. Startup, import and
+    /// rollback re-verify the full stored bundle against this declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_spec: Option<UiSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<Prior>,
 }
 
@@ -136,6 +159,10 @@ struct Prior {
     bubble: Option<Bubble>,
     schema: BTreeMap<String, Setting>,
     settings: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_spec: Option<UiSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -156,6 +183,8 @@ impl Prior {
             bubble: installed.bubble.clone(),
             schema: installed.schema.clone(),
             settings: installed.settings.clone(),
+            ui_entry: installed.ui_entry.clone(),
+            ui_spec: installed.ui_spec.clone(),
         }
     }
 }
@@ -821,11 +850,29 @@ impl Host {
                         Err(error) => Some(error),
                         // A tampered record kind must not change what can run.
                         Ok(parsed) if parsed.kind() != installed.kind => Some(SCHEMA),
-                        Ok(parsed) => parsed.process().and_then(|process| {
-                            self.store
-                                .verify_process_entry(id, &installed.version, process)
+                        Ok(parsed)
+                            if parsed.ui() != installed.ui_spec.as_ref()
+                                || parsed.ui().map(|ui| ui.entry.as_str())
+                                    != installed.ui_entry.as_deref() =>
+                        {
+                            Some(SCHEMA)
+                        }
+                        Ok(parsed) => {
+                            if let Some(ui) = parsed.ui() {
+                                import::verify_ui_bundle(
+                                    &self.store.package_dir(id, &installed.version),
+                                    ui,
+                                )
+                                .map(|_| ())
                                 .err()
-                        }),
+                            } else {
+                                parsed.process().and_then(|process| {
+                                    self.store
+                                        .verify_process_entry(id, &installed.version, process)
+                                        .err()
+                                })
+                            }
+                        }
                     },
                     Err(_) => Some(STORAGE),
                 }
@@ -845,6 +892,38 @@ impl Host {
             .get(id)
             .map(|installed| installed.kind)
             .ok_or(NOT_FOUND)
+    }
+
+    /// Resolves one installed active v5 screens version to its validated ui
+    /// declaration and package `ui/` root without touching the filesystem.
+    /// "Active" is the same claimed activation the screen and process gates
+    /// use: `Installed.active` and not in the disabled map, and safe mode
+    /// suspends it. Full-bundle verification belongs to import, startup
+    /// (`verify_installed`) and rollback; the protocol verifies each requested
+    /// file's length and sha256 at serve time outside the host lock, and opens
+    /// the root with O_NOFOLLOW plus every path component with
+    /// `openat(O_NOFOLLOW)`.
+    pub(super) fn active_ui_bundle(
+        &self,
+        id: &str,
+        version: &str,
+    ) -> Result<Option<(PathBuf, manifest::UiSpec)>, &'static str> {
+        if self.safe_mode {
+            return Ok(None);
+        }
+        let Some(installed) = self.state.mods.get(id) else {
+            return Ok(None);
+        };
+        if installed.kind != ModKind::Screens
+            || installed.version != version
+            || !self.claimed_active(id, installed)
+        {
+            return Ok(None);
+        }
+        let Some(spec) = installed.ui_spec.clone() else {
+            return Ok(None);
+        };
+        Ok(Some((self.store.package_dir(id, version).join("ui"), spec)))
     }
 
     pub(super) fn get_snapshot(&self) -> Snapshot {
@@ -1449,6 +1528,7 @@ impl Host {
                 disabled: self.disabled.get(id).map(|reason| (*reason).to_owned()),
                 provenance: installed.provenance.clone(),
                 process: None,
+                ui_entry: installed.ui_entry.clone(),
             })
             .collect();
         Snapshot {
@@ -1580,7 +1660,12 @@ impl Host {
             // A screens package is its manifest only; there is no entry to verify
             // and the registry keeps it as its own kind, never a contribution.
             ModKind::Contribution | ModKind::Screens => {
-                self.store.place_package(id, &version, &candidate.bytes)
+                if let Some(ui) = candidate.ui.as_ref() {
+                    self.store
+                        .place_ui_package(id, &version, &candidate.bytes, ui)
+                } else {
+                    self.store.place_package(id, &version, &candidate.bytes)
+                }
             }
         }
     }
@@ -1676,6 +1761,8 @@ impl Host {
                 bubble: contribution.and_then(bubble),
                 schema: candidate.manifest.settings().clone(),
                 settings: settings.clone(),
+                ui_entry: candidate.manifest.ui().map(|ui| ui.entry.clone()),
+                ui_spec: candidate.manifest.ui().cloned(),
                 previous: None,
             },
         );
@@ -1779,6 +1866,8 @@ impl Host {
                 bubble: contribution.and_then(bubble),
                 schema: candidate.manifest.settings().clone(),
                 settings: settings.clone(),
+                ui_entry: candidate.manifest.ui().map(|ui| ui.entry.clone()),
+                ui_spec: candidate.manifest.ui().cloned(),
                 previous: Some(previous),
             },
         );
@@ -1941,6 +2030,8 @@ impl Host {
         if prior_manifest.settings() != &prior.schema
             || prior_contribution.is_some_and(exclusive) != prior.exclusive
             || prior_contribution.and_then(bubble) != prior.bubble
+            || prior_manifest.ui().map(|ui| ui.entry.as_str()) != prior.ui_entry.as_deref()
+            || prior_manifest.ui() != prior.ui_spec.as_ref()
         {
             return Err(STORAGE);
         }
@@ -1948,6 +2039,13 @@ impl Host {
         if let Some(process) = prior_manifest.process() {
             self.store
                 .verify_process_entry(id, &prior.version, process)?;
+        }
+        // A v5 prior restores only when its stored ui bundle still verifies.
+        if let Some(ui) = prior_manifest.ui() {
+            import::verify_ui_bundle(
+                &self.store.package_dir(id, &prior.version),
+                ui,
+            )?;
         }
         if prior.schema != installed.schema {
             return Err(ROLLBACK);
@@ -1978,6 +2076,8 @@ impl Host {
                 bubble: prior.bubble,
                 schema: prior.schema,
                 settings: settings.clone(),
+                ui_entry: prior.ui_entry,
+                ui_spec: prior.ui_spec,
                 previous: Some(replaced),
             },
         );
@@ -7456,5 +7556,367 @@ mod t6b_tests {
         assert_eq!(host.pending_companion_choice(), None);
         assert!(!root.join("companion").exists());
         assert_eq!(rolled.mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use crate::mod_host::store::{retry_reopen_while_busy, REOPEN_BUSY_DEADLINE};
+    use crate::mod_host::trust::Pin;
+    use semver::Version;
+    use serde_json::json;
+    use std::fs;
+
+    fn pin(id: &str, version: &str, bytes: &[u8]) -> Pin {
+        Pin {
+            id: id.to_owned(),
+            version: Version::parse(version).unwrap(),
+            digest: import::sha256(bytes),
+        }
+    }
+
+    fn v5_manifest_ui(id: &str, version: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+        let entry = files
+            .iter()
+            .find(|(path, _)| path.ends_with(".html"))
+            .unwrap()
+            .0;
+        serde_json::to_vec(&json!({
+            "schemaVersion": 5,
+            "kind": "screens",
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens", "companion.profile"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": 8,
+                "fields": [{"id": "name", "label": "Name", "type": "string", "maxLength": 80, "default": ""}],
+                "actions": ["create", "edit", "delete", "select"]
+            },
+            "ui": {
+                "entry": entry,
+                "files": files.iter().map(|(path, bytes)| json!({
+                    "path": path,
+                    "sha256": import::sha256(bytes),
+                    "bytes": bytes.len(),
+                })).collect::<Vec<_>>()
+            }
+        }))
+        .unwrap()
+    }
+
+    fn write_v5_package(
+        directory: &Path,
+        name: &str,
+        id: &str,
+        version: &str,
+        files: &[(&str, &[u8])],
+    ) -> (PathBuf, Vec<u8>) {
+        let package = directory.join(name);
+        fs::create_dir_all(&package).unwrap();
+        for (path, bytes) in files {
+            let destination = package.join(path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::write(destination, bytes).unwrap();
+        }
+        let bytes = v5_manifest_ui(id, version, files);
+        let path = package.join("mod.json");
+        fs::write(&path, &bytes).unwrap();
+        (path, bytes)
+    }
+
+    fn v4_ui_manifest(id: &str, version: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "kind": "screens",
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens", "companion.profile"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": 8,
+                "fields": [{"id": "name", "label": "Name", "type": "string", "maxLength": 80, "default": ""}],
+                "actions": ["create", "edit", "delete", "select"]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn modifier_files() -> Vec<(&'static str, &'static [u8])> {
+        vec![
+            ("ui/index.html", b"<!doctype html><html><body>v1</body></html>".as_slice()),
+            ("ui/app.js", b"console.log('v1');".as_slice()),
+            ("ui/assets/style.css", b"body { color: blue; }".as_slice()),
+        ]
+    }
+
+    #[test]
+    fn v5_import_copies_ui_bundle_and_exposes_ui_entry_in_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.ui";
+        let files = modifier_files();
+        let (path, bytes) = write_v5_package(directory.path(), "v1", id, "1.0.0", &files);
+        let pins = vec![pin(id, "1.0.0", &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+
+        let package = root.join("packages").join(id).join("1.0.0");
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), bytes);
+        for (relative, content) in &files {
+            let stored = package.join(relative);
+            assert_eq!(fs::read(&stored).unwrap(), *content, "{relative}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&stored).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+        assert_eq!(fs::read_dir(root.join("staging")).unwrap().count(), 0);
+
+        let view_json = serde_json::to_value(&installed).unwrap();
+        assert_eq!(view_json["mods"][0]["uiEntry"], json!("ui/index.html"));
+        let view = installed.mods.iter().find(|view| view.id == id).unwrap();
+        assert_eq!(view.version, "1.0.0");
+
+        // Not active yet: neither the host nor the store resolves the bundle.
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+
+        let active = host.activate(id, installed.revision).unwrap();
+        let (ui_root, spec) = host.active_ui_bundle(id, "1.0.0").unwrap().unwrap();
+        assert_eq!(ui_root, package.join("ui"));
+        assert_eq!(spec.entry, "ui/index.html");
+        assert_eq!(spec.files.len(), files.len());
+        assert_eq!(
+            host.store
+                .active_ui_bundle(id, "1.0.0")
+                .unwrap()
+                .unwrap()
+                .0,
+            fs::canonicalize(package.join("ui")).unwrap()
+        );
+        assert_eq!(host.active_ui_bundle(id, "1.1.0").unwrap(), None);
+        assert_eq!(host.active_ui_bundle("fixture.other", "1.0.0").unwrap(), None);
+
+        let deactivated = host.deactivate(id, active.revision).unwrap();
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        let _reactivated = host.activate(id, deactivated.revision).unwrap();
+
+        // Host resolution uses only the committed validated declaration (no
+        // bundle hashing or filesystem I/O); the standalone store accessor and
+        // startup/rollback still re-verify the complete bundle.
+        let stored = package.join("ui/app.js");
+        let original = fs::read(&stored).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&stored, &changed).unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").err(), Some("E_DIGEST"));
+        fs::write(&stored, &original).unwrap();
+
+        fs::write(package.join("ui/extra.js"), b"extra").unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").err(), Some("E_SCHEMA"));
+        fs::remove_file(package.join("ui/extra.js")).unwrap();
+
+        fs::remove_file(&stored).unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").err(), Some("E_SCHEMA"));
+        fs::write(&stored, &original).unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+
+        // Safe mode suspends the effective claim in the host view; the store
+        // still answers from the persisted active registry plus verification.
+        drop(host);
+        let safe = retry_reopen_while_busy(&root, REOPEN_BUSY_DEADLINE, || {
+            Host::open_in_safe_mode(&root, pins.clone())
+        });
+        assert_eq!(safe.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert!(safe.store.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+    }
+
+    #[test]
+    fn v4_package_with_stray_ui_directory_stays_compatible_and_has_no_ui_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.ui";
+        let source = directory.path().join("v4");
+        fs::create_dir_all(source.join("ui/nested")).unwrap();
+        fs::write(source.join("ui/index.html"), b"stray").unwrap();
+        fs::write(source.join("ui/nested/extra.js"), b"stray").unwrap();
+        let bytes = v4_ui_manifest(id, "1.0.0");
+        let path = source.join("mod.json");
+        fs::write(&path, &bytes).unwrap();
+
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let package = root.join("packages").join(id).join("1.0.0");
+        let names: Vec<_> = fs::read_dir(&package)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["mod.json"]);
+        assert!(!package.join("ui").exists());
+        let view = installed.mods.iter().find(|view| view.id == id).unwrap();
+        assert_eq!(view.version, "1.0.0");
+        let json = serde_json::to_value(&installed).unwrap();
+        assert!(json["mods"][0].get("uiEntry").is_none());
+
+        let active = host.activate(id, installed.revision).unwrap();
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        let active_json = serde_json::to_value(&active).unwrap();
+        assert!(active_json["mods"][0].get("uiEntry").is_none());
+    }
+
+    #[test]
+    fn invalid_v5_ui_packages_leave_no_installed_version_or_staging_residue() {
+        use std::os::unix::fs::symlink;
+        for (case, expected) in [
+            ("digest", "E_DIGEST"),
+            ("length", "E_DIGEST"),
+            ("missing", "E_SCHEMA"),
+            ("non-regular", "E_SCHEMA"),
+            ("extra", "E_SCHEMA"),
+            ("symlink", "E_SCHEMA"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("host");
+            let id = "fixture.ui";
+            let files = modifier_files();
+            let (path, _bytes) = write_v5_package(directory.path(), "v1", id, "1.0.0", &files);
+            let package = path.parent().unwrap().to_path_buf();
+            match case {
+                "digest" => {
+                    let mut changed = files[1].1.to_vec();
+                    changed[0] ^= 1;
+                    fs::write(package.join("ui/app.js"), changed).unwrap();
+                }
+                "length" => {
+                    let mut extended = files[1].1.to_vec();
+                    extended.push(b'!');
+                    fs::write(package.join("ui/app.js"), extended).unwrap();
+                }
+                "missing" => {
+                    fs::remove_file(package.join("ui/app.js")).unwrap();
+                }
+                "non-regular" => {
+                    fs::remove_file(package.join("ui/app.js")).unwrap();
+                    fs::create_dir(package.join("ui/app.js")).unwrap();
+                }
+                "extra" => {
+                    fs::write(package.join("ui/extra.js"), b"extra").unwrap();
+                }
+                "symlink" => {
+                    let outside = directory.path().join("outside.js");
+                    fs::write(&outside, files[1].1).unwrap();
+                    fs::remove_file(package.join("ui/app.js")).unwrap();
+                    symlink(&outside, package.join("ui/app.js")).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let mut host = Host::open(&root, Vec::new()).unwrap();
+            assert_eq!(host.install(&path, 1, 0).err(), Some(expected), "{case}");
+            assert_eq!(host.approve_import(&path, 1, 0).err(), Some(expected), "{case}");
+            assert!(!root.join("packages").join(id).exists(), "{case}");
+            assert!(!root.join("registry.json").exists(), "{case}");
+            let staging = root.join("staging");
+            if staging.exists() {
+                assert_eq!(fs::read_dir(&staging).unwrap().count(), 0, "{case}");
+            }
+            assert!(host.get_snapshot().mods.is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn v5_rollback_uninstall_and_purge_clean_up_ui_bundles() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.ui";
+        let first = modifier_files();
+        let second = vec![
+            ("ui/index.html", b"<!doctype html><html><body>v2</body></html>".as_slice()),
+            ("ui/other.js", b"console.log('v2');".as_slice()),
+        ];
+        let (first_path, first_bytes) =
+            write_v5_package(directory.path(), "v1", id, "1.0.0", &first);
+        let (second_path, second_bytes) =
+            write_v5_package(directory.path(), "v2", id, "1.1.0", &second);
+        let pins = vec![
+            pin(id, "1.0.0", &first_bytes),
+            pin(id, "1.1.0", &second_bytes),
+        ];
+        let mut host = Host::open(&root, pins).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate(id, installed.revision).unwrap();
+        let updated = host
+            .update(&second_path, 2, active.revision, false)
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        let updated_json = serde_json::to_value(&updated).unwrap();
+        assert_eq!(updated_json["mods"][0]["uiEntry"], json!("ui/index.html"));
+        assert_eq!(
+            fs::read(root.join("packages/fixture.ui/1.1.0/ui/other.js")).unwrap(),
+            second[1].1
+        );
+        assert!(root.join("packages/fixture.ui/1.0.0/ui/index.html").exists());
+
+        // Rollback swaps the active bundle atomically; the prior version's ui
+        // files remain intact and its entry is projected again.
+        let rolled = host.rollback(id, updated.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        let rolled_json = serde_json::to_value(&rolled).unwrap();
+        assert_eq!(rolled_json["mods"][0]["uiEntry"], json!("ui/index.html"));
+        let (root_path, spec) = host.active_ui_bundle(id, "1.0.0").unwrap().unwrap();
+        assert_eq!(
+            root_path,
+            root.join("packages/fixture.ui/1.0.0/ui")
+        );
+        assert_eq!(spec.files.len(), first.len());
+        assert_eq!(
+            fs::read(root_path.join("app.js")).unwrap(),
+            first[1].1
+        );
+
+        // A tampered prior ui bundle refuses rollback without touching state.
+        let prior_js = root.join("packages/fixture.ui/1.1.0/ui/other.js");
+        let prior_original = fs::read(&prior_js).unwrap();
+        fs::write(&prior_js, b"bad!").unwrap();
+        let before_revision = rolled.revision;
+        assert_eq!(host.rollback(id, rolled.revision), Err("E_DIGEST"));
+        assert_eq!(host.get_snapshot().revision, before_revision);
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap().unwrap().1.files.len(), first.len());
+        fs::write(&prior_js, &prior_original).unwrap();
+
+        // Uninstall detaches and discards every version directory with its ui/.
+        let removed = host.uninstall(id, before_revision).unwrap();
+        assert!(removed.mods.is_empty());
+        assert!(!root.join("packages/fixture.ui").exists());
+        assert!(!root.join("packages/fixture.ui/1.0.0/ui").exists());
+        assert!(!root.join("packages/fixture.ui/1.1.0/ui").exists());
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        let data = root.join("data/fixture.ui");
+        assert!(data.exists());
+        assert_eq!(host.purge(id, removed.revision, false), Err("E_UNAUTHORIZED"));
+        let purged = host.purge(id, removed.revision, true).unwrap();
+        assert_eq!(purged.revision, removed.revision);
+        assert!(!data.exists());
+        assert!(!root.join("packages/fixture.ui").exists());
+        let staging = root.join("staging");
+        if staging.exists() {
+            assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+        }
     }
 }

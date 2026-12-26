@@ -15,7 +15,7 @@ use std::{
 use super::{
     companion::{self, AppliedSnapshot},
     import,
-    manifest::{ProcessManifest, Setting},
+    manifest::{self, ProcessManifest, Setting},
     records::{self, RecordsDocument},
 };
 
@@ -199,6 +199,131 @@ impl Store {
             sync_dir(parent).map_err(|_| STORAGE)?;
         }
         Ok(())
+    }
+
+    /// Publishes a v5 screens package: `mod.json` plus every declared `ui/`
+    /// file, staged privately and published by one rename. An existing version
+    /// is accepted only when its manifest bytes and entire ui bundle verify.
+    pub(super) fn place_ui_package(
+        &self,
+        id: &str,
+        version: &str,
+        bytes: &[u8],
+        ui: &import::VerifiedUi,
+    ) -> Result<(), &'static str> {
+        let packages = self.root.join("packages");
+        let package = packages.join(id);
+        let directory = package.join(version);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if !metadata.is_dir() => return Err(STORAGE),
+            Ok(_) => {
+                let manifest = directory.join("mod.json");
+                let metadata = fs::symlink_metadata(&manifest).map_err(|_| STORAGE)?;
+                if !metadata.is_file() || fs::read(&manifest).map_err(|_| STORAGE)? != bytes {
+                    return Err("E_DIGEST");
+                }
+                let verified = import::verify_ui_bundle(&directory, &ui.spec)?;
+                drop(verified);
+                sync_package(&directory, &package, &packages, &self.root)?;
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
+        }
+
+        let staging = self.staging_install_dir(id, version)?;
+        let mut staged = StagingDir::new(staging);
+        let root = staged.path.clone();
+        write_private(&root.join("mod.json"), bytes, 0o600)?;
+        let mut directories = Vec::new();
+        for entry in &ui.files {
+            let parts: Vec<&str> = entry.relative.split('/').collect();
+            let (name, parents) = parts.split_last().ok_or("E_SCHEMA")?;
+            if name.is_empty() || parents.is_empty() {
+                return Err("E_SCHEMA");
+            }
+            let mut parent = root.clone();
+            for component in parents {
+                parent.push(component);
+                match create_private_dir(&parent) {
+                    Ok(()) => directories.push(parent.clone()),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(_) => return Err(STORAGE),
+                }
+            }
+            copy_private(&entry.file, &parent.join(name), entry.size, 0o600, "E_DIGEST")?;
+        }
+        for directory in directories.iter().rev() {
+            sync_dir(directory).map_err(|_| STORAGE)?;
+        }
+        sync_dir(&root).map_err(|_| STORAGE)?;
+
+        // Re-read the staged tree before it can become the committed package:
+        // a source modified after candidate verification can never publish.
+        let verified = import::verify_ui_bundle(&root, &ui.spec)?;
+        drop(verified);
+        ensure_dir(&package)?;
+        fs::rename(&root, &directory).map_err(|_| STORAGE)?;
+        staged.disarm();
+        // Persist the source removal too, so a crash cannot resurrect staging.
+        sync_dir(&self.root.join("staging")).map_err(|_| STORAGE)?;
+        sync_package(&directory, &package, &packages, &self.root)
+    }
+
+    /// Verifies a stored package whose manifest digest is trusted by the
+    /// caller: manifest digest, validated manifest and (for v5) the complete
+    /// stored `ui/` bundle. A v1-v4 package returns `None`.
+    pub(super) fn verified_ui_bundle_at(
+        &self,
+        id: &str,
+        version: &str,
+        digest: &str,
+    ) -> Result<Option<(PathBuf, manifest::UiSpec)>, &'static str> {
+        if !manifest::valid_id(id) || semver::Version::parse(version).is_err() {
+            return Ok(None);
+        }
+        let bytes = self.package_bytes(id, version)?;
+        if import::sha256(&bytes) != digest {
+            return Err("E_DIGEST");
+        }
+        let parsed = manifest::validate_candidate(&bytes).map_err(|_| "E_SCHEMA")?;
+        let Some(spec) = parsed.ui() else {
+            return Ok(None);
+        };
+        let spec = spec.clone();
+        let directory = self.package_dir(id, version);
+        let verified = import::verify_ui_bundle(&directory, &spec)?;
+        drop(verified);
+        let root = fs::canonicalize(directory.join("ui")).map_err(|_| STORAGE)?;
+        if !fs::symlink_metadata(&root).map_err(|_| STORAGE)?.is_dir() {
+            return Err(STORAGE);
+        }
+        Ok(Some((root, spec)))
+    }
+
+    /// Standalone store-level resolver for one committed active v5 screens
+    /// version to its fully re-verified ui bundle and absolute `ui/` root.
+    /// "Active" here is the persisted registry flag (`Installed.active`) for
+    /// that exact id and version; runtime-only gates (safe mode and the
+    /// in-memory disabled map) are enforced by `Host::active_ui_bundle`, which
+    /// now returns the committed validated declaration without filesystem I/O
+    /// on the serve path (the protocol verifies the requested file at serve
+    /// time). This method keeps the complete bundle re-verification for
+    /// callers that only hold the store.
+    pub(super) fn active_ui_bundle(
+        &self,
+        id: &str,
+        version: &str,
+    ) -> Result<Option<(PathBuf, manifest::UiSpec)>, &'static str> {
+        if !manifest::valid_id(id) || semver::Version::parse(version).is_err() {
+            return Ok(None);
+        }
+        let state = self.load::<super::host::State>()?.unwrap_or_default();
+        let Some(digest) = state.active_screens_digest(id, version) else {
+            return Ok(None);
+        };
+        let digest = digest.to_owned();
+        self.verified_ui_bundle_at(id, version, &digest)
     }
 
     /// Publishes a v2 process package: only `mod.json` and the current-platform
@@ -879,23 +1004,39 @@ fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), &'static st
 }
 
 fn copy_entry(source: &File, path: &Path, size: u64) -> Result<(), &'static str> {
+    copy_private(source, path, size, 0o700, "E_ENTRY")
+}
+
+/// Copies one verified source descriptor into a private destination file while
+/// reading at most `size + 1` source bytes. Both the v2 entry (0700, read
+/// failures reported as `E_ENTRY`) and v5 ui files (0600, integrity failures
+/// as `E_DIGEST`) reuse this one bounded, no-follow output path.
+fn copy_private(
+    source: &File,
+    path: &Path,
+    size: u64,
+    mode: u32,
+    read_error: &'static str,
+) -> Result<(), &'static str> {
     let mut output = private_write()
         .create_new(true)
         .open(path)
         .map_err(|_| STORAGE)?;
-    // The entry must be executable but never readable or writable by others.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         output
-            .set_permissions(fs::Permissions::from_mode(0o700))
+            .set_permissions(fs::Permissions::from_mode(mode))
             .map_err(|_| STORAGE)?;
     }
-    let mut source = source;
+    #[cfg(not(unix))]
+    let _ = mode;
+    let source = source;
+    let mut reader = source.take(size.saturating_add(1));
     let mut copied = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = source.read(&mut buffer).map_err(|_| "E_ENTRY")?;
+        let read = reader.read(&mut buffer).map_err(|_| read_error)?;
         if read == 0 {
             break;
         }
@@ -4082,9 +4223,174 @@ mod tests {
 }
 
 #[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use crate::mod_host::import::Candidate;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn names(path: &Path) -> Vec<String> {
+        let mut values: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        values.sort();
+        values
+    }
+
+    fn v5_candidate(directory: &Path, files: &[(&str, &[u8])]) -> (PathBuf, Candidate) {
+        let package = directory.join("package");
+        fs::create_dir_all(&package).unwrap();
+        for (path, bytes) in files {
+            let destination = package.join(path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::write(destination, bytes).unwrap();
+        }
+        let entry = files
+            .iter()
+            .find(|(path, _)| path.ends_with(".html"))
+            .unwrap()
+            .0;
+        let manifest = serde_json::to_vec(&json!({
+            "schemaVersion": 5,
+            "kind": "screens",
+            "id": "fixture.ui",
+            "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens", "companion.profile"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": 8,
+                "fields": [{"id": "name", "label": "Name", "type": "string", "maxLength": 80, "default": ""}],
+                "actions": ["create", "edit", "delete", "select"]
+            },
+            "ui": {
+                "entry": entry,
+                "files": files.iter().map(|(path, bytes)| json!({
+                    "path": path,
+                    "sha256": import::sha256(bytes),
+                    "bytes": bytes.len(),
+                })).collect::<Vec<_>>()
+            }
+        }))
+        .unwrap();
+        let path = package.join("mod.json");
+        fs::write(&path, &manifest).unwrap();
+        let candidate = Candidate::read(&path).unwrap();
+        (path, candidate)
+    }
+
+    fn ui_files() -> Vec<(&'static str, &'static [u8])> {
+        vec![
+            ("ui/index.html", b"<!doctype html><html><body>ui</body></html>".as_slice()),
+            ("ui/assets/app.js", b"console.log('ui');".as_slice()),
+        ]
+    }
+
+    #[test]
+    fn ui_package_placement_is_private_complete_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let files = ui_files();
+        let (_manifest, candidate) = v5_candidate(dir.path(), &files);
+        let ui = candidate.ui.as_ref().unwrap();
+        let id = "fixture.ui";
+        let version = "1.0.0";
+        let package = root.join("packages").join(id).join(version);
+
+        store
+            .place_ui_package(id, version, &candidate.bytes, ui)
+            .unwrap();
+        assert_eq!(names(&package), ["mod.json", "ui"]);
+        assert_eq!(names(&package.join("ui")), ["assets", "index.html"]);
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), candidate.bytes);
+        for (path, bytes) in &files {
+            let stored = package.join(path);
+            assert_eq!(fs::read(&stored).unwrap(), *bytes);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&stored).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(package.join("ui")).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        assert_eq!(fs::read_dir(root.join("staging")).unwrap().count(), 0);
+
+        // Repeating the exact bytes is idempotent, resyncs the version tree and
+        // refuses changed manifest bytes or a damaged stored ui bundle.
+        store
+            .place_ui_package(id, version, &candidate.bytes, ui)
+            .unwrap();
+        let mut changed_manifest = candidate.bytes.clone();
+        changed_manifest.push(b'\n');
+        assert_eq!(
+            store.place_ui_package(id, version, &changed_manifest, ui),
+            Err("E_DIGEST")
+        );
+        let stored = package.join("ui/assets/app.js");
+        let original = fs::read(&stored).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&stored, changed).unwrap();
+        assert_eq!(
+            store.place_ui_package(id, version, &candidate.bytes, ui),
+            Err("E_DIGEST")
+        );
+        fs::write(&stored, &original).unwrap();
+        fs::write(package.join("ui/extra.js"), b"extra").unwrap();
+        assert_eq!(
+            store.place_ui_package(id, version, &candidate.bytes, ui),
+            Err("E_SCHEMA")
+        );
+    }
+
+    #[test]
+    fn failed_ui_package_placement_removes_its_staging_directory() {
+        for mismatch in ["digest", "size"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("v1");
+            let store = Store::open(&root).unwrap();
+            let files = ui_files();
+            let (_manifest, mut candidate) = v5_candidate(dir.path(), &files);
+            if mismatch == "digest" {
+                candidate.ui.as_mut().unwrap().spec.files[0].sha256 = "0".repeat(64);
+            } else {
+                let size = candidate.ui.as_mut().unwrap().spec.files[0].bytes;
+                candidate.ui.as_mut().unwrap().spec.files[0].bytes = size - 1;
+            }
+            let ui = candidate.ui.as_ref().unwrap();
+            assert_eq!(
+                store.place_ui_package("fixture.ui", "1.0.0", &candidate.bytes, ui),
+                Err("E_DIGEST"),
+                "{mismatch}"
+            );
+            assert!(!root.join("packages/fixture.ui/1.0.0").exists(), "{mismatch}");
+            assert!(!root.join("packages/fixture.ui").exists(), "{mismatch}");
+            assert_eq!(
+                fs::read_dir(root.join("staging")).unwrap().count(),
+                0,
+                "{mismatch}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod t5a_tests {
     use super::*;
     use std::sync::atomic::Ordering;
+
     fn snapshot() -> AppliedSnapshot {
         AppliedSnapshot {
             schema: companion::SCHEMA_VERSION,

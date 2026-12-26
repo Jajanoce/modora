@@ -10,7 +10,7 @@ use super::{
     companion::{CompanionStatus, CompanionWarning, RoleValue},
     host::{BubbleView, DocumentChallenge, DocumentGeneration, DocumentReady, Host, RecordWrite, Snapshot, TurnToken, TurnWindow},
     import::Candidate,
-    manifest::{CompanionRole, ModKind, Setting},
+    manifest::{CompanionRole, ModKind, Setting, UiSpec},
     process::runtime::{
         ProcessRuntime, ProcessStatus, ProcessView, Reserved, Settled, PROCESS_EVENT,
     },
@@ -34,6 +34,7 @@ use std::{
 use tauri::{Emitter, EventTarget, Manager, Url};
 
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
+const MOD_UI_ORIGIN: &str = "E_MOD_UI_ORIGIN";
 const STORAGE: &str = "E_STORAGE";
 const WAKE_STOP: &str = "E_WAKE_STOP";
 /// Same bounded lifetime as the broker's T3 wake handoff.
@@ -225,6 +226,30 @@ impl OriginPolicy {
     }
 }
 
+/// Whether `url` belongs to the read-only mod UI custom protocol.
+///
+/// Tauri exposes custom schemes as `modora-mod://…` on Linux/macOS and as
+/// `http://modora-mod.localhost/…` on Windows/Android WebView2. Both forms
+/// belong to mod-supplied UI documents, which must never reach mod-host
+/// commands. Matches any scheme for the exact `modora-mod.localhost` host
+/// (any port, case-insensitive) and the `modora-mod:` scheme itself; lookalike
+/// hosts such as `modora-mod.localhost.evil.com` are not matched.
+///
+/// This is defense in depth. Tauri commands only receive the top-level
+/// `WebviewWindow` URL; the frame URL of an invoking iframe is not exposed to
+/// command handlers by Tauri 2.12.2 (`InvokeRequest.url` is consumed internally
+/// for ACL resolution only). The guard therefore rejects a webview that has
+/// navigated to the mod UI scheme and, on WebView2 where subframes may inherit
+/// the IPC scripts, any call whose observed top-level URL is the mod UI origin.
+/// Primary isolation remains the strict CSP served by the `modora-mod` protocol
+/// (`connect-src 'none'`) together with the app's `frame-src` allowlist.
+fn is_mod_ui_origin(url: &Url) -> bool {
+    url.scheme().eq_ignore_ascii_case("modora-mod")
+        || url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("modora-mod.localhost"))
+}
+
 impl Origin {
     fn parse(value: &str) -> Option<Self> {
         Url::parse(value).ok().map(|url| Self::from_url(&url))
@@ -266,6 +291,9 @@ impl Caller {
         url: &Url,
         policy: &OriginPolicy,
     ) -> Result<Self, &'static str> {
+        if is_mod_ui_origin(url) {
+            return Err(MOD_UI_ORIGIN);
+        }
         if !policy.allows(url) {
             return Err(UNAUTHORIZED);
         }
@@ -966,6 +994,27 @@ impl ModHostState {
 
     pub(crate) fn policy(&self) -> &OriginPolicy {
         &self.policy
+    }
+
+    /// Read-only resolution of one installed active v5 ui bundle under the
+    /// slot lock, with the same startup-error semantics as host commands.
+    /// Copies the committed validated declaration and package root path only;
+    /// no bundle hashing or filesystem I/O happens under this lock. The
+    /// protocol reads and hashes the requested file after the guard is dropped.
+    pub(crate) fn active_ui_bundle(
+        &self,
+        id: &str,
+        version: &str,
+    ) -> Result<Option<(PathBuf, UiSpec)>, &'static str> {
+        let guard = self.inner.lock().map_err(|_| STORAGE)?;
+        let startup_error = guard.startup_error.unwrap_or(STORAGE);
+        let host = guard.host.as_ref().ok_or(startup_error)?;
+        host.active_ui_bundle(id, version)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slot_lock_is_free(&self) -> bool {
+        self.inner.try_lock().is_ok()
     }
 
     fn read<R>(
@@ -3163,6 +3212,83 @@ mod tests {
                 .role(),
             Role::Main
         );
+    }
+
+    #[test]
+    fn mod_ui_origin_is_never_a_trusted_caller_origin() {
+        // The policy explicitly allows every input so these assertions exercise
+        // the mod UI origin guard, not the general allowlist.
+        let permissive = OriginPolicy::for_tests(&[
+            "modora-mod://x",
+            "http://modora-mod.localhost",
+            "https://modora-mod.localhost:1234",
+            "http://modora-mod.localhost.evil.com",
+            "http://xmodora-mod.localhost",
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "http://localhost:1420",
+        ]);
+        for origin in [
+            "modora-mod://x/a/1.0.0/ui/index.html",
+            "MODORA-MOD://x/a/1.0.0/ui/index.html",
+            "http://modora-mod.localhost/a/1.0.0/ui/index.html",
+            "https://modora-mod.localhost:1234/a/1.0.0/ui/index.html",
+            "http://MODORA-MOD.LOCALHOST/a/1.0.0/ui/index.html",
+        ] {
+            let url = Url::parse(origin).unwrap();
+            assert_eq!(
+                Caller::from_parts("main", &url, &permissive).err(),
+                Some("E_MOD_UI_ORIGIN"),
+                "{origin}"
+            );
+        }
+        // The guard runs before the allowlist, so even the default policy
+        // reports the explicit mod UI rejection rather than a generic origin.
+        let mod_ui = Url::parse("modora-mod://x/a/1.0.0/ui/index.html").unwrap();
+        assert_eq!(
+            Caller::from_parts("main", &mod_ui, &policy()).err(),
+            Some("E_MOD_UI_ORIGIN")
+        );
+        for origin in [
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "http://localhost:1420/",
+            "http://modora-mod.localhost.evil.com/a/1.0.0/ui/index.html",
+            "http://xmodora-mod.localhost/a/1.0.0/ui/index.html",
+        ] {
+            let url = Url::parse(origin).unwrap();
+            assert_eq!(
+                Caller::from_parts("main", &url, &permissive)
+                    .unwrap()
+                    .role(),
+                Role::Main,
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn mod_ui_origin_matches_only_the_scheme_or_exact_host() {
+        for origin in [
+            "modora-mod://x/a/1.0.0/ui/index.html",
+            "MODORA-MOD://x/a/1.0.0/ui/index.html",
+            "http://modora-mod.localhost/a/1.0.0/ui/index.html",
+            "https://modora-mod.localhost:1234/a/1.0.0/ui/index.html",
+            "http://MODORA-MOD.LOCALHOST/a/1.0.0/ui/index.html",
+        ] {
+            let url = Url::parse(origin).unwrap();
+            assert!(is_mod_ui_origin(&url), "{origin}");
+        }
+        for origin in [
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "http://localhost:1420/",
+            "http://modora-mod.localhost.evil.com/a/1.0.0/ui/index.html",
+            "http://xmodora-mod.localhost/a/1.0.0/ui/index.html",
+        ] {
+            let url = Url::parse(origin).unwrap();
+            assert!(!is_mod_ui_origin(&url), "{origin}");
+        }
     }
 
     #[test]

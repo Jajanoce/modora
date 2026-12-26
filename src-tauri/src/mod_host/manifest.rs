@@ -19,6 +19,13 @@ const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 const SCREENS_MAX_KEYS: usize = super::strict_json::MAX_KEYS + 32 * 7;
 /// v4 adds the optional `companion` object plus its eight role keys.
 const SCREENS_V4_MAX_KEYS: usize = SCREENS_MAX_KEYS + 9;
+/// Strict bounds for the verified `ui/` bundle declared by v5 manifests.
+pub(super) const UI_MAX_FILES: usize = 64;
+pub(super) const UI_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(super) const UI_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+/// v5 adds `ui` plus its `entry`/`files` keys and up to 64 `UiFile` objects
+/// of three keys each on top of the v4 budget.
+const SCREENS_V5_MAX_KEYS: usize = SCREENS_V4_MAX_KEYS + 3 + UI_MAX_FILES * 3;
 
 /// Manifest kind carried by a validated candidate and by the mod projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +71,10 @@ fn present_contribution<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Contri
 
 fn present_companion<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Companion>, D::Error> {
     Companion::deserialize(d).map(Some)
+}
+
+fn present_ui<'de, D: Deserializer<'de>>(d: D) -> Result<Option<UiSpec>, D::Error> {
+    UiSpec::deserialize(d).map(Some)
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -368,6 +379,122 @@ fn declared_field_types(json: &Value) -> Result<BTreeMap<String, String>, &'stat
     Ok(types)
 }
 
+/// Declared, validated `ui/` bundle for a v5 manifest: only listed files may
+/// ever be served, and each path uses an allowed lowercase extension.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UiSpec {
+    pub(super) entry: String,
+    pub(super) files: Vec<UiFile>,
+}
+
+/// One verified file of a v5 `ui/` bundle.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct UiFile {
+    pub(super) path: String,
+    pub(super) sha256: String,
+    pub(super) bytes: u64,
+}
+
+/// Strict Content-Type for a validated ui path's allowed lowercase extension.
+pub(super) fn ui_content_type(path: &str) -> Option<&'static str> {
+    let name = path.rsplit('/').next()?;
+    let (stem, extension) = name.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    match extension {
+        "html" => Some("text/html; charset=utf-8"),
+        "css" => Some("text/css; charset=utf-8"),
+        "js" => Some("text/javascript; charset=utf-8"),
+        "svg" => Some("image/svg+xml"),
+        "png" => Some("image/png"),
+        "webp" => Some("image/webp"),
+        "woff2" => Some("font/woff2"),
+        "json" => Some("application/json"),
+        _ => None,
+    }
+}
+
+/// Validates and canonicalizes a manifest-relative ui path. Valid paths are
+/// already normalized, so the returned value equals the input. Extensions are
+/// matched exactly in lowercase.
+pub(super) fn normalize_ui_path(path: &str) -> Option<String> {
+    if path.is_empty()
+        || path.contains(['\\', '\0', ':'])
+        || path.starts_with('/')
+        || path.ends_with('/')
+    {
+        return None;
+    }
+    let mut segments = path.split('/');
+    if segments.next()? != "ui" {
+        return None;
+    }
+    let mut count = 0usize;
+    for segment in segments {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.chars().any(|c| c.is_control())
+        {
+            return None;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    ui_content_type(path)?;
+    Some(path.to_owned())
+}
+
+fn valid_lowercase_hex_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+impl UiSpec {
+    fn validate(&self) -> bool {
+        if self.files.is_empty() || self.files.len() > UI_MAX_FILES {
+            return false;
+        }
+        let Some(entry) = normalize_ui_path(&self.entry) else {
+            return false;
+        };
+        if !entry.ends_with(".html") {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        let mut total: u64 = 0;
+        let mut has_entry = false;
+        for file in &self.files {
+            let Some(path) = normalize_ui_path(&file.path) else {
+                return false;
+            };
+            // ASCII case-fold catches collisions on case-insensitive filesystems
+            // (Windows/macOS) before install can publish an ambiguous bundle.
+            if !seen.insert(path.to_ascii_lowercase()) || !valid_lowercase_hex_sha256(&file.sha256) {
+                return false;
+            }
+            if file.bytes > UI_MAX_FILE_BYTES {
+                return false;
+            }
+            total = match total.checked_add(file.bytes) {
+                Some(value) if value <= UI_MAX_TOTAL_BYTES => value,
+                _ => return false,
+            };
+            if path == entry {
+                has_entry = true;
+            }
+        }
+        has_entry
+    }
+}
+
 /// v3: one standard screen. It carries no executable and no contribution, so
 /// only the declaration and its closed contract live here.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -383,6 +510,8 @@ pub(super) struct ScreensManifest {
     pub(super) settings: BTreeMap<String, Setting>,
     #[serde(default, deserialize_with = "present_companion")]
     pub(super) companion: Option<Companion>,
+    #[serde(default, deserialize_with = "present_ui")]
+    ui: Option<UiSpec>,
     pub(super) screen: Screen,
 }
 
@@ -393,9 +522,13 @@ impl ScreensManifest {
         Self::from_value(json)
     }
 
+    pub(super) fn ui(&self) -> Option<&UiSpec> {
+        self.ui.as_ref()
+    }
+
     fn from_value(json: Value) -> Result<Self, &'static str> {
-        // v3 never carries the v4 companion declaration, even as a null.
-        if json.get("companion").is_some() {
+        // v3 never carries the v4 companion or v5 ui declaration, even as null.
+        if json.get("companion").is_some() || json.get("ui").is_some() {
             return Err(SCHEMA);
         }
         let manifest: Self = serde_json::from_value(json).map_err(|_| SCHEMA)?;
@@ -433,9 +566,20 @@ impl ScreensV4Manifest {
     fn parse(bytes: &[u8]) -> Result<ScreensManifest, &'static str> {
         let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_V4_MAX_KEYS)
             .map_err(|_| SCHEMA)?;
+        Self::validate_value(json, 4)
+    }
+
+    /// Shared v4/v5 contract: v5 is the v4 data contract plus a required ui
+    /// bundle, so both versions reuse one parser and validation path.
+    fn validate_value(json: Value, schema_version: u32) -> Result<ScreensManifest, &'static str> {
         let declared = declared_field_types(&json)?;
         let manifest: ScreensManifest = serde_json::from_value(json).map_err(|_| SCHEMA)?;
-        if manifest.schema_version != 4
+        let ui_valid = match schema_version {
+            4 => manifest.ui.is_none(),
+            5 => manifest.ui.as_ref().is_some_and(UiSpec::validate),
+            _ => false,
+        };
+        if manifest.schema_version != schema_version
             || manifest.kind != "screens"
             || !valid_id(&manifest.id)
             || manifest.host_api.min.cmp_precedence(&manifest.host_api.max).is_gt()
@@ -445,6 +589,7 @@ impl ScreensV4Manifest {
                 .companion
                 .as_ref()
                 .is_some_and(|companion| !companion.validate(&declared))
+            || !ui_valid
         {
             return Err(SCHEMA);
         }
@@ -458,6 +603,17 @@ impl ScreensV4Manifest {
             return Err(CAPABILITY);
         }
         Ok(manifest)
+    }
+}
+
+/// v5 parser: the v4 data contract plus the required verified ui/ bundle.
+struct ScreensV5Manifest;
+
+impl ScreensV5Manifest {
+    fn parse(bytes: &[u8]) -> Result<ScreensManifest, &'static str> {
+        let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_V5_MAX_KEYS)
+            .map_err(|_| SCHEMA)?;
+        ScreensV4Manifest::validate_value(json, 5)
     }
 }
 
@@ -523,23 +679,39 @@ impl ParsedManifest {
             Self::Process(manifest) => Some(manifest),
         }
     }
+
+    pub(super) fn screens(&self) -> Option<&ScreensManifest> {
+        match self {
+            Self::Screens(manifest) => Some(manifest),
+            Self::Contribution(_) | Self::Process(_) => None,
+        }
+    }
+
+    pub(super) fn ui(&self) -> Option<&UiSpec> {
+        match self {
+            Self::Screens(manifest) => manifest.ui(),
+            Self::Contribution(_) | Self::Process(_) => None,
+        }
+    }
 }
 
 /// Strict additive dispatch: v1 keeps its parser and exact codes, v2 uses the
 /// process parser, v3 uses the screens parser, v4 uses the companion screens
-/// parser, and any other `schemaVersion` stays a schema rejection.
+/// parser, v5 uses the same v4 data contract plus the verified ui bundle, and
+/// any other `schemaVersion` stays a schema rejection.
 pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'static str> {
-    // Bounded provisional parse at the widest manifest budget (297 keys: v4
-    // adds the optional companion object and its eight role keys to v3's 288,
-    // with the same 64 KiB input, depth and string limits) so a v4 manifest
-    // reaches its own parser; v1-v3 still reparse under their exact limits.
-    let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_V4_MAX_KEYS)
+    // Bounded provisional parse at the widest manifest budget (492 keys: v5
+    // adds the ui bundle with up to 64 three-key UiFile objects to v4's 297,
+    // with the same 64 KiB input, depth and string limits) so a v5 manifest
+    // reaches its own parser; v1-v4 still reparse under their exact limits.
+    let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_V5_MAX_KEYS)
         .map_err(|_| SCHEMA)?;
     match json.get("schemaVersion").and_then(Value::as_u64) {
         Some(1) => validate(bytes).map(ParsedManifest::Contribution),
         Some(2) => ProcessManifest::parse(bytes).map(ParsedManifest::Process),
         Some(3) => ScreensManifest::parse(bytes).map(ParsedManifest::Screens),
         Some(4) => ScreensV4Manifest::parse(bytes).map(ParsedManifest::Screens),
+        Some(5) => ScreensV5Manifest::parse(bytes).map(ParsedManifest::Screens),
         _ => Err(SCHEMA),
     }
 }
@@ -1617,5 +1789,453 @@ mod screens_tests {
         assert_eq!(check_screens(&document), Err("E_SCHEMA"));
         let bytes = serde_json::to_vec(&document).unwrap();
         assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v4_rejects_a_ui_declaration() {
+        let mut document = v4_fixture();
+        document["ui"] = json!({
+            "entry": "ui/index.html",
+            "files": [{"path":"ui/index.html","sha256":"a".repeat(64),"bytes":1}]
+        });
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        for ui in [Value::Null, json!({})] {
+            let mut document = v4_fixture();
+            document["ui"] = ui;
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod v5_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn ui_file(path: &str, bytes: u64) -> Value {
+        json!({"path": path, "sha256": "a".repeat(64), "bytes": bytes})
+    }
+
+    fn field(id: &str, kind: &str, required: Option<bool>) -> Value {
+        let mut field = match kind {
+            "string" => {
+                json!({"id":id,"label":"Field","type":"string","maxLength":8,"default":""})
+            }
+            "integer" => {
+                json!({"id":id,"label":"Field","type":"integer","min":0,"max":8,"default":0})
+            }
+            "id-set" => {
+                json!({"id":id,"label":"Field","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]})
+            }
+            _ => unreachable!(),
+        };
+        if let Some(required) = required {
+            field["required"] = json!(required);
+        }
+        field
+    }
+
+    fn fields_document(fields: Vec<Value>) -> Value {
+        json!({"schemaVersion":5,"kind":"screens","id":"fixture.screens","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},
+            "capabilities":["ui.screens","companion.profile"],"settings":{},
+            "screen":{"id":"list","title":"Fixture","titleField":"f0","maxRecords":50,
+                "fields":fields,"actions":["create","edit","delete","select"]}})
+    }
+
+    fn settings(integer: usize, boolean: usize) -> Value {
+        let mut entries = serde_json::Map::new();
+        for index in 0..integer {
+            entries.insert(
+                format!("i{index}"),
+                json!({"type":"integer","min":0,"max":1,"default":0}),
+            );
+        }
+        for index in 0..boolean {
+            entries.insert(
+                format!("b{index}"),
+                json!({"type":"boolean","default":false}),
+            );
+        }
+        Value::Object(entries)
+    }
+
+    fn v5_fixture() -> Value {
+        json!({
+            "schemaVersion": 5,
+            "kind": "screens",
+            "id": "fixture.screens",
+            "version": "1.0.0",
+            "hostApi": {"min":"1.0.0","max":"1.0.0"},
+            "capabilities": ["ui.screens","companion.profile"],
+            "settings": {"enabled":{"type":"boolean","default":true}},
+            "companion": {"name":"name","personality":"notes","voice":"kind",
+                "avatar":"name-2","animations.thinking":"thinking"},
+            "screen": {
+                "id":"list","title":"Fixture","titleField":"name","maxRecords":50,
+                "fields":[
+                    {"id":"name","label":"Name","type":"string","maxLength":80,"default":""},
+                    {"id":"notes","label":"Notes","type":"text","maxLength":2048,"default":""},
+                    {"id":"kind","label":"Kind","type":"enum","values":["a","b"],"default":"a"},
+                    {"id":"name-2","label":"Model","type":"string","maxLength":80,"default":""},
+                    {"id":"thinking","label":"Thinking","type":"string","maxLength":80,"default":""}
+                ],
+                "actions":["create","edit","delete","select"]
+            },
+            "ui": {
+                "entry": "ui/index.html",
+                "files": [
+                    {"path":"ui/index.html","sha256": "a".repeat(64),"bytes":100},
+                    {"path":"ui/app.js","sha256": "b".repeat(64),"bytes":50}
+                ]
+            }
+        })
+    }
+
+    fn check_v5(document: &Value) -> Result<(), &'static str> {
+        validate_candidate(&serde_json::to_vec(document).unwrap()).map(|_| ())
+    }
+
+    #[test]
+    fn screens_v5_accepts_a_valid_manifest_and_keeps_v4_data_contract() {
+        assert_eq!(check_v5(&v5_fixture()), Ok(()));
+        let mut absent_companion = v5_fixture();
+        absent_companion.as_object_mut().unwrap().remove("companion");
+        assert_eq!(check_v5(&absent_companion), Ok(()));
+    }
+
+    #[test]
+    fn screens_v5_accepts_every_allowed_extension_and_nested_paths() {
+        let mut document = v5_fixture();
+        document["ui"]["files"] = json!([
+            ui_file("ui/index.html", 1),
+            ui_file("ui/assets/app.css", 1),
+            ui_file("ui/assets/app.js", 1),
+            ui_file("ui/assets/icon.svg", 1),
+            ui_file("ui/assets/logo.png", 1),
+            ui_file("ui/assets/photo.webp", 1),
+            ui_file("ui/assets/font.woff2", 1),
+            ui_file("ui/data/config.json", 1),
+        ]);
+        assert_eq!(check_v5(&document), Ok(()));
+    }
+
+    #[test]
+    fn screens_v5_rejects_invalid_ui_paths() {
+        for path in [
+            "ui/../x.html",
+            "../ui/a.js",
+            "ui/./a.js",
+            "ui//a.js",
+            "ui/a.js/",
+            "/ui/a.js",
+            "C:/ui/a.js",
+            "ui\\a.js",
+            "index.html",
+            "assets/a.js",
+            "UI/a.js",
+            "ui/a.js\0",
+        ] {
+            let mut document = v5_fixture();
+            document["ui"]["files"][1]["path"] = json!(path);
+            assert_eq!(check_v5(&document), Err("E_SCHEMA"), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn screens_v5_rejects_forbidden_and_uppercase_extensions() {
+        for path in [
+            "ui/a.exe",
+            "ui/a.wasm",
+            "ui/a.mjs",
+            "ui/a.HTML",
+            "ui/a.JS",
+            "ui/a.htm",
+            "ui/a",
+            "ui/.html",
+        ] {
+            let mut document = v5_fixture();
+            document["ui"]["files"][1]["path"] = json!(path);
+            assert_eq!(check_v5(&document), Err("E_SCHEMA"), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn screens_v5_rejects_duplicate_file_paths() {
+        let mut document = v5_fixture();
+        document["ui"]["files"][1]["path"] = json!("ui/index.html");
+        assert_eq!(check_v5(&document), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v5_rejects_case_insensitive_duplicate_file_paths() {
+        let mut mixed_stem = v5_fixture();
+        mixed_stem["ui"]["files"][1]["path"] = json!("ui/INDEX.html");
+        assert_eq!(check_v5(&mixed_stem), Err("E_SCHEMA"));
+
+        let mut mixed_directory = v5_fixture();
+        mixed_directory["ui"]["files"] = json!([
+            ui_file("ui/index.html", 1),
+            ui_file("ui/Assets/app.js", 1),
+            ui_file("ui/assets/app.js", 1),
+        ]);
+        assert_eq!(check_v5(&mixed_directory), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v5_requires_html_entry_listed_in_files() {
+        let mut not_html = v5_fixture();
+        not_html["ui"]["entry"] = json!("ui/app.js");
+        assert_eq!(check_v5(&not_html), Err("E_SCHEMA"));
+        let mut wrong_case = v5_fixture();
+        wrong_case["ui"]["entry"] = json!("ui/INDEX.HTML");
+        assert_eq!(check_v5(&wrong_case), Err("E_SCHEMA"));
+        let mut missing = v5_fixture();
+        missing["ui"]["entry"] = json!("ui/missing.html");
+        assert_eq!(check_v5(&missing), Err("E_SCHEMA"));
+        let mut traversal = v5_fixture();
+        traversal["ui"]["entry"] = json!("ui/../index.html");
+        assert_eq!(check_v5(&traversal), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v5_bounds_file_count() {
+        let mut at_limit = v5_fixture();
+        let mut files = vec![ui_file("ui/index.html", 0)];
+        files.extend((1..64).map(|index| ui_file(&format!("ui/f{index}.js"), 0)));
+        at_limit["ui"]["files"] = Value::Array(files);
+        assert_eq!(check_v5(&at_limit), Ok(()));
+        let mut over = at_limit;
+        let mut files = over["ui"]["files"].as_array().unwrap().clone();
+        files.push(ui_file("ui/f64.js", 0));
+        over["ui"]["files"] = Value::Array(files);
+        assert_eq!(check_v5(&over), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v5_bounds_per_file_and_total_bytes() {
+        const MIB2: u64 = 2 * 1024 * 1024;
+        let mut at_file_limit = v5_fixture();
+        at_file_limit["ui"]["files"][0]["bytes"] = json!(MIB2);
+        at_file_limit["ui"]["files"][1]["bytes"] = json!(0);
+        assert_eq!(check_v5(&at_file_limit), Ok(()));
+        let mut over_file = v5_fixture();
+        over_file["ui"]["files"][0]["bytes"] = json!(MIB2 + 1);
+        over_file["ui"]["files"][1]["bytes"] = json!(0);
+        assert_eq!(check_v5(&over_file), Err("E_SCHEMA"));
+
+        let mut at_total = v5_fixture();
+        at_total["ui"]["files"] = json!([
+            ui_file("ui/index.html", MIB2),
+            ui_file("ui/a.js", MIB2),
+            ui_file("ui/b.css", MIB2),
+            ui_file("ui/c.svg", MIB2),
+        ]);
+        assert_eq!(check_v5(&at_total), Ok(()));
+        let mut over_total = at_total.clone();
+        over_total["ui"]["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(ui_file("ui/d.json", 1));
+        assert_eq!(check_v5(&over_total), Err("E_SCHEMA"));
+        let mut five_full = v5_fixture();
+        five_full["ui"]["files"] = json!([
+            ui_file("ui/index.html", MIB2),
+            ui_file("ui/a.js", MIB2),
+            ui_file("ui/b.css", MIB2),
+            ui_file("ui/c.svg", MIB2),
+            ui_file("ui/d.json", MIB2),
+        ]);
+        assert_eq!(check_v5(&five_full), Err("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v5_requires_lowercase_hex_sha256() {
+        for bad in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            "g".repeat(64),
+            String::new(),
+        ] {
+            let mut document = v5_fixture();
+            document["ui"]["files"][1]["sha256"] = json!(bad);
+            assert_eq!(check_v5(&document), Err("E_SCHEMA"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn screens_v5_rejects_unknown_and_missing_ui_declarations() {
+        let mut ui_extra = v5_fixture();
+        ui_extra["ui"]["extra"] = json!(true);
+        assert_eq!(check_v5(&ui_extra), Err("E_SCHEMA"));
+        let mut file_extra = v5_fixture();
+        file_extra["ui"]["files"][0]["extra"] = json!(true);
+        assert_eq!(check_v5(&file_extra), Err("E_SCHEMA"));
+        let mut missing_ui = v5_fixture();
+        missing_ui.as_object_mut().unwrap().remove("ui");
+        assert_eq!(check_v5(&missing_ui), Err("E_SCHEMA"));
+        for ui in [
+            Value::Null,
+            json!({"entry":"ui/index.html"}),
+            json!({"files":[]}),
+            json!([]),
+            json!("ui"),
+        ] {
+            let mut document = v5_fixture();
+            document["ui"] = ui;
+            assert_eq!(check_v5(&document), Err("E_SCHEMA"));
+        }
+    }
+
+    #[test]
+    fn screens_v5_keeps_exact_api_and_capability_errors() {
+        let mut unsupported = v5_fixture();
+        unsupported["hostApi"] = json!({"min":"2.0.0","max":"2.0.0"});
+        assert_eq!(check_v5(&unsupported), Err("E_UNSUPPORTED_API"));
+        for capabilities in [
+            json!([]),
+            json!(["ui.screens"]),
+            json!(["ui.screens","bubble.visibility"]),
+            json!(["ui.screens","companion.profile","companion.profile"]),
+        ] {
+            let mut document = v5_fixture();
+            document["capabilities"] = capabilities.clone();
+            assert_eq!(check_v5(&document), Err("E_CAPABILITY"), "{capabilities}");
+        }
+    }
+
+    #[test]
+    fn screens_v5_stays_incompatible_with_older_parsers() {
+        let bytes = serde_json::to_vec(&v5_fixture()).unwrap();
+        assert_eq!(validate(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(ProcessManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
+        assert_eq!(ScreensV4Manifest::parse(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v5_exposes_the_validated_ui_spec() {
+        let bytes = serde_json::to_vec(&v5_fixture()).unwrap();
+        let parsed = validate_candidate(&bytes).unwrap();
+        assert_eq!(parsed.kind(), ModKind::Screens);
+        let screens = parsed.screens().expect("screens variant");
+        let ui = parsed.ui().expect("v5 ui spec");
+        assert!(std::ptr::eq(ui, screens.ui().unwrap()));
+        assert_eq!(ui.entry, "ui/index.html");
+        assert_eq!(ui.files.len(), 2);
+        assert_eq!(ui.files[0].path, "ui/index.html");
+        assert_eq!(ui.files[0].sha256, "a".repeat(64));
+        assert_eq!(ui.files[0].bytes, 100);
+        assert_eq!(ui.files[1].path, "ui/app.js");
+        let v4 = serde_json::to_vec(&screens_v4_fixture()).unwrap();
+        let parsed_v4 = validate_candidate(&v4).unwrap();
+        assert!(parsed_v4.ui().is_none());
+        assert!(parsed_v4.screens().unwrap().ui().is_none());
+    }
+
+    fn screens_v4_fixture() -> Value {
+        let mut document = v5_fixture();
+        document["schemaVersion"] = json!(4);
+        document.as_object_mut().unwrap().remove("ui");
+        document
+    }
+
+    #[test]
+    fn screens_v5_key_budget_is_narrowly_extended_and_bounded() {
+        assert_eq!(
+            SCREENS_V5_MAX_KEYS,
+            SCREENS_V4_MAX_KEYS + 3 + UI_MAX_FILES * 3
+        );
+        assert_eq!(SCREENS_V5_MAX_KEYS, 492);
+        assert_eq!(UI_MAX_FILES, 64);
+        assert_eq!(UI_MAX_FILE_BYTES, 2 * 1024 * 1024);
+        assert_eq!(UI_MAX_TOTAL_BYTES, 8 * 1024 * 1024);
+        let mut fields: Vec<Value> = (0..5)
+            .map(|index| field(&format!("f{index}"), "string", Some(true)))
+            .collect();
+        fields.extend((5..8).map(|index| field(&format!("f{index}"), "id-set", Some(true))));
+        fields.extend(
+            (8..32).map(|index| field(&format!("f{index}"), "integer", Some(true))),
+        );
+        let mut document = fields_document(fields);
+        document["companion"] = json!({"name":"f0","personality":"f1","voice":"f2",
+            "avatar":"f3","animations.thinking":"f4","animations.idle":"f5",
+            "animations.gesture":"f6","poses":"f7"});
+        document["settings"] = settings(10, 1);
+        let mut files = vec![ui_file("ui/index.html", 0)];
+        files.extend((1..64).map(|index| ui_file(&format!("ui/f{index}.js"), 0)));
+        document["ui"] = json!({"entry":"ui/index.html","files":files});
+        assert_eq!(key_count(&document), SCREENS_V5_MAX_KEYS);
+        let bytes = serde_json::to_vec(&document).unwrap();
+        assert!(validate_candidate(&bytes).is_ok());
+        let mut over = document;
+        over["settings"]["extra"] = json!({"type":"boolean","default":false});
+        assert!(key_count(&over) > SCREENS_V5_MAX_KEYS);
+        let bytes = serde_json::to_vec(&over).unwrap();
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn ui_path_helper_validates_and_normalizes_relative_paths() {
+        for path in [
+            "ui/index.html",
+            "ui/app.js",
+            "ui/assets/logo.png",
+            "ui/deep/nested/file.woff2",
+        ] {
+            assert_eq!(normalize_ui_path(path).as_deref(), Some(path), "{path}");
+        }
+        for path in [
+            "",
+            "ui",
+            "ui/",
+            "ui//a.js",
+            "ui/./a.js",
+            "ui/../a.js",
+            "../ui/a.js",
+            "/ui/a.js",
+            "C:/ui/a.js",
+            "ui\\a.js",
+            "index.html",
+            "assets/a.js",
+            "UI/a.js",
+            "ui/a.exe",
+            "ui/a.HTML",
+            "ui/a.htm",
+            "ui/a",
+            "ui/.html",
+            "ui/a.js\0",
+        ] {
+            assert_eq!(normalize_ui_path(path), None, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn ui_content_type_maps_the_exact_allowed_extensions() {
+        for (path, expected) in [
+            ("ui/index.html", Some("text/html; charset=utf-8")),
+            ("ui/assets/app.css", Some("text/css; charset=utf-8")),
+            ("ui/assets/app.js", Some("text/javascript; charset=utf-8")),
+            ("ui/assets/icon.svg", Some("image/svg+xml")),
+            ("ui/assets/logo.png", Some("image/png")),
+            ("ui/assets/photo.webp", Some("image/webp")),
+            ("ui/assets/font.woff2", Some("font/woff2")),
+            ("ui/data/config.json", Some("application/json")),
+        ] {
+            assert_eq!(ui_content_type(path), expected, "{path}");
+        }
+        for path in [
+            "ui/a.HTML",
+            "ui/a.exe",
+            "ui/a.wasm",
+            "ui/a.mjs",
+            "ui/a.htm",
+            "ui/a",
+            "html",
+            "ui/.html",
+        ] {
+            assert_eq!(ui_content_type(path), None, "{path}");
+        }
     }
 }

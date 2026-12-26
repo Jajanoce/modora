@@ -9,3 +9,4 @@ mod screen;
 mod store;
 mod strict_json;
 mod trust;
+pub(crate) mod ui_protocol;

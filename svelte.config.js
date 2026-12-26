@@ -31,6 +31,11 @@ const config = {
 						'font-src': ['self', 'data:'],
 						// 'ipc:' + 'http://ipc.localhost' are Tauri v2's invoke() transport.
 						'connect-src': ['self', 'https:', 'http:', 'data:', 'blob:', 'ipc:', 'http://ipc.localhost'],
+						// Read-only mod UI protocol: `modora-mod://…` on Linux/macOS and
+						// `http://modora-mod.localhost/…` on Windows WebView2. child-src
+						// is the fallback for WebKit versions without frame-src.
+						'frame-src': ['modora-mod:', 'http://modora-mod.localhost'],
+						'child-src': ['modora-mod:', 'http://modora-mod.localhost'],
 						'worker-src': ['self', 'blob:'],
 						'object-src': ['none'],
 						'base-uri': ['self']
