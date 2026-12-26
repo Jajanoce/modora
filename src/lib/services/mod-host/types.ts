@@ -51,13 +51,24 @@ export interface ModView {
  * `maxLength` counts UTF-8 bytes, not characters, in both the `string` and
  * `text` variants (matching Rust `str::len`); the host rejects declarations
  * above 2048 bytes for `string` and 8192 bytes for `text`.
+ *
+ * `id-set` is v4-only: a list of unique opaque IDs. `maxItems` and
+ * `maxItemLength` (UTF-8 bytes) must each be in 1..=64, and the only valid
+ * declaration default is `[]`.
  */
 export type ScreenField =
 	| { type: 'boolean'; id: string; label: string; required: boolean; default: boolean }
 	| { type: 'integer'; id: string; label: string; required: boolean; min: number; max: number; default: number }
 	| { type: 'string'; id: string; label: string; required: boolean; maxLength: number; default: string }
 	| { type: 'text'; id: string; label: string; required: boolean; maxLength: number; default: string }
-	| { type: 'enum'; id: string; label: string; required: boolean; values: string[]; default: string };
+	| { type: 'enum'; id: string; label: string; required: boolean; values: string[]; default: string }
+	| { type: 'id-set'; id: string; label: string; required: boolean; maxItems: number; maxItemLength: number; default: string[] };
+
+/** An `id-set` field declaration: bounded unique opaque IDs, defaulting to `[]`. */
+export type ScreenIdSetField = Extract<ScreenField, { type: 'id-set' }>;
+
+/** One serialized screen field value: scalars, plus `string[]` for `id-set`. */
+export type ScreenFieldValue = boolean | number | string | string[];
 
 /** Closed host-managed screen actions, declared by the package. */
 export type ScreenAction = 'create' | 'edit' | 'delete' | 'select';

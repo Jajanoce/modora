@@ -6,6 +6,7 @@ import {
 	companionWarningMessageKey,
 	screenFieldIssue,
 	screenFormToValues,
+	screenIdSetIssues,
 	screenInitialValues,
 	screenProblemMessageKey,
 	screenRecordLabel,
@@ -26,6 +27,16 @@ const textField: ScreenField = { type: 'text', id: 'notes', label: 'Notes', requ
 const requiredTextField: ScreenField = { ...textField, required: true };
 const enumField: ScreenField = { type: 'enum', id: 'kind', label: 'Kind', required: false, values: ['a', 'b'], default: 'b' };
 const requiredEnumField: ScreenField = { ...enumField, required: true };
+const idSetField: ScreenField = {
+	type: 'id-set',
+	id: 'ids',
+	label: 'Ids',
+	required: false,
+	maxItems: 3,
+	maxItemLength: 8,
+	default: [],
+};
+const requiredIdSetField: ScreenField = { ...idSetField, required: true };
 
 const fields: ScreenField[] = [
 	booleanField,
@@ -222,4 +233,138 @@ test('classifyScreenIssues separates field errors and reports an injected unknow
 		]),
 		{ fieldIssues: { name: 'required', level: 'value' }, hasUnknown: true },
 	);
+});
+
+test('screenInitialValues seeds id-set fields as [] or preserves stored arrays intact', () => {
+	const idSetScreen = { fields: [idSetField] };
+	assert.deepEqual(screenInitialValues(idSetScreen, {}), { ids: [] });
+	assert.deepEqual(screenInitialValues(idSetScreen, { ids: [] }), { ids: [] });
+	const stored = ['idle_1', 'vrma-01', 'pose.one'];
+	const seeded = screenInitialValues(idSetScreen, { ids: stored });
+	assert.deepEqual(seeded, { ids: ['idle_1', 'vrma-01', 'pose.one'] });
+	assert.notEqual(seeded.ids, stored);
+	assert.deepEqual(screenInitialValues(idSetScreen, { ids: ['.bad', 'a..b', 'dup', 'dup'] }), {
+		ids: ['.bad', 'a..b', 'dup', 'dup'],
+	});
+	for (const value of ['a', 1, null, { 0: 'a' }, ['a', 1]]) {
+		assert.deepEqual(screenInitialValues(idSetScreen, { ids: value }), { ids: value && Array.isArray(value) ? ['a'] : [] });
+	}
+});
+
+test('editing a record with id-set fields round-trips every stored array without loss', () => {
+	const idSetFields: ScreenField[] = [booleanField, integerField, stringField, textField, enumField, idSetField];
+	const idSetEditorScreen = { fields: idSetFields };
+	const saved = {
+		ready: true,
+		level: -2,
+		name: 'Alph',
+		notes: 'hi',
+		kind: 'a',
+		ids: ['idle_1', 'vrma-01', 'pose.one'],
+	};
+	const form = screenInitialValues(idSetEditorScreen, saved);
+	assert.deepEqual(form, { ...saved, level: '-2' });
+	assert.deepEqual(screenFormToValues(idSetFields, form), saved);
+	assert.deepEqual(screenValuesIssues(idSetEditorScreen, screenFormToValues(idSetFields, form)), []);
+	const empty = { ...saved, ids: [] };
+	const emptyForm = screenInitialValues(idSetEditorScreen, empty);
+	assert.deepEqual(emptyForm.ids, []);
+	assert.deepEqual(screenFormToValues(idSetFields, emptyForm), empty);
+	assert.deepEqual(screenValuesIssues(idSetEditorScreen, screenFormToValues(idSetFields, emptyForm)), []);
+});
+
+test('screenFormToValues always submits an id-set array, including an explicit empty list', () => {
+	assert.deepEqual(screenFormToValues([idSetField], { ids: ['a', 'b'] }), { ids: ['a', 'b'] });
+	const empty: string[] = [];
+	const values = screenFormToValues([idSetField], { ids: empty });
+	assert.deepEqual(values, { ids: [] });
+	assert.notEqual(values.ids, empty);
+	assert.deepEqual(screenFormToValues([idSetField], { ids: [] }), { ids: [] });
+	assert.deepEqual(screenFormToValues([idSetField], {}), { ids: [] });
+	assert.deepEqual(screenFormToValues([requiredIdSetField], {}), { ids: [] });
+	assert.deepEqual(
+		screenFormToValues([booleanField, requiredIdSetField], { ready: false }),
+		{ ready: false, ids: [] },
+	);
+});
+
+test('screenFieldIssue treats id-set [] as a valid present value and rejects bad shapes as value', () => {
+	for (const field of [idSetField, requiredIdSetField]) {
+		assert.equal(screenFieldIssue(field, []), null);
+		assert.equal(screenFieldIssue(field, ['a', 'b']), null);
+		assert.equal(screenFieldIssue(field, undefined), field.required ? 'required' : null);
+	}
+	for (const value of ['[]', null, {}, ['a', 'a'], [''], ['.a'], ['a/b'], ['123456789'], [1]]) {
+		assert.equal(screenFieldIssue(idSetField, value), 'value', JSON.stringify(value));
+	}
+	assert.equal(screenFieldIssue({ ...idSetField, maxItems: 4 }, ['a', 'b', 'c', 'd']), null);
+	assert.equal(screenFieldIssue({ ...idSetField, maxItems: 2 }, ['a', 'b', 'c']), 'value');
+	for (const bounds of [{ maxItems: 0 }, { maxItems: 65 }, { maxItemLength: 0 }, { maxItemLength: 65 }]) {
+		assert.equal(screenFieldIssue({ ...idSetField, ...bounds }, []), 'value', JSON.stringify(bounds));
+	}
+});
+
+test('screenValuesIssues distinguishes an empty id-set list from a missing required field and invalid values', () => {
+	const idSetScreen = { fields: [idSetField, requiredIdSetField] };
+	const requiredOnly = { fields: [requiredIdSetField] };
+	assert.deepEqual(screenValuesIssues(requiredOnly, { ids: [] }), []);
+	assert.deepEqual(screenValuesIssues(requiredOnly, {}), [{ fieldId: 'ids', issue: 'required' }]);
+	assert.deepEqual(screenValuesIssues(requiredOnly, { ids: ['a', 'a'] }), [{ fieldId: 'ids', issue: 'value' }]);
+	assert.deepEqual(screenValuesIssues(requiredOnly, { ids: ['a', 'b', 'c', 'd'] }), [{ fieldId: 'ids', issue: 'value' }]);
+	assert.deepEqual(screenValuesIssues(idSetScreen, {}), [{ fieldId: 'ids', issue: 'required' }]);
+});
+
+test('screenIdSetIssues reports exact Rust id-set reasons for items, duplicates and count', () => {
+	assert.deepEqual(screenIdSetIssues([], idSetField), []);
+	assert.deepEqual(screenIdSetIssues(['a', 'b', 'c'], idSetField), []);
+	assert.deepEqual(screenIdSetIssues(['a', 'A', '123'], idSetField), []);
+	assert.deepEqual(
+		screenIdSetIssues(['idle_1', 'vrma-01', 'pose.one'], { ...idSetField, maxItems: 6, maxItemLength: 64 }),
+		[],
+	);
+	assert.deepEqual(screenIdSetIssues(['a', 'b', 'c', 'd'], idSetField), [{ reason: 'too-many' }]);
+	assert.deepEqual(screenIdSetIssues(['a', 'a'], idSetField), [{ reason: 'duplicate', index: 1, value: 'a' }]);
+	assert.deepEqual(screenIdSetIssues(['a', 'b', 'a', 'b'], { ...idSetField, maxItems: 4 }), [
+		{ reason: 'duplicate', index: 2, value: 'a' },
+		{ reason: 'duplicate', index: 3, value: 'b' },
+	]);
+	assert.deepEqual(screenIdSetIssues([''], idSetField), [{ reason: 'empty', index: 0, value: '' }]);
+	assert.deepEqual(screenIdSetIssues(['12345678'], { ...idSetField, maxItemLength: 8 }), []);
+	assert.deepEqual(screenIdSetIssues(['123456789'], idSetField), [
+		{ reason: 'too-long', index: 0, value: '123456789' },
+	]);
+	for (const value of ['a/b', 'a\\b', 'a b', 'a&b', '<script>', 'a\u0000b', 'é', '日', '../a']) {
+		assert.deepEqual(
+			screenIdSetIssues([value], idSetField),
+			[{ reason: 'invalid-characters', index: 0, value }],
+			JSON.stringify(value),
+		);
+	}
+	assert.deepEqual(screenIdSetIssues(['é'], { ...idSetField, maxItemLength: 2 }), [
+		{ reason: 'invalid-characters', index: 0, value: 'é' },
+	]);
+	assert.deepEqual(screenIdSetIssues(['é'], { ...idSetField, maxItemLength: 1 }), [
+		{ reason: 'too-long', index: 0, value: 'é' },
+	]);
+	for (const value of ['.', '..', '.hidden', 'a.', 'id..x']) {
+		assert.deepEqual(
+			screenIdSetIssues([value], idSetField),
+			[{ reason: 'invalid-shape', index: 0, value }],
+			JSON.stringify(value),
+		);
+	}
+	assert.deepEqual(screenIdSetIssues([1], idSetField), [{ reason: 'invalid-type', index: 0 }]);
+	assert.deepEqual(screenIdSetIssues('nope', idSetField), [{ reason: 'not-array' }]);
+	assert.deepEqual(screenIdSetIssues(null, idSetField), [{ reason: 'not-array' }]);
+	for (const bounds of [{ maxItems: 0 }, { maxItems: 65 }, { maxItemLength: 0 }, { maxItemLength: 65 }]) {
+		assert.deepEqual(screenIdSetIssues([], { ...idSetField, ...bounds }), [{ reason: 'bounds' }], JSON.stringify(bounds));
+	}
+	const wide = { ...idSetField, maxItems: 64, maxItemLength: 64 };
+	const atCap = Array.from({ length: 64 }, (_, index) => `i${index}`);
+	assert.deepEqual(screenIdSetIssues(atCap, wide), []);
+	assert.deepEqual(screenIdSetIssues([...atCap, 'extra'], wide), [{ reason: 'too-many' }]);
+	assert.deepEqual(screenIdSetIssues(['a'.repeat(64)], wide), []);
+	assert.deepEqual(screenIdSetIssues(['a'.repeat(65)], wide), [
+		{ reason: 'too-long', index: 0, value: 'a'.repeat(65) },
+	]);
 });
