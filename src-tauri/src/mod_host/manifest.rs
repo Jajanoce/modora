@@ -417,6 +417,12 @@ pub(super) fn ui_content_type(path: &str) -> Option<&'static str> {
     }
 }
 
+/// Returns `path` relative to the `ui/` root, stripping exactly one leading
+/// `ui/` component; a missing prefix or empty relative path returns `None`.
+pub(super) fn ui_relative(path: &str) -> Option<&str> {
+    path.strip_prefix("ui/").filter(|relative| !relative.is_empty())
+}
+
 /// Validates and canonicalizes a manifest-relative ui path. Valid paths are
 /// already normalized, so the returned value equals the input. Extensions are
 /// matched exactly in lowercase.
@@ -2174,6 +2180,15 @@ mod v5_tests {
         assert!(key_count(&over) > SCREENS_V5_MAX_KEYS);
         let bytes = serde_json::to_vec(&over).unwrap();
         assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn ui_relative_strips_exactly_one_ui_prefix() {
+        assert_eq!(ui_relative("ui/app.js"), Some("app.js"));
+        assert_eq!(ui_relative("ui/ui/app.js"), Some("ui/app.js"));
+        assert_eq!(ui_relative("ui/assets/logo.png"), Some("assets/logo.png"));
+        assert_eq!(ui_relative("index.html"), None);
+        assert_eq!(ui_relative("ui/"), None);
     }
 
     #[test]

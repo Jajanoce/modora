@@ -162,12 +162,12 @@ pub(super) fn verify_ui_bundle(
             .checked_add(file.bytes)
             .filter(|total| *total <= manifest::UI_MAX_TOTAL_BYTES)
             .ok_or(SCHEMA)?;
-        let parts: Vec<&str> = file.path.split('/').collect();
-        if parts.first() != Some(&"ui") || parts.len() < 2 {
+        let Some(relative) = manifest::ui_relative(&file.path) else {
             return Err(SCHEMA);
-        }
+        };
+        let parts: Vec<&str> = relative.split('/').collect();
         let mut prefix = String::from("ui");
-        for component in &parts[1..parts.len() - 1] {
+        for component in &parts[..parts.len() - 1] {
             prefix.push('/');
             prefix.push_str(component);
             needed_dirs.insert(prefix.clone());
@@ -316,11 +316,10 @@ fn scan_ui_tree(
 
 #[cfg(unix)]
 fn open_ui_declared_file(base: &File, path: &str) -> Result<File, &'static str> {
-    let mut parts = path.split('/');
-    if parts.next() != Some("ui") {
+    let Some(relative) = manifest::ui_relative(path) else {
         return Err(SCHEMA);
-    }
-    let segments: Vec<&str> = parts.collect();
+    };
+    let segments: Vec<&str> = relative.split('/').collect();
     let Some((name, directories)) = segments.split_last() else {
         return Err(SCHEMA);
     };
@@ -461,7 +460,8 @@ fn verify_ui_bundle_portable(
     let mut files = Vec::with_capacity(spec.files.len());
     let mut has_entry = false;
     for file in &spec.files {
-        let path = ui_directory.join(file.path.trim_start_matches("ui/"));
+        let relative = manifest::ui_relative(&file.path).ok_or(SCHEMA)?;
+        let path = ui_directory.join(relative);
         let metadata = std::fs::symlink_metadata(&path).map_err(|_| SCHEMA)?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(SCHEMA);

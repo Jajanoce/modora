@@ -103,7 +103,7 @@ where
     let Some(content_type) = manifest::ui_content_type(&declared.path) else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
     };
-    let Some(relative) = target.manifest_path.strip_prefix("ui/") else {
+    let Some(relative) = manifest::ui_relative(&target.manifest_path) else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
     };
     match read(&root, relative, declared) {
@@ -218,7 +218,7 @@ pub(crate) fn mod_ui_url(id: &str, version: &str, manifest_path: &str) -> Option
     if normalized != manifest_path {
         return None;
     }
-    let relative = normalized.strip_prefix("ui/")?;
+    let relative = manifest::ui_relative(&normalized)?;
     let encoded = relative
         .split('/')
         .map(percent_encode_segment)
@@ -539,7 +539,7 @@ mod tests {
         let ui = dir.path().join("ui");
         fs::create_dir_all(&ui).unwrap();
         for (path, bytes) in files {
-            let relative = path.strip_prefix("ui/").unwrap();
+            let relative = manifest::ui_relative(path).unwrap();
             let destination = ui.join(relative);
             fs::create_dir_all(destination.parent().unwrap()).unwrap();
             fs::write(destination, bytes).unwrap();
@@ -592,6 +592,25 @@ mod tests {
                 .1;
             assert_eq!(response.body().as_slice(), expected, "{uri}");
         }
+    }
+
+    #[test]
+    fn nested_ui_prefixed_file_keeps_distinct_bytes_and_serves_nested_path() {
+        let files = [
+            ("ui/index.html", b"<!doctype html><html></html>".as_slice()),
+            ("ui/app.js", b"console.log('top');".as_slice()),
+            ("ui/ui/app.js", b"console.log('nested');".as_slice()),
+        ];
+        let fixture = HostFixture::active(&files);
+        let package = fixture.root.join("packages/fixture.ui/1.0.0");
+        assert_eq!(fs::read(package.join("ui/app.js")).unwrap(), files[1].1);
+        assert_eq!(fs::read(package.join("ui/ui/app.js")).unwrap(), files[2].1);
+        let top = serve_fixture(&fixture, "modora-mod://localhost/fixture.ui/1.0.0/app.js", "GET");
+        let nested = serve_fixture(&fixture, "modora-mod://localhost/fixture.ui/1.0.0/ui/app.js", "GET");
+        assert_eq!(top.status(), StatusCode::OK);
+        assert_eq!(nested.status(), StatusCode::OK);
+        assert_eq!(top.body().as_slice(), files[1].1);
+        assert_eq!(nested.body().as_slice(), files[2].1);
     }
 
     #[test]
