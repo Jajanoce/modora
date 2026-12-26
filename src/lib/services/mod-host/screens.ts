@@ -169,7 +169,11 @@ export function classifyScreenIssues(issues: readonly ScreenValuesIssue[]): Scre
 	return { fieldIssues, hasUnknown };
 }
 
-/** Companion warning code to localized status message key. Snapshot failures share one message. */
+/**
+ * Companion warning code to localized status message key. Restore failures share
+ * the generic snapshot message, except `E_SNAPSHOT_STALE`, which has its own
+ * message and must be matched before the generic `E_SNAPSHOT_` prefix.
+ */
 export type CompanionWarningMessageKey =
 	| 'mod_host_companion_warning_snapshot' | 'mod_host_companion_warning_snapshot_stale' | 'mod_host_companion_warning_voice'
 	| 'mod_host_companion_warning_animation' | 'mod_host_companion_warning_pose'

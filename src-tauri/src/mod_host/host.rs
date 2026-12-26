@@ -12,6 +12,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -533,6 +534,9 @@ pub(super) struct Host {
     writable: bool,
     disabled: BTreeMap<String, &'static str>,
     pending_choice: Option<PendingCompanionChoice>,
+    /// Non-persisted stale restore notice anchored to the effective revision
+    /// observed when the rejected snapshot was cleared.
+    stale_snapshot_revision: Cell<Option<u64>>,
     turns: TurnRegistry,
     #[cfg(test)]
     clean_on_drop: bool,
@@ -568,6 +572,7 @@ impl Host {
             writable: true,
             disabled: BTreeMap::new(),
             pending_choice: None,
+            stale_snapshot_revision: Cell::new(None),
             turns: TurnRegistry::default(),
             #[cfg(test)]
             clean_on_drop: true,
@@ -741,7 +746,7 @@ impl Host {
         let rebuilt = match build_companion_snapshot(id, installed, &screens, &pending.snapshot.source.record, document.revision, &record.values) { Ok(snapshot) => snapshot, Err(_) => return Ok(()) };
         if rebuilt != pending.snapshot { return Ok(()); }
         match self.store.write_applied_snapshot(&pending.snapshot) {
-            Ok(()) => Ok(()),
+            Ok(()) => { self.stale_snapshot_revision.set(None); Ok(()) }
             Err(error) => {
                 let after = self.store.load_applied_snapshot();
                 Err(companion_apply_error(&previous, error, after))
@@ -1242,7 +1247,7 @@ impl Host {
             return Ok(());
         }
         match self.store.write_applied_snapshot(&snapshot) {
-            Ok(()) => { self.pending_choice = None; Ok(()) }
+            Ok(()) => { self.pending_choice = None; self.stale_snapshot_revision.set(None); Ok(()) }
             // R3-001: compare the re-read with the captured previous state.
             Err(error) => {
                 let after = self.store.load_applied_snapshot();
@@ -1271,7 +1276,7 @@ impl Host {
         }
         let previous = self.store.load_applied_snapshot();
         match self.store.clear_applied_snapshot() {
-            Ok(()) => { self.pending_choice = None; Ok(()) }
+            Ok(()) => { self.pending_choice = None; self.stale_snapshot_revision.set(None); Ok(()) }
             Err(error) => {
                 let after = self.store.load_applied_snapshot();
                 Err(companion_clear_error(&previous, error, after))
@@ -1282,23 +1287,31 @@ impl Host {
     /// Eagerly clears only a valid snapshot owned by `id`; absent and other-owner
     /// state are untouched, while every non-attributable state is `E_UNCERTAIN`.
     fn invalidate_companion_snapshot_owned(&self, id: &str) -> Result<(), &'static str> {
-        match self.store.load_applied_snapshot() {
+        let result = match self.store.load_applied_snapshot() {
             AppliedSnapshotState::Absent => Ok(()),
-            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id != id => Ok(()),
+            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id != id => return Ok(()),
             AppliedSnapshotState::Valid(_) => self.store.clear_applied_snapshot(),
             _ => Err(UNCERTAIN),
+        };
+        if result.is_ok() {
+            self.stale_snapshot_revision.set(None);
         }
+        result
     }
 
     /// Purge invalidation: non-attributable snapshots still abort, while a
     /// counter bump failure must not block the snapshot removal.
     fn invalidate_companion_snapshot_owned_best_effort(&self, id: &str) -> Result<(), &'static str> {
-        match self.store.load_applied_snapshot() {
+        let result = match self.store.load_applied_snapshot() {
             AppliedSnapshotState::Absent => Ok(()),
-            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id != id => Ok(()),
+            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id != id => return Ok(()),
             AppliedSnapshotState::Valid(_) => self.store.clear_applied_snapshot_best_effort(),
             _ => Err(UNCERTAIN),
+        };
+        if result.is_ok() {
+            self.stale_snapshot_revision.set(None);
         }
+        result
     }
 
     /// Clears only an owner snapshot when the post-commit identity differs from
@@ -1312,6 +1325,8 @@ impl Host {
 
     /// Startup restore: safe mode, absence and unreadable state never read
     /// records or touch the registry; only a revalidated owner snapshot restores.
+    /// `E_SNAPSHOT_STALE` covers every revalidation rejection of a readable
+    /// snapshot: owner, manifest/trust/grant, digest, provenance, capabilities.
     pub(super) fn restore_companion_snapshot(&self) -> RestoreOutcome {
         if self.safe_mode { return RestoreOutcome::Base; }
         let snapshot = match self.store.load_applied_snapshot() {
@@ -1332,8 +1347,10 @@ impl Host {
         });
         if !valid {
             let _ = self.store.clear_applied_snapshot();
+            self.stale_snapshot_revision.set(self.store.effective_companion_revision().ok());
             return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE");
         }
+        self.stale_snapshot_revision.set(None);
         RestoreOutcome::Restored(snapshot)
     }
 
@@ -1350,10 +1367,17 @@ impl Host {
     pub(super) fn companion_read(&self) -> Result<CompanionRead, &'static str> {
         let outcome = self.restore_companion_snapshot();
         let revision = self.effective_companion_revision()?;
-        let warning = match &outcome {
+        let mut warning = match &outcome {
             RestoreOutcome::BaseWithWarning(code) => Some(companion_warning(code)?),
             _ => None,
         };
+        if let Some(stale_revision) = self.stale_snapshot_revision.get() {
+            if self.safe_mode || stale_revision != revision {
+                self.stale_snapshot_revision.set(None);
+            } else if warning.is_none() {
+                warning = Some(CompanionWarning::SnapshotStale);
+            }
+        }
         let applied = match outcome {
             RestoreOutcome::Restored(snapshot) => Some(snapshot),
             _ => None,

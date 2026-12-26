@@ -1429,6 +1429,32 @@ test('companion missing asset and snapshot warnings render in the status area', 
 	await expect(region.getByText('The profile voice is unavailable. Replies will use text only.', { exact: true })).toHaveCount(1);
 });
 
+test('stale snapshot warning persists into the mod card after the app initial read until Apply', async ({ page }) => {
+	const warning = 'The saved companion profile could not be restored. Base app behavior is active.';
+	await stubScreensHost(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		companion: { revision: 1, warnings: ['E_SNAPSHOT_STALE'], status: { applied: false, pending: null } },
+		nextApply: [{ after: { revision: 2, roles: { name: 'Aki' }, warnings: [], owner: 'local.screens', provenance: 'local', status: { applied: true, pending: null } } }],
+	});
+	await openApp(page);
+	const initialReads = (await companionCalls(page, ['mod_host_companion_view'])).length;
+	expect(initialReads).toBeGreaterThan(0);
+	await page.getByRole('button', { name: 'Controls', exact: true }).click();
+	await page.getByRole('button', { name: 'Settings', exact: true }).click();
+	await page.getByRole('link', { name: 'Developer', exact: true }).click();
+	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
+	await page.getByRole('link', { name: 'Mods', exact: true }).click();
+	const card = page.getByRole('region', { name: 'local.screens', exact: true });
+	await expect(page.getByRole('heading', { name: 'local.screens', exact: true })).toBeVisible();
+	await openPanel(card);
+	const region = companionRegion(card);
+	await expect(region.getByText(warning, { exact: true })).toBeVisible();
+	expect((await companionCalls(page, ['mod_host_companion_view'])).length).toBeGreaterThan(initialReads);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText(warning, { exact: true })).toHaveCount(0);
+	await expect(region.getByText('Applied', { exact: true })).toBeVisible();
+});
+
 test('v3 screens mods render no companion controls or companion calls', async ({ page }) => {
 	const card = await openMods(page, { capabilities: ['ui.screens'] });
 	await patchStub(page, { requests: [] });

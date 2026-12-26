@@ -100,7 +100,9 @@ pub(super) struct CompanionStatus {
     pub(super) pending: Option<CompanionPending>,
 }
 
-/// Closed warning codes for an unreadable snapshot; never carries record data.
+/// Closed warning codes for snapshot restore failures; never carries record data.
+/// `E_SNAPSHOT_STALE` covers every revalidation rejection of a readable snapshot:
+/// owner, manifest/trust/grant, digest, provenance, capabilities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) enum CompanionWarning {
     #[serde(rename = "E_SNAPSHOT_EMPTY")] SnapshotEmpty,

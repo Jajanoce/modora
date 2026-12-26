@@ -8652,4 +8652,72 @@ mod tests {
             assert!(sink.companion_revisions().is_empty(), "{tamper}");
         }
     }
+    #[test]
+    fn t15d_stale_restore_warning_repeats_for_both_callers_until_apply() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (state, _sink) = start(&root);
+        let (id, screen, _active) = t15a_install(&state, dir.path(), "studio.json", T15A_STUDIO.as_bytes());
+        let rev = t15a_select(&state, &id, &screen, t15a_studio_values());
+        assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+        drop(state);
+        let snapshot_path = root.join("companion/snapshot.json");
+        let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+        snapshot["owner"]["digest"] = json!("b".repeat(64));
+        fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let (state, _sink) = reopen(&root);
+        for round in 0..3 {
+            for label in ["overlay", "main"] {
+                let view = t15a_view(&state, label);
+                assert_eq!(view["roles"], Value::Null, "round {round} {label}");
+                assert_eq!(view["warnings"], json!(["E_SNAPSHOT_STALE"]), "round {round} {label}");
+            }
+        }
+        assert_eq!(companion_snapshot_bytes(&root), None);
+        assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+        for round in 0..2 {
+            for label in ["overlay", "main"] {
+                let view = t15a_view(&state, label);
+                assert_eq!(view["warnings"], json!([]), "round {round} {label}");
+                assert_eq!(view["roles"]["name"], json!("Yuki"), "round {round} {label}");
+            }
+        }
+        drop(state);
+        let (state, _sink) = reopen(&root);
+        assert_eq!(t15a_view(&state, "overlay")["warnings"], json!([]));
+        assert_eq!(t15a_view(&state, "main")["warnings"], json!([]));
+    }
+    #[test]
+    fn t15d_stale_warning_clears_on_clear_lifecycle_or_restart_and_never_persists() {
+        for mode in ["clear", "deactivate", "restart"] {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (state, _sink) = start(&root);
+            let (id, screen, _active) = t15a_install(&state, dir.path(), "studio.json", T15A_STUDIO.as_bytes());
+            let rev = t15a_select(&state, &id, &screen, t15a_studio_values());
+            assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+            drop(state);
+            let snapshot_path = root.join("companion/snapshot.json");
+            let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+            snapshot["owner"]["provenance"] = json!("curated");
+            fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+            let (state, _sink) = reopen(&root);
+            assert_eq!(t15a_view(&state, "overlay")["warnings"], json!(["E_SNAPSHOT_STALE"]), "{mode}");
+            match mode {
+                "clear" => assert_eq!(state.companion_clear(&main_caller()), Ok(())),
+                "deactivate" => {
+                    let revision = state.snapshot(&main_caller()).unwrap().revision;
+                    assert!(state.deactivate(&main_caller(), &id, revision).is_ok(), "{mode}");
+                }
+                _ => {
+                    drop(state);
+                    let (state, _sink) = reopen(&root);
+                    assert_eq!(t15a_view(&state, "main")["warnings"], json!([]), "{mode}");
+                    assert_eq!(t15a_view(&state, "overlay")["warnings"], json!([]), "{mode}");
+                    continue;
+                }
+            }
+            assert_eq!(t15a_view(&state, "main")["warnings"], json!([]), "{mode}");
+            assert_eq!(t15a_view(&state, "overlay")["warnings"], json!([]), "{mode}");
+            assert_eq!(t15a_view(&state, "main")["roles"], Value::Null, "{mode}");
+        }
+    }
 }
