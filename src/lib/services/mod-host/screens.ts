@@ -100,6 +100,32 @@ export function screenIdSetIssues(
 }
 
 /**
+ * Why a typed `id-set` draft cannot be appended to the current items, or null.
+ * Priority concerns the draft itself and whether appending it fits: invalid
+ * declaration bounds, empty, too long, invalid characters, invalid shape,
+ * duplicate of an existing item, then the item limit. Failures in earlier
+ * items never blame the draft.
+ */
+export function screenIdSetDraftIssue(
+	items: readonly string[],
+	draft: string,
+	bounds: Pick<ScreenIdSetField, 'maxItems' | 'maxItemLength'>,
+): ScreenIdSetIssueReason | null {
+	const { maxItems, maxItemLength } = bounds;
+	if (
+		!Number.isInteger(maxItems) || maxItems < 1 || maxItems > MAX_ID_SET_ITEMS
+		|| !Number.isInteger(maxItemLength) || maxItemLength < 1 || maxItemLength > MAX_ID_SET_ITEM_BYTES
+	) return 'bounds';
+	if (draft === '') return 'empty';
+	if (utf8ByteLength(draft) > maxItemLength) return 'too-long';
+	if (/[^A-Za-z0-9._-]/.test(draft)) return 'invalid-characters';
+	if (draft.startsWith('.') || draft.endsWith('.') || draft.includes('..')) return 'invalid-shape';
+	if (items.includes(draft)) return 'duplicate';
+	if (items.length >= maxItems) return 'too-many';
+	return null;
+}
+
+/**
  * Judge one value against its declared field exactly like the mod host:
  * required is key presence only, types are never coerced, integers must be safe
  * integers inside [min, max], enum choices must be unique and include the

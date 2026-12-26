@@ -6,6 +6,7 @@ import {
 	companionWarningMessageKey,
 	screenFieldIssue,
 	screenFormToValues,
+	screenIdSetDraftIssue,
 	screenIdSetIssues,
 	screenInitialValues,
 	screenProblemMessageKey,
@@ -149,6 +150,21 @@ test('screenFieldIssue counts text maxLength in UTF-8 bytes and keeps the 8192 c
 	assert.equal(screenFieldIssue(atCeiling, `${'a'.repeat(8190)}é`), null);
 	assert.equal(screenFieldIssue(atCeiling, `${'a'.repeat(8191)}é`), 'value');
 	assert.equal(screenFieldIssue({ ...textField, maxLength: 8193 }, ''), 'value');
+});
+
+test('screenIdSetDraftIssue reports only reasons about the typed draft in priority order', () => {
+	const bounds = { maxItems: 2, maxItemLength: 4 };
+	assert.equal(screenIdSetDraftIssue([], 'ok', bounds), null);
+	assert.equal(screenIdSetDraftIssue(['.bad'], 'next', bounds), null);
+	assert.equal(screenIdSetDraftIssue(['ok'], 'ok', bounds), 'duplicate');
+	assert.equal(screenIdSetDraftIssue(['a', 'b'], 'a', bounds), 'duplicate');
+	assert.equal(screenIdSetDraftIssue(['a', 'b'], 'next', bounds), 'too-many');
+	assert.equal(screenIdSetDraftIssue([], '', bounds), 'empty');
+	assert.equal(screenIdSetDraftIssue([], 'abcde', bounds), 'too-long');
+	assert.equal(screenIdSetDraftIssue([], 'bad id', { maxItems: 2, maxItemLength: 8 }), 'invalid-characters');
+	assert.equal(screenIdSetDraftIssue([], '.bad', bounds), 'invalid-shape');
+	assert.equal(screenIdSetDraftIssue([], 'bad id', { maxItems: 2, maxItemLength: 3 }), 'too-long');
+	assert.equal(screenIdSetDraftIssue([], 'ok', { maxItems: 0, maxItemLength: 4 }), 'bounds');
 });
 
 test('screenFieldIssue accepts only listed enum choices with unique values', () => {

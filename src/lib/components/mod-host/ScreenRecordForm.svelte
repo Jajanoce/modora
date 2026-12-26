@@ -4,6 +4,7 @@
 	import {
 		classifyScreenIssues,
 		screenFormToValues,
+		screenIdSetDraftIssue,
 		screenIdSetIssues,
 		screenValuesIssues,
 		utf8ByteLength,
@@ -75,14 +76,7 @@
 		if (pending) return;
 		const items = idSetValue(field.id);
 		const candidate = typed[field.id] ?? '';
-		const found = screenIdSetIssues([...items, candidate], field);
-		const itemIssue = found.find((entry) => entry.index === items.length);
-		const reason: ScreenIdSetIssueReason | undefined = found.some((entry) => entry.reason === 'bounds')
-			? 'bounds'
-			: itemIssue?.reason
-				?? (found.some((entry) => entry.reason === 'too-many')
-					? 'too-many'
-					: found.find((entry) => entry.index !== undefined)?.reason ?? found[0]?.reason);
+		const reason = screenIdSetDraftIssue(items, candidate, field);
 		if (reason) {
 			idSetIssues = { ...idSetIssues, [field.id]: reason };
 			focusIdSetInput(field.id);
@@ -101,25 +95,65 @@
 		focusIdSetInput(field.id);
 	}
 
-	function idSetErrorMessage(reason: ScreenIdSetIssueReason | undefined, field: ScreenIdSetField): string {
+	function idSetErrorMessage(reason: ScreenIdSetIssueReason, field: ScreenIdSetField): string {
 		switch (reason) {
 			case 'empty': return m.mod_host_screen_id_set_error_empty();
 			case 'too-many': return m.mod_host_screen_id_set_error_max({ max: field.maxItems });
 			case 'too-long': return m.mod_host_screen_id_set_error_length({ max: field.maxItemLength });
 			case 'duplicate': return m.mod_host_screen_id_set_error_duplicate();
-			case 'bounds': return m[modHostErrorMessageKey('E_SCHEMA')]();
-			case undefined: return '';
-			default: return m.mod_host_screen_id_set_error_invalid();
+			case 'invalid-characters':
+			case 'invalid-shape': return m.mod_host_screen_id_set_error_invalid();
+			case 'bounds': return m.mod_host_screen_id_set_error_bounds();
+			case 'not-array':
+			case 'invalid-type': return m.mod_host_screen_id_set_error_value();
 		}
 	}
 
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
 		if (pending) return;
+		let nextRaw = raw;
+		let nextTyped = typed;
+		let nextIdSetIssues = idSetIssues;
+		let invalidIdSet: string | undefined;
+		for (const field of fields) {
+			if (field.type !== 'id-set') continue;
+			const draft = nextTyped[field.id] ?? '';
+			if (draft.trim() === '') continue;
+			const current = nextRaw[field.id];
+			const items = Array.isArray(current) ? current : [];
+			const reason = screenIdSetDraftIssue(items, draft, field);
+			if (reason) {
+				nextIdSetIssues = { ...nextIdSetIssues, [field.id]: reason };
+				invalidIdSet ??= field.id;
+				continue;
+			}
+			nextRaw = { ...nextRaw, [field.id]: [...items, draft] };
+			nextTyped = { ...nextTyped, [field.id]: '' };
+			if (Object.hasOwn(nextIdSetIssues, field.id)) {
+				const rest = { ...nextIdSetIssues };
+				delete rest[field.id];
+				nextIdSetIssues = rest;
+			}
+		}
+		raw = nextRaw;
+		typed = nextTyped;
+		idSetIssues = nextIdSetIssues;
+		if (invalidIdSet) {
+			focusIdSetInput(invalidIdSet);
+			return;
+		}
 		const values = screenFormToValues(fields, raw);
 		const found = screenValuesIssues({ fields }, values);
 		const summary = classifyScreenIssues(found);
-		issues = summary.fieldIssues;
+		const fieldIssues = { ...summary.fieldIssues };
+		for (const field of fields) {
+			if (field.type !== 'id-set' || !Object.hasOwn(fieldIssues, field.id)) continue;
+			delete fieldIssues[field.id];
+			const reason = screenIdSetIssues(values[field.id], field)[0]?.reason;
+			if (reason) idSetIssues = { ...idSetIssues, [field.id]: reason };
+		}
+		issues = fieldIssues;
 		unknownIssue = summary.hasUnknown;
 		if (found.length > 0) return;
 		save(values);
@@ -130,6 +164,7 @@
 	<div class="screen-fields">
 		{#each fields as field (field.id)}
 			{@const issue = issues[field.id]}
+			{@const idSetIssue = idSetIssues[field.id]}
 			{@const text = textValue(field.id)}
 			<div class="screen-field">
 				{#if field.type === 'boolean'}
@@ -165,13 +200,13 @@
 										}
 									}}
 									disabled={pending}
-									aria-invalid={idSetIssues[field.id] || issue ? 'true' : undefined} />
+									aria-invalid={idSetIssue ? 'true' : undefined} />
 								<button type="button" class="btn btn-sm btn-secondary" disabled={pending}
 									onclick={() => addIdSetItem(field)}>{m.mod_host_screen_id_set_add()}</button>
 							</div>
 							<span class="hint id-set-count">{m.mod_host_screen_id_set_count({ count: idSetValue(field.id).length, max: field.maxItems })}</span>
-							{#if idSetIssues[field.id]}
-								<p role="alert">{idSetErrorMessage(idSetIssues[field.id], field)}</p>
+							{#if idSetIssue}
+								<p role="alert">{idSetErrorMessage(idSetIssue, field)}</p>
 							{/if}
 						</div>
 					</div>

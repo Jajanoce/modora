@@ -92,6 +92,8 @@
 	"mod_host_screen_id_set_error_length": "各 ID は最大 {max} バイトまでです。",
 	"mod_host_screen_id_set_error_duplicate": "この ID はすでにリストにあります。",
 	"mod_host_screen_id_set_error_invalid": "英数字と '.'、'_'、'-' のみ使用でき、先頭・末尾・連続するドットは使用できません。",
+	"mod_host_screen_id_set_error_bounds": "この項目の ID 制限が無効です。",
+	"mod_host_screen_id_set_error_value": "この ID の値は無効です。",
 	"mod_host_companion_label": "コンパニオン プロジェクション",
 	"mod_host_companion_desc": "選択したレコードをコンパニオンに適用するか、有効なプロファイルをクリアします。",
 	"mod_host_companion_apply": "適用",

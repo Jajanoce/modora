@@ -1601,6 +1601,7 @@ test('id-set add validation rejects duplicate, maxItems, length and invalid IDs 
 	await expect(gesture.getByRole('alert')).toHaveText('Each ID must be at most 32 bytes.');
 	await expect(gestureInput).toHaveValue('g'.repeat(33));
 	await expect(gesture.getByText('1 / 8', { exact: true })).toBeVisible();
+	await gestureInput.fill('');
 
 	const poses = idSetGroup(form, 'Photo poses');
 	const posesInput = poses.getByRole('textbox', { name: 'Photo poses', exact: true });
@@ -1628,6 +1629,83 @@ test('id-set add validation rejects duplicate, maxItems, length and invalid IDs 
 			values: {
 				'display-name': 'Draft Name', 'idle-set': ['idle_1', 'idle_2', 'idle_3', 'idle_5'],
 				'gesture-set': ['g'.repeat(32)], 'photo-poses': ['pose.one'], enabled: false,
+			},
+		}],
+	]);
+});
+
+test('pressing Save adds valid id-set drafts to the saved record without Add', async ({ page }) => {
+	const card = await openMods(page, {
+		title: profileFixture.screen.title,
+		titleField: profileFixture.screen.titleField,
+		fields: profileFields(),
+		actions: profileFixture.screen.actions,
+		records: [],
+		capabilities: profileFixture.capabilities,
+	});
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name', { exact: true }).fill('Saved Draft');
+	await idSetGroup(form, 'Idle').getByRole('textbox', { name: 'Idle', exact: true }).fill('idle_9');
+	await idSetGroup(form, 'Gesture').getByRole('textbox', { name: 'Gesture', exact: true }).fill('vrma_09');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Saved Draft']);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3,
+			values: {
+				'display-name': 'Saved Draft', 'idle-set': ['idle_9'],
+				'gesture-set': ['vrma_09'], 'photo-poses': [], enabled: false,
+			},
+		}],
+	]);
+});
+
+test('pressing Save blocks invalid and duplicate id-set drafts while keeping the typed text', async ({ page }) => {
+	const card = await openMods(page, {
+		title: profileFixture.screen.title,
+		titleField: profileFixture.screen.titleField,
+		fields: profileFields(),
+		actions: profileFixture.screen.actions,
+		records: [{ id: 'r1', values: { 'display-name': 'Existing', 'idle-set': ['idle_1'] } }],
+		capabilities: profileFixture.capabilities,
+	});
+	await openPanel(card);
+	await row(card, 'Existing').getByRole('button', { name: 'Edit', exact: true }).click();
+	const form = card.locator('form');
+	const idle = idSetGroup(form, 'Idle');
+	const idleInput = idle.getByRole('textbox', { name: 'Idle', exact: true });
+	const gesture = idSetGroup(form, 'Gesture');
+	const gestureInput = gesture.getByRole('textbox', { name: 'Gesture', exact: true });
+	const poses = idSetGroup(form, 'Photo poses');
+	const posesInput = poses.getByRole('textbox', { name: 'Photo poses', exact: true });
+	await idleInput.fill('idle_1');
+	await gestureInput.fill('bad id');
+	await posesInput.fill('pose_ok');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	expect(await screenWrites(page)).toEqual([]);
+	await expect(idle.getByRole('alert')).toHaveText('This ID is already in the list.');
+	await expect(gesture.getByRole('alert')).toHaveText("Use only letters, digits, '.', '_' and '-'; no leading, trailing or repeated dots.");
+	await expect(idleInput).toHaveValue('idle_1');
+	await expect(gestureInput).toHaveValue('bad id');
+	await expect(idleInput).toHaveAttribute('aria-invalid', 'true');
+	await expect(gestureInput).toHaveAttribute('aria-invalid', 'true');
+	await expect(idleInput).toBeFocused();
+	await expect(poses.getByRole('button', { name: 'Remove pose_ok', exact: true })).toBeVisible();
+	await expect(posesInput).toHaveValue('');
+	await expect(poses.getByRole('alert')).toHaveCount(0);
+	await idleInput.fill('');
+	await gestureInput.fill('vrma_08');
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	await expect(card.getByRole('listitem')).toContainText(['Existing']);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_edit', {
+			id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1',
+			values: {
+				'display-name': 'Existing', 'idle-set': ['idle_1'],
+				'gesture-set': ['vrma_08'], 'photo-poses': ['pose_ok'], enabled: false,
 			},
 		}],
 	]);
