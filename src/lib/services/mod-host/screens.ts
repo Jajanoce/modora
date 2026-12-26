@@ -171,7 +171,7 @@ export function classifyScreenIssues(issues: readonly ScreenValuesIssue[]): Scre
 
 /** Companion warning code to localized status message key. Snapshot failures share one message. */
 export type CompanionWarningMessageKey =
-	| 'mod_host_companion_warning_snapshot' | 'mod_host_companion_warning_voice'
+	| 'mod_host_companion_warning_snapshot' | 'mod_host_companion_warning_snapshot_stale' | 'mod_host_companion_warning_voice'
 	| 'mod_host_companion_warning_animation' | 'mod_host_companion_warning_pose'
 	| 'mod_host_companion_warning_avatar' | 'mod_host_companion_warning_asset';
 const companionWarningKeys: Record<string, CompanionWarningMessageKey> = {
@@ -181,6 +181,7 @@ const companionWarningKeys: Record<string, CompanionWarningMessageKey> = {
 	E_AVATAR_MISSING: 'mod_host_companion_warning_avatar',
 };
 export function companionWarningMessageKey(code: string): CompanionWarningMessageKey {
+	if (code === 'E_SNAPSHOT_STALE') return 'mod_host_companion_warning_snapshot_stale';
 	return code.startsWith('E_SNAPSHOT_')
 		? 'mod_host_companion_warning_snapshot'
 		: companionWarningKeys[code] ?? 'mod_host_companion_warning_asset';

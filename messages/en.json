@@ -85,6 +85,7 @@
 	"mod_host_companion_takeover_prompt": "{owner} owns the active companion projection. Replace it?",
 	"mod_host_companion_takeover_confirm": "Confirm takeover",
 	"mod_host_companion_warning_snapshot": "The saved companion profile could not be read. Base app behavior is active.",
+	"mod_host_companion_warning_snapshot_stale": "The saved companion profile could not be restored. Base app behavior is active.",
 	"mod_host_companion_warning_voice": "The profile voice is unavailable. Replies will use text only.",
 	"mod_host_companion_warning_animation": "Some profile animations are unavailable and were skipped.",
 	"mod_host_companion_warning_pose": "Some profile poses are unavailable and were skipped.",

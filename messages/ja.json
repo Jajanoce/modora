@@ -85,6 +85,7 @@
 	"mod_host_companion_takeover_prompt": "{owner} が有効なコンパニオン プロジェクションを所有しています。置き換えますか？",
 	"mod_host_companion_takeover_confirm": "引き継ぎを確定",
 	"mod_host_companion_warning_snapshot": "保存されたコンパニオン プロファイルを読み込めませんでした。基本のアプリ動作が有効です。",
+	"mod_host_companion_warning_snapshot_stale": "保存されたコンパニオン プロファイルを復元できませんでした。基本のアプリ動作が有効です。",
 	"mod_host_companion_warning_voice": "プロファイルの音声は利用できません。返信はテキストのみになります。",
 	"mod_host_companion_warning_animation": "一部のプロファイル アニメーションは利用できないためスキップされました。",
 	"mod_host_companion_warning_pose": "一部のプロファイル ポーズは利用できないためスキップされました。",

@@ -1413,12 +1413,13 @@ test('companion takeover requires an authoritative conflict, second confirmation
 test('companion missing asset and snapshot warnings render in the status area', async ({ page }) => {
 	const card = await openMods(page, {
 		capabilities: ['ui.screens', 'companion.profile'],
-		companion: { warnings: ['E_SNAPSHOT_JSON', 'E_VOICE_UNAVAILABLE', 'E_ANIMATION_UNAVAILABLE', 'E_POSE_UNAVAILABLE', 'E_AVATAR_MISSING', 'E_VOICE_UNAVAILABLE', 'E_OTHER'] },
+		companion: { warnings: ['E_SNAPSHOT_JSON', 'E_SNAPSHOT_STALE', 'E_VOICE_UNAVAILABLE', 'E_ANIMATION_UNAVAILABLE', 'E_POSE_UNAVAILABLE', 'E_AVATAR_MISSING', 'E_VOICE_UNAVAILABLE', 'E_OTHER'] },
 	});
 	await openPanel(card);
 	const region = companionRegion(card);
 	for (const text of [
 		'The saved companion profile could not be read. Base app behavior is active.',
+		'The saved companion profile could not be restored. Base app behavior is active.',
 		'The profile voice is unavailable. Replies will use text only.',
 		'Some profile animations are unavailable and were skipped.',
 		'Some profile poses are unavailable and were skipped.',

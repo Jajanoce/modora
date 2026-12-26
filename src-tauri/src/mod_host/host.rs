@@ -1332,7 +1332,7 @@ impl Host {
         });
         if !valid {
             let _ = self.store.clear_applied_snapshot();
-            return RestoreOutcome::Base;
+            return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE");
         }
         RestoreOutcome::Restored(snapshot)
     }
@@ -2129,6 +2129,7 @@ fn companion_warning(code: &'static str) -> Result<CompanionWarning, &'static st
         "E_SNAPSHOT_EMPTY" => Ok(CompanionWarning::SnapshotEmpty),
         "E_SNAPSHOT_JSON" => Ok(CompanionWarning::SnapshotJson),
         "E_SNAPSHOT_UNREADABLE" => Ok(CompanionWarning::SnapshotUnreadable),
+        "E_SNAPSHOT_STALE" => Ok(CompanionWarning::SnapshotStale),
         "E_SNAPSHOT_LIMIT" => Ok(CompanionWarning::SnapshotLimit),
         "E_SNAPSHOT_UNKNOWN_KEY" => Ok(CompanionWarning::SnapshotUnknownKey),
         "E_SNAPSHOT_SCHEMA" => Ok(CompanionWarning::SnapshotSchema),
@@ -6127,29 +6128,29 @@ mod t6a_tests {
         let mut wrong_digest: Value = serde_json::from_slice(&valid).unwrap();
         wrong_digest["owner"]["digest"] = json!("b".repeat(64));
         seed_snapshot(&root, &serde_json::to_vec(&wrong_digest).unwrap());
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         seed_snapshot(&root, &valid);
         host.state.mods.get_mut(ID).unwrap().capabilities = vec!["ui.screens".into()];
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         host.state.mods.get_mut(ID).unwrap().capabilities = vec!["ui.screens".into(), "companion.profile".into()];
         let revision = host.get_snapshot().revision;
         host.deactivate(ID, revision).unwrap();
         seed_snapshot(&root, &valid);
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         let revision = host.get_snapshot().revision;
         host.activate(ID, revision).unwrap();
         let revision = host.get_snapshot().revision;
         host.revoke(ID, revision).unwrap();
         seed_snapshot(&root, &valid);
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         let revision = host.get_snapshot().revision;
         host.uninstall(ID, revision).unwrap();
         seed_snapshot(&root, &valid);
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         seed_snapshot(&root, b"{not json");
         assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_JSON"));
@@ -6165,6 +6166,36 @@ mod t6a_tests {
         assert_eq!(fresh.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         assert_eq!(fresh.restore_companion_snapshot(), RestoreOutcome::Base);
         assert!(!root2.join("companion/snapshot.json").exists());
+    }
+    #[test]
+    fn restore_warns_stale_without_disclosing_for_revalidation_failures() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        let mut provenance: Value = serde_json::from_slice(&valid).unwrap();
+        provenance["owner"]["provenance"] = json!("local");
+        seed_snapshot(&root, &serde_json::to_vec(&provenance).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!root.join("companion/snapshot.json").exists());
+        let mut digest: Value = serde_json::from_slice(&valid).unwrap();
+        digest["owner"]["digest"] = json!("b".repeat(64));
+        seed_snapshot(&root, &serde_json::to_vec(&digest).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let uninstalled = Host::open(&root2, Vec::new()).unwrap();
+        seed_snapshot(&root2, &valid);
+        assert_eq!(uninstalled.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(uninstalled.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let dir3 = tempfile::tempdir().unwrap(); let root3 = dir3.path().join("host");
+        let safe = Host::open_in_safe_mode(&root3, Vec::new()).unwrap();
+        seed_snapshot(&root3, &valid);
+        assert_eq!(safe.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(snapshot_bytes(&root3), valid);
     }
     #[test]
     fn post_commit_clear_failure_returns_uncertain_and_keeps_commit() {
@@ -6325,12 +6356,12 @@ mod t6a_tests {
         let mut wrong: Value = serde_json::from_slice(&valid).unwrap();
         wrong["source"]["screen"] = json!("other");
         seed_snapshot(&root, &serde_json::to_vec(&wrong).unwrap());
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
         let empty = Host::open(&root2, Vec::new()).unwrap();
         seed_snapshot(&root2, &valid);
-        assert_eq!(empty.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(empty.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(empty.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
     }
     #[test]
@@ -6351,7 +6382,7 @@ mod t6a_tests {
         seed_snapshot(&root, &serde_json::to_vec(&wrong).unwrap());
         drop(host);
         let host = reopen(&root, pins);
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
     }
     #[test]
@@ -6444,7 +6475,7 @@ mod t6a_tests {
         let mut wrong: Value = serde_json::from_slice(&valid).unwrap();
         wrong["source"]["screen"] = json!("other");
         seed_snapshot(&root, &serde_json::to_vec(&wrong).unwrap());
-        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
         assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
         let bumped = host.effective_companion_revision().unwrap();
         assert!(bumped > cleared);

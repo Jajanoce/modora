@@ -106,6 +106,7 @@ pub(super) enum CompanionWarning {
     #[serde(rename = "E_SNAPSHOT_EMPTY")] SnapshotEmpty,
     #[serde(rename = "E_SNAPSHOT_JSON")] SnapshotJson,
     #[serde(rename = "E_SNAPSHOT_UNREADABLE")] SnapshotUnreadable,
+    #[serde(rename = "E_SNAPSHOT_STALE")] SnapshotStale,
     #[serde(rename = "E_SNAPSHOT_LIMIT")] SnapshotLimit,
     #[serde(rename = "E_SNAPSHOT_UNKNOWN_KEY")] SnapshotUnknownKey,
     #[serde(rename = "E_SNAPSHOT_SCHEMA")] SnapshotSchema,

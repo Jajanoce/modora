@@ -8644,7 +8644,7 @@ mod tests {
             let (state, sink) = reopen(&root);
             let view = t15a_view(&state, "overlay");
             assert_eq!(view["roles"], Value::Null, "{tamper}");
-            assert_eq!(view["warnings"], json!([]), "{tamper}");
+            assert_eq!(view["warnings"], json!(["E_SNAPSHOT_STALE"]), "{tamper}");
             assert_eq!(t15a_view(&state, "main")["owner"], Value::Null, "{tamper}");
             assert_eq!(companion_snapshot_bytes(&root), None, "{tamper}");
             assert_eq!(fs::read(&records_path).unwrap(), records, "{tamper}");

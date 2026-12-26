@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
 	classifyScreenIssues,
+	companionWarningMessageKey,
 	screenFieldIssue,
 	screenFormToValues,
 	screenInitialValues,
@@ -11,7 +12,7 @@ import {
 	screenValuesIssues,
 	utf8ByteLength,
 } from './screens.ts';
-import type { ScreenDeclaration, ScreenField, ScreenRecord } from './types.ts';
+import type { CompanionWarning, ScreenDeclaration, ScreenField, ScreenRecord } from './types.ts';
 
 const screen: Pick<ScreenDeclaration, 'titleField'> = { titleField: 'name' };
 const record = (values: Record<string, unknown>, id = 'r1'): ScreenRecord => ({ id, values });
@@ -70,6 +71,15 @@ test('the screen panel strings exist in every locale', () => {
 	for (const locale of ['en', 'ja']) {
 		const messages = JSON.parse(readFileSync(new URL(`../../../../messages/${locale}.json`, import.meta.url), 'utf8'));
 		for (const key of keys) assert.match(messages[key] ?? '', /\S/, `${locale}:${key}`);
+	}
+});
+
+test('stale snapshot warnings map to their own localized non-disclosing message', () => {
+	const stale: CompanionWarning = 'E_SNAPSHOT_STALE';
+	assert.equal(companionWarningMessageKey(stale), 'mod_host_companion_warning_snapshot_stale');
+	for (const locale of ['en', 'ja']) {
+		const messages = JSON.parse(readFileSync(new URL(`../../../../messages/${locale}.json`, import.meta.url), 'utf8'));
+		assert.match(messages.mod_host_companion_warning_snapshot_stale ?? '', /\S/, locale);
 	}
 });
 

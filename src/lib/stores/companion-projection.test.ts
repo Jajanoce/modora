@@ -170,8 +170,8 @@ test('a revision gap withdraws the profile, re-reads and discards answers below 
 	h.focus(); await h.reply(3, 8, { roles: { name: 'New' } });
 	h.invalidate(11);
 	assert.deepEqual(revs(h), [4, null, 8, null]);
-	await h.reply(4, 11, { roles: null, warnings: ['E_SNAPSHOT_UNREADABLE'] });
-	assert.deepEqual(revs(h), [4, null, 8, null, 11]); assert.deepEqual(h.published[4]?.warnings, ['E_SNAPSHOT_UNREADABLE']);
+	await h.reply(4, 11, { roles: null, warnings: ['E_SNAPSHOT_UNREADABLE', 'E_SNAPSHOT_STALE'] });
+	assert.deepEqual(revs(h), [4, null, 8, null, 11]); assert.deepEqual(h.published[4]?.warnings, ['E_SNAPSHOT_UNREADABLE', 'E_SNAPSHOT_STALE']);
 	h.controller.stop();
 });
 
