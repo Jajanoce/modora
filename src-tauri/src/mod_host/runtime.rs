@@ -8438,8 +8438,13 @@ mod tests {
         assert_eq!(companion_snapshot_bytes(&root).unwrap(), profile_snapshot);
         assert_eq!(state.companion_apply(&main_caller(), &studio_id, &studio_screen, studio_rev, "r1", true, Some(&profile_id), Some(1)), Ok(()));
         assert_eq!(t15a_view(&state, "overlay"), json!({"revision":2,"roles":studio_roles,"warnings":[]}));
-        let studio_snapshot = companion_snapshot_bytes(&root).unwrap();
-        assert!(!String::from_utf8(studio_snapshot).unwrap().contains("character-brief"));
+        let studio_snapshot: Value = serde_json::from_slice(&companion_snapshot_bytes(&root).unwrap()).unwrap();
+        assert_eq!(studio_snapshot["roles"], studio_roles);
+        assert_eq!(json_keys(&studio_snapshot), ["appliedRevision", "owner", "roles", "schema", "source"]);
+        let serialized_snapshot = studio_snapshot.to_string();
+        for field in ["alias", "backstory", "speaker", "model", "fidgets", "active"] {
+            assert!(!serialized_snapshot.contains(&format!("\"{field}\"")), "{field}");
+        }
         assert_eq!(fs::read(&profile_doc).unwrap(), profile_records);
         assert_eq!(fs::read(&studio_doc).unwrap(), studio_records);
         assert_eq!(sink.companion_revisions(), [1, 2]);
@@ -8558,5 +8563,93 @@ mod tests {
         assert_eq!(fs::read(&records2_path).unwrap(), records2);
         assert_eq!(state.snapshot(&main_caller()).unwrap().mods.iter().find(|m| m.id == id2).map(|m| m.active), Some(false));
         assert!(sink.companion_revisions().is_empty());
+    }
+    #[test]
+    fn t15b_two_v4_fixtures_keep_absence_unset_and_unresolved_roles_distinct_without_global_writes() {
+        let cases = [
+            ("profile.json", T15A_PROFILE.as_bytes(),
+                json!({"display-name":"Aki","character-brief":"Calm","voice-id":"ghost-voice","avatar-id":"ghost-model","idle-set":["idle-1","ghost-idle"],"thinking-clip":"ghost-think","gesture-set":["vrma_02","ghost-gesture"],"photo-poses":["wave","ghost-pose"],"enabled":true}),
+                json!({"name":"Aki","personality":"Calm","voice":"ghost-voice","avatar":"ghost-model","animations.idle":["idle-1","ghost-idle"],"animations.thinking":"ghost-think","animations.gesture":["vrma_02","ghost-gesture"],"poses":["wave","ghost-pose"]})),
+            ("studio.json", T15A_STUDIO.as_bytes(),
+                json!({"alias":"Yuki","backstory":"Bold","speaker":"voice-bo","model":"default-sample-b","fidgets":["idle-2","ghost-idle"],"active":true}),
+                json!({"name":"Yuki","personality":"Bold","voice":"voice-bo","avatar":"default-sample-b","animations.idle":["idle-2","ghost-idle"]})),
+        ];
+        for (name, bytes, unresolved_values, unresolved_roles) in cases {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (state, sink) = start(&root);
+            assert_eq!(t15a_view(&state, "overlay"), json!({"revision":0,"roles":null,"warnings":[]}));
+            let (id, screen, _) = t15a_install(&state, dir.path(), name, bytes);
+            let registry = state.snapshot(&main_caller()).unwrap();
+            let records_path = root.join("data").join(&id).join(format!("screens/{screen}.json"));
+            let settings_path = root.join("data").join(&id).join("settings.json");
+            let declared: Value = serde_json::from_slice(bytes).unwrap();
+            let fields = declared["screen"]["fields"].as_array().unwrap();
+            let mut unset_values = serde_json::Map::new();
+            let mut unset_roles = serde_json::Map::new();
+            for (role, field) in declared["companion"].as_object().unwrap() {
+                let field_id = field.as_str().unwrap();
+                let is_set = matches!(role.as_str(), "animations.idle" | "animations.gesture" | "poses");
+                let is_enum = fields.iter().any(|declared| declared["id"] == json!(field_id) && declared["type"] == json!("enum"));
+                if !is_enum { unset_values.insert(field_id.to_owned(), if is_set { json!([]) } else { json!("") }); }
+                unset_roles.insert(role.clone(), if is_set { json!([]) } else { Value::Null });
+            }
+            unset_values.insert(fields.last().unwrap()["id"].as_str().unwrap().to_owned(), json!(true));
+            let unset_rev = t15a_select(&state, &id, &screen, Value::Object(unset_values));
+            let records = fs::read(&records_path).unwrap();
+            let settings = fs::read(&settings_path).ok();
+            assert_eq!(state.companion_apply(&main_caller(), &id, &screen, unset_rev, "r1", false, None, None), Ok(()));
+            assert_eq!(t15a_view(&state, "overlay"), json!({"revision":1,"roles":unset_roles,"warnings":[]}), "{name}");
+            assert_eq!(t15a_view(&state, "main")["status"], json!({"applied":true,"pending":null}));
+            assert_eq!(state.snapshot(&main_caller()).unwrap(), registry, "{name}");
+            assert_eq!(fs::read(&records_path).unwrap(), records, "{name}");
+            assert_eq!(fs::read(&settings_path).ok(), settings, "{name}");
+            let snapshot_doc: Value = serde_json::from_slice(&companion_snapshot_bytes(&root).unwrap()).unwrap();
+            assert_eq!(snapshot_doc["roles"], Value::Object(unset_roles), "{name}");
+            let serialized_snapshot = snapshot_doc.to_string();
+            for field in declared["screen"]["fields"].as_array().unwrap() {
+                let field_id = field["id"].as_str().unwrap();
+                assert!(!serialized_snapshot.contains(&format!("\"{field_id}\"")), "{name}:{field_id}");
+            }
+            let created = state.screen_create(&main_caller(), &id, &screen, unset_rev, unresolved_values.as_object().unwrap().clone()).unwrap();
+            let selected = state.screen_select(&main_caller(), &id, &screen, created.revision, &created.id).unwrap();
+            let records_after_select = fs::read(&records_path).unwrap();
+            assert_eq!(state.companion_apply(&main_caller(), &id, &screen, selected.revision, "r2", false, None, None), Ok(()));
+            assert_eq!(t15a_view(&state, "overlay"), json!({"revision":2,"roles":unresolved_roles,"warnings":[]}), "{name}");
+            assert_eq!(state.snapshot(&main_caller()).unwrap(), registry, "{name}");
+            assert_eq!(fs::read(&records_path).unwrap(), records_after_select, "{name}");
+            assert_eq!(fs::read(&settings_path).ok(), settings, "{name}");
+            assert_eq!(sink.companion_revisions(), [1, 2], "{name}");
+        }
+    }
+    #[test]
+    fn t15b_restart_without_safe_mode_refuses_digest_and_grant_mismatch_and_keeps_records() {
+        for tamper in ["digest", "grant"] {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (state, _) = start(&root);
+            let (id, screen, _) = t15a_install(&state, dir.path(), "studio.json", T15A_STUDIO.as_bytes());
+            let rev = t15a_select(&state, &id, &screen, t15a_studio_values());
+            assert_eq!(state.companion_apply(&main_caller(), &id, &screen, rev, "r1", false, None, None), Ok(()));
+            let records_path = root.join("data").join(&id).join(format!("screens/{screen}.json"));
+            let records = fs::read(&records_path).unwrap();
+            let settings_path = root.join("data").join(&id).join("settings.json");
+            let settings = fs::read(&settings_path).ok();
+            let snapshot_path = root.join("companion/snapshot.json");
+            let mut snapshot: Value = serde_json::from_slice(&fs::read(&snapshot_path).unwrap()).unwrap();
+            drop(state);
+            match tamper {
+                "digest" => snapshot["owner"]["digest"] = json!("b".repeat(64)),
+                _ => snapshot["owner"]["provenance"] = json!("curated"),
+            }
+            fs::write(&snapshot_path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+            let (state, sink) = reopen(&root);
+            let view = t15a_view(&state, "overlay");
+            assert_eq!(view["roles"], Value::Null, "{tamper}");
+            assert_eq!(view["warnings"], json!([]), "{tamper}");
+            assert_eq!(t15a_view(&state, "main")["owner"], Value::Null, "{tamper}");
+            assert_eq!(companion_snapshot_bytes(&root), None, "{tamper}");
+            assert_eq!(fs::read(&records_path).unwrap(), records, "{tamper}");
+            assert_eq!(fs::read(&settings_path).ok(), settings, "{tamper}");
+            assert!(sink.companion_revisions().is_empty(), "{tamper}");
+        }
     }
 }

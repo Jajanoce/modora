@@ -7,8 +7,8 @@ type AvatarStub = {
 	release: () => void;
 };
 
-async function installCompanionStub(page: Page) {
-	await page.addInitScript(() => {
+async function installCompanionStub(page: Page, windowLabel = 'main') {
+	await page.addInitScript((label) => {
 		const callbacks = new Map<number, (event: unknown) => void>();
 		let next = 0, listener: number | undefined, releaseRead: (() => void) | null = null;
 		let delayed = false;
@@ -24,7 +24,7 @@ async function installCompanionStub(page: Page) {
 		};
 		Object.assign(window, { companionStub: stub, isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} } });
 		(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
-			metadata: { currentWindow: { label: 'main' } },
+			metadata: { currentWindow: { label } },
 			transformCallback(callback: (event: unknown) => void) { callbacks.set(++next, callback); return next; },
 			async invoke(command: string, args?: Record<string, unknown>) {
 				if (command === 'plugin:event|listen') {
@@ -40,26 +40,24 @@ async function installCompanionStub(page: Page) {
 				return null;
 			}
 		};
-	});
+	}, windowLabel);
 }
 
 type CompanionRaceReply = { value: Record<string, unknown> } | { error: string } | { delayed: Record<string, unknown> };
-type CompanionRaceGlobal = { companionRace: { replies: unknown[]; held: unknown[]; emit(revision: number): void; release(): void } };
-async function installCompanionRaceStub(page: Page, replies: CompanionRaceReply[]) {
-	await page.addInitScript((initial) => {
+type CompanionRaceGlobal = { companionRace: { label: string; reads: number; replies: unknown[]; held: unknown[]; emit(revision: number): void; release(): void } };
+async function installCompanionRaceStub(page: Page, replies: CompanionRaceReply[], windowLabel = 'main') {
+	await page.addInitScript(({ initial, label }) => {
 		const callbacks = new Map<number, (event: unknown) => void>();
 		const held: (() => void)[] = [], replies: unknown[] = initial;
 		let next = 0, listener: number | undefined;
-		Object.assign(window, {
-			isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
-			companionRace: {
-				replies, held,
-				emit(revision: number) { if (listener !== undefined) callbacks.get(listener)?.({ event: 'mod-host-companion-revision', id: 1, payload: { revision } }); },
-				release() { held.shift()?.(); }
-			}
-		});
+		const race = {
+			label, reads: 0, replies, held,
+			emit(revision: number) { if (listener !== undefined) callbacks.get(listener)?.({ event: 'mod-host-companion-revision', id: 1, payload: { revision } }); },
+			release() { held.shift()?.(); }
+		};
+		Object.assign(window, { isTauri: true, __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} }, companionRace: race });
 		(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
-			metadata: { currentWindow: { label: 'main' } },
+			metadata: { currentWindow: { label } },
 			transformCallback(callback: (event: unknown) => void) { callbacks.set(++next, callback); return next; },
 			async invoke(command: string, args?: Record<string, unknown>) {
 				if (command === 'plugin:event|listen') {
@@ -68,6 +66,7 @@ async function installCompanionRaceStub(page: Page, replies: CompanionRaceReply[
 				}
 				if (command === 'plugin:event|unlisten') return 1;
 				if (command === 'mod_host_companion_view') {
+					race.reads++;
 					const reply = replies.shift() as { value?: unknown; error?: string; delayed?: unknown } | undefined;
 					if (!reply) return { revision: 0, roles: null, warnings: [] };
 					if ('delayed' in reply) return new Promise((resolve) => held.push(() => resolve(reply.delayed)));
@@ -78,7 +77,7 @@ async function installCompanionRaceStub(page: Page, replies: CompanionRaceReply[
 				return null;
 			}
 		};
-	}, replies);
+	}, { initial: replies, label: windowLabel });
 }
 const pushRaceReplies = (page: Page, replies: CompanionRaceReply[]) => page.evaluate((items) => {
 	(window as unknown as CompanionRaceGlobal).companionRace.replies.push(...items);
@@ -90,6 +89,7 @@ const releaseRaceReply = (page: Page) => page.evaluate(() => {
 	(window as unknown as CompanionRaceGlobal).companionRace.release();
 });
 const raceHeld = (page: Page) => page.evaluate(() => (window as unknown as CompanionRaceGlobal).companionRace.held.length);
+const raceReads = (page: Page) => page.evaluate(() => (window as unknown as CompanionRaceGlobal).companionRace.reads);
 const companionState = (page: Page) => page.evaluate(async () => {
 	const path = '/src/lib/stores/mod-host.svelte.ts';
 	const { modHostStore } = await import(/* @vite-ignore */ path);
@@ -188,7 +188,7 @@ test('effective avatar follows the companion projection in main and overlay with
 	await installCompanionStub(page);
 	await openApp(page);
 	const overlay = await context.newPage();
-	await installCompanionStub(overlay);
+	await installCompanionStub(overlay, 'overlay');
 	await overlay.goto('/overlay');
 	await waitForHydration(overlay);
 	const state = (target: Page) => target.evaluate(async () => {
@@ -305,28 +305,35 @@ function assertGalleryUnchanged(after: Record<string, unknown>, before: Record<s
 
 test('companion startup race and stale replies keep main and overlay coherent and fail closed', async ({ page, context }) => {
 	const overlay = await context.newPage();
-	const targets = [page, overlay];
+	const targets = [page, overlay], labels = ['main', 'overlay'];
 	const initial: CompanionRaceReply[] = [
 		{ delayed: { revision: 1, roles: { name: 'Stale' }, warnings: [] } },
-		{ value: { revision: 2, roles: { name: 'Fresh' }, warnings: [] } }
+		{ delayed: { revision: 2, roles: { name: 'Fresh' }, warnings: [] } }
 	];
-	for (const target of targets) await installCompanionRaceStub(target, initial);
+	for (const [index, target] of targets.entries()) await installCompanionRaceStub(target, initial, labels[index]);
 	await openApp(page);
 	await overlay.goto('/overlay');
 	await waitForHydration(overlay);
-	for (const target of targets) await target.waitForFunction(() => (window as unknown as CompanionRaceGlobal).companionRace.held.length === 1);
+	expect(await Promise.all(targets.map((target) => target.evaluate(() => (window as unknown as CompanionRaceGlobal).companionRace.label)))).toEqual(labels);
+	for (const target of targets) await expect.poll(() => raceHeld(target)).toBe(1);
 	for (const target of targets) await emitRaceRevision(target, 2);
 	for (const target of targets) await expect.poll(async () => companionState(target)).toBe(null);
 	for (const target of targets) await releaseRaceReply(target);
+	for (const target of targets) {
+		await expect.poll(() => raceReads(target)).toBe(2);
+		await expect.poll(() => raceHeld(target)).toBe(1);
+		expect(await companionState(target)).toBe(null);
+	}
+	for (const target of targets) await releaseRaceReply(target);
 	for (const target of targets) await expect.poll(async () => companionState(target)).toEqual({ revision: 2, roles: { name: 'Fresh' }, warnings: [] });
-	for (const target of targets) await pushRaceReplies(target, [{ delayed: { revision: 3, roles: { name: 'Stale' }, warnings: [] } }]);
+	for (const target of targets) await pushRaceReplies(target, [{ delayed: { revision: 3, roles: { name: 'Next' }, warnings: [] } }]);
 	for (const target of targets) await emitRaceRevision(target, 3);
 	for (const target of targets) {
 		await expect.poll(async () => companionState(target)).toBe(null);
-		await expect.poll(async () => raceHeld(target)).toBe(1);
+		await expect.poll(() => raceHeld(target)).toBe(1);
 	}
 	for (const target of targets) await releaseRaceReply(target);
-	for (const target of targets) await expect.poll(async () => companionState(target)).toEqual({ revision: 3, roles: { name: 'Stale' }, warnings: [] });
+	for (const target of targets) await expect.poll(async () => companionState(target)).toEqual({ revision: 3, roles: { name: 'Next' }, warnings: [] });
 	for (const target of targets) await pushRaceReplies(target, [{ error: 'E_STORAGE' }, { value: { revision: 4, roles: { name: 'Fresh' }, warnings: [] } }]);
 	for (const target of targets) await target.evaluate(() => window.dispatchEvent(new Event('focus')));
 	for (const target of targets) await expect.poll(async () => companionState(target)).toBe(null);
@@ -369,4 +376,87 @@ test('accepted turn snapshots finish while deactivation and special invalidation
 	expect(await snapshot('accepted')).toEqual(accepted);
 	expect(await snapshot('current')).toEqual({ revision: 4, roles: null, frozen: true });
 	expect(await storage()).toBe(beforeStorage);
+});
+
+test('both v4 fixture layouts render absent, unset and unresolved views without writing global storage', async ({ page }) => {
+	const layouts = ['v4-profile-manager.json', 'v4-persona-studio.json'].map((name) => ({
+		name, companion: (JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')) as { companion: Record<string, string> }).companion
+	}));
+	await installCompanionStub(page);
+	await openApp(page);
+	const storage = () => page.evaluate(async () => {
+		const databases: Record<string, unknown> = {};
+		for (const info of await indexedDB.databases()) {
+			if (!info.name) continue;
+			const db = await new Promise<IDBDatabase>((resolve, reject) => {
+				const request = indexedDB.open(info.name!); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+			});
+			const stores: Record<string, unknown> = {};
+			for (const store of Array.from(db.objectStoreNames)) {
+				const tx = db.transaction(store, 'readonly'), objectStore = tx.objectStore(store);
+				const keys = objectStore.getAllKeys(), values = objectStore.getAll();
+				await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); });
+				stores[store] = { keys: keys.result.map(String).sort(), values: values.result.map(String) };
+			}
+			db.close(); databases[info.name] = stores;
+		}
+		return JSON.stringify({ local: Object.entries(localStorage).sort(), databases });
+	});
+	const render = () => page.evaluate(async () => {
+		const paths = ['/src/lib/stores/mod-host.svelte.ts', '/src/lib/stores/vrm.svelte.ts', '/src/lib/stores/vrm-gallery.svelte.ts', '/src/lib/stores/animation-library.svelte.ts', '/src/lib/stores/chat-hint.svelte.ts'];
+		const [{ modHostStore }, { vrmStore }, { vrmGalleryStore }, { animationLibraryStore }, { chatHintStore }] = await Promise.all(paths.map((path) => import(/* @vite-ignore */ path)));
+		return {
+			revision: modHostStore.companionView?.revision ?? null, roles: modHostStore.companionView?.roles ?? null,
+			resolution: vrmStore.avatarResolution, effective: vrmStore.effectiveModelUrl,
+			scene: document.querySelector('.vrm-scene')?.getAttribute('data-model-url') ?? null,
+			idle: [...vrmStore.idleAnimationUrls], baseIdle: [...animationLibraryStore.idlePoolUrls],
+			activeModelId: vrmGalleryStore.activeModelId, galleryUrl: vrmGalleryStore.modelUrl, hint: chatHintStore.hint
+		};
+	});
+	const record = (companion: Record<string, string>, roles: Record<string, unknown>) =>
+		Object.fromEntries(Object.entries(roles).filter(([role]) => role in companion).map(([role, value]) => [companion[role], value]));
+	const rolesFor = (companion: Record<string, string>, values: Record<string, unknown>) => Object.fromEntries(
+		Object.entries(companion).map(([role, field]) => {
+			const raw = values[field];
+			return [role, ['animations.idle', 'animations.gesture', 'poses'].includes(role) ? (Array.isArray(raw) ? raw : []) : (typeof raw === 'string' && raw.trim() ? raw : null)];
+		})
+	);
+	const setView = (revision: number, roles: Record<string, unknown> | null) =>
+		page.evaluate(([r, value]) => (window as unknown as { companionStub: AvatarStub }).companionStub.set(r, value, false), [revision, roles] as const);
+	const clearHint = () => page.evaluate(async () => {
+		const path = '/src/lib/stores/chat-hint.svelte.ts';
+		(await import(/* @vite-ignore */ path)).chatHintStore.clearHint();
+	});
+	const before = await storage();
+	let revision = 1;
+	for (const { companion } of layouts) {
+		const unset = rolesFor(companion, record(companion, { name: '', personality: '', voice: '', avatar: '   ', 'animations.idle': [] }));
+		await setView(++revision, unset);
+		await expect.poll(async () => (await render()).revision).toBe(revision);
+		expect(await render()).toMatchObject({
+			roles: unset, resolution: { status: 'resolved', id: null, url: null, warnings: [] },
+			effective: '/models/AvatarSample_B.vrm', scene: '/models/AvatarSample_B.vrm', idle: []
+		});
+		const unresolved = rolesFor(companion, record(companion, {
+			name: 'Aki', personality: 'Calm', voice: 'ghost-voice', avatar: 'ghost-model', 'animations.idle': ['ghost-idle']
+		}));
+		await clearHint();
+		await setView(++revision, unresolved);
+		await expect.poll(async () => (await render()).revision).toBe(revision);
+		await expect.poll(async () => (await render()).hint).toBe('The profile avatar is missing. The base model stays visible.');
+		expect(await render()).toMatchObject({
+			roles: unresolved, resolution: { status: 'resolved', id: null, url: null, warnings: [{ code: 'E_AVATAR_MISSING', id: 'ghost-model', reason: 'unknown' }] },
+			effective: '/models/AvatarSample_B.vrm', scene: '/models/AvatarSample_B.vrm', idle: [], activeModelId: 'default-sample-b', galleryUrl: '/models/AvatarSample_B.vrm'
+		});
+		await clearHint();
+		await setView(++revision, null);
+		await expect.poll(async () => (await render()).revision).toBe(revision);
+		const absent = await render();
+		expect(absent).toMatchObject({
+			roles: null, resolution: { status: 'base', id: null, url: null, warnings: [] },
+			effective: '/models/AvatarSample_B.vrm', scene: '/models/AvatarSample_B.vrm', hint: null
+		});
+		expect(absent.idle).toEqual(absent.baseIdle);
+	}
+	expect(await storage()).toBe(before);
 });

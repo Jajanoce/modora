@@ -1327,6 +1327,7 @@ impl Host {
         let valid = self.state.mods.get(&snapshot.owner.id).is_some_and(|installed| {
             self.installed_companion_manifest(&snapshot.owner.id, &snapshot.source.screen).is_ok()
                 && snapshot.owner.digest == installed.digest
+                && snapshot.owner.provenance == installed.provenance.approval
                 && same_capabilities(&snapshot.owner.capabilities, &installed.capabilities)
         });
         if !valid {
