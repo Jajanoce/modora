@@ -26,6 +26,12 @@ The schema-1 host wrote at most 1 MiB (`1,048,576` bytes) per document. The curr
 
 A document inside the widened bound can still load, but a later explicit write that composes a larger serialized result can hit `E_RECORD_LIMIT`. Serialization happens before publication, so that failure leaves the existing stored bytes unchanged. The widened bound is not a promise that every near-limit document can be rewritten; only a write whose serialized result fits is published.
 
+## Schema 4 companion declaration and capability
+
+Schema 4 keeps the v3 screen/list/editor/select model unchanged and adds a required static `companion` role map with the closed capability set `ui.screens` plus `companion.profile`, each exactly once in either order. The scalar roles pinned here are `name` and `personality` (`string` or `text`), and `voice`, `avatar`, and `animations.thinking` (`string` or `enum`). Each role names one field id declared by the same screen, no field serves two roles, and unknown role keys, undeclared fields, non-string references, duplicate mappings, or incompatible field types are schema errors. Missing roles mean the mod does not project that aspect; reference-set roles and animation/pose mappings belong to the later role-mapping unit. The v4 key budget is the v3 budget plus the companion object and its five scalar role keys (294); v1-v3 keep their exact parsers, key limits and errors, including v3's refusal of `companion.profile` and of any `companion` key.
+
+The v4 variant reuses the existing exact-byte approval, digest, capability-consent and revocation paths unchanged: a v3 approval does not authorize v4 bytes or its added capability without fresh consent, and digest mismatch still returns `E_DIGEST`. Companion field values remain record data only; manifest defaults never seed writes or global settings.
+
 ## Schema 1 compatibility and rollback
 
 Schema 1 conversion is in memory only. Loading does not rewrite the file: it converts the document in memory, retaining the existing records and selection and initializing the counter from the highest stored `r{n}` suffix (the schema 1 host had no delete). A write refused before publication (stale revision, validation failure, or size limit) leaves the schema 1 bytes in place. A real explicit write applies its requested effects to that document and, if it publishes, stores schema 2 at the next revision.

@@ -15,9 +15,8 @@ import { completeJson, type LLMTarget } from '$lib/services/llm/transport';
 import { extractReminderTags } from '$lib/utils/reminders';
 import { reminderStore } from '$lib/stores/reminders.svelte';
 import { requestAvatarAction } from '$lib/services/animation-actions';
-import { animationLibraryStore } from '$lib/stores/animation-library.svelte';
-import { toPromptActions } from '$lib/stores/animation-library-parser';
 import type { EventDefinition } from '$lib/types/events';
+import { bindCompanionSnapshot, type CompanionTurnSnapshot } from '$lib/services/chat/companion-turn-snapshot';
 
 export interface CompanionTurnInput {
 	userMessage: string;
@@ -27,6 +26,8 @@ export interface CompanionTurnInput {
 	// specific side effects like sentiment analysis, baseline stat updates,
 	// streak/interaction counting and fact extraction from the trigger text.
 	systemEvent?: boolean;
+	// Immutable snapshot captured at the turn boundary; all consumers read it.
+	snapshot: CompanionTurnSnapshot;
 	// DEV-only console logging of the raw/parsed model output.
 	debug?: boolean;
 }
@@ -48,7 +49,7 @@ export interface CompanionTurnResult {
 // extraction fallback). Page-specific side effects — showing the event modal,
 // keeping photos — stay in the pages via the return value.
 export async function processCompanionTurn(input: CompanionTurnInput): Promise<CompanionTurnResult> {
-	const { userMessage, companionResponse, llm, systemEvent = false, debug = false } = input;
+	const { userMessage, companionResponse, llm, snapshot, systemEvent = false, debug = false } = input;
 
 	const state = characterStore.state;
 	// applyUpdates stamps lastInteraction with now, so absence-based events need
@@ -73,7 +74,7 @@ export async function processCompanionTurn(input: CompanionTurnInput): Promise<C
 		}
 	}
 
-	const parsed = parseResponse(reminderCleaned, state.name);
+	const parsed = parseResponse(reminderCleaned, snapshot.persona.name ?? undefined);
 	const dialogue = parsed.dialogue;
 	let llmUpdates = parsed.stateUpdates;
 
@@ -90,7 +91,7 @@ export async function processCompanionTurn(input: CompanionTurnInput): Promise<C
 	if (!llmUpdates) {
 		const extracted = await completeJson({
 			...llm,
-			system: buildExtractionSystemPrompt(llm.hasImages, toPromptActions(animationLibraryStore.enabledForLlm)),
+			system: buildExtractionSystemPrompt(llm.hasImages, snapshot.avatarActions),
 			user: `User: ${userMessage}\nCompanion: ${dialogue}\n\nReturn the JSON.`,
 			maxTokens: 400
 		});
@@ -119,7 +120,9 @@ export async function processCompanionTurn(input: CompanionTurnInput): Promise<C
 				trustLLMDeltas: userAnalysis?.nonLatinDominant ?? false
 			});
 	characterStore.applyUpdates(finalUpdates, { countInteraction: !systemEvent });
-	if (finalUpdates.action) requestAvatarAction(finalUpdates.action);
+	if (finalUpdates.action && snapshot.avatarActions.some((action) => action.id === finalUpdates.action)) {
+		requestAvatarAction(finalUpdates.action, snapshot);
+	}
 	if (finalUpdates.expression) vrmStore.requestFlash(finalUpdates.expression);
 
 	// Save the model's memory observation
@@ -203,6 +206,10 @@ export async function processCompanionTurn(input: CompanionTurnInput): Promise<C
 			console.debug('Event check failed:', e);
 		}
 	}
+
+	// Bind this turn's snapshot to the triggered event for moment generation and
+	// the overlay event name; a shallow clone keeps the shared definition clean.
+	if (triggeredEvent) triggeredEvent = bindCompanionSnapshot({ ...triggeredEvent }, snapshot);
 
 	return { dialogue, newMemory: finalUpdates.newMemory || undefined, triggeredEvent };
 }

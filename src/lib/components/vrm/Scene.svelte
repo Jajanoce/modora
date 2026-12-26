@@ -20,6 +20,11 @@
 	import VrmModel from './VrmModel.svelte';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { vrmGalleryStore } from '$lib/stores/vrm-gallery.svelte';
+	import { modHostStore } from '$lib/stores/mod-host.svelte';
+	import { chatHintStore } from '$lib/stores/chat-hint.svelte';
+	import { companionWarningMessageKey } from '$lib/services/mod-host/screens';
+	import { resolveCompanionAvatarWhenReady } from '$lib/services/avatar-projection';
+	import * as m from '$lib/paraglide/messages';
 	import { displayStore } from '$lib/stores/display.svelte';
 	import { photomodeStore, type CaptureOptions } from '$lib/stores/photomode.svelte';
 	import { bucketTouchZone } from '$lib/services/photo-touch';
@@ -65,7 +70,32 @@
 
 	let { centered = false, locked = false, overlay = false, framing }: Props = $props();
 
-	const modelUrl = $derived(vrmGalleryStore.modelUrl);
+	const modelUrl = $derived(vrmStore.effectiveModelUrl);
+
+	// Missing/foreign avatars warn only after gallery readiness, once per view/revision.
+	let warnedAvatarKey = '';
+	$effect(() => {
+		const view = modHostStore.companionView;
+		const revision = view?.revision ?? 0;
+		const roles = view?.roles;
+		const ready = vrmGalleryStore.isReady;
+		const failed = vrmGalleryStore.catalogFailed;
+		void vrmGalleryStore.models;
+		if (!ready) { warnedAvatarKey = ''; return; }
+		let cancelled = false;
+		void resolveCompanionAvatarWhenReady(roles, vrmGalleryStore.whenReady(), () => ({
+			failed, lookup: (id) => vrmGalleryStore.lookupModel(id)
+		})).then((resolution) => {
+			if (cancelled) return;
+			if (resolution.warnings.length === 0) { warnedAvatarKey = ''; return; }
+			const warning = resolution.warnings[0];
+			const key = `${revision}:${warning.id}:${warning.reason}`;
+			if (key === warnedAvatarKey) return;
+			warnedAvatarKey = key;
+			chatHintStore.showHint(m[companionWarningMessageKey(warning.code)]());
+		});
+		return () => { cancelled = true; };
+	});
 
 	const { camera, renderer, scene, size } = useThrelte();
 	const { isPresenting } = useXR();

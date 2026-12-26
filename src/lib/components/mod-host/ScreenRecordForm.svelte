@@ -106,7 +106,7 @@
 	{#if error}<p role="alert">{error}</p>{/if}
 	<div class="form-actions">
 		<button type="submit" class="btn btn-sm btn-secondary" disabled={pending}>{m.mod_host_screen_save()}</button>
-		<button type="button" class="btn btn-sm btn-secondary" disabled={pending} onclick={cancel}>{m.mod_host_screen_cancel()}</button>
+		<button type="button" class="btn btn-sm btn-secondary" onclick={cancel}>{m.mod_host_screen_cancel()}</button>
 	</div>
 </form>
 

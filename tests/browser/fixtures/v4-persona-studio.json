@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 4,
+  "kind": "screens",
+  "id": "fixture.persona.studio",
+  "version": "1.0.0",
+  "hostApi": { "min": "1.0.0", "max": "1.0.0" },
+  "capabilities": ["companion.profile", "ui.screens"],
+  "settings": {},
+  "companion": {
+    "name": "alias",
+    "personality": "backstory",
+    "voice": "speaker",
+    "avatar": "model",
+    "animations.idle": "fidgets"
+  },
+  "screen": {
+    "id": "cast",
+    "title": "Persona Studio",
+    "titleField": "alias",
+    "maxRecords": 4,
+    "fields": [
+      { "id": "alias", "label": "Alias", "type": "string", "maxLength": 64, "default": "" },
+      { "id": "backstory", "label": "Backstory", "type": "text", "maxLength": 2048, "default": "" },
+      { "id": "speaker", "label": "Speaker", "type": "enum", "values": ["voice-ann", "voice-bo"], "default": "voice-ann" },
+      { "id": "model", "label": "Model", "type": "enum", "values": ["default-sample-b", "default-vita"], "default": "default-sample-b" },
+      { "id": "fidgets", "label": "Fidgets", "type": "id-set", "maxItems": 3, "maxItemLength": 24, "default": [] },
+      { "id": "active", "label": "Active", "required": true, "type": "boolean", "default": true }
+    ],
+    "actions": ["create", "edit", "select"]
+  }
+}

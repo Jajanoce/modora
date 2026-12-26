@@ -124,5 +124,9 @@ fn main() {
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by cargo"));
     build_plugin(&manifest_dir);
-    tauri_build::build();
+    let attributes = tauri_build::Attributes::new().plugin(
+        "companion-turn",
+        tauri_build::InlinedPlugin::new().commands(&["companion_turn_boundary"]),
+    );
+    tauri_build::try_build(attributes).expect("failed to run tauri-build");
 }

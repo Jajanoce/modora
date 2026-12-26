@@ -121,6 +121,51 @@ export interface BubbleProjection {
 	bubble: BubbleView;
 }
 
+/** Fixed companion roles; an absent key is not projected, null is explicit unset. */
+export interface CompanionRoles {
+	name?: string | null;
+	personality?: string | null;
+	voice?: string | null;
+	avatar?: string | null;
+	'animations.thinking'?: string | null;
+	'animations.idle'?: string[] | null;
+	'animations.gesture'?: string[] | null;
+	poses?: string[] | null;
+}
+
+export type CompanionPending = 'apply' | 'clear';
+
+/** Main-window status: applied snapshot presence and pending choice. */
+export interface CompanionStatus {
+	applied: boolean;
+	pending: CompanionPending | null;
+}
+
+/** Closed warnings for an unreadable applied snapshot. */
+export type CompanionWarning =
+	| 'E_SNAPSHOT_EMPTY'
+	| 'E_SNAPSHOT_JSON'
+	| 'E_SNAPSHOT_UNREADABLE'
+	| 'E_SNAPSHOT_STALE'
+	| 'E_SNAPSHOT_LIMIT'
+	| 'E_SNAPSHOT_UNKNOWN_KEY'
+	| 'E_SNAPSHOT_SCHEMA';
+
+/**
+ * Minimal effective companion view from `mod_host_companion_view`.
+ * Overlay gets `revision`, `roles` and `warnings`; main also gets the limited
+ * `owner`, `status` and `provenance`. Source, digest, capabilities, paths and
+ * raw records never serialize here.
+ */
+export interface CompanionView {
+	revision: number;
+	roles: CompanionRoles | null;
+	warnings: CompanionWarning[];
+	owner?: string | null;
+	provenance?: 'local' | 'curated' | null;
+	status?: CompanionStatus;
+}
+
 export interface ModHostSnapshot {
 	revision: number;
 	bubble: BubbleView;

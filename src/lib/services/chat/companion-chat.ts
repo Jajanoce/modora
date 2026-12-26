@@ -12,11 +12,16 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 import { modulesStore } from '$lib/stores/modules.svelte';
 import { ttsStore } from '$lib/stores/tts.svelte';
 import { personaStore } from '$lib/stores/persona.svelte';
+import { modHostStore } from '$lib/stores/mod-host.svelte';
+import { captureCompanionTurnSnapshot, type CompanionTurnSnapshot } from '$lib/services/chat/companion-turn-snapshot';
 import { vrmStore } from '$lib/stores/vrm.svelte';
 import { animationLibraryStore } from '$lib/stores/animation-library.svelte';
 import { toPromptActions } from '$lib/stores/animation-library-parser';
-import { getTTSProvider } from '$lib/services/providers/registry';
-import { buildTTSOptions } from '$lib/services/tts/tts-options';
+import { planCompanionAnimationTurn } from '$lib/services/animation-projection';
+import { loadPoseManifest } from '$lib/services/poses';
+import { planCompanionVoiceTurn } from '$lib/services/tts/companion-voice';
+import { companionWarningMessageKey } from '$lib/services/mod-host/screens';
+import * as m from '$lib/paraglide/messages';
 import { cleanSpeechMarkers, stripThinkingBlocks } from '$lib/services/tts/chat-text';
 import { streamChat } from '$lib/services/llm/transport';
 import { RETRY_DELAYS_MS } from '$lib/services/llm/retry';
@@ -35,6 +40,7 @@ import { TurnStream } from '$lib/services/chat/turn-stream';
 import { pseudoCallFromTool } from '$lib/services/tts/speech-compiler';
 import { buildSpeechTools, shouldUseSpeechTools } from '$lib/services/tts/tool-definitions';
 import { env as publicEnv } from '$env/dynamic/public';
+import { companionTurnSignal, type CompanionTurnLease } from '$lib/services/platform/companion-turn-signal';
 import { isMcpHardeningEnabled, parseToolNameList } from '$lib/services/mcp/protocol';
 import { mcpStore } from '$lib/stores/mcp.svelte';
 import { chatHintStore } from '$lib/stores/chat-hint.svelte';
@@ -86,15 +92,15 @@ async function buildCompanionPrompt(
 	userMessage: string,
 	hasImages: boolean,
 	llmProvider: string,
+	snapshot: CompanionTurnSnapshot,
 	contextSize?: number,
 	systemEvent?: string
 ): Promise<string> {
 	const workingMemory = getWorkingMemory();
-	const speechSettings = modulesStore.getModuleSettings('speech');
-	// Speech switched off means no speak() instructions, whatever provider is picked
-	const speechEnabled = modulesStore.getModuleState('speech')?.enabled === true;
+	const speechEnabled = snapshot.speech.enabled;
 	const context: PromptContext = {
 		persona: personaStore.activeCard,
+		effectivePersona: snapshot.persona,
 		state: characterStore.state,
 		memories: await retrieveRelevantContext(userMessage, contextSize),
 		userMessage,
@@ -104,14 +110,14 @@ async function buildCompanionPrompt(
 		pendingReminders: reminderStore.upcoming.map((r) => ({ triggerAt: r.triggerAt, content: r.content })),
 		sessionStartedAt: workingMemory.sessionStartedAt,
 		systemEvent,
-		ttsProvider: speechEnabled ? speechSettings.activeProvider : undefined,
-		ttsLanguage: speechSettings.activeLanguage || undefined,
-		ttsAltLanguage: speechSettings.altLanguage || undefined,
-		ttsAltEnabled: speechSettings.enableAltLanguage,
+		ttsProvider: speechEnabled ? snapshot.speech.settings.activeProvider : undefined,
+		ttsLanguage: snapshot.speech.settings.activeLanguage || undefined,
+		ttsAltLanguage: snapshot.speech.settings.altLanguage || undefined,
+		ttsAltEnabled: snapshot.speech.settings.enableAltLanguage,
 		// Same gate as the ttsTools injection in sendCompanionMessage: the
 		// speech layer must mandate tool calls exactly when the tools are sent.
-		ttsToolCalling: shouldUseSpeechTools(llmProvider, speechEnabled, speechSettings),
-		avatarActions: toPromptActions(animationLibraryStore.enabledForLlm)
+		ttsToolCalling: shouldUseSpeechTools(llmProvider, speechEnabled, snapshot.speech.settings),
+		avatarActions: snapshot.avatarActions
 	};
 	return buildSystemPrompt(context);
 }
@@ -137,6 +143,8 @@ let activeTurn: AbortController | null = null;
 export function cancelActiveTurn() {
 	activeTurn?.abort(new Error('Stopped'));
 }
+
+companionTurnSignal.attachDocumentLifecycle(cancelActiveTurn);
 
 /** Stop the real TTS queue/stream, the estimated talk timer and abort the current companion turn. */
 export function stopCompanionPlayback() {
@@ -192,6 +200,39 @@ export async function sendCompanionMessage(
 		return;
 	}
 
+	// ONE immutable snapshot at the turn boundary: prompt, TTS options,
+	// animation/gesture actions, turn processing and event moments read it, so
+	// mid-turn effective-view or settings changes wait for the next turn. Every
+	// input is captured here, before any readiness suspension.
+	const view = modHostStore.companionView;
+	const roles = view?.roles ?? null;
+	const persona = { ...personaStore.activeCard };
+	const speechSettings = { ...modulesStore.getModuleSettings('speech') };
+	const speechEnabled = modulesStore.getModuleState('speech')?.enabled === true;
+	const speechConfig = { ...settingsStore.getProviderConfig(speechSettings.activeProvider as TTSProvider) };
+	const baseAvatarActions = toPromptActions(animationLibraryStore.enabledForLlm);
+	const animationPlan = await planCompanionAnimationTurn(roles, {
+		animations: animationLibraryStore.ready.then(() => animationLibraryStore.entries),
+		poses: roles != null && 'poses' in roles ? loadPoseManifest() : Promise.resolve([])
+	});
+	const snapshot = captureCompanionTurnSnapshot({
+		view,
+		persona,
+		speech: {
+			settings: speechSettings,
+			enabled: speechEnabled,
+			config: speechConfig
+		},
+		avatarActions:
+			animationPlan.gesture.status === 'resolved'
+				? toPromptActions(animationPlan.gestureEntries)
+				: baseAvatarActions
+	});
+	for (const code of new Set(animationPlan.warnings.map((warning) => warning.code))) chatHintStore.showHint(m[companionWarningMessageKey(code)]());
+	const thinking = animationPlan.thinking.status === 'base'
+		? null
+		: { status: 'resolved' as const, url: animationPlan.thinkingEntries[0]?.url ?? null };
+
 	const shown = images.map((img) => ({ id: img.id, url: URL.createObjectURL(img.blob) }));
 
 	let sent: Message | undefined;
@@ -210,7 +251,7 @@ export async function sendCompanionMessage(
 	const guard = startTurnGuard(stallTimeoutMs, turnTimeoutMs);
 	const { signal, untilAborted, bumpStall } = guard;
 	hooks.setTyping(true);
-	vrmStore.setThinking(true);
+	vrmStore.setThinking(true, thinking);
 	hooks.setLatestResponse('');
 	hooks.setPhase?.('remembering');
 	hooks.beforeStream?.();
@@ -224,6 +265,7 @@ export async function sendCompanionMessage(
 	// The last "retrying" toast, cleared when the turn settles so it can't
 	// linger next to the reply or the final error.
 	let retryHint: string | null = null;
+	let signalLease: CompanionTurnLease | null = null;
 
 	// Only touch relationship-time state once the character has loaded, or an
 	// early message would mutate the default state that load then discards.
@@ -238,6 +280,8 @@ export async function sendCompanionMessage(
 		const llm = resolveActiveLLM();
 		if (!llm) throw new Error(missingLLMMessage());
 		const { provider } = llm;
+		try { signalLease = await companionTurnSignal.startTurn(signal); } catch {}
+		if (signal.aborted) throw signal.reason;
 
 		const contextSize = consciousnessSettings.contextSize || undefined;
 
@@ -245,6 +289,7 @@ export async function sendCompanionMessage(
 			content,
 			images.length > 0,
 			provider,
+			snapshot,
 			contextSize,
 			systemEvent ? content : undefined
 		));
@@ -296,16 +341,17 @@ export async function sendCompanionMessage(
 		// corrupt an ongoing TTS session, then start OmniVoice streaming before
 		// the LLM call so the first sentence can be synthesised while the model
 		// is still generating the rest of the reply.
-		const displaySpeechSettings = modulesStore.getModuleSettings('speech');
+		const displaySpeechSettings = snapshot.speech.settings;
 		const displayTtsProvider = displaySpeechSettings.activeProvider as TTSProvider;
-		const speechState = modulesStore.getModuleState('speech');
 
-		const ttsConfig = settingsStore.getProviderConfig(displayTtsProvider);
-		const ttsMeta = getTTSProvider(displayTtsProvider);
-		const ttsOptions = buildTTSOptions(displaySpeechSettings, displayTtsProvider, ttsConfig, ttsMeta);
+		const voicePlan = await planCompanionVoiceTurn(snapshot);
+		if (voicePlan.warning) {
+			chatHintStore.showHint(m[companionWarningMessageKey(voicePlan.warning)]());
+		}
+		const ttsOptions = voicePlan.options;
 
 		streamingTTS =
-			speechState?.enabled && displayTtsProvider === 'omnivoice'
+			snapshot.speech.enabled && displayTtsProvider === 'omnivoice' && ttsOptions !== null
 				? await ttsStore.beginStreaming(ttsOptions)
 				: false;
 		if (streamingTTS) streamingIdentity = ttsStore.playbackIdentity;
@@ -341,7 +387,7 @@ export async function sendCompanionMessage(
 		const advancedParams = buildAdvancedParams(llm.custom, consciousnessSettings);
 
 		const sendTools = buildSendTools(
-			buildSpeechTools(provider, speechState?.enabled === true, displaySpeechSettings),
+			buildSpeechTools(provider, snapshot.speech.enabled, displaySpeechSettings),
 			mcpTools
 		);
 
@@ -456,6 +502,7 @@ export async function sendCompanionMessage(
 			userMessage: content,
 			companionResponse: cleanedCompanionResponse,
 			llm: { ...llm, hasImages: images.length > 0 },
+			snapshot,
 			systemEvent,
 			debug: import.meta.env.DEV
 		}));
@@ -480,7 +527,7 @@ export async function sendCompanionMessage(
 				vrmStore.startTalking(displayDialogue);
 			}
 
-			if (speechState?.enabled && !streamingTTS) {
+			if (snapshot.speech.enabled && !streamingTTS && ttsOptions !== null) {
 				ttsStore.speak(turn.dialogue, ttsOptions);
 			}
 		}
@@ -491,7 +538,7 @@ export async function sendCompanionMessage(
 		if (signal.aborted) {
 			if (finishedReply !== undefined) {
 				const { cleanedText } = extractReminderTags(finishedReply);
-				chatStore.updateLastMessage(parseResponse(cleanedText, characterStore.state.name).dialogue);
+				chatStore.updateLastMessage(parseResponse(cleanedText, snapshot.persona.name ?? undefined).dialogue);
 			}
 			chatHintStore.showHint(signal.reason instanceof Error ? signal.reason.message : 'Stopped');
 		} else {
@@ -502,6 +549,7 @@ export async function sendCompanionMessage(
 		vrmStore.setThinking(false);
 	} finally {
 		if (retryHint && chatHintStore.hint === retryHint) chatHintStore.clearHint();
+		if (signalLease) await signalLease.end(signal).catch(() => {});
 		guard.dispose();
 		chatStore.setLoading(false);
 	}

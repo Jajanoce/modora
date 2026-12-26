@@ -19,6 +19,8 @@ type ScriptedResponse = {
 	records?: ScreenRecord[];
 };
 
+type CompanionViewStub = { revision: number; roles: Record<string, unknown> | null; warnings: string[]; owner: string | null; provenance: 'local' | 'curated' | null; status: { applied: boolean; pending: 'apply' | 'clear' | null } };
+type CompanionOutcome = { error?: string; after?: Partial<CompanionViewStub> };
 type ScreenStub = {
 	requests: [string, Record<string, unknown> | undefined][];
 	hangNext: boolean;
@@ -36,6 +38,9 @@ type ScreenStub = {
 	hangWrite: boolean;
 	writeError?: string;
 	releaseWrite?: () => void;
+	companion: CompanionViewStub;
+	nextApply: CompanionOutcome[];
+	nextClear: CompanionOutcome[];
 };
 
 type StubOptions = {
@@ -49,6 +54,10 @@ type StubOptions = {
 	fields?: FieldStub[];
 	actions?: ScreenActionStub[];
 	draft?: Record<string, unknown>;
+	capabilities?: string[];
+	companion?: Partial<CompanionViewStub>;
+	nextApply?: CompanionOutcome[];
+	nextClear?: CompanionOutcome[];
 };
 
 async function stubScreensHost(page: Page, options: StubOptions = {}) {
@@ -67,13 +76,14 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 			selection: options.selection ?? null,
 		};
 		const mod = (id: string, kind: string, active: boolean) => ({
-			id, kind, active, version: '1.0.0', capabilities: kind === 'screens' ? ['ui.screens'] : [],
+			id, kind, active, version: '1.0.0', capabilities: kind === 'screens' ? options.capabilities ?? ['ui.screens'] : [],
 			settings: {}, disabled: null,
 			provenance: { source: 'local-import', digest: 'a'.repeat(64), importedAt: 1760000000, approval: 'local' },
 			...(kind === 'process' ? {
 				process: { state: 'stopped', mic: 'stopped', generation: 1, sequence: 1, failures: 0, lastError: null },
 			} : {}),
 		});
+		const companion = options.companion ?? {};
 		const stub: ScreenStub = {
 			requests: [],
 			hangNext: false,
@@ -89,6 +99,19 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 			draft: options.draft ?? {},
 			nextWrites: [],
 			hangWrite: false,
+			companion: {
+				revision: companion.revision ?? 0, roles: companion.roles ?? null, warnings: companion.warnings ?? [],
+				owner: companion.owner ?? null, provenance: companion.provenance ?? null,
+				status: companion.status ?? { applied: companion.owner != null, pending: null },
+			},
+			nextApply: options.nextApply ?? [],
+			nextClear: options.nextClear ?? [],
+		};
+		const settle = (outcomes: CompanionOutcome[], fallback: () => void) => {
+			const plan = outcomes.shift() ?? {};
+			if (plan.after) Object.assign(stub.companion, structuredClone(plan.after));
+			if (plan.error) throw plan.error;
+			if (!plan.after) fallback();
 		};
 		Object.assign(window, {
 			screenStub: stub, isTauri: true,
@@ -170,6 +193,21 @@ async function stubScreensHost(page: Page, options: StubOptions = {}) {
 						}
 						return write();
 					}
+					if (command === 'mod_host_companion_view') return structuredClone(stub.companion);
+					if (command === 'mod_host_companion_apply') {
+						settle(stub.nextApply, () => Object.assign(stub.companion, {
+							owner: String(args?.id), provenance: 'local' as const, roles: { name: 'Aki' },
+							status: { applied: true, pending: null }, revision: stub.companion.revision + 1,
+						}));
+						return null;
+					}
+					if (command === 'mod_host_companion_clear') {
+						settle(stub.nextClear, () => Object.assign(stub.companion, {
+							owner: null, provenance: null, roles: null,
+							status: { applied: false, pending: null }, revision: stub.companion.revision + 1,
+						}));
+						return null;
+					}
 					if (command === 'mod_host_process_status') return { processes: [] };
 					return undefined;
 				},
@@ -186,7 +224,32 @@ const screenWrites = (page: Page) => page.evaluate(() =>
 		name === 'mod_host_screen_create' || name === 'mod_host_screen_edit'
 		|| name === 'mod_host_screen_delete' || name === 'mod_host_screen_select'));
 
+const companionCalls = (page: Page, names: string[]) => page.evaluate((names) =>
+	(window as unknown as { screenStub: ScreenStub }).screenStub.requests.filter(([name]) => names.includes(name)), names);
+const companionMutations = (page: Page) => companionCalls(page, ['mod_host_companion_apply', 'mod_host_companion_clear']);
+const companionRegion = (card: Locator) => card.getByRole('region', { name: 'Companion projection', exact: true });
+
 const row = (card: Locator, label: string) => card.getByRole('listitem').filter({ hasText: label });
+
+const panelState = (card: Locator) => card.evaluate((region) => {
+	const buttons = [...region.querySelectorAll('button')];
+	const byText = (text: string) => buttons.find((button) => button.textContent?.trim() === text) as HTMLButtonElement | undefined;
+	const firstRow = region.querySelector('li');
+	const rowButton = (text: string) => firstRow
+		? ([...firstRow.querySelectorAll('button')].find((button) => button.textContent?.trim() === text) as HTMLButtonElement | undefined)
+		: undefined;
+	return {
+		formCount: region.querySelectorAll('form').length,
+		formInputValues: [...region.querySelectorAll('form input, form textarea, form select')]
+			.map((control) => (control as HTMLInputElement).value),
+		newDisabled: byText('New')?.disabled ?? null,
+		editDisabled: rowButton('Edit')?.disabled ?? null,
+		deleteDisabled: rowButton('Delete')?.disabled ?? null,
+		selectDisabled: rowButton('Select')?.disabled ?? null,
+		reloadDisabled: byText('Reload screen')?.disabled ?? null,
+		alerts: [...region.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent?.trim() ?? ''),
+	};
+});
 
 const patchStub = (page: Page, patch: Partial<ScreenStub>) => page.evaluate((patch) => {
 	Object.assign((window as unknown as { screenStub: ScreenStub }).screenStub, patch);
@@ -236,7 +299,7 @@ test('a screens mod lazily loads its declared screen and marks the selected reco
 	const selected = rows.filter({ hasText: 'Beta' });
 	await expect(selected).toHaveAttribute('aria-current', 'true');
 	const marker = selected.locator('span');
-	await expect(marker).toHaveClass('ui-badge');
+	await expect(marker).toHaveClass(/(?:^|\s)ui-badge(?:\s|$)/);
 	await expect(marker).toHaveText('Selected');
 	await expect(selected).toContainText('Beta Selected');
 	await expect(rows.filter({ hasText: 'Alpha' })).not.toHaveAttribute('aria-current', 'true');
@@ -607,11 +670,12 @@ test('double clicking Save sends a single write and stays locked until the refre
 	expect(await screenWrites(page)).toHaveLength(1);
 	await releaseWrite(page);
 	await waitForPendingLoads(page, 1);
-	await expect(card.locator('form')).toHaveCount(0);
+	expect(await card.locator('form').count()).toBe(1);
 	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
 	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
 	await releasePending(page);
 	await expect(card.getByRole('listitem')).toContainText(['Once']);
+	await expect(card.locator('form')).toHaveCount(0);
 	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
 	expect(await screenWrites(page)).toHaveLength(1);
 });
@@ -652,7 +716,7 @@ test('Delete requires a two-step confirmation before removing the record', async
 	await row(card, 'Alpha').getByRole('button', { name: 'Delete', exact: true }).click();
 	const prompt = card.getByText('Delete Alpha?', { exact: true });
 	await expect(prompt).toBeVisible();
-	await expect(prompt).toHaveClass('hint');
+	await expect(prompt).toHaveClass(/(?:^|\s)hint(?:\s|$)/);
 	await expect(card.getByRole('button', { name: 'Confirm delete', exact: true })).toBeVisible();
 	expect(await screenWrites(page)).toEqual([]);
 	await card.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -980,4 +1044,423 @@ test('closing the disclosure does not cancel a pending write refresh', async ({ 
 	await summary.click();
 	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
 	await expect(row(card, 'Beta')).not.toHaveAttribute('aria-current', 'true');
+});
+
+test('Cancel closes the editor while a write and its post-write refresh are delayed and keeps actions locked', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Saved');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	const pendingEditor = await card.evaluate((region) => {
+		const forms = region.querySelectorAll('form');
+		const cancel = forms[0]?.querySelector('button[type="button"]');
+		return { formCount: forms.length, cancelDisabled: cancel instanceof HTMLButtonElement ? cancel.disabled : null };
+	});
+	expect(pendingEditor).toEqual({ formCount: 1, cancelDisabled: false });
+	await card.locator('form').getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toHaveLength(1);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true })).toBeDisabled();
+	await expect(row(card, 'Alpha').getByRole('button', { name: 'Select', exact: true })).toBeDisabled();
+	await releasePending(page);
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'Saved']);
+	await expect(card.locator('form')).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'New', exact: true })).toBeEnabled();
+	expect(await screenWrites(page)).toHaveLength(1);
+});
+
+test('a cancelled editor keeps Reload locked until the post-write refresh applies and stays closed', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Late');
+	await patchStub(page, {
+		hangWrite: true,
+		nextResponses: [
+			{ hang: true, records: [{ id: 'r1', values: { name: 'Late quiet' } }] },
+			{ records: [{ id: 'r9', values: { name: 'Newest' } }] },
+		],
+	});
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	const cancel = form.getByRole('button', { name: 'Cancel', exact: true });
+	await expect(cancel).toBeEnabled();
+	await cancel.click();
+	await expect(card.locator('form')).toHaveCount(0);
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(2);
+	await releasePending(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await expect(card.getByRole('listitem')).toContainText(['Late quiet']);
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Newest']);
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(3);
+});
+
+test('an unmounted panel pending save write cannot reload or reopen the new panel', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Old draft');
+	await patchStub(page, { hangWrite: true });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await page.evaluate(() => { (window as unknown as { screenStub: ScreenStub }).screenStub.modId = 'local.other-screens'; });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const next = page.getByRole('region', { name: 'local.other-screens', exact: true });
+	await expect(next.getByRole('heading', { name: 'local.other-screens', exact: true })).toBeVisible();
+	await releaseWrite(page);
+	await openPanel(next);
+	await expect(next.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'Old draft']);
+	await expect(next.locator('form')).toHaveCount(0);
+	await expect(next.getByRole('alert')).toHaveCount(0);
+	expect(await screenRequests(page)).toEqual([
+		['mod_host_screen_load', { id: 'local.screens' }],
+		['mod_host_screen_load', { id: 'local.other-screens' }],
+	]);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', { id: 'local.screens', screenId: 'list', expectedRevision: 3, values: { name: 'Old draft' } }],
+	]);
+});
+
+test('Cancel during a pending save closes only the editor and keeps Reload locked through write and follow-up load', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Canceled save');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	const cancel = form.getByRole('button', { name: 'Cancel', exact: true });
+	await expect(cancel).toBeEnabled();
+	await cancel.click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(1);
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(2);
+	await releasePending(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'Canceled save']);
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(2);
+});
+
+test('a canceled save host rejection surfaces in the panel alert without reopening the editor', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Rejected after cancel');
+	await patchStub(page, { nextWrites: [{ error: 'E_RECORD_LIMIT', hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect((await panelState(card)).alerts).toEqual([]);
+	await releaseWrite(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: ['The screen reached its record or size limit. Remove a record or shorten the text, then try again.'],
+	});
+	expect(await screenWrites(page)).toHaveLength(1);
+	expect(await screenRequests(page)).toHaveLength(1);
+});
+
+test('a canceled save from an old mod id cannot reload, show its error, or reopen the new panel', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	const form = card.locator('form');
+	await form.getByLabel('Name').fill('Old canceled');
+	await patchStub(page, { nextWrites: [{ error: 'E_STORAGE', hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	await page.evaluate(() => { (window as unknown as { screenStub: ScreenStub }).screenStub.modId = 'local.other-screens'; });
+	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+	const next = page.getByRole('region', { name: 'local.other-screens', exact: true });
+	await expect(next.getByRole('heading', { name: 'local.other-screens', exact: true })).toBeVisible();
+	await openPanel(next);
+	await expect(next.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await releaseWrite(page);
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+	expect(await panelState(next)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	expect(await screenRequests(page)).toEqual([
+		['mod_host_screen_load', { id: 'local.screens' }],
+		['mod_host_screen_load', { id: 'local.other-screens' }],
+	]);
+	expect(await screenWrites(page)).toEqual([
+		['mod_host_screen_create', { id: 'local.screens', screenId: 'list', expectedRevision: 3, values: { name: 'Old canceled' } }],
+	]);
+});
+
+test('an earlier stale quiet refresh cannot release Reload while a later cancelled save is pending', async ({ page }) => {
+	const card = await openMods(page);
+	await openPanel(card);
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	let form = card.locator('form');
+	await form.getByLabel('Name').fill('First');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }, {}] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'First']);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await card.getByRole('button', { name: 'New', exact: true }).click();
+	form = card.locator('form');
+	await form.getByLabel('Name').fill('Second');
+	await patchStub(page, { hangWrite: true, nextResponses: [{ hang: true }] });
+	await form.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.waitForFunction(() => typeof (window as unknown as { screenStub: ScreenStub }).screenStub.releaseWrite === 'function');
+	await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.locator('form')).toHaveCount(0);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	await releasePending(page);
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(2);
+	expect(await screenRequests(page)).toHaveLength(3);
+	await releaseWrite(page);
+	await waitForPendingLoads(page, 1);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: true, editDisabled: true, deleteDisabled: true, selectDisabled: true, reloadDisabled: true,
+		alerts: [],
+	});
+	expect(await screenWrites(page)).toHaveLength(2);
+	expect(await screenRequests(page)).toHaveLength(4);
+	await releasePending(page);
+	await expect.poll(async () => (await panelState(card)).newDisabled).toBe(false);
+	expect(await panelState(card)).toEqual({
+		formCount: 0, formInputValues: [],
+		newDisabled: false, editDisabled: false, deleteDisabled: false, selectDisabled: false, reloadDisabled: false,
+		alerts: [],
+	});
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta', 'First', 'Second']);
+	expect(await screenWrites(page)).toHaveLength(2);
+	expect(await screenRequests(page)).toHaveLength(4);
+});
+
+test('a v4 screens mod applies the selected record with pending and applied status without record writes', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		nextApply: [{ after: { status: { applied: false, pending: 'apply' } } }, {}],
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await expect(region.getByText('Not applied', { exact: true })).toBeVisible();
+	await expect(region.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+	await expect(region.getByRole('button', { name: 'Clear projection', exact: true })).toBeDisabled();
+	await row(card, 'Alpha').getByRole('button', { name: 'Edit', exact: true }).click();
+	await card.locator('form').getByLabel('Name').fill('Draft only');
+	await card.locator('form').getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(card.getByRole('listitem')).toContainText(['Alpha', 'Beta']);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+	expect(await companionMutations(page)).toEqual([]);
+	expect(await screenWrites(page)).toEqual([]);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText('Pending apply', { exact: true })).toBeVisible();
+	await expect(region.getByText('Not applied', { exact: true })).toBeVisible();
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText('Applied', { exact: true })).toBeVisible();
+	await expect(region.getByText('Pending apply', { exact: true })).toHaveCount(0);
+	await expect(region.getByText('Owner: local.screens', { exact: true })).toBeVisible();
+	const expected = {
+		id: 'local.screens', screenId: 'list', expectedRevision: 3, recordId: 'r1',
+		takeover: false, expectedOwner: null, expectedAppliedRevision: null,
+	};
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toEqual([
+		['mod_host_companion_apply', expected], ['mod_host_companion_apply', expected],
+	]);
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('companion Apply stays disabled without a selected record and Clear returns to base', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: null,
+		companion: { revision: 1, owner: 'local.screens', provenance: 'local', status: { applied: true, pending: null } },
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await expect(region.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+	await region.getByRole('button', { name: 'Clear projection', exact: true }).click();
+	await expect(region.getByText('Not applied', { exact: true })).toBeVisible();
+	await expect(region.getByText('Owner: local.screens', { exact: true })).toHaveCount(0);
+	await expect(region.getByRole('button', { name: 'Clear projection', exact: true })).toBeDisabled();
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toEqual([]);
+	expect((await companionCalls(page, ['mod_host_companion_clear'])).map(([name]) => name)).toEqual(['mod_host_companion_clear']);
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('companion stale and host errors surface mapped alerts without changing records', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		companion: { revision: 1, owner: 'local.screens', provenance: 'local', status: { applied: true, pending: null } },
+		nextApply: [{ error: 'E_REVISION' }], nextClear: [{ error: 'E_SAFE_MODE' }],
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByRole('alert')).toHaveText('The screen changed since it was loaded. Reload it and try again.');
+	await region.getByRole('button', { name: 'Clear projection', exact: true }).click();
+	await expect(region.getByRole('alert')).toHaveText('The Mod Host is in safe mode. Refresh the list to confirm the current state.');
+	await expect(region.getByText('Applied', { exact: true })).toBeVisible();
+	expect(await screenWrites(page)).toEqual([]);
+	await expect(row(card, 'Alpha')).toHaveAttribute('aria-current', 'true');
+});
+
+test('companion takeover requires an authoritative conflict, second confirmation and drops stale prompts', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		nextApply: [{
+			error: 'E_CONFLICT',
+			after: { revision: 2, owner: 'local.other', provenance: 'local', status: { applied: true, pending: null } },
+		}, {}],
+	});
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	const region = companionRegion(card);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByRole('alert')).toHaveText('This action conflicts with the current mod state. Refresh the list and check for an active conflicting mod.');
+	await expect(region.getByText('Owner: local.other', { exact: true })).toBeVisible();
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toHaveLength(1);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText('local.other owns the active companion projection. Replace it?', { exact: true })).toBeVisible();
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toHaveLength(1);
+	await region.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(region.getByRole('button', { name: 'Confirm takeover', exact: true })).toHaveCount(0);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await patchStub(page, { revision: 4 });
+	await card.getByRole('button', { name: 'Reload screen', exact: true }).click();
+	await expect(region.getByRole('button', { name: 'Confirm takeover', exact: true })).toHaveCount(0);
+	expect(await companionCalls(page, ['mod_host_companion_apply'])).toHaveLength(1);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await region.getByRole('button', { name: 'Confirm takeover', exact: true }).click();
+	await expect(region.getByText('Owner: local.screens', { exact: true })).toBeVisible();
+	const applyCalls = await companionCalls(page, ['mod_host_companion_apply']);
+	expect(applyCalls.map(([, args]) => [args?.takeover, args?.expectedOwner, args?.expectedAppliedRevision])).toEqual([
+		[false, null, null], [true, 'local.other', 2],
+	]);
+	expect(applyCalls[0]?.[1]).toMatchObject({ expectedRevision: 3, recordId: 'r1' });
+	expect(applyCalls[1]?.[1]).toMatchObject({ expectedRevision: 4, recordId: 'r1' });
+	expect(await screenWrites(page)).toEqual([]);
+});
+
+test('companion missing asset and snapshot warnings render in the status area', async ({ page }) => {
+	const card = await openMods(page, {
+		capabilities: ['ui.screens', 'companion.profile'],
+		companion: { warnings: ['E_SNAPSHOT_JSON', 'E_SNAPSHOT_STALE', 'E_VOICE_UNAVAILABLE', 'E_ANIMATION_UNAVAILABLE', 'E_POSE_UNAVAILABLE', 'E_AVATAR_MISSING', 'E_VOICE_UNAVAILABLE', 'E_OTHER'] },
+	});
+	await openPanel(card);
+	const region = companionRegion(card);
+	for (const text of [
+		'The saved companion profile could not be read. Base app behavior is active.',
+		'The saved companion profile could not be restored. Base app behavior is active.',
+		'The profile voice is unavailable. Replies will use text only.',
+		'Some profile animations are unavailable and were skipped.',
+		'Some profile poses are unavailable and were skipped.',
+		'The profile avatar is missing. The base model stays visible.',
+		'A profile asset is unavailable. The base behavior is kept.',
+	]) await expect(region.getByText(text, { exact: true })).toBeVisible();
+	await expect(region.getByText('The profile voice is unavailable. Replies will use text only.', { exact: true })).toHaveCount(1);
+});
+
+test('stale snapshot warning persists into the mod card after the app initial read until Apply', async ({ page }) => {
+	const warning = 'The saved companion profile could not be restored. Base app behavior is active.';
+	await stubScreensHost(page, {
+		capabilities: ['ui.screens', 'companion.profile'], selection: 'r1',
+		companion: { revision: 1, warnings: ['E_SNAPSHOT_STALE'], status: { applied: false, pending: null } },
+		nextApply: [{ after: { revision: 2, roles: { name: 'Aki' }, warnings: [], owner: 'local.screens', provenance: 'local', status: { applied: true, pending: null } } }],
+	});
+	await openApp(page);
+	const initialReads = (await companionCalls(page, ['mod_host_companion_view'])).length;
+	expect(initialReads).toBeGreaterThan(0);
+	await page.getByRole('button', { name: 'Controls', exact: true }).click();
+	await page.getByRole('button', { name: 'Settings', exact: true }).click();
+	await page.getByRole('link', { name: 'Developer', exact: true }).click();
+	await page.getByRole('checkbox', { name: 'Enable Mods administration' }).check();
+	await page.getByRole('link', { name: 'Mods', exact: true }).click();
+	const card = page.getByRole('region', { name: 'local.screens', exact: true });
+	await expect(page.getByRole('heading', { name: 'local.screens', exact: true })).toBeVisible();
+	await openPanel(card);
+	const region = companionRegion(card);
+	await expect(region.getByText(warning, { exact: true })).toBeVisible();
+	expect((await companionCalls(page, ['mod_host_companion_view'])).length).toBeGreaterThan(initialReads);
+	await region.getByRole('button', { name: 'Apply', exact: true }).click();
+	await expect(region.getByText(warning, { exact: true })).toHaveCount(0);
+	await expect(region.getByText('Applied', { exact: true })).toBeVisible();
+});
+
+test('v3 screens mods render no companion controls or companion calls', async ({ page }) => {
+	const card = await openMods(page, { capabilities: ['ui.screens'] });
+	await patchStub(page, { requests: [] });
+	await openPanel(card);
+	await expect(companionRegion(card)).toHaveCount(0);
+	await expect(card.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
+	const names = await page.evaluate(() => (window as unknown as { screenStub: ScreenStub }).screenStub.requests.map(([name]) => name));
+	expect(names.filter((name) => name.startsWith('mod_host_companion_'))).toEqual([]);
 });

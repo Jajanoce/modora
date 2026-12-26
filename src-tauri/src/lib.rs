@@ -105,7 +105,26 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        // A committed page load replaces that window's document, so retire its
+        // prior credential/turn before the new document handshakes. Only the
+        // committed signal is safe without document identity: Finished, URL,
+        // timing and FIFO order cannot identify overlapping loads, and
+        // on_navigation runs before commit and can be cancelled.
+        .plugin(
+            tauri::plugin::Builder::<_, ()>::new("companion-turn")
+                .invoke_handler(tauri::generate_handler![
+                    mod_host::runtime::companion_turn_boundary
+                ])
+                .on_page_load(|webview, payload| {
+                    if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                        if let Some(state) = webview.try_state::<ModHostState>() {
+                            let _ = state.companion_document_started(webview.label());
+                        }
+                    }
+                })
+                .build(),
+        );
 
     // Updates ship as signed installers, so the updater is desktop-only.
     #[cfg(desktop)]
@@ -148,6 +167,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(state) = window.app_handle().try_state::<ModHostState>() {
+                    state.companion_document_destroyed(window.label());
+                }
+            }
             let kind = match event {
                 tauri::WindowEvent::CloseRequested { .. } => WindowEventKind::CloseRequested,
                 tauri::WindowEvent::Destroyed => {
@@ -188,11 +212,14 @@ pub fn run() {
             mod_host::runtime::mod_host_get_snapshot,
             mod_host::runtime::mod_host_list,
             mod_host::runtime::mod_host_projection,
+            mod_host::runtime::mod_host_companion_view,
             mod_host::runtime::mod_host_screen_load,
             mod_host::runtime::mod_host_screen_create,
             mod_host::runtime::mod_host_screen_edit,
             mod_host::runtime::mod_host_screen_delete,
             mod_host::runtime::mod_host_screen_select,
+            mod_host::runtime::mod_host_companion_apply,
+            mod_host::runtime::mod_host_companion_clear,
             mod_host::runtime::mod_host_inspect_import,
             mod_host::runtime::mod_host_approve_import,
             mod_host::runtime::mod_host_install,
@@ -257,5 +284,47 @@ mod tests {
     #[test]
     fn tauri_startup_keeps_the_original_fatal_prefix() {
         assert_eq!(TAURI_STARTUP_ERROR, "error while running tauri application");
+    }
+
+    #[test]
+    fn companion_commands_are_registered_in_the_invoke_handler() {
+        let source = include_str!("lib.rs");
+        assert!(source.contains("mod_host::runtime::mod_host_companion_apply,"));
+        assert!(source.contains("mod_host::runtime::mod_host_companion_clear,"));
+        assert!(source.contains("mod_host::runtime::mod_host_companion_view,"));
+    }
+
+    #[test]
+    fn companion_turn_plugin_retires_documents_only_on_committed_page_load() {
+        let source = include_str!("lib.rs");
+        let plugin = source
+            .split("new(\"companion-turn\")")
+            .nth(1)
+            .and_then(|rest| rest.split(".build()").next())
+            .expect("companion-turn plugin builder");
+        assert!(plugin.contains(".on_page_load("));
+        assert!(plugin.contains("PageLoadEvent::Started"));
+        assert!(plugin.contains("companion_document_started(webview.label())"));
+        assert!(!plugin.contains("PageLoadEvent::Finished"));
+        assert!(!plugin.contains("companion_document_finished"));
+        assert!(!plugin.contains("on_navigation"));
+        assert!(!plugin.contains("payload.url()"));
+    }
+
+    #[test]
+    fn companion_turn_capability_is_local_and_scoped_to_one_plugin_permission() {
+        let capability = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities/companion-turn.json");
+        let document: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(capability).expect("companion turn capability"),
+        )
+        .unwrap();
+        assert_eq!(document["identifier"], "companion-turn");
+        assert_eq!(document["local"], true);
+        assert_eq!(document["windows"], serde_json::json!(["main", "overlay"]));
+        assert_eq!(
+            document["permissions"],
+            serde_json::json!(["companion-turn:allow-companion-turn-boundary"])
+        );
+        assert!(document.get("remote").is_none());
     }
 }

@@ -1,3 +1,4 @@
+mod companion;
 mod host;
 mod import;
 mod manifest;

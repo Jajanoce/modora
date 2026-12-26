@@ -10,8 +10,12 @@ import { completeJson } from '$lib/services/llm/transport';
 import { memoryApi } from '$lib/engine/memory';
 import { getRecentTurns } from '$lib/engine/memory-session';
 import { buildMomentPrompt, parseMoment, selectMomentMemories } from '$lib/engine/moments';
-import { applyPromptMacros } from '$lib/ai/prompt-builder';
 import type { EventDefinition, Scene } from '$lib/types/events';
+import {
+	momentPersonaFields,
+	snapshotForEvent,
+	type CompanionTurnSnapshot
+} from '$lib/services/chat/companion-turn-snapshot';
 
 const MAX_TOKENS = 900;
 
@@ -32,20 +36,22 @@ const written = new Map<string, Scene>();
 
 export async function generateMoment(
 	event: EventDefinition,
-	opts: { timeoutMs?: number } = {}
+	opts: { timeoutMs?: number; snapshot?: CompanionTurnSnapshot } = {}
 ): Promise<Scene | null> {
 	const llm = activeLLM();
 	const template = event.scene;
 	if (!displayStore.generatedMoments || !template || !llm) return null;
 	const cached = written.get(event.id);
 	if (cached) return cached;
+	const snapshot = opts.snapshot ?? snapshotForEvent(event);
 
 	try {
 		const state = characterStore.state;
 		const facts = await memoryApi.getFacts(40);
+		const persona = momentPersonaFields(snapshot, personaStore.activeCard);
 		const { system, user } = buildMomentPrompt(template, {
-			companionName: personaStore.activeCard.name,
-			personality: applyPromptMacros(personaStore.activeCard.systemPrompt, personaStore.activeCard.name),
+			companionName: persona.companionName,
+			personality: persona.personality,
 			mode: state.appMode,
 			stage: state.relationshipStage,
 			mood: state.mood,

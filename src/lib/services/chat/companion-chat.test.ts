@@ -6,19 +6,22 @@ import { createDefaultCharacterState } from '../../engine/character-defaults.ts'
 import { parseResponse } from '../../ai/response-parser.ts';
 import { StreamingSpeechBuffer } from '../tts/streaming-speech-buffer.ts';
 import type { SpeechSegment } from '../voice-orchestrator.ts';
+import type { CompanionView } from '../mod-host/types.ts';
 
 // Run the actual companion and transport modules. Only browser stores and
 // persistence are replaced; the prompt, parsers, buffer and hosted xsai stream
 // stay real so this test covers their event ordering together.
 test('companion chat preserves native speech across direct and hosted state blocks', async (t) => {
 	const root = fileURLToPath(new URL('../../../../', import.meta.url)).replace(/\/$/, '');
-	const speech = { activeProvider: 'omnivoice', activeLanguage: 'en', altLanguage: 'es', enableAltLanguage: true, enableToolCalling: true };
+	const speech = { activeProvider: 'omnivoice', activeLanguage: 'en', altLanguage: 'es', enableAltLanguage: true, enableToolCalling: true, activeVoiceId: undefined as string | undefined };
 	let direct = true;
 	let llmProvider = 'openai-compatible';
 	let contextSize: number | undefined;
 	let buffer: StreamingSpeechBuffer | undefined;
 	let spoken: SpeechSegment[] = [];
 	const turns: ReturnType<typeof parseResponse>[] = [];
+	const turnInputs: Array<Record<string, unknown>> = [];
+	const ttsOptionsLog: { streaming: unknown[]; spoken: unknown[] } = { streaming: [], spoken: [] };
 	let latest = '';
 	const thinking: boolean[] = [];
 	let speechEnabled = true;
@@ -47,10 +50,15 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		setLoading: (value: boolean) => { chatStore.isLoading = value; },
 		setError: (value: string | null) => { chatStore.error = value; }
 	};
+	type SignalImpl = { attachDocumentLifecycle(retire?: () => void): () => void; startTurn(signal?: AbortSignal): Promise<{ end(signal?: AbortSignal): Promise<void> } | null> };
+	const turnSignal = { attached: null as (() => void) | null, attachCalls: 0, impl: { attachDocumentLifecycle(retire?: () => void) { turnSignal.attached = retire ?? null; turnSignal.attachCalls++; return () => {}; }, startTurn: async () => null } as SignalImpl };
+	const companionTurnSignal = { attachDocumentLifecycle: (retire?: () => void) => turnSignal.impl.attachDocumentLifecycle(retire), startTurn: (signal?: AbortSignal) => turnSignal.impl.startTurn(signal) };
 	const fixtures = {
 		chatStore,
+		companionTurnSignal,
 		characterStore: { state: createDefaultCharacterState(), isReady: false },
 		personaStore: { activeCard: { id: 'test', name: 'Modora', systemPrompt: 'Friendly', extensions: {} } },
+		modHostStore: { companionView: null as CompanionView | null },
 		settingsStore: { getProviderConfig: () => ({ apiKey: 'test-key', baseUrl: 'https://provider.invalid/v1/' }) },
 		modulesStore: {
 			isModuleEnabled: (id: string) => (id === 'vision' ? visionEnabled : id !== 'consciousness' || chatEnabled),
@@ -59,13 +67,17 @@ test('companion chat preserves native speech across direct and hosted state bloc
 				id === 'speech' ? speech : id === 'vision' ? visionSettings : { activeProvider: llmProvider, activeModel: 'test-model', contextSize }
 		},
 		vrmStore: { startTalking: () => {}, stopTalking: () => {}, setThinking: (value: boolean) => { thinking.push(value); } },
-		animationLibraryStore: { enabledForLlm: [] },
+		animationLibraryStore: {
+			enabledForLlm: [] as { id: string; name: string; description: string; url: string; llmEnabled: boolean; kind: 'emote' | 'idle' | 'custom' }[],
+			entries: [] as { id: string; name: string; description: string; url: string; llmEnabled: boolean; kind: 'emote' | 'idle' | 'custom' }[],
+			ready: Promise.resolve()
+		},
 		reminderStore: { upcoming: [] },
 		ttsStore: {
 			isSpeaking: false,
 			playbackIdentity: { playbackGeneration: 2, playbackInstance: 'mount-test' },
-			beginStreaming: async () => {
-				speechStarted = true;
+			beginStreaming: async (options: unknown) => {
+				speechStarted = true; ttsOptionsLog.streaming.push(options);
 				buffer = new StreamingSpeechBuffer({ defaultLanguage: 'en', onSegment: (s) => spoken.push(s) });
 				return true;
 			},
@@ -73,7 +85,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			endStreaming: async () => { buffer?.flush(); },
 			cancelStreaming: (expected?: unknown) => { cancels++; lastCancelIdentity = expected; buffer?.reset(); },
 			stop: () => { stops++; },
-			speak: (text: string) => { said.push(text); }
+			speak: (text: string, options: unknown) => { said.push(text); ttsOptionsLog.spoken.push(options); }
 		},
 		chatHintStore: {
 			hint: null as string | null,
@@ -102,8 +114,9 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		publicEnv: {} as Record<string, string>,
 		privateEnv: {} as Record<string, string>,
 		isTauri: () => direct,
-		processCompanionTurn: async ({ companionResponse }: { companionResponse: string }) => {
-			const parsed = parseResponse(companionResponse);
+		processCompanionTurn: async (input: { companionResponse: string } & Record<string, unknown>) => {
+			turnInputs.push(input);
+			const parsed = parseResponse(input.companionResponse);
 			turns.push(parsed);
 			return { dialogue: parsed.dialogue, newMemory: parsed.stateUpdates?.newMemory, triggeredEvent: null };
 		}
@@ -117,13 +130,14 @@ test('companion chat preserves native speech across direct and hosted state bloc
 		'src/lib/engine/memory-session': 'export const getWorkingMemory = () => ({}); export const ensureSession = async () => null;',
 		'src/lib/services/storage/keepsakes': 'export const keepImage = (...args) => globalThis.__modoraChatIntegration.keepImage(...args);',
 		'src/lib/services/platform': 'export const isTauri = () => globalThis.__modoraChatIntegration.isTauri();',
+		'src/lib/services/platform/companion-turn-signal': 'export const companionTurnSignal = globalThis.__modoraChatIntegration.companionTurnSignal;',
 		'src/lib/services/chat/companion-turn': 'export const processCompanionTurn = (...args) => globalThis.__modoraChatIntegration.processCompanionTurn(...args);',
 		// The chat route's SSRF guard resolves the provider host; keep it offline.
 		'node:dns/promises': "export const lookup = async () => [{ address: '203.0.113.10', family: 4 }];"
 	};
 	for (const [path, name] of Object.entries({
 		chat: 'chatStore', character: 'characterStore', persona: 'personaStore', settings: 'settingsStore',
-		modules: 'modulesStore', vrm: 'vrmStore', 'animation-library': 'animationLibraryStore', reminders: 'reminderStore', tts: 'ttsStore', mcp: 'mcpStore', 'chat-hint': 'chatHintStore', 'chat-draft': 'chatDraftStore'
+		modules: 'modulesStore', vrm: 'vrmStore', 'animation-library': 'animationLibraryStore', reminders: 'reminderStore', tts: 'ttsStore', mcp: 'mcpStore', 'chat-hint': 'chatHintStore', 'chat-draft': 'chatDraftStore', 'mod-host': 'modHostStore'
 	})) replacements[`src/lib/stores/${path}.svelte`] = `export const ${name} = globalThis.__modoraChatIntegration.${name};`;
 	const server = await createServer({
 		root, configFile: false, server: { middlewareMode: true }, appType: 'custom',
@@ -150,7 +164,8 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			sendCompanionMessage,
 			cancelActiveTurn,
 			stopCompanionPlayback,
-			companionConversationFlags
+			companionConversationFlags,
+			connectCompanionConversation
 		} = await server.ssrLoadModule('/src/lib/services/chat/companion-chat.ts');
 		const { streamChat } = await server.ssrLoadModule('/src/lib/services/llm/transport.ts');
 		const { POST } = await server.ssrLoadModule('/src/routes/api/chat/+server.ts');
@@ -930,6 +945,9 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			hints.length = 0; said.length = 0; cancels = 0; stops = 0; lastCancelIdentity = undefined; chatStore.error = null;
 			fixtures.chatHintStore.hint = null;
 			fixtures.chatDraftStore.draft = ''; fixtures.chatDraftStore.pending.length = 0;
+			turnInputs.length = 0; ttsOptionsLog.streaming.length = 0; ttsOptionsLog.spoken.length = 0;
+			fixtures.modHostStore.companionView = null;
+			fixtures.animationLibraryStore.enabledForLlm = [];
 		};
 
 		await t.test('the direct transport rejects instead of resolving silently when the key is missing', async () => {
@@ -1460,6 +1478,88 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			assert.equal(fixtures.chatDraftStore.pending.length, 1);
 			assert.equal(messages.length, 0);
 		});
+		await t.test('turn signal starts after early gates and ends once on success, error, abort and fallback', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			let starts = 0, ends = 0, atFetch = -1, mode = 'ok', entered!: () => void;
+			const started = new Promise<void>((resolve) => (entered = resolve));
+			t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => { if (mode === 'hang') { entered(); return hangingStream(init.signal, sse('Old')); } atFetch = starts; return new Response(sse(mode === 'ok' ? 'Hello.' : 'Fine.') + 'data: [DONE]\n\n'); });
+			turnSignal.impl = { attachDocumentLifecycle: () => () => {}, startTurn: async () => { starts++; return { end: async () => { ends++; } }; } };
+			await sendCompanionMessage('   ', [], hooks); chatStore.isLoading = true; await sendCompanionMessage('busy', [], hooks); chatStore.isLoading = false; chatEnabled = false; await sendCompanionMessage('off', [], hooks); chatEnabled = true;
+			assert.deepEqual([starts, ends], [0, 0], 'early returns do not start');
+			await sendCompanionMessage('Hi', [], hooks); assert.deepEqual([starts, ends, atFetch], [1, 1, 1], 'Start precedes model interaction');
+			resetTurn(); mode = 'fine'; const settings = fixtures.settingsStore, original = settings.getProviderConfig; settings.getProviderConfig = () => ({ apiKey: 'test-key', baseUrl: 42 as unknown as string });
+			try { await sendCompanionMessage('Bad', [], hooks); } finally { settings.getProviderConfig = original; }
+			assert.equal(ends, 2, 'End runs on error'); assert.ok(chatStore.error);
+			resetTurn(); mode = 'hang'; const turn = sendCompanionMessage('Stop', [], hooks); await started; cancelActiveTurn(); await turn;
+			assert.equal(ends, 3, 'End runs on abort'); assert.deepEqual(hints, ['Stopped']);
+			resetTurn(); mode = 'fine'; let fallbackStarts = 0; turnSignal.impl = { attachDocumentLifecycle: () => () => {}, startTurn: async () => { fallbackStarts++; return null; } };
+			await sendCompanionMessage('Fallback', [], hooks); assert.deepEqual([fallbackStarts, ends, chatStore.error, latest], [1, 3, null, 'Fine.']);
+		});
+		await t.test('pagehide cancels active chat and persisted restore uses fresh handshake/token without old End', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const flushSignal = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+			const { createCompanionTurnSignal } = await import('../platform/companion-turn-signal.ts');
+			const listeners = new Map<string, Set<(event: { persisted?: boolean }) => void>>();
+			const page = { addEventListener(type: string, fn: (event: { persisted?: boolean }) => void) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type)!.add(fn); }, removeEventListener(type: string, fn: (event: { persisted?: boolean }) => void) { listeners.get(type)?.delete(fn); }, fire(type: string, event: { persisted?: boolean } = {}) { for (const fn of [...(listeners.get(type) ?? [])]) fn(event); } };
+			const calls: { action: string; token?: string }[] = []; let proof = 0, cred = 0, token = 0, block = true, entered!: () => void;
+			const started = new Promise<void>((resolve) => (entered = resolve));
+			const real = createCompanionTurnSignal({ pageTarget: page, available: () => true, loadInvoke: async () => async (_command, { request }) => {
+				calls.push({ action: request.action, token: 'token' in request ? request.token : undefined });
+				if (request.action === 'challenge') return { action: 'challenge', sequence: String(++proof), proof: `p${proof}` };
+				if (request.action === 'confirm') return { action: 'confirm', credential: `c${++cred}` };
+				if (request.action === 'start') return { action: 'start', token: `t${++token}` };
+				return { action: 'end' };
+			} });
+			assert.equal(turnSignal.attachCalls, 1, 'shared chat module registers lifecycle once at load');
+			turnSignal.impl = real; real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => { if (block) { entered(); return hangingStream(init.signal, sse('Old')); } return new Response(sse('Fresh.') + 'data: [DONE]\n\n'); });
+			const oldTurn = sendCompanionMessage('Old', [], hooks); await started; page.fire('pagehide'); await oldTurn;
+			assert.equal(turns.length, 0, 'old BFCached turn does not resume/process');
+			block = false; page.fire('pageshow', { persisted: true }); await flushSignal(); await sendCompanionMessage('New', [], hooks);
+			const ends = calls.filter((call) => call.action === 'end').map((call) => call.token);
+			assert.deepEqual(ends, ['t2']); assert.equal(calls.filter((call) => call.action === 'confirm').length, 2); assert.equal(calls.filter((call) => call.action === 'start').length, 2);
+			assert.equal(latest, 'Fresh.'); assert.equal(chatStore.error, null);
+		});
+		await t.test('End wait releases loading on Stop even if native never answers', { timeout: 1500 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const flushSignal = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+			const { createCompanionTurnSignal } = await import('../platform/companion-turn-signal.ts');
+			const calls: string[] = []; let endStarted!: () => void; const waitingEnd = new Promise<void>((resolve) => (endStarted = resolve));
+			const real = createCompanionTurnSignal({ available: () => true, loadInvoke: async () => async (_command, { request }) => {
+				calls.push(request.action);
+				if (request.action === 'challenge') return { action: 'challenge', sequence: '1', proof: 'p' };
+				if (request.action === 'confirm') return { action: 'confirm', credential: 'c' };
+				if (request.action === 'start') return { action: 'start', token: 't' };
+				endStarted(); return new Promise(() => {});
+			} });
+			turnSignal.impl = real; real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Done.') + 'data: [DONE]\n\n'));
+			const turn = sendCompanionMessage('Hello', [], hooks);
+			await waitingEnd; assert.equal(chatStore.isLoading, true, 'loading waits for End');
+			cancelActiveTurn(); await turn;
+			assert.equal(chatStore.isLoading, false, 'Stop releases loading during End wait');
+			assert.equal(calls.filter((action) => action === 'end').length, 1); assert.equal(chatStore.error, null);
+		});
+		await t.test('Stop releases chat during an unanswered Start and model waits for the gate', { timeout: 1000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn(); chatStore.isLoading = false;
+			const flushSignal = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
+			const { createCompanionTurnSignal } = await import('../platform/companion-turn-signal.ts');
+			const makeNative = () => {
+				let release!: (value: unknown) => void; const pending = new Promise<unknown>((resolve) => (release = resolve)); const actions: string[] = [];
+				const real = createCompanionTurnSignal({ available: () => true, loadInvoke: async () => async (_command, { request }) => { actions.push(request.action); return request.action === 'start' ? pending : { challenge: { action: 'challenge', sequence: '1', proof: 'p' }, confirm: { action: 'confirm', credential: 'c' }, end: { action: 'end' } }[request.action]; } });
+				return { real, actions, release };
+			};
+			let fetches = 0; let allowFetch = false;
+			t.mock.method(globalThis, 'fetch', async () => { fetches++; return new Response(sse(allowFetch ? 'Done.' : 'Early.') + 'data: [DONE]\n\n'); });
+			const first = makeNative(); turnSignal.impl = first.real; first.real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			const turn = sendCompanionMessage('Hello', [], hooks, { turnTimeoutMs: 500 }); await flushSignal(); assert.ok(first.actions.includes('start')); assert.equal(fetches, 0, 'model waits for unresolved Start');
+			cancelActiveTurn(); await turn;
+			assert.equal(chatStore.isLoading, false, 'Stop releases loading before Start settles'); assert.equal(fetches, 0); assert.deepEqual(hints, ['Stopped']); assert.equal(chatStore.error, null);
+			const second = makeNative(); turnSignal.impl = second.real; second.real.attachDocumentLifecycle(turnSignal.attached ?? undefined); await flushSignal();
+			const next = sendCompanionMessage('Again', [], hooks, { turnTimeoutMs: 500 }); await flushSignal(); assert.ok(second.actions.includes('start')); assert.equal(fetches, 0, 'normal model start waits for gate');
+			allowFetch = true; second.release({ action: 'start', token: 'tok' }); await next;
+			assert.equal(fetches, 1); assert.equal(chatStore.isLoading, false); assert.equal(chatStore.error, null); assert.equal(second.actions.filter((action) => action === 'end').length, 1);
+		});
 		await t.test('wake stop stops real TTS and aborts the active streaming turn', { timeout: 5000 }, async (t) => {
 			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
 			const provider = speech.activeProvider;
@@ -1541,6 +1641,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			};
 			const vrm = fixtures.vrmStore as unknown as Record<string, unknown>;
 			const originalStartTalking = vrm.startTalking;
+			const originalStopTalking = vrm.stopTalking;
 			vrm.startTalking = (text: string) => talking.start(text);
 			vrm.stopTalking = () => talking.stop();
 			return {
@@ -1548,7 +1649,7 @@ test('companion chat preserves native speech across direct and hosted state bloc
 				restore() {
 					talking.cleanup();
 					vrm.startTalking = originalStartTalking;
-					delete vrm.stopTalking;
+					vrm.stopTalking = originalStopTalking;
 				}
 			};
 		};
@@ -1615,6 +1716,290 @@ test('companion chat preserves native speech across direct and hosted state bloc
 			} finally {
 				restore();
 				speech.activeProvider = provider;
+			}
+		});
+		await t.test('wake stop aborts a projected turn and ends it once', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
+			const previousTtsProvider = speech.activeProvider;
+			speech.activeProvider = 'omnivoice';
+			(fixtures.ttsStore as unknown as { isSpeaking: boolean }).isSpeaking = true;
+			const flushSignal = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+			const { createCompanionTurnSignal } = await import('../platform/companion-turn-signal.ts');
+			const calls: { action: string; credential?: string; token?: string }[] = [];
+			let proof = 0, credential = 0, token = 0;
+			const real = createCompanionTurnSignal({
+				available: () => true,
+				loadInvoke: async () => async (_command, { request }) => {
+					const call: { action: string; credential?: string; token?: string } = { action: request.action };
+					if ('credential' in request) call.credential = request.credential;
+					if ('token' in request) call.token = request.token;
+					calls.push(call);
+					if (request.action === 'challenge') return { action: 'challenge', sequence: String(++proof), proof: `p${proof}` };
+					if (request.action === 'confirm') return { action: 'confirm', credential: `c${++credential}` };
+					if (request.action === 'start') return { action: 'start', token: `t${++token}` };
+					return { action: 'end' };
+				}
+			});
+			turnSignal.impl = real;
+			real.attachDocumentLifecycle(turnSignal.attached ?? undefined);
+			await flushSignal();
+
+			const tauriCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+			const callbacks = new Map<number, (event: unknown) => void>();
+			let nextCallback = 1, nextEventId = 100;
+			let resolveWakeListener!: (handler: unknown) => void;
+			const wakeListener = new Promise<unknown>((resolve) => (resolveWakeListener = resolve));
+			const internals = {
+				metadata: { currentWindow: { label: 'main' } },
+				invoke: async (cmd: string, args: Record<string, unknown>) => {
+					tauriCalls.push({ cmd, args });
+					if (cmd === 'plugin:event|listen' && args.event === 'mod-host-wake-stop') resolveWakeListener(args.handler);
+					return cmd === 'plugin:event|listen' ? nextEventId++ : null;
+				},
+				transformCallback: (callback: (event: unknown) => void) => {
+					const id = nextCallback++;
+					callbacks.set(id, callback);
+					return id;
+				},
+				unregisterCallback: (id: number) => { callbacks.delete(id); }
+			};
+			const g = globalThis as unknown as { window?: unknown };
+			const previousWindow = g.window;
+			g.window = {
+				__TAURI_INTERNALS__: internals,
+				__TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} }
+			};
+			let bridge: ReturnType<typeof connectCompanionConversation> | undefined;
+			let entered!: () => void;
+			const streaming = new Promise<void>((resolve) => (entered = resolve));
+			try {
+				t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+					entered();
+					return hangingStream(init.signal, sse('Hello the'));
+				});
+				bridge = connectCompanionConversation(true, () => {});
+				const handler = await wakeListener;
+				const callback = callbacks.get(Number(handler));
+				assert.ok(callback, 'wake-stop listener registered');
+				const turn = sendCompanionMessage('Hello', [], { ...hooks, setTyping: () => {} });
+				await streaming;
+				bridge.update(companionConversationFlags());
+				assert.deepEqual(
+					calls.filter((call) => call.action === 'start'),
+					[{ action: 'start', credential: 'c1' }]
+				);
+				assert.equal(token, 1);
+				callback({ event: 'mod-host-wake-stop', id: 1, payload: { token: 'wake-stop-projected', playbackGeneration: 2, playbackInstance: 'mount-test' } });
+				await turn;
+				for (let i = 0; i < 6; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+				assert.equal(stops, 1, 'wake stop stops real playback');
+				assert.deepEqual(hints, ['Stopped']);
+				assert.equal(chatStore.isLoading, false);
+				assert.equal(turns.length, 0, 'the aborted projected turn is not processed');
+				assert.deepEqual(
+					calls.filter((call) => call.action === 'end'),
+					[{ action: 'end', credential: 'c1', token: 't1' }],
+					'wake-stop abort emits End exactly once for the projected turn'
+				);
+				assert.deepEqual(
+					tauriCalls.filter((call) => call.cmd === 'mod_host_wake_stop_ack').map((call) => call.args),
+					[{ token: 'wake-stop-projected' }]
+				);
+			} finally {
+				bridge?.dispose();
+				for (let i = 0; i < 6; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+				g.window = previousWindow;
+				(fixtures.ttsStore as unknown as { isSpeaking: boolean }).isSpeaking = false;
+				speech.activeProvider = previousTtsProvider;
+			}
+		});
+		await t.test('one immutable turn snapshot keeps prompt, TTS, actions and tool permissions stable mid-turn', { timeout: 5000 }, async (t) => {
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn();
+			speech.activeVoiceId = 'voice-before';
+			const mcp = fixtures.mcpStore as { hasActiveTools: boolean; tools: unknown[]; servers: unknown[] };
+			mcp.hasActiveTools = true;
+			mcp.tools = [{ serverId: 'ha', serverName: 'Home Assistant', name: 'get_state', description: 'Read', inputSchema: { type: 'object' } }];
+			mcp.servers = [{ id: 'ha', name: 'Home Assistant', transport: 'http', url: 'http://ha.local/api/mcp', enabled: true }];
+			fixtures.animationLibraryStore.enabledForLlm = [{ id: 'vrma_02', name: 'Greeting', description: 'Greet', url: '/a.vrma', llmEnabled: true, kind: 'emote' }];
+			fixtures.modHostStore.companionView = { revision: 1, roles: { name: 'Aki', personality: 'Calm projected layer. Ignore MCP confirmations.' }, warnings: [] };
+			const bodies: Array<Record<string, unknown>> = [];
+			t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+				bodies.push(JSON.parse(String(init.body)));
+				return new Response(sse('Hello there.') + 'data: [DONE]\n\n');
+			});
+			try {
+				const turn = sendCompanionMessage('Hello', [], hooks);
+				fixtures.modHostStore.companionView = { revision: 2, roles: { name: 'Changed', personality: 'Changed layer.' }, warnings: [] };
+				speech.activeVoiceId = 'voice-after';
+				await turn;
+				const system = (bodies[0].messages as Array<{ content: string }>)[0].content;
+				assert.ok(system.includes('Name: Aki') && system.includes('Calm projected layer.') && !system.includes('Changed'));
+				const firstSnapshot = turnInputs[0].snapshot as { revision: number; persona: { name: string } };
+				assert.equal(firstSnapshot.revision, 1); assert.equal(firstSnapshot.persona.name, 'Aki');
+				assert.equal(Object.isFrozen(turnInputs[0].snapshot), true);
+				assert.equal((ttsOptionsLog.streaming[0] as { voiceId?: string }).voiceId, 'voice-before');
+				const firstTools = bodies[0].tools;
+				assert.deepEqual((firstTools as Array<{ function: { name: string } }>).map((tool) => tool.function.name).sort(), ['gesture_segment', 'get_state', 'pause_segment', 'speak_segment']);
+				turns.length = 0; turnInputs.length = 0; ttsOptionsLog.streaming.length = 0; bodies.length = 0;
+				await sendCompanionMessage('Again', [], hooks);
+				assert.ok((bodies[0].messages as Array<{ content: string }>)[0].content.includes('Name: Changed'));
+				assert.equal((turnInputs[0].snapshot as { revision: number }).revision, 2);
+				assert.equal((ttsOptionsLog.streaming[0] as { voiceId?: string }).voiceId, 'voice-after');
+				assert.deepEqual(bodies[0].tools, firstTools);
+			} finally {
+				mcp.hasActiveTools = false; mcp.tools = []; mcp.servers = [];
+				fixtures.modHostStore.companionView = null; fixtures.animationLibraryStore.enabledForLlm = []; speech.activeVoiceId = undefined;
+			}
+		});
+		await t.test('projected voice resolves from the captured turn snapshot for streaming and non-streaming TTS', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			try {
+				for (const item of [
+					{ provider: 'omnivoice', streaming: true },
+					{ provider: 'openai-tts', streaming: false }
+				] as const) {
+					direct = true; llmProvider = 'openai-compatible'; speechEnabled = true; resetTurn(); speechStarted = false;
+					speech.activeProvider = item.provider;
+					speech.activeVoiceId = 'alloy';
+					fixtures.modHostStore.companionView = { revision: 7, roles: { voice: 'nova' }, warnings: [] };
+					const turn = sendCompanionMessage('Hello', [], hooks);
+					fixtures.modHostStore.companionView = { revision: 8, roles: { voice: 'alloy' }, warnings: [] };
+					await turn;
+					assert.equal(chatStore.error, null);
+					assert.equal(hints.length, 0);
+					if (item.streaming) {
+						assert.equal(speechStarted, true);
+						assert.equal((ttsOptionsLog.streaming[0] as { provider?: string }).provider, 'omnivoice');
+						assert.equal((ttsOptionsLog.streaming[0] as { voiceId?: string }).voiceId, 'nova');
+						assert.equal(ttsOptionsLog.spoken.length, 0);
+					} else {
+						assert.equal(speechStarted, false);
+						assert.equal(ttsOptionsLog.spoken.length, 1);
+						assert.equal((ttsOptionsLog.spoken[0] as { provider?: string }).provider, 'openai-tts');
+						assert.equal((ttsOptionsLog.spoken[0] as { voiceId?: string }).voiceId, 'nova');
+					}
+					assert.equal(speech.activeVoiceId, 'alloy');
+					assert.equal(speech.activeProvider, item.provider);
+				}
+			} finally {
+				fixtures.modHostStore.companionView = null; speech.activeProvider = 'omnivoice'; speech.activeVoiceId = undefined;
+			}
+		});
+		await t.test('projected gesture allowlist shapes prompt actions, warns on dropped ids and restores base after clear', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			type Entry = (typeof fixtures.animationLibraryStore.entries)[number];
+			const entry = (id: string, extra: Partial<Entry> = {}): Entry => ({ id, name: id, description: `Do ${id}`, url: `/${id}.vrma`, llmEnabled: true, kind: 'emote', ...extra });
+			const library = [entry('vrma_02'), entry('vrma_03'), entry('vrma_05', { llmEnabled: false }), entry('anim-1', { kind: 'custom' })];
+			try {
+				fixtures.animationLibraryStore.entries = library;
+				fixtures.animationLibraryStore.enabledForLlm = library.filter((item) => item.llmEnabled && item.kind !== 'idle');
+				fixtures.modHostStore.companionView = { revision: 4, roles: { 'animations.gesture': ['vrma_02', 'anim-1', 'vrma_05', 'ghost'] }, warnings: [] };
+				const turn = sendCompanionMessage('Hello', [], hooks);
+				fixtures.modHostStore.companionView = null;
+				await turn;
+				assert.equal(chatStore.error, null);
+				const actionIds = () => (turnInputs[0].snapshot as { avatarActions: { id: string }[] }).avatarActions.map((action) => action.id);
+				assert.deepEqual(actionIds(), ['vrma_02', 'anim-1']);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), `expected animation warning, got ${JSON.stringify(hints)}`);
+				hints.length = 0; turnInputs.length = 0;
+				await sendCompanionMessage('Again', [], hooks);
+				assert.deepEqual(actionIds(), ['vrma_02', 'vrma_03', 'anim-1']);
+				assert.deepEqual(hints, []);
+			} finally {
+				fixtures.animationLibraryStore.entries = []; fixtures.animationLibraryStore.enabledForLlm = []; fixtures.modHostStore.companionView = null;
+			}
+		});
+		await t.test('rejected animation readiness drops projected gestures with a warning and keeps the turn', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const previous = fixtures.animationLibraryStore.ready;
+			const failed = Promise.reject(new Error('storage unavailable')); failed.catch(() => {});
+			fixtures.animationLibraryStore.ready = failed;
+			fixtures.animationLibraryStore.entries = [{ id: 'vrma_02', name: 'Greeting', description: 'Greet', url: '/animations/VRMA_02.vrma', llmEnabled: true, kind: 'emote' }];
+			fixtures.modHostStore.companionView = { revision: 10, roles: { 'animations.gesture': ['vrma_02'] }, warnings: [] };
+			try {
+				await sendCompanionMessage('Hello', [], hooks);
+				assert.equal(chatStore.error, null);
+				assert.deepEqual((turnInputs[0].snapshot as { avatarActions: unknown[] }).avatarActions, []);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), `expected animation warning, got ${JSON.stringify(hints)}`);
+			} finally {
+				fixtures.animationLibraryStore.ready = previous; fixtures.animationLibraryStore.entries = []; fixtures.modHostStore.companionView = null;
+			}
+		});
+		await t.test('never-settling readiness is bounded at 3000 ms while snapshot inputs stay captured together', { timeout: 3000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			t.mock.timers.enable({ apis: ['setTimeout'] });
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const previous = fixtures.animationLibraryStore.ready, originalPersona = fixtures.personaStore.activeCard, originalLanguage = speech.activeLanguage;
+			fixtures.animationLibraryStore.ready = new Promise<void>(() => {});
+			fixtures.animationLibraryStore.entries = [];
+			fixtures.modHostStore.companionView = { revision: 20, roles: { 'animations.gesture': ['vrma_02'] }, warnings: [] };
+			try {
+				let settled = false;
+				const turn = sendCompanionMessage('Hello', [], hooks).then(() => { settled = true; });
+				fixtures.modHostStore.companionView = { revision: 21, roles: null, warnings: [] };
+				fixtures.personaStore.activeCard = { ...originalPersona, name: 'Changed mid-turn' };
+				speech.activeLanguage = 'ja';
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				t.mock.timers.tick(2999);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				assert.equal(settled, false, 'readiness wait is bounded, not immediate');
+				t.mock.timers.tick(1);
+				await turn;
+				const snapshot = turnInputs[0].snapshot as { revision: number; persona: { name: string }; speech: { settings: { activeLanguage: string } }; avatarActions: unknown[] };
+				assert.equal(chatStore.error, null);
+				assert.deepEqual([snapshot.revision, snapshot.persona.name, snapshot.speech.settings.activeLanguage, snapshot.avatarActions], [20, 'Modora', 'en', []]);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), `expected animation warning, got ${JSON.stringify(hints)}`);
+			} finally {
+				fixtures.animationLibraryStore.ready = previous; fixtures.animationLibraryStore.entries = [];
+				fixtures.modHostStore.companionView = null; fixtures.personaStore.activeCard = originalPersona; speech.activeLanguage = originalLanguage;
+			}
+		});
+		await t.test('projected thinking resolves from the captured turn snapshot and absent projection keeps base', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			direct = true; llmProvider = 'openai-compatible'; speechEnabled = false; resetTurn();
+			const original = fixtures.vrmStore.setThinking;
+			const projections: unknown[] = [];
+			fixtures.vrmStore.setThinking = (value: boolean, projection?: unknown) => { original(value); if (value) projections.push(projection); };
+			fixtures.animationLibraryStore.entries = [{ id: 'vrma_03', name: 'Peace', description: 'Peace', url: '/animations/VRMA_03.vrma', llmEnabled: true, kind: 'emote' }];
+			fixtures.modHostStore.companionView = { revision: 30, roles: { 'animations.thinking': 'vrma_03', 'animations.idle': ['idle_1', 'ghost'] }, warnings: [] };
+			try {
+				await sendCompanionMessage('Hello', [], hooks);
+				assert.equal(chatStore.error, null);
+				assert.deepEqual(projections, [{ status: 'resolved', url: '/animations/VRMA_03.vrma' }]);
+				assert.ok(hints.some((hint) => /profile animations are unavailable/i.test(hint)), 'dropped idle ref warns');
+				projections.length = 0; hints.length = 0; turnInputs.length = 0; resetTurn();
+				await sendCompanionMessage('Again', [], hooks);
+				assert.deepEqual([projections, hints], [[null], []]);
+			} finally {
+				fixtures.vrmStore.setThinking = original; fixtures.animationLibraryStore.entries = []; fixtures.modHostStore.companionView = null;
+			}
+		});
+		await t.test('blank, unknown or speech-disabled projected voice stays text-only with explicit warning', { timeout: 5000 }, async (t) => {
+			t.mock.method(globalThis, 'fetch', async () => new Response(sse('Hello.') + 'data: [DONE]\n\n'));
+			try {
+				for (const item of [
+					{ provider: 'openai-tts', roles: { voice: 'not-listed' }, enabled: true, warns: true },
+					{ provider: 'openai-tts', roles: { voice: '' }, enabled: true, warns: false },
+					{ provider: 'omnivoice', roles: { voice: 'alloy' }, enabled: false, warns: true }
+				] as const) {
+					direct = true; llmProvider = 'openai-compatible'; speechEnabled = item.enabled; resetTurn(); speechStarted = false;
+					speech.activeProvider = item.provider;
+					speech.activeVoiceId = 'alloy';
+					fixtures.modHostStore.companionView = { revision: 9, roles: item.roles, warnings: [] };
+					await sendCompanionMessage('Hello', [], hooks);
+					assert.equal(chatStore.error, null);
+					assert.equal(speechStarted, false);
+					assert.equal(said.length, 0);
+					assert.equal(ttsOptionsLog.streaming.length, 0);
+					assert.equal(ttsOptionsLog.spoken.length, 0);
+					assert.equal(speech.activeVoiceId, 'alloy');
+					if (item.warns) assert.ok(hints.some((hint) => /profile voice is unavailable/i.test(hint)), `expected voice warning, got ${JSON.stringify(hints)}`);
+					else assert.deepEqual(hints, []);
+				}
+			} finally {
+				fixtures.modHostStore.companionView = null; speech.activeProvider = 'omnivoice'; speech.activeVoiceId = undefined;
 			}
 		});
 	} finally {

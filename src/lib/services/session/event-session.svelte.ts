@@ -12,7 +12,9 @@ export const dismissedEventIds = new Set<string>();
 
 /** The open event scene, shared by the app and the overlay. */
 export function createEventSession() {
-	let activeEvent = $state<EventDefinition | null>(null);
+	// Raw: events are immutable turn data replaced atomically, and keeping the
+	// object identity lets consumers find the turn snapshot bound to it.
+	let activeEvent = $state.raw<EventDefinition | null>(null);
 	// Generated moments: the event stays the source of truth for structure and
 	// completion; generatedScene only swaps the words when the model delivers.
 	let generatedScene = $state<Scene | null>(null);

@@ -14,7 +14,12 @@
 	} from '$lib/stores/photomode.svelte';
 	import { displayStore, CAMERA_LIMITS } from '$lib/stores/display.svelte';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
+	import { modHostStore } from '$lib/stores/mod-host.svelte';
+	import { chatHintStore } from '$lib/stores/chat-hint.svelte';
 	import { loadPoseManifest, type PoseEntry } from '$lib/services/poses';
+	import { resolveCompanionPoses } from '$lib/services/animation-projection';
+	import { companionWarningMessageKey } from '$lib/services/mod-host/screens';
+	import * as m from '$lib/paraglide/messages';
 	import { keepImage } from '$lib/services/storage/keepsakes';
 	import { saveToDownloads } from '$lib/utils/save-to-downloads';
 	import { BACKGROUND_PRESETS, presetSwatch } from '$lib/services/scene-backgrounds';
@@ -29,7 +34,9 @@
 
 	let tab = $state('camera');
 	let collapsed = $state(false);
-	let poses = $state<PoseEntry[]>([]);
+	let manifest = $state<PoseEntry[]>([]);
+	let manifestReady = $state(false);
+	let warnedPoses = '';
 	let capturing = $state(false);
 	let flash = $state(false);
 	let captureStatus = $state('');
@@ -82,11 +89,28 @@
 	$effect(() => {
 		let cancelled = false;
 		loadPoseManifest().then((entries) => {
-			if (!cancelled) poses = entries;
+			if (!cancelled) { manifest = entries; manifestReady = true; }
 		});
 		return () => {
 			cancelled = true;
 		};
+	});
+
+	// A projection with a poses role replaces the base catalog (blank = none).
+	const poseResolution = $derived(
+		manifestReady
+			? resolveCompanionPoses(modHostStore.companionView?.roles, { status: 'ready', entries: manifest })
+			: { status: 'base' as const, ids: [], entries: manifest, warnings: [] }
+	);
+	const poses = $derived(poseResolution.status === 'base' ? manifest : poseResolution.entries);
+	$effect(() => {
+		const resolution = poseResolution;
+		if (!manifestReady) return;
+		if (resolution.warnings.length === 0) { warnedPoses = ''; return; }
+		const key = `${modHostStore.companionView?.revision ?? 0}:${resolution.warnings.map((warning) => warning.id).join(',')}`;
+		if (key === warnedPoses) return;
+		warnedPoses = key;
+		chatHintStore.showHint(m[companionWarningMessageKey(resolution.warnings[0].code)]());
 	});
 
 	function handleKeydown(e: KeyboardEvent) {

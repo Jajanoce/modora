@@ -26,6 +26,7 @@
 	import { settingsStore } from '$lib/stores/settings.svelte';
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
+	import { companionEventName } from '$lib/services/chat/companion-turn-snapshot';
 	import { overlayStore } from '$lib/stores/overlay.svelte';
 	import { displayStore } from '$lib/stores/display.svelte';
 	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
@@ -65,6 +66,9 @@
 	let autohideController: OverlayAutoHide | undefined;
 
 	const chatExpanded = $derived(overlayStore.chatExpanded);
+	const eventCompanionName = $derived(
+		events.activeEvent ? companionEventName(events.activeEvent, personaStore.activeCard.name) : undefined
+	);
 
 	// Surface TTS playback failures through the same hint BottomChatBar raises
 	// in the main window, so the overlay keeps the existing error feedback.
@@ -553,7 +557,7 @@
 			pending={events.pending}
 			eventName={events.activeEvent.name}
 			eventType={events.activeEvent.type}
-			companionName={personaStore.activeCard.name}
+			companionName={eventCompanionName}
 			overlay={true}
 			onComplete={events.complete}
 			onClose={events.close}

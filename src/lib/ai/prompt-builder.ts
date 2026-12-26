@@ -1,7 +1,7 @@
 import type { AppMode, CharacterState } from '$lib/types/character';
 import type { Fact, SessionSummary, RelevantContext, MemoryBudget } from '../types/memory.ts';
 import { getMemoryBudget } from '../engine/memory-budget.ts';
-import type { PersonaCard } from '$lib/stores/persona.svelte';
+import type { EffectivePersona, PersonaCard } from '$lib/stores/persona.svelte';
 // Relative import keeps this module runnable under the node test runner
 import { stripAngleBrackets } from './response-parser.ts';
 import { STAGE_BEHAVIORS, STAGE_INSTRUCTIONS } from '../engine/stages.ts';
@@ -9,6 +9,8 @@ import { STAGE_BEHAVIORS, STAGE_INSTRUCTIONS } from '../engine/stages.ts';
 // Prompt context for building
 export interface PromptContext {
 	persona: PersonaCard;
+	/** Effective projected persona for this turn; absent keeps legacy base behavior. */
+	effectivePersona?: EffectivePersona;
 	state: CharacterState;
 	memories: RelevantContext;
 	userMessage: string;
@@ -43,7 +45,7 @@ export interface PromptContext {
 	// teaching the inline speak()/pause()/gesture() syntax.
 	ttsToolCalling?: boolean;
 	// Animations she may trigger through "action" (enabled library entries).
-	avatarActions?: { id: string; description: string }[];
+	avatarActions?: readonly { id: string; description: string }[];
 }
 
 function getContextMemoryBudget(contextSize?: number): MemoryBudget | undefined {
@@ -83,7 +85,7 @@ function buildReminderInstruction(): string {
 Use this when the user asks you to remind them (or yourself) about something later. The tag will be removed from the visible text.`;
 }
 
-export function buildAvatarActionsLayer(actions: { id: string; description: string }[]): string {
+export function buildAvatarActionsLayer(actions: readonly { id: string; description: string }[]): string {
 	if (actions.length === 0) return '';
 	const lines = actions.map((a) => `- ${a.id}: ${a.description.replace(/\s+/g, ' ').trim()}`);
 	return `<avatar>
@@ -224,12 +226,14 @@ ${systemRules(ctx, 'companion')}
 Current time: ${timeStr}, ${dateStr}${timeSense ? '\n' + timeSense : ''}
 </system>`);
 
-	// Character personality
-	parts.push(`<character>
-Name: ${ctx.persona.name}
-
-${personality(ctx, 'A friendly and helpful AI companion who enjoys meaningful conversations.')}
+	// Character personality (omitted entirely when explicitly unset)
+	const name = effectiveName(ctx);
+	const companionPersonality = personality(ctx, 'A friendly and helpful AI companion who enjoys meaningful conversations.');
+	if (companionPersonality !== null) {
+		parts.push(`<character>
+${name === null ? '' : `Name: ${name}\n\n`}${companionPersonality}
 </character>`);
+	}
 
 	// Simple state (mood and energy only)
 	const energyDesc = describeEnergy(ctx.state.energy);
@@ -268,8 +272,11 @@ Energy: ${energyDesc} (${ctx.state.energy}/100)
 	if (avatarLayer) parts.push(avatarLayer);
 
 	// Simple instructions (no relationship mechanics)
+	const respondLine = name === null
+		? 'Respond naturally in character. Write only your own spoken reply. Never write the user\'s lines, transcript labels, or third-person notes about them. Observations go in the JSON only.'
+		: `Respond naturally as ${name}. Write only your own spoken reply. Never write the user's lines, transcript labels (like "${name}:" or their name), or third-person notes about them. Observations go in the JSON only.`;
 	parts.push(`<instructions>
-Respond naturally as ${ctx.persona.name}. Write only your own spoken reply. Never write the user's lines, transcript labels (like "${ctx.persona.name}:" or their name), or third-person notes about them. Observations go in the JSON only.
+${respondLine}
 
 ${buildReminderInstruction()}
 
@@ -303,16 +310,16 @@ In Companion Mode, only mood changes. Energy is tracked by the app. Do NOT sugge
 // The framing and tone rules at the top of the prompt. The user can replace
 // these from the Character page; time, memory, state and the reply contract
 // stay app-owned so a custom prompt can't break parsing.
-export function defaultSystemRules(mode: AppMode, name: string): string {
+export function defaultSystemRules(mode: AppMode, name: string | null): string {
 	if (mode === 'companion') {
-		return `You are ${name}, a helpful AI companion.
+		return `${name === null ? 'You are a helpful AI companion.' : `You are ${name}, a helpful AI companion.`}
 
 RULES:
 - Be helpful, friendly, and conversational
 - Keep responses natural (1-3 paragraphs typically)
 - Remember context from recent conversations`;
 	}
-	return `You are roleplaying as ${name}, an AI companion in a dating sim style experience.
+	return `${name === null ? 'You are roleplaying as an AI companion in a dating sim style experience.' : `You are roleplaying as ${name}, an AI companion in a dating sim style experience.`}
 
 CRITICAL RULES:
 - Stay in character at all times
@@ -329,19 +336,30 @@ OUTPUT FORMAT:
 
 // {{char}} and {{user}}, the two macros character cards from other frontends
 // lean on. There's no user name in the app, so {{user}} stays neutral.
-export function applyPromptMacros(text: string, name: string): string {
+export function applyPromptMacros(text: string, name: string | null): string {
 	return text.replace(/\{\{\s*(char|user)\s*\}\}/gi, (_, macro: string) =>
-		macro.toLowerCase() === 'char' ? name : 'the user'
+		macro.toLowerCase() === 'char' ? (name ?? 'the companion') : 'the user'
 	);
 }
 
-function systemRules(ctx: PromptContext, mode: AppMode): string {
-	const custom = ctx.persona.customSystemPrompt?.trim();
-	return custom ? applyPromptMacros(custom, ctx.persona.name) : defaultSystemRules(mode, ctx.persona.name);
+function effectiveName(ctx: PromptContext): string | null {
+	return ctx.effectivePersona ? ctx.effectivePersona.name : ctx.persona.name;
 }
 
-function personality(ctx: PromptContext, fallback: string): string {
-	return ctx.persona.systemPrompt ? applyPromptMacros(ctx.persona.systemPrompt, ctx.persona.name) : fallback;
+function effectiveCustomSystemPrompt(ctx: PromptContext): string {
+	return (ctx.effectivePersona ? ctx.effectivePersona.customSystemPrompt : ctx.persona.customSystemPrompt)?.trim() ?? '';
+}
+
+function systemRules(ctx: PromptContext, mode: AppMode): string {
+	const custom = effectiveCustomSystemPrompt(ctx);
+	const name = effectiveName(ctx);
+	return custom ? applyPromptMacros(custom, name) : defaultSystemRules(mode, name);
+}
+
+function personality(ctx: PromptContext, fallback: string): string | null {
+	const value = ctx.effectivePersona ? ctx.effectivePersona.personality : ctx.persona.systemPrompt;
+	if (value === null) return null;
+	return value ? applyPromptMacros(value, effectiveName(ctx)) : fallback;
 }
 
 // System layer - meta instructions
@@ -357,13 +375,14 @@ ${buildTimeSense(ctx)}
 </system>`;
 }
 
-// Character layer - who she is
-function buildCharacterLayer(ctx: PromptContext): string {
+// Character layer - who she is (omitted entirely when personality is explicitly unset)
+function buildCharacterLayer(ctx: PromptContext): string | null {
+	const text = personality(ctx, 'A friendly and caring companion who enjoys meaningful conversations.');
+	if (text === null) return null;
+	const name = effectiveName(ctx);
 	return `<character>
-Name: ${ctx.persona.name}
-
-Core Personality:
-${personality(ctx, 'A friendly and caring companion who enjoys meaningful conversations.')}
+${name === null ? '' : `Name: ${name}\n\n`}Core Personality:
+${text}
 </character>`;
 }
 
@@ -475,7 +494,7 @@ If it is worth keeping, put it in new_memory as your impression in your own word
 // state block, like replies made purely of native speech tool calls (#298).
 export function buildExtractionSystemPrompt(
 	hasImages = false,
-	avatarActions: { id: string; description: string }[] = []
+	avatarActions: readonly { id: string; description: string }[] = []
 ): string {
 	const imageLine = hasImages
 		? " The user showed the companion an image this turn, so new_memory should capture the companion's impression of what they were shown."
@@ -525,8 +544,10 @@ function buildInstructionLayer(ctx: PromptContext): string {
 	const behavior = STAGE_BEHAVIORS[stage];
 	const instructions = STAGE_INSTRUCTIONS[stage];
 
+	const name = effectiveName(ctx);
+	const respond = name === null ? 'Respond in character, given:' : `Respond as ${name} would, given:`;
 	return `<instructions>
-Respond as ${ctx.persona.name} would, given:
+${respond}
 - Your current mood and energy level
 - Your relationship stage with them (${stage})
 - What you remember about them

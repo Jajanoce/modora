@@ -9,6 +9,7 @@ const CAPABILITY: &str = "E_CAPABILITY";
 const BUBBLE: &str = "bubble.visibility";
 const EXCLUSIVE: &str = "ui.bubble.visibility";
 const SCREENS: &str = "ui.screens";
+const COMPANION: &str = "companion.profile";
 const MODES: [&str; 3] = ["observe", "hide-when-present", "show-normal"];
 const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 /// One max-size v3 screen adds at most 32 fields of at most 7 JSON keys each
@@ -16,6 +17,8 @@ const SUPPORTED: [Version; 1] = [Version::new(1, 0, 0)];
 /// integer) on top of the original global 64-key budget shared by the header,
 /// `hostApi`, `settings` and `screen`.
 const SCREENS_MAX_KEYS: usize = super::strict_json::MAX_KEYS + 32 * 7;
+/// v4 adds the optional `companion` object plus its eight role keys.
+const SCREENS_V4_MAX_KEYS: usize = SCREENS_MAX_KEYS + 9;
 
 /// Manifest kind carried by a validated candidate and by the mod projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +60,10 @@ fn version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Version, D::Err
 
 fn present_contribution<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Contribution>, D::Error> {
     Contribution::deserialize(d).map(Some)
+}
+
+fn present_companion<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Companion>, D::Error> {
+    Companion::deserialize(d).map(Some)
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -267,6 +274,100 @@ fn valid_process_entry(entry: &str) -> bool {
             .all(|part| !part.is_empty() && part != "..")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CompanionRole {
+    Name,
+    Personality,
+    Voice,
+    Avatar,
+    AnimationsThinking,
+    AnimationsIdle,
+    AnimationsGesture,
+    Poses,
+}
+
+impl CompanionRole {
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "name" => Some(Self::Name),
+            "personality" => Some(Self::Personality),
+            "voice" => Some(Self::Voice),
+            "avatar" => Some(Self::Avatar),
+            "animations.thinking" => Some(Self::AnimationsThinking),
+            "animations.idle" => Some(Self::AnimationsIdle),
+            "animations.gesture" => Some(Self::AnimationsGesture),
+            "poses" => Some(Self::Poses),
+            _ => None,
+        }
+    }
+
+    fn accepts(self, kind: &str) -> bool {
+        match self {
+            Self::Name | Self::Personality => matches!(kind, "string" | "text"),
+            Self::Voice | Self::Avatar | Self::AnimationsThinking => {
+                matches!(kind, "string" | "enum")
+            }
+            Self::AnimationsIdle | Self::AnimationsGesture | Self::Poses => kind == "id-set",
+        }
+    }
+}
+
+/// Static role map: each role names one declared field id, and no field serves
+/// two roles. Reference-set roles only accept v4 `id-set` fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Companion {
+    pub(super) roles: BTreeMap<CompanionRole, String>,
+}
+
+impl<'de> Deserialize<'de> for Companion {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let object = BTreeMap::<String, Value>::deserialize(deserializer)?;
+        let mut roles = BTreeMap::new();
+        for (key, value) in object {
+            let role = CompanionRole::from_key(&key)
+                .ok_or_else(|| Error::custom("unknown companion role"))?;
+            let Value::String(field) = value else {
+                return Err(Error::custom("companion role must reference one field id"));
+            };
+            roles.insert(role, field);
+        }
+        Ok(Self { roles })
+    }
+}
+
+impl Companion {
+    fn validate(&self, declared: &BTreeMap<String, String>) -> bool {
+        let mut used = BTreeSet::new();
+        self.roles.iter().all(|(role, field)| {
+            declared
+                .get(field)
+                .is_some_and(|kind| role.accepts(kind))
+                && used.insert(field.as_str())
+        })
+    }
+}
+
+/// Raw field ids and their declared `type` strings, read before `Screen`
+/// consumes them; `Screen::validate` still owns field shape and uniqueness.
+fn declared_field_types(json: &Value) -> Result<BTreeMap<String, String>, &'static str> {
+    let fields = json
+        .get("screen")
+        .and_then(|screen| screen.get("fields"))
+        .and_then(Value::as_array)
+        .ok_or(SCHEMA)?;
+    let mut types = BTreeMap::new();
+    for field in fields {
+        let object = field.as_object().ok_or(SCHEMA)?;
+        let id = object.get("id").and_then(Value::as_str).ok_or(SCHEMA)?;
+        let kind = object.get("type").and_then(Value::as_str).ok_or(SCHEMA)?;
+        if types.insert(id.to_owned(), kind.to_owned()).is_some() {
+            return Err(SCHEMA);
+        }
+    }
+    Ok(types)
+}
+
 /// v3: one standard screen. It carries no executable and no contribution, so
 /// only the declaration and its closed contract live here.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -280,6 +381,8 @@ pub(super) struct ScreensManifest {
     host_api: ApiRange,
     pub(super) capabilities: Vec<String>,
     pub(super) settings: BTreeMap<String, Setting>,
+    #[serde(default, deserialize_with = "present_companion")]
+    pub(super) companion: Option<Companion>,
     pub(super) screen: Screen,
 }
 
@@ -291,6 +394,10 @@ impl ScreensManifest {
     }
 
     fn from_value(json: Value) -> Result<Self, &'static str> {
+        // v3 never carries the v4 companion declaration, even as a null.
+        if json.get("companion").is_some() {
+            return Err(SCHEMA);
+        }
         let manifest: Self = serde_json::from_value(json).map_err(|_| SCHEMA)?;
         if manifest.schema_version != 3
             || manifest.kind != "screens"
@@ -313,6 +420,41 @@ impl ScreensManifest {
         }
         // Exactly one capability, unique by construction: screens own only data.
         if manifest.capabilities.len() != 1 || manifest.capabilities[0] != SCREENS {
+            return Err(CAPABILITY);
+        }
+        Ok(manifest)
+    }
+}
+
+/// v4 parser: the same one standard screen with an optional companion map.
+struct ScreensV4Manifest;
+
+impl ScreensV4Manifest {
+    fn parse(bytes: &[u8]) -> Result<ScreensManifest, &'static str> {
+        let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_V4_MAX_KEYS)
+            .map_err(|_| SCHEMA)?;
+        let declared = declared_field_types(&json)?;
+        let manifest: ScreensManifest = serde_json::from_value(json).map_err(|_| SCHEMA)?;
+        if manifest.schema_version != 4
+            || manifest.kind != "screens"
+            || !valid_id(&manifest.id)
+            || manifest.host_api.min.cmp_precedence(&manifest.host_api.max).is_gt()
+            || manifest.settings.values().any(|field| !field.accepts(&field.default_value()))
+            || !manifest.screen.validate_v4()
+            || manifest
+                .companion
+                .as_ref()
+                .is_some_and(|companion| !companion.validate(&declared))
+        {
+            return Err(SCHEMA);
+        }
+        if !compatible(&manifest.host_api.min, &manifest.host_api.max) {
+            return Err("E_UNSUPPORTED_API");
+        }
+        if manifest.capabilities.len() != 2
+            || !unique(&manifest.capabilities)
+            || manifest.capabilities.iter().any(|cap| cap != SCREENS && cap != COMPANION)
+        {
             return Err(CAPABILITY);
         }
         Ok(manifest)
@@ -384,19 +526,20 @@ impl ParsedManifest {
 }
 
 /// Strict additive dispatch: v1 keeps its parser and exact codes, v2 uses the
-/// process parser, v3 uses the screens parser, and any other `schemaVersion`
-/// stays a schema rejection.
+/// process parser, v3 uses the screens parser, v4 uses the companion screens
+/// parser, and any other `schemaVersion` stays a schema rejection.
 pub(super) fn validate_candidate(bytes: &[u8]) -> Result<ParsedManifest, &'static str> {
-    // Bounded provisional parse at the widest manifest budget (288 keys: the
-    // original 64 plus 32 screen fields * 7 keys, with the same 64 KiB input,
-    // depth and string limits) so a v3 screens manifest reaches its own parser;
-    // v1/v2 still reparse under the exact global 64-key guard below.
-    let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_MAX_KEYS)
+    // Bounded provisional parse at the widest manifest budget (297 keys: v4
+    // adds the optional companion object and its eight role keys to v3's 288,
+    // with the same 64 KiB input, depth and string limits) so a v4 manifest
+    // reaches its own parser; v1-v3 still reparse under their exact limits.
+    let json = super::strict_json::parse_with_key_limit(bytes, SCREENS_V4_MAX_KEYS)
         .map_err(|_| SCHEMA)?;
     match json.get("schemaVersion").and_then(Value::as_u64) {
         Some(1) => validate(bytes).map(ParsedManifest::Contribution),
         Some(2) => ProcessManifest::parse(bytes).map(ParsedManifest::Process),
-        Some(3) => ScreensManifest::from_value(json).map(ParsedManifest::Screens),
+        Some(3) => ScreensManifest::parse(bytes).map(ParsedManifest::Screens),
+        Some(4) => ScreensV4Manifest::parse(bytes).map(ParsedManifest::Screens),
         _ => Err(SCHEMA),
     }
 }
@@ -987,6 +1130,7 @@ mod screens_tests {
             "string" => json!({"id":id,"label":"Field","type":"string","maxLength":8,"default":""}),
             "integer" => json!({"id":id,"label":"Field","type":"integer","min":0,"max":8,"default":0}),
             "boolean" => json!({"id":id,"label":"Field","type":"boolean","default":false}),
+            "id-set" => json!({"id":id,"label":"Field","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]}),
             _ => unreachable!(),
         };
         if let Some(required) = required {
@@ -1185,5 +1329,293 @@ mod screens_tests {
         assert_eq!(candidate.manifest.kind(), ModKind::Screens);
         assert_eq!(candidate.bytes, original);
         assert_eq!(std::fs::read(&file).unwrap(), original);
+    }
+
+    fn v4_fixture() -> Value {
+        json!({"schemaVersion":4,"kind":"screens","id":"fixture.screens","version":"1.0.0",
+            "hostApi":{"min":"1.0.0","max":"1.0.0"},
+            "capabilities":["ui.screens","companion.profile"],
+            "settings":{"enabled":{"type":"boolean","default":true}},
+            "companion":{"name":"name","personality":"notes","voice":"kind",
+                "avatar":"name-2","animations.thinking":"thinking"},
+            "screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":50,
+                "fields":[
+                    {"id":"name","label":"Name","type":"string","maxLength":80,"default":""},
+                    {"id":"notes","label":"Notes","type":"text","maxLength":2048,"default":""},
+                    {"id":"kind","label":"Kind","type":"enum","values":["a","b"],"default":"a"},
+                    {"id":"name-2","label":"Model","type":"string","maxLength":80,"default":""},
+                    {"id":"thinking","label":"Thinking","type":"string","maxLength":80,"default":""}],
+                "actions":["create","edit","delete","select"]}})
+    }
+
+    #[test]
+    fn screens_v4_accepts_an_absent_companion_map_but_not_explicit_null() {
+        let mut absent = v4_fixture();
+        absent.as_object_mut().unwrap().remove("companion");
+        assert_eq!(check_screens(&absent), Ok(()));
+        let parsed = validate_candidate(&serde_json::to_vec(&absent).unwrap()).unwrap();
+        assert_eq!(parsed.kind(), ModKind::Screens);
+        assert_eq!(parsed.id(), "fixture.screens");
+        assert_eq!(
+            parsed.capabilities().to_vec(),
+            vec!["ui.screens".to_owned(), "companion.profile".to_owned()]
+        );
+        let mut explicit_null = v4_fixture();
+        explicit_null["companion"] = Value::Null;
+        assert_eq!(check_screens(&explicit_null), Err("E_SCHEMA"));
+        assert_eq!(check_screens(&v4_fixture()), Ok(()));
+    }
+
+    #[test]
+    fn screens_v4_manifest_accepts_scalar_companion_and_companion_capability() {
+        let bytes = serde_json::to_vec(&v4_fixture()).unwrap();
+        let parsed = validate_candidate(&bytes).unwrap();
+        assert_eq!(parsed.kind(), ModKind::Screens);
+        assert_eq!(parsed.id(), "fixture.screens");
+        assert_eq!(parsed.version().to_string(), "1.0.0");
+        assert_eq!(
+            parsed.capabilities().to_vec(),
+            vec!["ui.screens".to_owned(), "companion.profile".to_owned()]
+        );
+        assert_eq!(parsed.settings().len(), 1);
+        assert!(parsed.contribution().is_none() && parsed.process().is_none());
+        let mut reversed = v4_fixture();
+        reversed["capabilities"] = json!(["companion.profile", "ui.screens"]);
+        assert_eq!(check_screens(&reversed), Ok(()));
+        for companion in [
+            json!({}),
+            json!({"personality":"notes"}),
+            json!({"voice":"name"}),
+            json!({"avatar":"kind"}),
+            json!({"animations.thinking":"kind"}),
+            json!({"name":"notes"}),
+        ] {
+            let mut document = v4_fixture();
+            document["companion"] = companion.clone();
+            assert_eq!(check_screens(&document), Ok(()), "{companion}");
+        }
+    }
+
+    #[test]
+    fn screens_v4_rejects_unknown_and_invalid_companion_declarations() {
+        for companion in [
+            json!({"mood":"name"}),
+            json!({"animations":{"thinking":"thinking"}}),
+            json!({"name":"absent"}),
+            json!({"name":"kind"}),
+            json!({"personality":"kind"}),
+            json!({"voice":"notes"}),
+            json!({"avatar":"notes"}),
+            json!({"animations.thinking":"notes"}),
+            json!({"name":"name","personality":"name"}),
+            json!({"name":"name-2","avatar":"name-2"}),
+            json!({"name":null}),
+            json!({"name":7}),
+            json!([]),
+            json!("name"),
+            Value::Null,
+        ] {
+            let mut document = v4_fixture();
+            document["companion"] = companion.clone();
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{companion}");
+        }
+        for key in ["contribution", "exclusive", "entry", "platforms", "unknown"] {
+            let mut document = v4_fixture();
+            document[key] = json!([]);
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{key}");
+        }
+    }
+
+    #[test]
+    fn screens_v4_requires_exactly_both_capabilities_once() {
+        for capabilities in [
+            json!([]),
+            json!(["ui.screens"]),
+            json!(["companion.profile"]),
+            json!(["ui.screens", "companion.profile", "companion.profile"]),
+            json!(["ui.screens", "ui.screens", "companion.profile"]),
+            json!(["ui.screens", "bubble.visibility"]),
+            json!(["ui.screens", "companion.profile", "bubble.visibility"]),
+        ] {
+            let mut document = v4_fixture();
+            document["capabilities"] = capabilities.clone();
+            assert_eq!(
+                check_screens(&document),
+                Err("E_CAPABILITY"),
+                "{capabilities}"
+            );
+        }
+    }
+
+    #[test]
+    fn screens_v4_keeps_structural_errors_and_api_distinction() {
+        for (pointer, value, error) in [
+            ("/kind", json!("process"), "E_SCHEMA"),
+            ("/id", json!("Fixture.screens"), "E_SCHEMA"),
+            ("/version", json!("1.01.0"), "E_SCHEMA"),
+            ("/hostApi/min", json!("1.1.0"), "E_SCHEMA"),
+            ("/settings/enabled/default", json!("yes"), "E_SCHEMA"),
+            ("/screen/fields/0/type", json!("date"), "E_SCHEMA"),
+            (
+                "/hostApi",
+                json!({"min":"2.0.0","max":"2.0.0"}),
+                "E_UNSUPPORTED_API",
+            ),
+        ] {
+            let mut document = v4_fixture();
+            *document.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(check_screens(&document), Err(error), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn older_screens_versions_keep_their_exact_errors() {
+        let mut v3_companion_capability = screens_fixture();
+        v3_companion_capability["capabilities"] =
+            json!(["ui.screens", "companion.profile"]);
+        assert_eq!(
+            check_screens(&v3_companion_capability),
+            Err("E_CAPABILITY")
+        );
+        for companion in [json!({"name":"name"}), json!({}), Value::Null] {
+            let mut v3_companion_key = screens_fixture();
+            v3_companion_key["companion"] = companion.clone();
+            assert_eq!(
+                check_screens(&v3_companion_key),
+                Err("E_SCHEMA"),
+                "{companion}"
+            );
+        }
+        assert_eq!(check_screens(&screens_fixture()), Ok(()));
+        let v4 = serde_json::to_vec(&v4_fixture()).unwrap();
+        let v3 = serde_json::to_vec(&screens_fixture()).unwrap();
+        assert_eq!(validate(&v3).err(), Some("E_SCHEMA"));
+        assert_eq!(validate(&v4).err(), Some("E_SCHEMA"));
+        assert_eq!(ProcessManifest::parse(&v4).err(), Some("E_SCHEMA"));
+        assert_eq!(ScreensManifest::parse(&v4).err(), Some("E_SCHEMA"));
+    }
+
+    #[test]
+    fn screens_v4_key_budget_is_narrowly_extended_and_bounded() {
+        let mut fields: Vec<Value> = (0..5)
+            .map(|index| field(&format!("f{index}"), "string", Some(true)))
+            .collect();
+        fields.extend((5..8).map(|index| field(&format!("f{index}"), "id-set", Some(true))));
+        fields.extend((8..32).map(|index| {
+            field(&format!("f{index}"), "integer", Some(true))
+        }));
+        let mut document = fields_document(fields);
+        document["schemaVersion"] = json!(4);
+        document["capabilities"] = json!(["ui.screens", "companion.profile"]);
+        document["companion"] = json!({"name":"f0","personality":"f1","voice":"f2",
+            "avatar":"f3","animations.thinking":"f4","animations.idle":"f5",
+            "animations.gesture":"f6","poses":"f7"});
+        document["settings"] = settings(10, 1);
+        assert_eq!(key_count(&document), 64 + 32 * 7 + 9);
+        assert_eq!(key_count(&document), 297);
+        let bytes = serde_json::to_vec(&document).unwrap();
+        assert!(validate_candidate(&bytes).is_ok());
+        let mut over = document;
+        over["settings"]["extra"] = json!({"type":"boolean","default":false});
+        assert_eq!(key_count(&over), 300);
+        let bytes = serde_json::to_vec(&over).unwrap();
+        assert_eq!(validate_candidate(&bytes).err(), Some("E_SCHEMA"));
+    }
+
+    fn v4_set_fixture() -> Value {
+        let mut document = v4_fixture();
+        document["companion"] = json!({"name":"name","personality":"notes",
+            "voice":"kind","avatar":"name-2","animations.thinking":"thinking",
+            "animations.idle":"idle","animations.gesture":"gestures","poses":"poses"});
+        document["screen"]["fields"].as_array_mut().unwrap().extend([
+            field("idle", "id-set", None),
+            field("gestures", "id-set", Some(false)),
+            field("poses", "id-set", None),
+        ]);
+        document
+    }
+
+    #[test]
+    fn screens_v4_accepts_scalar_and_reference_set_roles_and_omits_any() {
+        assert_eq!(check_screens(&v4_set_fixture()), Ok(()));
+        let mut absent = v4_set_fixture();
+        absent.as_object_mut().unwrap().remove("companion");
+        assert_eq!(check_screens(&absent), Ok(()));
+        for companion in [
+            json!({}),
+            json!({"animations.idle":"idle"}),
+            json!({"animations.gesture":"gestures"}),
+            json!({"poses":"poses"}),
+            json!({"animations.idle":"idle","poses":"poses"}),
+        ] {
+            let mut document = v4_set_fixture();
+            document["companion"] = companion.clone();
+            assert_eq!(check_screens(&document), Ok(()), "{companion}");
+        }
+    }
+
+    #[test]
+    fn screens_v4_enforces_reference_set_role_matrix_and_duplicates() {
+        for companion in [
+            json!({"animations.idle":"name"}),
+            json!({"animations.gesture":"kind"}),
+            json!({"poses":"notes"}),
+            json!({"name":"idle"}),
+            json!({"personality":"idle"}),
+            json!({"voice":"idle"}),
+            json!({"avatar":"idle"}),
+            json!({"animations.thinking":"idle"}),
+            json!({"animations.idle":"absent"}),
+            json!({"animations.idle":"idle","animations.gesture":"idle"}),
+            json!({"animations.idle":"idle","poses":"idle"}),
+            json!({"idle":"idle"}),
+            json!({"animations":{"idle":"idle"}}),
+            json!({"poses":null}),
+            json!({"poses":["poses"]}),
+        ] {
+            let mut document = v4_set_fixture();
+            document["companion"] = companion.clone();
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{companion}");
+        }
+        let valid = serde_json::to_string(&v4_set_fixture()).unwrap();
+        let duplicate = valid.replacen(
+            "\"poses\":\"poses\"",
+            "\"poses\":\"poses\",\"poses\":\"poses\"",
+            1,
+        );
+        assert_ne!(duplicate, valid);
+        assert_eq!(
+            validate_candidate(duplicate.as_bytes()).err(),
+            Some("E_SCHEMA")
+        );
+    }
+
+    #[test]
+    fn screens_v4_bounds_and_validates_id_set_declarations() {
+        for declaration in [
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":0,"maxItemLength":8,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":65,"maxItemLength":8,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":0,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":65,"default":[]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":8}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":8,"default":["a"]}),
+            json!({"id":"idle","label":"I","type":"id-set","maxItems":1,"maxItemLength":8,"default":[],"extra":true}),
+        ] {
+            let mut document = v4_set_fixture();
+            document["screen"]["fields"][5] = declaration.clone();
+            assert_eq!(check_screens(&document), Err("E_SCHEMA"), "{declaration}");
+        }
+    }
+
+    #[test]
+    fn screens_v3_rejects_id_set_fields_with_prior_schema_error() {
+        let mut document = screens_fixture();
+        document["screen"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(field("ids", "id-set", None));
+        assert_eq!(check_screens(&document), Err("E_SCHEMA"));
+        let bytes = serde_json::to_vec(&document).unwrap();
+        assert_eq!(ScreensManifest::parse(&bytes).err(), Some("E_SCHEMA"));
     }
 }
