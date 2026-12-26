@@ -106,11 +106,17 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_opener::init())
-        .register_uri_scheme_protocol("modora-mod", |ctx, request| {
-            match ctx.app_handle().try_state::<ModHostState>() {
-                Some(state) => mod_host::ui_protocol::handle(&state, &request),
-                None => mod_host::ui_protocol::unavailable(),
-            }
+        .register_asynchronous_uri_scheme_protocol("modora-mod", |ctx, request, responder| {
+            // Resolve the host slot and read/hash the declared file off the
+            // webview thread so a bundle read cannot freeze the UI.
+            let app = ctx.app_handle().clone();
+            std::thread::spawn(move || {
+                let response = match app.try_state::<ModHostState>() {
+                    Some(state) => mod_host::ui_protocol::handle(&state, &request),
+                    None => mod_host::ui_protocol::unavailable(),
+                };
+                responder.respond(response);
+            });
         })
         // A committed page load replaces that window's document, so retire its
         // prior credential/turn before the new document handshakes. Only the

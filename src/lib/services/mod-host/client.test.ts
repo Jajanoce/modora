@@ -78,6 +78,29 @@ test('screens mod views keep their kind through the client', async () => {
 	assert.equal(value.mods[0]?.kind, 'screens');
 });
 
+test('screens mod views carry an optional uiEntry string through the client', async () => {
+	const value: ModHostSnapshot = {
+		revision: 2,
+		bubble: { owner: null, mode: 'observe' },
+		mods: [
+			{
+				id: 'fixture.screens', version: '1.0.0', kind: 'screens', active: true, uiEntry: 'ui/index.html',
+				capabilities: ['ui.screens'], settings: {}, disabled: null,
+				provenance: { source: 'local-import', digest: 'a'.repeat(64), importedAt: 1, approval: 'local' },
+			},
+			{
+				id: 'fixture.v4', version: '1.0.0', kind: 'screens', active: true,
+				capabilities: ['ui.screens'], settings: {}, disabled: null,
+				provenance: { source: 'local-import', digest: 'b'.repeat(64), importedAt: 1, approval: 'local' },
+			},
+		],
+	};
+	const client = createModHostClient(async () => value);
+	assert.deepEqual(await client.list(), { status: 'ok', value });
+	assert.equal(value.mods[0]?.uiEntry, 'ui/index.html');
+	assert.equal('uiEntry' in value.mods[1]!, false);
+});
+
 test('projection reads the overlay-safe bubble policy without arguments', async () => {
 	const actual: unknown[] = [];
 	const value = { revision: 3, bubble: { owner: 'local.bubble-control', mode: 'hide-when-present' } };

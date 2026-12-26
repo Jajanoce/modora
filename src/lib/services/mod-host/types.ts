@@ -40,6 +40,13 @@ export interface ModView {
 		approval: 'local' | 'curated';
 	};
 	kind: 'contribution' | 'process' | 'screens';
+	/**
+	 * Declared v5 `ui/` entry path (for example `ui/index.html`). Mirrors
+	 * `ModView.ui_entry` in src-tauri/src/mod_host/host.rs: serialized as
+	 * `uiEntry`, omitted when the mod has no UI bundle and never serialized as
+	 * `null`.
+	 */
+	uiEntry?: string;
 	process?: ProcessView;
 }
 

@@ -11,7 +11,7 @@
 
 	let { children } = $props();
 	let query = $state('');
-	let searchInput: HTMLInputElement;
+	let searchInput = $state<HTMLInputElement>();
 	const navItems = $derived([
 		{ href: localPath('app', '/settings/persona'), label: 'Character', keywords: 'avatar personality name companion mode system prompt instructions' },
 		{ href: localPath('app', '/settings/display'), label: 'Display', keywords: 'appearance theme light dark chat typing screen awake layout' },
@@ -27,13 +27,14 @@
 	].map((item, index) => ({ ...item, ordinal: String(index + 1).padStart(2, '0') })));
 	const filteredItems = $derived(navItems.filter(item => !item.hidden && `${item.label} ${item.keywords}`.toLowerCase().includes(query.trim().toLowerCase())));
 	const currentPage = $derived(navItems.find(item => item.href === $page.url.pathname)?.label);
+	const modScreenView = $derived(/^\/app\/settings\/mods\/[^/]+\/?$/.test($page.url.pathname));
 
 	onMount(() => {
 		if (mcpStore.capability === 'unknown') void mcpStore.detectCapability();
 		return modsDeveloperMode.listen();
 	});
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+		if (modScreenView || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
 		const target = event.target as HTMLElement;
 		if (target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]')) return;
 		if (event.key === '/') { event.preventDefault(); searchInput?.focus(); }
@@ -43,6 +44,9 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
+{#if modScreenView}
+	{@render children()}
+{:else}
 <div class="settings-layout">
 	<aside class="sidebar">
 		<SettingsTones surface="sidebar" />
@@ -53,7 +57,7 @@
 		</div>
 		<div class="settings-search">
 			<input bind:this={searchInput} bind:value={query} placeholder="Search settings" aria-label="Search settings"
-				onkeydown={(event) => { if (event.key === 'Escape') { event.preventDefault(); query = ''; searchInput.blur(); } }} />
+				onkeydown={(event) => { if (event.key === 'Escape') { event.preventDefault(); query = ''; searchInput?.blur(); } }} />
 			<kbd>/</kbd>
 		</div>
 		<div class="rail-heading" aria-hidden="true">Settings</div>
@@ -87,6 +91,7 @@
 		<div class="settings-content">{@render children()}</div>
 	</main>
 </div>
+{/if}
 
 <style>
 	.settings-layout {

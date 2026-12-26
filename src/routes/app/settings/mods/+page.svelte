@@ -15,6 +15,7 @@
 	import { isProcessView, mergeProcessView } from '$lib/services/mod-host/process';
 	import type { ImportCandidate, ModHostSnapshot, ModView, ProcessView } from '$lib/services/mod-host/types';
 	import { isTauri } from '$lib/services/platform/platform';
+	import { modScreenHref } from './screen-entry.ts';
 	import { WAKE_BARGE_IN_MOD_ID } from '$lib/services/platform/wake-barge-in';
 	import { modsDeveloperMode } from '$lib/stores/mods-developer-mode.svelte';
 	import { wakeBargeIn } from '$lib/stores/wake-barge-in.svelte';
@@ -330,9 +331,14 @@
 							</div>
 						{/if}
 						{#if mod.kind === 'screens'}
+							{@const screenHref = modScreenHref(mod)}
 							<div class="mod-section">
 							{#if mod.active}
-								<ScreenPanel id={mod.id} />
+								{#if screenHref}
+									<a class="z-btn z-btn--small mod-open-screen" href={screenHref}>Open Screen →</a>
+								{:else}
+									<ScreenPanel id={mod.id} />
+								{/if}
 							{:else}
 								<p class="hint">{m.mod_host_screen_inactive()}</p>
 							{/if}
@@ -436,6 +442,7 @@
 	.mod-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 	.mod-section-title { color: var(--ink-2); font: 700 10px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; }
 	.mod-section :global(.process-section) { padding: 0; border: 0; background: transparent; box-shadow: none; }
+	.mod-open-screen { align-self: flex-start; text-decoration: none; }
 	.mods-page .pkg-block :global(.mod-import), .mods-page .pkg-block :global(.mod-purge) { gap: 10px; }
 	.mods-page .pkg-block :global(.import-preview) { padding: 11px 14px; background: var(--l1); border: 0; border-left: 1px solid var(--signal); }
 	.mods-page .pkg-block :global(.purge-confirm) { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 0 2px; border: 0; border-top: 1px dashed var(--hairline); background: transparent; }

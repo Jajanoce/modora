@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'svelte/compiler';
 
 import { WAKE_BARGE_IN_MOD_ID } from '../../../../lib/services/platform/wake-barge-in.ts';
+import { modScreenHref } from './screen-entry.ts';
 
 const PAGE = fileURLToPath(new URL('./+page.svelte', import.meta.url));
 const STT = fileURLToPath(new URL('../../../../lib/components/settings/SttSettings.svelte', import.meta.url));
@@ -167,4 +168,21 @@ test('package-card import entries explicitly require the baseline main-window de
 test('the settings form masks decorative ink behind its fields and actions', () => {
 	const source = readFileSync(MOD_SETTINGS_FORM, 'utf8');
 	assert.match(source, /\.mod-settings-form\s*\{[^}]*background-color:\s*var\(--z-paper\)/);
+});
+
+test('only active v5 screens mods with a uiEntry open the dedicated screen route', () => {
+	const active = { id: 'local.custom-ui', kind: 'screens', active: true, uiEntry: 'ui/index.html' } as const;
+	assert.equal(modScreenHref(active), '/app/settings/mods/local.custom-ui');
+	assert.equal(modScreenHref({ ...active, id: 'local.other-mod' }), '/app/settings/mods/local.other-mod');
+	assert.equal(modScreenHref({ ...active, uiEntry: undefined }), null, 'v4 screens mods without uiEntry stay inline');
+	assert.equal(modScreenHref({ ...active, uiEntry: '' }), null, 'an empty uiEntry is not a screen');
+	assert.equal(modScreenHref({ ...active, active: false }), null, 'inactive mods keep the activation hint');
+	assert.equal(modScreenHref({ ...active, kind: 'contribution' }), null, 'non-screens mods never link a screen route');
+	assert.equal(modScreenHref({ ...active, kind: 'process' }), null, 'process mods never link a screen route');
+});
+
+test('Mods page offers Open Screen instead of the inline panel only for custom-screen mods', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="z-btn z-btn--small mod-open-screen" href=\{screenHref\}>Open Screen →<\/a>/);
+	assert.match(source, /\{#if screenHref\}[\s\S]*?\{:else\}[\s\S]*?<ScreenPanel id=\{mod\.id\} \/>[\s\S]*?\{\/if\}/);
 });
