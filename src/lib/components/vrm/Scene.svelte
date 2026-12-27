@@ -121,6 +121,16 @@
 		// when preserveDrawingBuffer is off (gated overlay). Composite background
 		// and frame on a 2D canvas and hand back a PNG blob. Restores the live
 		// pixel ratio after.
+		function defaultCaptureColor(): string {
+			const probe = document.createElement('span');
+			probe.style.backgroundColor = 'var(--bg-page)';
+			document.documentElement.appendChild(probe);
+			const resolved = getComputedStyle(probe).backgroundColor;
+			probe.remove();
+			if (resolved && resolved !== 'rgba(0, 0, 0, 0)') return resolved;
+			const specified = backgroundColor.trim();
+			return specified && !specified.includes('var(') ? specified : '#F3F2EE';
+		}
 		const unregisterCapture = photomodeStore.registerCapture(async (options: CaptureOptions) => {
 			if (!renderer || !scene || !camera.current) return null;
 			const glCanvas = renderer.domElement;
@@ -161,6 +171,12 @@
 						pixelScale,
 						displayStore.activeBackgroundImage?.bitmap
 					);
+				} else if (options.background.type === 'room') {
+					// Default scene: the live canvas stays transparent so the CSS stage
+					// art shows through. Capture cannot see that art, so bake the page
+					// color instead of a transparent or black plate.
+					ctx.fillStyle = defaultCaptureColor();
+					ctx.fillRect(0, 0, out.width, out.height);
 				} else {
 					drawPhotoBackground(ctx, out.width, out.height, options.background, pixelScale);
 				}
@@ -266,19 +282,26 @@
 	// clears the GL canvas to transparent; the page shows a CSS preview behind
 	// it and captures composite the same background, so what you see is what
 	// you save. Photo 'room' means "whatever the scene shows", including a
-	// customized scene background.
+	// customized scene background. The default companion plate is CSS stage art
+	// (grid + arcs), not an opaque GL color, so that case clears transparent too.
 	const sceneBgActive = $derived(!overlay && displayStore.sceneBackground.type !== 'default');
 	const photoTransparent = $derived(
 		(photomodeStore.active && photomodeStore.background.type !== 'room') || sceneBgActive
 	);
+	const defaultStageClear = $derived(
+		displayStore.sceneBackground.type === 'default' &&
+			!(photomodeStore.active && photomodeStore.background.type !== 'room')
+	);
 
 	$effect(() => {
 		if (!renderer || overlay) return;
-		if (photoTransparent) {
+		if (photoTransparent || defaultStageClear) {
+			// Renderer is created with alpha:true, so clear alpha 0 lets the CSS
+			// stage art show through. Never restore an opaque clear: that breaks
+			// AR passthrough and the default companion grid.
 			renderer.setClearColor(0x000000, 0);
+			if (defaultStageClear && scene) scene.background = null;
 			return () => {
-				// The renderer is created with alpha:true and never had an opaque
-				// clear color; restoring alpha 1 here would break AR passthrough
 				renderer.setClearColor(0x000000, 0);
 			};
 		}
@@ -449,8 +472,10 @@
 <T.PerspectiveCamera manual makeDefault position={[0, 1.1, 2]} fov={camSettings.fov} near={0.1} far={1000} />
 
 <!-- Backdrop + floor (hidden in overlay mode, AR passthrough, and photo
-     backgrounds, which render through a transparent canvas + composite) -->
-{#if !overlay && !$isPresenting && !photoTransparent && backgroundColor}
+     backgrounds, which render through a transparent canvas + composite).
+     Default scene background is the CSS stage grid and arcs, so this opaque
+     plate stays off unless a non-default color is actually attached. -->
+{#if !overlay && !$isPresenting && !photoTransparent && backgroundColor && displayStore.sceneBackground.type !== 'default'}
 	<T.Color attach="background" args={[backgroundColor]} />
 {/if}
 {#if !overlay && !$isPresenting && !(photomodeStore.active && photomodeStore.background.type !== 'room')}
