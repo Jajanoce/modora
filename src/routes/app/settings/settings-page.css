@@ -295,6 +295,10 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 	border-radius: var(--z-radius);
 	box-shadow: 2px 2px 0 var(--z-shadow);
 }
+/* Night cards stay plate-only. Day keeps the seam offset above. */
+html.dark:has(.app, .overlay-app) .settings-layout .z-settings-detail .model-card {
+	box-shadow: var(--sh-seg);
+}
 .settings-layout .z-settings-detail .model-card[aria-pressed='true'] { border-color: var(--color-signal-text); }
 .settings-layout .z-settings-detail :is(.model-preview, .active-check) { border-radius: var(--z-radius); }
 .settings-layout .z-settings-detail .active-check { border: 1px solid var(--in-edge); }
