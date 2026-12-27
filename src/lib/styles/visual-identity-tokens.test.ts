@@ -199,7 +199,8 @@ test('chat bubbles share a neutral paper frame; only the user modifier paints si
 });
 
 test('fields, numbers, chips and numbered cards have their own square ink frames', () => {
-	for (const selector of ['.z-btn', '.z-field__input', '.z-num', '.z-chip', '.z-card']) {
+	recipe('.z-btn', { border: '1px solid var(--btn-edge)', 'border-radius': 'var(--z-radius)' });
+	for (const selector of ['.z-field__input', '.z-num', '.z-chip', '.z-card']) {
 		recipe(selector, { border: 'var(--z-stroke-width) solid var(--z-ink)', 'border-radius': 'var(--z-radius)' });
 	}
 	recipe('.z-field__label', { font: '700 11px/1.3 var(--font-display)', color: 'var(--color-text-muted)' });
@@ -216,8 +217,8 @@ test('fields, numbers, chips and numbered cards have their own square ink frames
 
 test('the status switch keeps focus outside both bevel layers and styles consumer-owned state', () => {
 	recipe('.z-stamp', { '--z-stamp-cut': '0.4em', font: '700 26px/1.1 var(--font-ui)', background: 'transparent' });
-	recipe('.z-stamp__frame', { padding: '2px', background: 'var(--z-ink)', '--z-cut': 'var(--z-stamp-cut)' });
-	recipe('.z-stamp__face', { '--z-cut': 'calc(var(--z-stamp-cut) - 2px)', background: 'var(--z-hi)' });
+	recipe('.z-stamp__frame', { padding: '1px', background: 'var(--btn-edge)', '--z-cut': 'var(--z-stamp-cut)' });
+	recipe('.z-stamp__face', { '--z-cut': 'calc(var(--z-stamp-cut) - 1px)', background: 'var(--z-hi)' });
 	recipe('.z-stamp__frame', { 'clip-path': 'polygon(0 0, calc(100% - var(--z-cut)) 0, 100% var(--z-cut), 100% 100%, 0 100%)' });
 	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__face', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
 	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__dot', { background: 'currentColor' });
@@ -377,7 +378,8 @@ const compact = (value: string) => value.replace(/\s+/g, '').toUpperCase();
 const v32SharedTokens = [
 	['--signal', 'var(--color-signal)'], ['--signal-hi', '#FF6E38'],
 	['--on-signal', 'var(--color-on-signal)'], ['--signal-text', 'var(--color-signal-text)'],
-	['--focus', 'var(--color-focus)'], ['--sh-act', '3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam)'],
+	['--focus', 'var(--color-focus)'], ['--sh-card', '5px 5px 0 0 var(--plate)'],
+	['--sh-act', '3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam)'],
 	['--o-btn', '3px'], ['--o-card', '5px'], ['--chat-frame-color', 'var(--z-ink)'],
 	['--fs-page', '30px'], ['--fs-page-sub', '13.5px'], ['--fs-section', '12px'], ['--fs-label', '10px'],
 	['--fs-meta', '9.5px'], ['--fs-row', '13px'], ['--fs-desc', '12px'], ['--fs-body', '13px'],
@@ -451,4 +453,14 @@ test('V32-1 Companion toolbar uses sh-seg relief and act-edge states', () => {
 test('V32-1 App info toolbar control exposes its title', () => {
 	const button = /<button[^\n]*aria-label="App info"[^\n]*/.exec(toolbarSource)?.[0] ?? '';
 	assert.match(button, /title="App info"/);
+});
+
+const modsPage = readFileSync(new URL('../../routes/app/settings/mods/+page.svelte', import.meta.url), 'utf8');
+test('Mods and stamp controls use a 1px settings edge and keep danger text distinct', () => {
+	const style = modsPage.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
+	assert.match(style, /\.mods-page :global\(\.z-btn\)\s*\{[^}]*border:\s*1px solid var\(--btn-edge\);/);
+	assert.match(style, /\.mod-lifecycle \.z-stamp__frame\s*\{[^}]*padding:\s*1px;[^}]*background:\s*var\(--btn-edge\);/);
+	assert.match(style, /\.mod-lifecycle \.z-stamp__face\s*\{[^}]*--z-cut:\s*calc\(var\(--z-stamp-cut\) - 1px\);/);
+	assert.match(style, /\.mod-lifecycle \.mod-uninstall\s*\{[^}]*color:\s*var\(--color-error-text\);[^}]*border-color:\s*var\(--color-error-text\);/);
+	assert.match(style, /\.mod-lifecycle \.mod-uninstall:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--color-error-bg\);[^}]*color:\s*var\(--color-error-text\);[^}]*border-color:\s*var\(--color-error-text\);/);
 });

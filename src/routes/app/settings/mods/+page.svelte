@@ -418,6 +418,7 @@
 	.page-title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 	.page-title-row h2 { margin: 0; }
 	.page-title-row .z-btn { gap: 7px; }
+	.mods-page :global(.z-btn) { border: 1px solid var(--btn-edge); }
 	.info-strip { display: flex; align-items: center; gap: 14px; padding: 11px 16px; border: 1px solid var(--hairline); border-left: 3px solid var(--signal); background: var(--l1); color: var(--ink-2); font: 400 12.5px/1.5 var(--font-ui); }
 	.info-strip .tag { color: var(--color-signal-text); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; }
 	.info-strip b { color: var(--ink); }
@@ -461,10 +462,11 @@
 	.mod-details code { display: block; margin-top: 8px; padding: 8px 10px; background: var(--control-bg); color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
 	.mod-lifecycle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
 	.mod-lifecycle .z-stamp { font: 700 10px/1.3 var(--font-display); letter-spacing: .1em; text-transform: uppercase; }
-	.mod-lifecycle .z-stamp__face { padding: 5px 10px; gap: 6px; }
+	.mod-lifecycle .z-stamp__frame { padding: 1px; background: var(--btn-edge); }
+	.mod-lifecycle .z-stamp__face { padding: 5px 10px; gap: 6px; --z-cut: calc(var(--z-stamp-cut) - 1px); }
 	.mod-lifecycle .z-stamp__dot { width: 6px; height: 6px; border-width: 1px; }
-	.mod-lifecycle .mod-uninstall { color: var(--color-error-text); }
-	.mod-lifecycle .mod-uninstall:hover:not(:disabled) { background: var(--color-error-bg); color: var(--color-error-text); }
+	.mod-lifecycle .mod-uninstall { color: var(--color-error-text); border-color: var(--color-error-text); }
+	.mod-lifecycle .mod-uninstall:hover:not(:disabled) { background: var(--color-error-bg); color: var(--color-error-text); border-color: var(--color-error-text); }
 	.pkg-card { display: flex; flex-direction: column; gap: 0; padding: 2px 18px 4px; background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-card); margin-right: var(--o-card); margin-bottom: var(--o-card); }
 	.pkg-block { display: flex; flex-direction: column; gap: 10px; padding: 16px 0; border-bottom: 1px solid var(--hairline); }
 	.pkg-block:last-child { border-bottom: 0; }

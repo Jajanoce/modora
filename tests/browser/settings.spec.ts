@@ -672,7 +672,8 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(menu).toHaveCSS('background-color', paper);
 		await menu.getByRole('menuitem', { name: 'OpenAI-Compatible' }).click();
 		await expect(page.getByRole('button', { name: 'OpenAI-Compatible', exact: true })).toHaveCSS('background-color', field);
-		await expect(page.locator('.settings-section > .settings-group').first()).toHaveCSS('box-shadow', / 5px 5px 0px 0px, .* 6px 6px 0px 0px,/);
+		const cardPlate = theme === 'light' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)';
+		await expect(page.locator('.settings-section > .settings-group').first()).toHaveCSS('box-shadow', `${cardPlate} 5px 5px 0px 0px`);
 		const advanced = page.getByText('Advanced Parameters', { exact: true });
 		const disclosure = page.locator('details').filter({ has: advanced });
 		await expect(disclosure).toHaveCSS('border-radius', '0px');
@@ -1111,7 +1112,6 @@ for (const theme of ['light', 'dark'] as const) {
 			const paper = dark ? 'rgb(42, 42, 39)' : 'rgb(255, 255, 255)';
 			const ink = dark ? 'rgb(207, 203, 194)' : 'rgb(22, 22, 21)';
 			const plate = dark ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
-			const seam = dark ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
 			await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
 			await page.goto(`/app/settings/${route}`);
 			await waitForHydration(page);
@@ -1123,7 +1123,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(card).toHaveCSS('background-color', paper);
 			await expect(card).toHaveCSS('border-top', `1px solid ${dark ? 'rgb(60, 59, 54)' : ink}`);
 			await expect(card).toHaveCSS('border-radius', '0px');
-			await expect(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);
+			await expect(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px`);
 			const actionScope = route === 'animations'
 				? page.locator('section').filter({ has: page.getByRole('heading', { name: 'Your animations' }) })
 				: page;
@@ -1350,8 +1350,7 @@ for (const mode of ['light', 'dark'] as const) {
 		await expect.soft(page.locator('.display-page h2')).toHaveCSS('font-family', /^Rubik/);
 		await expect.soft(page.locator('.settings-section > header h3').first()).toHaveCSS('font-family', /^"JetBrains Mono"/);
 		const plate = rgb(dark ? '58, 57, 51' : '184, 179, 164');
-		const seam = rgb(dark ? '10, 10, 9' : '22, 22, 21');
-		await expect.soft(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);
+		await expect.soft(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px`);
 		for (const side of ['right', 'bottom']) await expect.soft(card).toHaveCSS(`margin-${side}`, '5px');
 	});
 }

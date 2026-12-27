@@ -538,7 +538,6 @@ for (const theme of ['day', 'night'] as const) {
 		const scheme = theme === 'day' ? 'light' : 'dark';
 		const l1 = theme === 'day' ? 'rgb(237, 235, 229)' : 'rgb(31, 31, 29)';
 		const plate = theme === 'day' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)';
-		const seam = theme === 'day' ? 'rgb(22, 22, 21)' : 'rgb(10, 10, 9)';
 		const inEdge = theme === 'day' ? '1px solid rgb(22, 22, 21)' : '1px solid rgba(236, 234, 228, 0.16)';
 		const ink2 = theme === 'day' ? 'rgb(85, 82, 75)' : 'rgb(168, 165, 155)';
 		const onSignal = theme === 'day' ? 'rgb(22, 22, 21)' : 'rgb(17, 17, 16)';
@@ -554,7 +553,7 @@ for (const theme of ['day', 'night'] as const) {
 				expect(frame.bg, `${label} background`).toBe(l1);
 				expect(frame.border, `${label} border`).toBe('1px solid rgb(255, 90, 31)');
 				expect(frame.radius).toBe('0px');
-				expect(frame.shadow).toBe(`${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`);
+				expect(frame.shadow).toBe(`${plate} 5px 5px 0px 0px`);
 				expect(frame.padding).toBe('0px 8px 8px 10px');
 				const cardBox = (await composer.boundingBox())!;
 				const root = page.locator(mode.root);

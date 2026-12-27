@@ -113,7 +113,8 @@ for (const mode of ['light', 'dark'] as const) {
 		` });
 		await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', `
 			<div class="t9a-fixture z-character-dialog">
-				<span class="z-stamp__shadow">Stamp</span>
+				<span class="z-stamp__shadow"><span class="z-stamp__frame"><span class="z-stamp__face">Stamp</span></span></span>
+				<button class="z-btn" type="button">Edge</button>
 				<div class="z-card"></div>
 				<div class="clone-modal ui-dialog z-card"></div>
 				<div class="t9a-corner" style="border-radius: 50%"></div>
@@ -133,7 +134,22 @@ for (const mode of ['light', 'dark'] as const) {
 		await expect.soft(corner).toHaveCSS('border-radius', '0px');
 		expect.soft(await corner.evaluate(el => getComputedStyle(el, '::before').borderRadius)).toBe('0px');
 		const edge = mode === 'dark' ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
-		const cardShadow = `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`;
+		const cardShadow = `${plate} 5px 5px 0px 0px`;
+		const btnEdge = mode === 'dark' ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
+		const stampFrame = fixture.locator('.z-stamp__frame');
+		await expect.soft(stampFrame).toHaveCSS('background-color', btnEdge);
+		await expect.soft(stampFrame).toHaveCSS('padding-top', '1px');
+		await expect.soft(stampFrame).toHaveCSS('padding-right', '1px');
+		await expect.soft(stampFrame).toHaveCSS('padding-bottom', '1px');
+		await expect.soft(stampFrame).toHaveCSS('padding-left', '1px');
+		const edgeButton = fixture.locator('.z-btn');
+		await expect.soft(edgeButton).toHaveCSS('border-top', `1px solid ${btnEdge}`);
+		await expect.soft(edgeButton).toHaveCSS('border-right-color', btnEdge);
+		await expect.soft(edgeButton).toHaveCSS('border-bottom-color', btnEdge);
+		await expect.soft(edgeButton).toHaveCSS('border-left-color', btnEdge);
+		await edgeButton.focus();
+		await expect.soft(edgeButton).toHaveCSS('outline-style', 'solid');
+		await expect.soft(edgeButton).toHaveCSS('outline-width', '3px');
 		const card = fixture.locator('.z-card:not(.ui-dialog)');
 		await expect.soft(card).toHaveCSS('box-shadow', cardShadow);
 		await expect.soft(card).toHaveCSS('border-top-color', edge);

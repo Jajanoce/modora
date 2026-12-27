@@ -386,7 +386,6 @@ html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:disabled { o
 
 /* Modora base recipes are opt-in. Use native elements, not these classes on .btn or .settings-field.
    Consumers provide accessible names, localized labels, values, and all event wiring. */
-.z-btn,
 .z-field__input,
 .z-num,
 .z-chip,
@@ -404,6 +403,8 @@ html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:disabled { o
 	justify-content: center;
 }
 .z-btn {
+	border: 1px solid var(--btn-edge);
+	border-radius: var(--z-radius);
 	min-height: 24px;
 	padding: 9px 18px;
 	background: var(--z-paper);
@@ -672,11 +673,11 @@ html:has(.app, .overlay-app) .ui-dialog.z-card {
 .z-stamp__frame {
 	--z-cut: var(--z-stamp-cut);
 	display: block;
-	padding: 2px;
-	background: var(--z-ink);
+	padding: 1px;
+	background: var(--btn-edge);
 }
 .z-stamp__face {
-	--z-cut: calc(var(--z-stamp-cut) - 2px);
+	--z-cut: calc(var(--z-stamp-cut) - 1px);
 	display: flex;
 	align-items: center;
 	gap: 8px;

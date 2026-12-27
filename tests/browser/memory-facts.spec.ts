@@ -6,8 +6,8 @@ const captureDir = process.env.MODORA_V32_13B2_CAPTURES;
 const preserveDir = process.env.MODORA_V32_13B2_PRESERVE;
 
 const themes = {
-	day: { scheme: 'light', paper: 'rgb(255, 255, 255)', edge: 'rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)', ink3: 'rgb(127, 123, 114)', l3: 'rgb(243, 242, 238)', inEdge: 'rgb(22, 22, 21)', hairline: 'rgba(22, 22, 21, 0.16)', signalText: 'rgb(192, 58, 7)', ok: 'rgb(10, 143, 91)', okBg: 'rgb(227, 243, 235)', okText: 'rgb(6, 104, 74)', onSignal: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset' },
-	night: { scheme: 'dark', paper: 'rgb(42, 42, 39)', edge: 'rgb(60, 59, 54)', ink: 'rgb(236, 234, 228)', ink3: 'rgb(124, 121, 111)', l3: 'rgb(53, 53, 48)', inEdge: 'rgba(236, 234, 228, 0.16)', hairline: 'rgba(236, 234, 228, 0.09)', signalText: 'rgb(255, 122, 71)', ok: 'rgb(52, 211, 153)', okBg: 'rgba(52, 211, 153, 0.12)', okText: 'rgb(52, 211, 153)', onSignal: 'rgb(17, 17, 16)', shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset' }
+	day: { scheme: 'light', paper: 'rgb(255, 255, 255)', edge: 'rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)', ink3: 'rgb(127, 123, 114)', l3: 'rgb(243, 242, 238)', inEdge: 'rgb(22, 22, 21)', hairline: 'rgba(22, 22, 21, 0.16)', signalText: 'rgb(192, 58, 7)', ok: 'rgb(10, 143, 91)', okBg: 'rgb(227, 243, 235)', okText: 'rgb(6, 104, 74)', onSignal: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px' },
+	night: { scheme: 'dark', paper: 'rgb(42, 42, 39)', edge: 'rgb(60, 59, 54)', ink: 'rgb(236, 234, 228)', ink3: 'rgb(124, 121, 111)', l3: 'rgb(53, 53, 48)', inEdge: 'rgba(236, 234, 228, 0.16)', hairline: 'rgba(236, 234, 228, 0.09)', signalText: 'rgb(255, 122, 71)', ok: 'rgb(52, 211, 153)', okBg: 'rgba(52, 211, 153, 0.12)', okText: 'rgb(52, 211, 153)', onSignal: 'rgb(17, 17, 16)', shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px' }
 } as const;
 
 const css = async (locator: Locator, entries: Array<[string, string | RegExp]>) => {

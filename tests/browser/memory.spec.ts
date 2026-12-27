@@ -303,12 +303,11 @@ for (const theme of ['light', 'dark'] as const) {
 		const l1 = dark ? 'rgb(31, 31, 29)' : 'rgb(237, 235, 229)';
 		const l3 = dark ? 'rgb(53, 53, 48)' : 'rgb(243, 242, 238)';
 		const plate = dark ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
-		const seam = dark ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
 		const signalText = dark ? 'rgb(255, 122, 71)' : 'rgb(192, 58, 7)';
 		const ok = dark ? 'rgb(52, 211, 153)' : 'rgb(10, 143, 91)';
 		const okText = dark ? 'rgb(52, 211, 153)' : 'rgb(6, 104, 74)';
 		const okBg = dark ? 'rgba(52, 211, 153, 0.12)' : 'rgb(227, 243, 235)';
-		const cardShadow = `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset`;
+		const cardShadow = `${plate} 5px 5px 0px 0px`;
 
 		const outerTabs = page.getByRole('tablist', { name: 'Memory views' });
 		await expect(outerTabs).toHaveCSS('border-top-width', '0px');

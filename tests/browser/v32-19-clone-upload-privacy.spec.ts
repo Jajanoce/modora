@@ -9,7 +9,7 @@ const themes = {
 		inEdge: 'rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)', ink3: 'rgb(127, 123, 114)', signal: 'rgb(255, 90, 31)',
 		signalText: 'rgb(192, 58, 7)', signalHi: 'rgb(255, 110, 56)', onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)',
 		error: 'rgb(193, 0, 7)', focus: 'rgb(22, 22, 21)', hairline: 'rgba(22, 22, 21, 0.16)',
-		cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset',
+		cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px',
 		btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
 	},
 	night: {
@@ -17,7 +17,7 @@ const themes = {
 		inEdge: 'rgba(236, 234, 228, 0.16)', ink: 'rgb(236, 234, 228)', ink3: 'rgb(124, 121, 111)', signal: 'rgb(255, 90, 31)',
 		signalText: 'rgb(255, 122, 71)', signalHi: 'rgb(255, 110, 56)', onSignal: 'rgb(17, 17, 16)', actEdge: 'rgb(255, 90, 31)',
 		error: 'rgb(255, 119, 122)', focus: 'rgb(255, 110, 56)', hairline: 'rgba(236, 234, 228, 0.09)',
-		cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px, rgb(10, 10, 9) 6px 6px 0px 0px, rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset',
+		cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px',
 		btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px'
 	}
 } as const;
