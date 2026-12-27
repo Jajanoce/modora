@@ -8,15 +8,19 @@
 /* The unconstrained shell owns the scrollbar so it sits at the window edge. */
 .settings-layout .settings-content {
 	--settings-frame-padding: 30px 36px 56px;
-	container-type: inline-size; counter-reset: settings-card;
+	container-type: inline-size;
 	overflow-y: auto; overflow-x: hidden;
 }
-/* Keep sr-only labels anchored to the page scroller; route roots stay centered frames. */
+/* Style containment from container-type scopes counters to nested wrappers, so the
+   section counter resets on the route root inside the container, once per page. */
 .settings-layout .settings-content > * {
 	position: relative; box-sizing: border-box; width: 100%; margin: 0 auto;
 	min-height: 100%; height: auto; flex: 1 0 auto;
 	overflow-y: visible;
+	counter-reset: settings-card;
 }
+/* Each tab panel owns its own sequence, independent of the page and its columns. */
+.settings-layout .settings-content .ui-tab-panel { counter-reset: settings-card; }
 /* Keep the Memory override until T9v; the shell owns all frame insets. */
 .settings-layout main.content > .settings-content > * {
 	max-width: var(--settings-frame-max, 1040px);
@@ -87,7 +91,6 @@
 .api-key-input { flex: 1; }
 
 /* Page-specific cards remain in place until their composition units. */
-.z-settings-developer .controls-panel { counter-reset: settings-card; }
 .settings-layout .z-settings-developer .section { counter-increment: settings-card; }
 .z-settings-detail :is(.memory-graph, .advanced),
 .settings-layout :is(.z-settings-developer .section, .z-settings-mcp .notice) {
