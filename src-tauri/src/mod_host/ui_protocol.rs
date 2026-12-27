@@ -27,6 +27,15 @@
 //! `Content-Type`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
 //! the strict CSP and `Referrer-Policy: no-referrer`; error headers use
 //! `text/plain; charset=utf-8`. No filesystem paths appear in error bodies.
+//!
+//! The CSP names the platform URL of the requested mod version
+//! (`modora-mod://localhost/<id>/<version>/`, or
+//! `http://modora-mod.localhost/<id>/<version>/` on Windows) instead of
+//! `'self'`. A sandboxed iframe has an opaque origin, so WebKitGTK does not
+//! match `'self'` to those URLs and blocks the mod's CSS and JS. The trailing
+//! slash is the path prefix that matches nested assets without matching
+//! another mod. Id and version are validated before they are interpolated, and
+//! a response with no validated scope carries no host source.
 
 use super::{
     import,
@@ -42,26 +51,76 @@ use tauri::http::{
     Request, Response, StatusCode,
 };
 
-/// Registered scheme name and strict Content-Security-Policy value.
+/// Registered scheme name.
 pub(crate) const SCHEME: &str = "modora-mod";
-pub(crate) const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// CSP for a response that has no validated mod scope. No `'self'` and no host
+/// source, so a sandboxed document cannot load anything.
+pub(crate) const CSP_UNSCOPED: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
 const ERROR_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
-fn respond(status: StatusCode, content_type: &'static str, body: Vec<u8>) -> Response<Vec<u8>> {
+fn platform_ui_origin() -> &'static str {
+    #[cfg(windows)]
+    {
+        "http://modora-mod.localhost"
+    }
+    #[cfg(not(windows))]
+    {
+        "modora-mod://localhost"
+    }
+}
+
+/// Returns the CSP for one validated mod version, or `None` when `id` or
+/// `version` is not safe to interpolate. The source is the platform URL prefix
+/// `origin/<id>/<version>/`, which WebKitGTK matches for that mod's nested
+/// assets and not for another mod.
+pub(crate) fn content_security_policy(id: &str, version: &str) -> Option<String> {
+    if !csp_source_token(id) || !csp_source_token(version) {
+        return None;
+    }
+    if !manifest::valid_id(id) || semver::Version::parse(version).is_err() {
+        return None;
+    }
+    let source = format!("{}{id}/{version}/", platform_ui_origin_slash());
+    Some(format!(
+        "default-src 'none'; script-src {source}; style-src {source} 'unsafe-inline'; img-src {source} data:; font-src {source}; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    ))
+}
+
+fn platform_ui_origin_slash() -> String {
+    format!("{}/", platform_ui_origin())
+}
+
+/// ASCII token that cannot end a CSP directive or add another source.
+/// Semver build metadata may contain `+`; ids and versions never contain
+/// `;`, whitespace, quotes, or slashes.
+fn csp_source_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'+')
+        })
+}
+
+fn respond(
+    status: StatusCode,
+    content_type: &'static str,
+    body: Vec<u8>,
+    csp: &str,
+) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, content_type)
         .header("x-content-type-options", "nosniff")
         .header("cache-control", "no-store")
-        .header("content-security-policy", CSP)
+        .header("content-security-policy", csp)
         .header("referrer-policy", "no-referrer")
         .body(body)
         .expect("static protocol response")
 }
 
-fn error(status: StatusCode, message: &'static str) -> Response<Vec<u8>> {
-    respond(status, ERROR_CONTENT_TYPE, message.as_bytes().to_vec())
+fn error(status: StatusCode, message: &'static str, csp: &str) -> Response<Vec<u8>> {
+    respond(status, ERROR_CONTENT_TYPE, message.as_bytes().to_vec(), csp)
 }
 
 /// Pure request core, testable without a webview.
@@ -83,32 +142,39 @@ where
     R: FnOnce(&Path, &str, &UiFile) -> Result<Vec<u8>, ()>,
 {
     if method != "GET" {
-        return error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        return error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method not allowed",
+            CSP_UNSCOPED,
+        );
     }
     let Ok(target) = parse_request(request_uri) else {
-        return error(StatusCode::BAD_REQUEST, "bad request");
+        return error(StatusCode::BAD_REQUEST, "bad request", CSP_UNSCOPED);
+    };
+    let Some(csp) = content_security_policy(&target.id, &target.version) else {
+        return error(StatusCode::BAD_REQUEST, "bad request", CSP_UNSCOPED);
     };
     let (root, spec) = match resolver(&target.id, &target.version) {
         Ok(Some(bundle)) => bundle,
-        Ok(None) => return error(StatusCode::NOT_FOUND, "not found"),
-        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+        Ok(None) => return error(StatusCode::NOT_FOUND, "not found", &csp),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error", &csp),
     };
     let Some(declared) = spec
         .files
         .iter()
         .find(|file| file.path == target.manifest_path)
     else {
-        return error(StatusCode::NOT_FOUND, "not found");
+        return error(StatusCode::NOT_FOUND, "not found", &csp);
     };
     let Some(content_type) = manifest::ui_content_type(&declared.path) else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error", &csp);
     };
     let Some(relative) = manifest::ui_relative(&target.manifest_path) else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error", &csp);
     };
     match read(&root, relative, declared) {
-        Ok(bytes) => respond(StatusCode::OK, content_type, bytes),
-        Err(()) => error(StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+        Ok(bytes) => respond(StatusCode::OK, content_type, bytes, &csp),
+        Err(()) => error(StatusCode::INTERNAL_SERVER_ERROR, "internal error", &csp),
     }
 }
 
@@ -224,10 +290,7 @@ pub(crate) fn mod_ui_url(id: &str, version: &str, manifest_path: &str) -> Option
         .map(percent_encode_segment)
         .collect::<Vec<_>>()
         .join("/");
-    #[cfg(windows)]
-    let base = "http://modora-mod.localhost";
-    #[cfg(not(windows))]
-    let base = "modora-mod://localhost";
+    let base = platform_ui_origin();
     Some(format!("{base}/{id}/{version}/{encoded}"))
 }
 
@@ -242,7 +305,11 @@ pub(crate) fn handle(state: &ModHostState, request: &Request<Vec<u8>>) -> Respon
 
 /// Response used before the host state has been managed by setup.
 pub(crate) fn unavailable() -> Response<Vec<u8>> {
-    error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal error",
+        CSP_UNSCOPED,
+    )
 }
 
 fn read_declared_file(root: &Path, relative: &str, declared: &UiFile) -> Result<Vec<u8>, ()> {
@@ -403,7 +470,9 @@ mod tests {
     use std::path::Path;
     use tauri::http::Response;
 
-    const EXPECTED_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+    /// Policy for a response that has no validated mod scope. No `'self'` and no
+    /// host source, so a sandboxed document cannot load anything.
+    const UNSCOPED_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
     fn header<'a>(response: &'a Response<Vec<u8>>, name: &str) -> &'a str {
         response
@@ -413,18 +482,32 @@ mod tests {
             .unwrap_or("")
     }
 
-    fn assert_security_headers(response: &Response<Vec<u8>>) {
+    /// Platform URL form the webview requests, matching `mod_ui_url`. The
+    /// trailing slash is the CSP prefix that WebKitGTK matches for nested assets.
+    fn scoped_csp(id: &str, version: &str) -> String {
+        #[cfg(windows)]
+        let origin = "http://modora-mod.localhost";
+        #[cfg(not(windows))]
+        let origin = "modora-mod://localhost";
+        let source = format!("{origin}/{id}/{version}/");
+        format!(
+            "default-src 'none'; script-src {source}; style-src {source} 'unsafe-inline'; img-src {source} data:; font-src {source}; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+        )
+    }
+
+    fn assert_security_headers(response: &Response<Vec<u8>>, csp: &str) {
         assert_eq!(header(response, "x-content-type-options"), "nosniff");
         assert_eq!(header(response, "cache-control"), "no-store");
-        assert_eq!(header(response, "content-security-policy"), EXPECTED_CSP);
+        assert_eq!(header(response, "content-security-policy"), csp);
+        assert!(!header(response, "content-security-policy").contains("'self'"));
         assert_eq!(header(response, "referrer-policy"), "no-referrer");
         assert!(response.headers().get("access-control-allow-origin").is_none());
     }
 
-    fn assert_error(response: &Response<Vec<u8>>, status: StatusCode, root: &Path) {
+    fn assert_error(response: &Response<Vec<u8>>, status: StatusCode, root: &Path, csp: &str) {
         assert_eq!(response.status(), status);
         assert_eq!(header(response, "content-type"), "text/plain; charset=utf-8");
-        assert_security_headers(response);
+        assert_security_headers(response, csp);
         let text = std::str::from_utf8(response.body()).unwrap();
         assert!(text.len() <= 64, "error body too long: {text:?}");
         assert!(!text.contains(&root.display().to_string()));
@@ -562,7 +645,60 @@ mod tests {
     #[test]
     fn csp_is_the_exact_required_policy() {
         assert_eq!(SCHEME, "modora-mod");
-        assert_eq!(CSP, EXPECTED_CSP);
+        let response = serve(
+            "modora-mod://localhost/fixture.ui/1.0.0/index.html",
+            "GET",
+            |_, _| Ok(None),
+        );
+        assert_eq!(
+            header(&response, "content-security-policy"),
+            scoped_csp("fixture.ui", "1.0.0")
+        );
+        assert!(!header(&response, "content-security-policy").contains("'self'"));
+    }
+
+    #[test]
+    fn csp_uses_the_requested_scope_and_rejects_header_injection() {
+        let root = Path::new("/fixture-root");
+        let build = serve(
+            "modora-mod://localhost/fixture.ui/1.2.3-alpha.1+build.01/index.html",
+            "GET",
+            |_, _| Ok(None),
+        );
+        assert_error(
+            &build,
+            StatusCode::NOT_FOUND,
+            root,
+            &scoped_csp("fixture.ui", "1.2.3-alpha.1+build.01"),
+        );
+        assert_eq!(
+            content_security_policy("fixture.ui", "1.2.3-alpha.1+build.01").as_deref(),
+            Some(scoped_csp("fixture.ui", "1.2.3-alpha.1+build.01").as_str())
+        );
+        for (id, version) in [
+            ("fixture.ui; script-src *", "1.0.0"),
+            ("fixture.ui", "1.0.0; script-src *"),
+            ("fixture.ui", "1.0.0 script-src *"),
+            ("evil id", "1.0.0"),
+            ("fixture.ui", "1.0.0\r\nX-Injected: 1"),
+        ] {
+            assert!(
+                content_security_policy(id, version).is_none(),
+                "injected scope must not become a policy: {id:?} {version:?}"
+            );
+        }
+        for uri in [
+            "modora-mod://localhost/fixture.ui;%20script-src%20*/1.0.0/index.html",
+            "modora-mod://localhost/fixture.ui/1.0.0%3B%20script-src%20*/index.html",
+            "modora-mod://localhost/fixture.ui/1.0.0%20evil/index.html",
+        ] {
+            let response = serve(uri, "GET", |_, _| panic!("resolver must not run for {uri}"));
+            assert_error(&response, StatusCode::BAD_REQUEST, root, UNSCOPED_CSP);
+            let csp = header(&response, "content-security-policy");
+            assert!(!csp.contains("script-src *"), "{uri} reflected into {csp}");
+            assert!(!csp.contains("evil"), "{uri} reflected into {csp}");
+            assert!(!csp.contains("'self'"), "{uri} kept 'self' in {csp}");
+        }
     }
 
     #[test]
@@ -584,7 +720,7 @@ mod tests {
             let response = serve_fixture(&fixture, &uri, "GET");
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
             assert_eq!(header(&response, "content-type"), content_type, "{uri}");
-            assert_security_headers(&response);
+            assert_security_headers(&response, &scoped_csp("fixture.ui", "1.0.0"));
             let expected = files
                 .iter()
                 .find(|(path, _)| *path == format!("ui/{relative}"))
@@ -626,10 +762,18 @@ mod tests {
             "http://modora-mod.localhost/fixture.ui/1.0.0/index.html",
             "GET",
         );
+        let expected = scoped_csp("fixture.ui", "1.0.0");
         for response in [&custom, &windows] {
             assert_eq!(response.status(), StatusCode::OK);
-            assert_security_headers(response);
+            assert_security_headers(response, &expected);
             assert_eq!(header(response, "content-type"), "text/html; charset=utf-8");
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(expected.starts_with(
+                "default-src 'none'; script-src modora-mod://localhost/fixture.ui/1.0.0/"
+            ));
+            assert!(!expected.contains("http://modora-mod.localhost"));
         }
         assert_eq!(custom.body(), windows.body());
     }
@@ -709,7 +853,7 @@ mod tests {
             "modora-mod://localhost/fixture.ui/1.0/index.html",
         ] {
             let response = serve(uri, "GET", |_, _| panic!("resolver must not run for {uri}"));
-            assert_error(&response, StatusCode::BAD_REQUEST, root);
+            assert_error(&response, StatusCode::BAD_REQUEST, root, UNSCOPED_CSP);
         }
     }
 
@@ -722,7 +866,7 @@ mod tests {
                 method,
                 |_, _| panic!("resolver must not run for method {method}"),
             );
-            assert_error(&response, StatusCode::METHOD_NOT_ALLOWED, root);
+            assert_error(&response, StatusCode::METHOD_NOT_ALLOWED, root, UNSCOPED_CSP);
         }
     }
 
@@ -735,7 +879,12 @@ mod tests {
             "GET",
             |_, _| Ok(Some((root.clone(), spec.clone()))),
         );
-        assert_error(&response, StatusCode::NOT_FOUND, &root);
+        assert_error(
+            &response,
+            StatusCode::NOT_FOUND,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
         let entry = serve(
             "modora-mod://localhost/fixture.ui/1.0.0/index.html",
             "GET",
@@ -749,9 +898,19 @@ mod tests {
         let root = Path::new("/fixture-root");
         let uri = "modora-mod://localhost/fixture.ui/1.0.0/index.html";
         let error = serve(uri, "GET", |_, _| Err("E_DIGEST"));
-        assert_error(&error, StatusCode::INTERNAL_SERVER_ERROR, root);
+        assert_error(
+            &error,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
         let missing = serve(uri, "GET", |_, _| Ok(None));
-        assert_error(&missing, StatusCode::NOT_FOUND, root);
+        assert_error(
+            &missing,
+            StatusCode::NOT_FOUND,
+            root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
     }
 
     #[test]
@@ -761,7 +920,12 @@ mod tests {
         let wrong_version = "modora-mod://localhost/fixture.ui/1.0.1/index.html";
         let unknown_mod = "modora-mod://localhost/fixture.other/1.0.0/index.html";
         let inactive = serve_fixture(&fixture, entry, "GET");
-        assert_error(&inactive, StatusCode::NOT_FOUND, &fixture.root);
+        assert_error(
+            &inactive,
+            StatusCode::NOT_FOUND,
+            &fixture.root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
         let revision = fixture.host.get_snapshot().revision;
         fixture.host.activate(&fixture.id, revision).unwrap();
         assert_eq!(
@@ -769,13 +933,28 @@ mod tests {
             StatusCode::OK
         );
         let wrong = serve_fixture(&fixture, wrong_version, "GET");
-        assert_error(&wrong, StatusCode::NOT_FOUND, &fixture.root);
+        assert_error(
+            &wrong,
+            StatusCode::NOT_FOUND,
+            &fixture.root,
+            &scoped_csp("fixture.ui", "1.0.1"),
+        );
         let unknown = serve_fixture(&fixture, unknown_mod, "GET");
-        assert_error(&unknown, StatusCode::NOT_FOUND, &fixture.root);
+        assert_error(
+            &unknown,
+            StatusCode::NOT_FOUND,
+            &fixture.root,
+            &scoped_csp("fixture.other", "1.0.0"),
+        );
         let revision = fixture.host.get_snapshot().revision;
         fixture.host.deactivate(&fixture.id, revision).unwrap();
         let after = serve_fixture(&fixture, entry, "GET");
-        assert_error(&after, StatusCode::NOT_FOUND, &fixture.root);
+        assert_error(
+            &after,
+            StatusCode::NOT_FOUND,
+            &fixture.root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
     }
 
     #[test]
@@ -792,7 +971,12 @@ mod tests {
             "modora-mod://localhost/fixture.ui/1.0.0/app.js",
             "GET",
         );
-        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &fixture.root);
+        assert_error(
+            &response,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &fixture.root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
     }
 
     #[test]
@@ -807,7 +991,12 @@ mod tests {
             "GET",
             |_, _| Ok(Some((root.clone(), spec.clone()))),
         );
-        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &root);
+        assert_error(
+            &response,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
     }
 
     #[cfg(unix)]
@@ -827,7 +1016,12 @@ mod tests {
             "modora-mod://localhost/fixture.ui/1.0.0/app.js",
             "GET",
         );
-        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &fixture.root);
+        assert_error(
+            &response,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &fixture.root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
 
         let (dir, root, spec) = manual_bundle(&[
             ("ui/index.html", b"<html></html>"),
@@ -842,7 +1036,12 @@ mod tests {
             "GET",
             |_, _| Ok(Some((root.clone(), spec.clone()))),
         );
-        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &root);
+        assert_error(
+            &response,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
     }
 
     #[cfg(unix)]
@@ -881,7 +1080,12 @@ mod tests {
             "GET",
             |_, _| Ok(Some((root.clone(), spec.clone()))),
         );
-        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &root);
+        assert_error(
+            &response,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
     }
 
     fn open_state(root: &Path) -> ModHostState {
@@ -938,7 +1142,12 @@ mod tests {
             .body(Vec::new())
             .unwrap();
         let tampered = handle(&state, &app_request);
-        assert_error(&tampered, StatusCode::INTERNAL_SERVER_ERROR, &root);
+        assert_error(
+            &tampered,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
     }
 
     #[test]
@@ -997,7 +1206,12 @@ mod tests {
             .body(Vec::new())
             .unwrap();
         let response = handle(&state, &request);
-        assert_error(&response, StatusCode::NOT_FOUND, &root);
+        assert_error(
+            &response,
+            StatusCode::NOT_FOUND,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
         drop(state);
         drop(dir);
     }
@@ -1020,7 +1234,12 @@ mod tests {
         let state =
             ModHostState::start(&root, false, OriginPolicy::for_tests(&[]), std::sync::Arc::new(NoopSink));
         let response = handle(&state, &request);
-        assert_error(&response, StatusCode::NOT_FOUND, &root);
+        assert_error(
+            &response,
+            StatusCode::NOT_FOUND,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
         drop(state);
 
         let unavailable_state = ModHostState::unavailable(
@@ -1035,8 +1254,13 @@ mod tests {
             Some("E_STORAGE")
         );
         let response = handle(&unavailable_state, &request);
-        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &root);
+        assert_error(
+            &response,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &root,
+            &scoped_csp("fixture.ui", "1.0.0"),
+        );
         let response = unavailable();
-        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &root);
+        assert_error(&response, StatusCode::INTERNAL_SERVER_ERROR, &root, UNSCOPED_CSP);
     }
 }

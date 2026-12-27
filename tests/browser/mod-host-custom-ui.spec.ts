@@ -159,8 +159,11 @@ const BRIDGE_PROBE_DOCUMENT = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Custom mod UI</title></head>
 <body>
-<script>
-window.__replies = [];
+<script src="app.js"></script>
+</body>
+</html>`;
+
+const FRAME_APP = `window.__replies = [];
 window.__events = [];
 window.addEventListener('message', (event) => {
   const data = event.data;
@@ -168,17 +171,72 @@ window.addEventListener('message', (event) => {
   if (typeof data.id === 'string') window.__replies.push(data);
   if (typeof data.event === 'string') window.__events.push(data);
 });
-</script>
+const status = document.getElementById('script-status');
+if (status) status.textContent = window.__logicLoaded ? 'logic+app' : 'app-only';
+`;
+
+const CUSTOM_UI_SOURCE = 'http://modora-mod.localhost/local.custom-ui/2.1.0/';
+// Mirrors Rust `content_security_policy` for the Windows URL form this spec
+// loads. The trailing slash is the path prefix WebKitGTK 2.54.4 matches.
+const PROTOCOL_CSP = `default-src 'none'; script-src ${CUSTOM_UI_SOURCE}; style-src ${CUSTOM_UI_SOURCE} 'unsafe-inline'; img-src ${CUSTOM_UI_SOURCE} data:; font-src ${CUSTOM_UI_SOURCE}; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`;
+
+const EXTERNAL_FRAME_DOCUMENT = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Custom mod UI</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<p id="notice">Standby</p>
+<p id="script-status">pending</p>
+<script src="logic.js"></script>
+<script src="http://modora-mod.localhost/other.mod/1.0.0/evil.js"></script>
+<script src="app.js"></script>
 </body>
 </html>`;
 
 async function routeCustomFrame(page: Page, body = FRAME_DOCUMENT) {
+	const headers = {
+		'content-security-policy': PROTOCOL_CSP,
+		'x-content-type-options': 'nosniff',
+		'cache-control': 'no-store',
+		'referrer-policy': 'no-referrer',
+	};
 	await page.route('http://modora-mod.localhost/**', async (route) => {
 		const url = route.request().url();
 		if (url === 'http://modora-mod.localhost/local.custom-ui/2.1.0/index.html') {
-			await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body });
+			await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', headers, body });
+		} else if (url === 'http://modora-mod.localhost/local.custom-ui/2.1.0/styles.css') {
+			await route.fulfill({
+				status: 200,
+				contentType: 'text/css; charset=utf-8',
+				headers,
+				body: '#notice { color: rgb(4, 5, 6); }\n',
+			});
+		} else if (url === 'http://modora-mod.localhost/local.custom-ui/2.1.0/logic.js') {
+			await route.fulfill({
+				status: 200,
+				contentType: 'text/javascript; charset=utf-8',
+				headers,
+				body: 'window.__logicLoaded = true;\n',
+			});
+		} else if (url === 'http://modora-mod.localhost/local.custom-ui/2.1.0/app.js') {
+			await route.fulfill({
+				status: 200,
+				contentType: 'text/javascript; charset=utf-8',
+				headers,
+				body: FRAME_APP,
+			});
+		} else if (url === 'http://modora-mod.localhost/other.mod/1.0.0/evil.js') {
+			await route.fulfill({
+				status: 200,
+				contentType: 'text/javascript; charset=utf-8',
+				headers,
+				body: 'window.__evil = true;\n',
+			});
 		} else {
-			await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+			await route.fulfill({ status: 404, contentType: 'text/plain; charset=utf-8', headers, body: 'not found' });
 		}
 	});
 }
@@ -563,4 +621,18 @@ test('animations.preview rejects an unknown id and navigates like Settings anima
 		const { vrmStore } = await import(/* @vite-ignore */ path);
 		return vrmStore.currentAnimation;
 	})).toBe('/animations/VRMA_02.vrma');
+});
+
+test('sandboxed custom frame loads external CSS and JS under the protocol CSP', async ({ page }) => {
+	await stubHost(page);
+	await routeCustomFrame(page, EXTERNAL_FRAME_DOCUMENT);
+	const htmlResponse = page.waitForResponse(
+		(response) => response.url() === 'http://modora-mod.localhost/local.custom-ui/2.1.0/index.html',
+	);
+	await openCustomScreen(page);
+	expect((await htmlResponse).headers()['content-security-policy']).toBe(PROTOCOL_CSP);
+	const frame = page.frameLocator('iframe[sandbox="allow-scripts"]');
+	await expect(frame.locator('#notice')).toHaveCSS('color', 'rgb(4, 5, 6)');
+	await expect(frame.locator('#script-status')).toHaveText('logic+app');
+	expect(await frame.locator('body').evaluate(() => (window as unknown as { __evil?: boolean }).__evil === true)).toBe(false);
 });
