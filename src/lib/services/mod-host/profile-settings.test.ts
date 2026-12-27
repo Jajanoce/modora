@@ -120,8 +120,7 @@ test('avatar shaping exposes only safe avatar fields and safe preview URLs', () 
 	assert.equal(sanitizePreviewUrl('/previews/a.webp'), '/previews/a.webp');
 });
 
-// Bundled Tsuki/Yuki/Momo meta thumbnails are 2048×2048 PNGs. As data URLs they are
-// 2,721,778–2,988,558 characters; a zlib-6 canvas re-encode of Tsuki is ~2,340,062.
+// Bundled meta thumbnails as data URLs: Tsuki 2,988,558, Momo 2,824,610, Yuki 2,721,778 characters.
 const BUNDLED_THUMBNAIL_DATA_URL_CHARS = 2_988_558;
 
 function canvasThumbnailDataUrl(mime: string, chars = BUNDLED_THUMBNAIL_DATA_URL_CHARS): string {

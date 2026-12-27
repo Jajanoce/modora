@@ -76,6 +76,8 @@ function installBrowser() {
 type VrmStorageGate = {
 	wait?: Promise<unknown>;
 	items?: Record<string, unknown>;
+	reject?: Error;
+	hang?: boolean;
 };
 
 async function flushTurns(): Promise<void> {
@@ -89,6 +91,7 @@ async function loadStores(options: {
 	setCurrentAnimation?: (url: string) => void;
 	awaitGallery?: boolean;
 	vrmStorageGate?: boolean;
+	galleryReadyTimeoutMs?: number;
 } = {}) {
 	const root = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
 	const localforageStub = options.vrmStorageGate
@@ -97,6 +100,8 @@ async function loadStores(options: {
 				return {
 					async getItem(key) {
 						const gate = globalThis.__vrmGalleryStorageTest;
+						if (gate && gate.hang) return new Promise(() => {});
+						if (gate && gate.reject) throw gate.reject;
 						if (gate && gate.wait) await gate.wait;
 						if (gate && gate.items && Object.prototype.hasOwnProperty.call(gate.items, key)) return gate.items[key];
 						return null;
@@ -250,6 +255,7 @@ async function loadStores(options: {
 					client?: typeof testClient;
 					goto?: (path: string) => void;
 					setCurrentAnimation?: (url: string) => void;
+					galleryReadyTimeoutMs?: number;
 				}) => BridgeDeps;
 			}
 		).createModUiBridgeDeps({
@@ -258,6 +264,7 @@ async function loadStores(options: {
 			client: testClient,
 			goto: options.goto,
 			setCurrentAnimation: options.setCurrentAnimation,
+			galleryReadyTimeoutMs: options.galleryReadyTimeoutMs,
 		});
 		let closed = false;
 		return {
@@ -764,6 +771,90 @@ test('setModelPreview still does not mark a manual profile edit', async () => {
 			await loaded.close();
 		}
 	} finally {
+		browser.restore();
+	}
+});
+
+function assertBuiltinAvatarsWithoutPreviews(avatars: readonly { id: string; name: string; isCustom: boolean; previewUrl: string | null }[]): void {
+	assert.deepEqual(
+		avatars.map((avatar) => ({ id: avatar.id, name: avatar.name, isCustom: avatar.isCustom, previewUrl: avatar.previewUrl })),
+		[
+			{ id: 'default-sample-b', name: 'Tsuki', isCustom: false, previewUrl: null },
+			{ id: 'default-vita', name: 'Yuki', isCustom: false, previewUrl: null },
+			{ id: 'default-victoria', name: 'Momo', isCustom: false, previewUrl: null },
+		],
+	);
+}
+
+test('settings.catalog still returns built-in avatars when gallery storage rejects', async () => {
+	const browser = installBrowser();
+	(globalThis as { __vrmGalleryStorageTest?: VrmStorageGate }).__vrmGalleryStorageTest = {
+		reject: new Error('vrm storage unavailable'),
+	};
+	try {
+		const loaded = await loadStores({ awaitGallery: false, vrmStorageGate: true });
+		try {
+			const catalogResult = await loaded.deps.settings.catalog('local.profile-manager');
+			assert.equal(catalogResult.status, 'ok');
+			if (catalogResult.status !== 'ok') return;
+			assertBuiltinAvatarsWithoutPreviews(catalogResult.value.avatars);
+			assert.equal(JSON.stringify(catalogResult.value).includes('/models/'), false);
+			assert.equal(JSON.stringify(catalogResult.value).includes('blob:'), false);
+			assert.equal(loaded.vrmGallery.isReady, true);
+		} finally {
+			await loaded.close();
+		}
+	} finally {
+		clearStorageGate();
+		browser.restore();
+	}
+});
+
+test('settings.catalog does not hang when gallery storage never settles', async () => {
+	const browser = installBrowser();
+	(globalThis as { __vrmGalleryStorageTest?: VrmStorageGate }).__vrmGalleryStorageTest = { hang: true };
+	try {
+		const loaded = await loadStores({
+			awaitGallery: false,
+			vrmStorageGate: true,
+			galleryReadyTimeoutMs: 0,
+		});
+		const { deps, vrmGallery, standby } = loaded;
+		try {
+			const modId = 'local.profile-manager';
+			const catalogPromise = Promise.resolve(deps.settings.catalog(modId));
+			const winner = await Promise.race([
+				catalogPromise.then((value) => ({ settled: true as const, value })),
+				new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 1_000)),
+			]);
+			assert.equal(winner.settled, true, 'settings.catalog hung while gallery storage never settled');
+			if (!winner.settled) return;
+			const catalogResult = winner.value;
+			assert.equal(catalogResult.status, 'ok');
+			if (catalogResult.status !== 'ok') return;
+			assertBuiltinAvatarsWithoutPreviews(catalogResult.value.avatars);
+			assert.equal(vrmGallery.isReady, false);
+			const before = standby.snapshot();
+			const events: Array<{ standbyChanged: boolean }> = [];
+			const unsubscribe = deps.settings.subscribe(modId, (_snapshot, change) => {
+				events.push({ standbyChanged: change.standbyChanged });
+			});
+			await vrmGallery.setModelPreview('default-vita', 'data:image/png;base64,AAAA');
+			await flushTurns();
+			assert.ok(events.length > 0, 'a thumbnail that arrives after the catalog deadline must still notify');
+			assert.equal(events.every((event) => event.standbyChanged === false), true);
+			assert.deepEqual(standby.snapshot(), before);
+			const again = await deps.settings.catalog(modId);
+			assert.equal(again.status, 'ok');
+			if (again.status !== 'ok') return;
+			const yuki = again.value.avatars.find((avatar) => avatar.id === 'default-vita');
+			assert.equal(yuki?.previewUrl, 'data:image/png;base64,AAAA');
+			unsubscribe();
+		} finally {
+			await loaded.close();
+		}
+	} finally {
+		clearStorageGate();
 		browser.restore();
 	}
 });

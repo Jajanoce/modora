@@ -5,10 +5,8 @@ export const PROFILE_MAX_EMOTES = 64;
 export const PROFILE_MAX_NAME_LENGTH = 255;
 export const PROFILE_MAX_TEXT_LENGTH = 8192;
 export const PROFILE_MAX_ID_LENGTH = 2048;
-// Built-in VRM meta thumbnails (Tsuki, Yuki, Momo) are 2048×2048 PNGs.
-// imageToDataUrl / embeddedThumbnailToDataUrl emit canvas.toDataURL('image/png').
-// Those data URLs are 2.72–2.99M characters; a weak zlib re-encode of Tsuki is ~3.77M.
-// 8_000_000 accepts that canvas output and still rejects unbounded payloads.
+// Bundled meta thumbnails as data URLs: Tsuki 2,988,558, Momo 2,824,610, Yuki 2,721,778 characters.
+// 8_000_000 accepts those canvas.toDataURL('image/png') outputs and still rejects unbounded payloads.
 export const PROFILE_MAX_PREVIEW_URL_LENGTH = 8_000_000;
 export const PROFILE_MAX_ENTRY_ID_LENGTH = 512;
 export const PROFILE_MAX_MODELS = 512;

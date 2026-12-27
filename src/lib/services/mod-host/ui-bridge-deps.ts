@@ -59,6 +59,27 @@ export interface ModUiBridgeDepsOptions {
 	goto?: (path: string) => void | Promise<void>;
 	/** Play an animation URL. Defaults to `vrmStore.setCurrentAnimation`. */
 	setCurrentAnimation?: (url: string) => void;
+	/** Replaces the gallery-ready deadline. Production uses {@link CATALOG_GALLERY_READY_TIMEOUT_MS}. */
+	galleryReadyTimeoutMs?: number;
+}
+
+/** How long settings.catalog waits for stored previews before answering from memory. */
+export const CATALOG_GALLERY_READY_TIMEOUT_MS = 3_000;
+
+function waitForGalleryReady(timeoutMs: number): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(resolve, timeoutMs);
+		void vrmGalleryStore.whenReady().then(
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+		);
+	});
 }
 
 function playPreview(url: string, path: string, options: ModUiBridgeDepsOptions): void {
@@ -372,9 +393,10 @@ export function createModUiBridgeDeps(options: ModUiBridgeDepsOptions): ModUiBri
 			catalog: async (modId): Promise<ModUiProfileResult<ModUiProfileCatalogs>> => {
 				const permission = await checkProfilePermission(modId);
 				if (permission !== 'ok') return permissionFailure(permission);
-				// Stored previews load after the default models. Character reads the
-				// same store once init finishes; catalog must not answer earlier.
-				await vrmGalleryStore.whenReady();
+				// Stored previews load after the default models. Wait for them, but a
+				// stuck storage read must not hang the catalog; answer with memory and
+				// let a later thumbnail emit settings.changed.
+				await waitForGalleryReady(options.galleryReadyTimeoutMs ?? CATALOG_GALLERY_READY_TIMEOUT_MS);
 				return { status: 'ok', value: profileCatalogs() };
 			},
 			apply: async (modId, input): Promise<ModUiProfileResult<ModUiSettingsSnapshot>> => {
