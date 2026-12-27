@@ -372,6 +372,9 @@ export function createModUiBridgeDeps(options: ModUiBridgeDepsOptions): ModUiBri
 			catalog: async (modId): Promise<ModUiProfileResult<ModUiProfileCatalogs>> => {
 				const permission = await checkProfilePermission(modId);
 				if (permission !== 'ok') return permissionFailure(permission);
+				// Stored previews load after the default models. Character reads the
+				// same store once init finishes; catalog must not answer earlier.
+				await vrmGalleryStore.whenReady();
 				return { status: 'ok', value: profileCatalogs() };
 			},
 			apply: async (modId, input): Promise<ModUiProfileResult<ModUiSettingsSnapshot>> => {
@@ -391,24 +394,31 @@ export function createModUiBridgeDeps(options: ModUiBridgeDepsOptions): ModUiBri
 			},
 			subscribe: (modId, onChange) => {
 				let disposed = false;
-				const unsubscribe = profileStandby.subscribe((change) => {
+				const push = (standbyChanged: boolean) => {
 					if (disposed) return;
 					void checkProfilePermission(modId).then((permission) => {
 						if (disposed || permission !== 'ok') return;
 						try {
 							const snapshot = readProfileSettingsSnapshot(profileSource());
-							onChange(snapshot, {
-								standbyChanged: change.activeChanged || change.standbyChanged,
-							});
+							onChange(snapshot, { standbyChanged });
 						} catch {
 							// A transient store read failure is retried on the next change.
 						}
 					});
+				};
+				const unsubscribeStandby = profileStandby.subscribe((change) => {
+					push(change.activeChanged || change.standbyChanged);
+				});
+				// Thumbnails can finish after init (VrmScene → setModelPreview). The
+				// bridge turns this into settings.changed; it is not a manual edit.
+				const unsubscribePreviews = vrmGalleryStore.subscribePreviews(() => {
+					push(false);
 				});
 				return () => {
 					if (disposed) return;
 					disposed = true;
-					unsubscribe();
+					unsubscribeStandby();
+					unsubscribePreviews();
 				};
 			},
 		},

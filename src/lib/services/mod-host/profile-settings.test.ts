@@ -7,6 +7,7 @@ import {
 } from '../../stores/animation-library-parser.ts';
 import {
 	modHasCompanionProfileCapability,
+	PROFILE_MAX_PREVIEW_URL_LENGTH,
 	profileCatalogIndex,
 	profileSettingsFingerprint,
 	profileTtsIsTextOnly,
@@ -117,6 +118,35 @@ test('avatar shaping exposes only safe avatar fields and safe preview URLs', () 
 	assert.equal(sanitizePreviewUrl('data:image/svg+xml;base64,AAAA'), null);
 	assert.equal(sanitizePreviewUrl('data:image/webp;base64,AAAA'), 'data:image/webp;base64,AAAA');
 	assert.equal(sanitizePreviewUrl('/previews/a.webp'), '/previews/a.webp');
+});
+
+// Bundled Tsuki/Yuki/Momo meta thumbnails are 2048×2048 PNGs. As data URLs they are
+// 2,721,778–2,988,558 characters; a zlib-6 canvas re-encode of Tsuki is ~2,340,062.
+const BUNDLED_THUMBNAIL_DATA_URL_CHARS = 2_988_558;
+
+function canvasThumbnailDataUrl(mime: string, chars = BUNDLED_THUMBNAIL_DATA_URL_CHARS): string {
+	const prefix = `data:${mime};base64,`;
+	const marker = '+/9';
+	const padding = '=';
+	const fillLength = chars - prefix.length - marker.length - padding.length;
+	return `${prefix}${marker}${'A'.repeat(fillLength)}${padding}`;
+}
+
+test('sanitizePreviewUrl keeps canvas thumbnail data URLs Character shows for built-in avatars', () => {
+	for (const mime of ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']) {
+		const url = canvasThumbnailDataUrl(mime);
+		assert.equal(url.length, BUNDLED_THUMBNAIL_DATA_URL_CHARS);
+		assert.equal(
+			sanitizePreviewUrl(url) === url,
+			true,
+			`rejected ${mime} thumbnail data URL length ${url.length}`,
+		);
+	}
+	assert.equal(sanitizePreviewUrl('data:image/png;base64,AAAA'), 'data:image/png;base64,AAAA');
+	assert.equal(sanitizePreviewUrl('data:image/svg+xml;base64,AAAA'), null);
+	assert.equal(sanitizePreviewUrl('blob:http://localhost/preview'), null);
+	assert.equal(sanitizePreviewUrl('javascript:alert(1)'), null);
+	assert.equal(sanitizePreviewUrl(canvasThumbnailDataUrl('image/png', PROFILE_MAX_PREVIEW_URL_LENGTH + 1)), null);
 });
 
 test('TTS provider shaping exposes only safe metadata and never secrets', () => {

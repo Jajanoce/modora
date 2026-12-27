@@ -73,15 +73,48 @@ function installBrowser() {
 	};
 }
 
+type VrmStorageGate = {
+	wait?: Promise<unknown>;
+	items?: Record<string, unknown>;
+};
+
+async function flushTurns(): Promise<void> {
+	for (let i = 0; i < 5; i += 1) {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+}
+
 async function loadStores(options: {
 	goto?: (path: string) => void;
 	setCurrentAnimation?: (url: string) => void;
+	awaitGallery?: boolean;
+	vrmStorageGate?: boolean;
 } = {}) {
 	const root = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
-	const stubs: Record<string, string> = {
-		'$app/environment': 'export const browser = true;',
-		'$app/navigation': 'export function goto() { return Promise.resolve(); }',
-		localforage: `export default {
+	const localforageStub = options.vrmStorageGate
+		? `export default {
+			createInstance() {
+				return {
+					async getItem(key) {
+						const gate = globalThis.__vrmGalleryStorageTest;
+						if (gate && gate.wait) await gate.wait;
+						if (gate && gate.items && Object.prototype.hasOwnProperty.call(gate.items, key)) return gate.items[key];
+						return null;
+					},
+					async setItem(key, value) {
+						const gate = globalThis.__vrmGalleryStorageTest;
+						if (!gate) return;
+						gate.items = gate.items || {};
+						gate.items[key] = value;
+					},
+					async removeItem(key) {
+						const gate = globalThis.__vrmGalleryStorageTest;
+						if (gate && gate.items) delete gate.items[key];
+					},
+				};
+			},
+		};`
+		: `export default {
 			createInstance() {
 				return {
 					async getItem() { return null; },
@@ -89,7 +122,11 @@ async function loadStores(options: {
 					async removeItem() {},
 				};
 			},
-		};`,
+		};`;
+	const stubs: Record<string, string> = {
+		'$app/environment': 'export const browser = true;',
+		'$app/navigation': 'export function goto() { return Promise.resolve(); }',
+		localforage: localforageStub,
 		'character-storage': `import { createDefaultCharacterState } from '/src/lib/engine/character-defaults.ts';
 			export async function getCharacterState() { return createDefaultCharacterState(); }
 			export async function saveCharacterState() { return 1; }
@@ -102,6 +139,8 @@ async function loadStores(options: {
 		server: { middlewareMode: true, hmr: false },
 		appType: 'custom',
 		logLevel: 'error',
+		// localforage is a dependency, so Vite SSR externalizes it and skips the stub.
+		ssr: { noExternal: ['localforage'] },
 		resolve: { alias: [{ find: '$lib', replacement: `${root}/src/lib` }] },
 		optimizeDeps: { noDiscovery: true, entries: [] },
 		plugins: [
@@ -161,7 +200,7 @@ async function loadStores(options: {
 				vrmGalleryStore: VrmGalleryStore;
 			}
 		).vrmGalleryStore;
-		await vrmGallery.whenReady();
+		if (options.awaitGallery !== false) await vrmGallery.whenReady();
 		const settings = (
 			(await server.ssrLoadModule('/src/lib/stores/settings.svelte.ts')) as {
 				settingsStore: SettingsStore;
@@ -593,6 +632,134 @@ test('settings.setStandby persists across a recreated controller and animations.
 			assert.deepEqual(navigated, ['/app']);
 			unsubscribe();
 			assert.equal(standby.snapshot().standby, true);
+		} finally {
+			await loaded.close();
+		}
+	} finally {
+		browser.restore();
+	}
+});
+
+const PREVIEW_KEY_PREFIX = 'model-preview-v2-';
+const BUNDLED_THUMBNAIL_DATA_URL_CHARS = 2_988_558;
+
+function canvasThumbnailDataUrl(mark: string): string {
+	const prefix = 'data:image/png;base64,';
+	const marker = `+/${mark}`;
+	const padding = '=';
+	const fillLength = BUNDLED_THUMBNAIL_DATA_URL_CHARS - prefix.length - marker.length - padding.length;
+	return `${prefix}${marker}${'A'.repeat(fillLength)}${padding}`;
+}
+
+function installStorageGate(items: Record<string, string>): { release: () => void } {
+	let release!: () => void;
+	const wait = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	(globalThis as { __vrmGalleryStorageTest?: VrmStorageGate }).__vrmGalleryStorageTest = { wait, items };
+	return { release };
+}
+
+function clearStorageGate(): void {
+	delete (globalThis as { __vrmGalleryStorageTest?: VrmStorageGate }).__vrmGalleryStorageTest;
+}
+
+test('settings.catalog waits for gallery previews and returns the built-in avatar thumbnails', async () => {
+	const browser = installBrowser();
+	const tsuki = canvasThumbnailDataUrl('A');
+	const yuki = canvasThumbnailDataUrl('B');
+	const momo = canvasThumbnailDataUrl('C');
+	const gate = installStorageGate({
+		[`${PREVIEW_KEY_PREFIX}default-sample-b`]: tsuki,
+		[`${PREVIEW_KEY_PREFIX}default-vita`]: yuki,
+		[`${PREVIEW_KEY_PREFIX}default-victoria`]: momo,
+	});
+	try {
+		const loaded = await loadStores({ awaitGallery: false, vrmStorageGate: true });
+		const { deps, vrmGallery } = loaded;
+		try {
+			const modId = 'local.profile-manager';
+			let settled = false;
+			const pending = Promise.resolve(deps.settings.catalog(modId)).then((value) => {
+				settled = true;
+				return value;
+			});
+			assert.deepEqual(await deps.settings.catalog('local.no-profile'), { status: 'forbidden' });
+			await flushTurns();
+			assert.equal(settled, false, 'settings.catalog resolved before gallery previews finished loading');
+			gate.release();
+			const catalogResult = await pending;
+			await vrmGallery.whenReady();
+			assert.equal(catalogResult.status, 'ok');
+			if (catalogResult.status !== 'ok') return;
+			const byName = new Map(catalogResult.value.avatars.map((avatar) => [avatar.name, avatar]));
+			assert.equal(byName.get('Tsuki')?.previewUrl === tsuki, true, 'Tsuki previewUrl missing');
+			assert.equal(byName.get('Yuki')?.previewUrl === yuki, true, 'Yuki previewUrl missing');
+			assert.equal(byName.get('Momo')?.previewUrl === momo, true, 'Momo previewUrl missing');
+			assert.equal(byName.get('Tsuki')?.id, 'default-sample-b');
+			assert.equal(byName.get('Yuki')?.id, 'default-vita');
+			assert.equal(byName.get('Momo')?.id, 'default-victoria');
+			assert.equal(byName.get('Tsuki')?.isCustom, false);
+			assert.equal(vrmGallery.lookupModel('default-sample-b')?.previewUrl === tsuki, true);
+			assert.equal(vrmGallery.lookupModel('default-vita')?.previewUrl === yuki, true);
+			assert.equal(vrmGallery.lookupModel('default-victoria')?.previewUrl === momo, true);
+			const serialized = JSON.stringify(catalogResult.value);
+			assert.equal(serialized.includes('/models/'), false);
+			assert.equal(serialized.includes('blob:'), false);
+			assert.equal(serialized.includes('AvatarSample_B.vrm'), false);
+		} finally {
+			gate.release();
+			await loaded.close();
+		}
+	} finally {
+		clearStorageGate();
+		browser.restore();
+	}
+});
+
+test('a thumbnail that finishes after gallery init notifies settings without a manual edit', async () => {
+	const browser = installBrowser();
+	try {
+		const loaded = await loadStores();
+		const { deps, vrmGallery, standby } = loaded;
+		try {
+			const modId = 'local.profile-manager';
+			const yuki = canvasThumbnailDataUrl('B');
+			const before = standby.snapshot();
+			const events: Array<{ standbyChanged: boolean }> = [];
+			const unsubscribe = deps.settings.subscribe(modId, (_snapshot, change) => {
+				events.push({ standbyChanged: change.standbyChanged });
+			});
+			await vrmGallery.setModelPreview('default-vita', yuki);
+			await flushTurns();
+			assert.ok(events.length > 0, 'thumbnail completion must notify settings subscribers');
+			assert.equal(events.every((event) => event.standbyChanged === false), true);
+			assert.deepEqual(standby.snapshot(), before);
+			const catalogResult = await deps.settings.catalog(modId);
+			assert.equal(catalogResult.status, 'ok');
+			if (catalogResult.status !== 'ok') return;
+			const yukiAvatar = catalogResult.value.avatars.find((avatar) => avatar.name === 'Yuki');
+			assert.equal(yukiAvatar?.previewUrl === yuki, true, 'Yuki previewUrl missing after thumbnail finished');
+			assert.equal(vrmGallery.lookupModel('default-vita')?.previewUrl === yuki, true);
+			unsubscribe();
+		} finally {
+			await loaded.close();
+		}
+	} finally {
+		browser.restore();
+	}
+});
+
+test('setModelPreview still does not mark a manual profile edit', async () => {
+	const browser = installBrowser();
+	try {
+		const loaded = await loadStores();
+		const { vrmGallery, standby } = loaded;
+		try {
+			const before = standby.snapshot();
+			await vrmGallery.setModelPreview('default-sample-b', 'data:image/png;base64,AAAA');
+			assert.equal(vrmGallery.lookupModel('default-sample-b')?.previewUrl, 'data:image/png;base64,AAAA');
+			assert.deepEqual(standby.snapshot(), before);
 		} finally {
 			await loaded.close();
 		}
