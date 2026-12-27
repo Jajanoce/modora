@@ -2,8 +2,20 @@ import { browser } from '$app/environment';
 import { STORAGE_INVENTORY } from '$lib/db/storage-inventory';
 import type { ModuleDefinition, ModuleState, ModuleMetadata, ModuleWithState } from '$lib/types/module';
 import { withModuleDefaults, type ModuleSettings } from '$lib/services/modules/settings';
+import { profileStandby } from './profile-standby';
 
 const STORAGE_PREFIX = STORAGE_INVENTORY.localStorageModulePrefix;
+
+function speechControlledSettingsChanged(
+	previous: Record<string, unknown>,
+	next: Record<string, unknown>
+): boolean {
+	return (
+		previous.activeProvider !== next.activeProvider
+		|| previous.activeModel !== next.activeModel
+		|| previous.activeVoiceId !== next.activeVoiceId
+	);
+}
 
 function createModulesStore() {
 	let registry = $state<Map<string, ModuleDefinition>>(new Map());
@@ -137,6 +149,7 @@ function createModulesStore() {
 
 		if (!currentState || !definition) return;
 
+		const previousSettings = { ...(currentState.settings ?? {}) };
 		const merged = withModuleDefaults(moduleId, settings);
 		const newState: ModuleState = {
 			...currentState,
@@ -147,6 +160,9 @@ function createModulesStore() {
 		moduleStates.set(moduleId, newState);
 		moduleStates = new Map(moduleStates);
 		saveModuleState(moduleId);
+		if (moduleId === 'speech' && speechControlledSettingsChanged(previousSettings, merged)) {
+			profileStandby.recordManualEdit('tts');
+		}
 
 		// Notify module of settings change
 		if (definition.onSettingsChange) {
@@ -178,6 +194,7 @@ function createModulesStore() {
 				await definition.onDisable();
 			}
 
+			const previousEnabled = currentState.enabled;
 			moduleStates.set(moduleId, {
 				...currentState,
 				enabled,
@@ -185,6 +202,9 @@ function createModulesStore() {
 			});
 			moduleStates = new Map(moduleStates);
 			saveModuleState(moduleId);
+			if (moduleId === 'speech' && previousEnabled !== enabled) {
+				profileStandby.recordManualEdit('tts');
+			}
 		} catch (e) {
 			moduleStates.set(moduleId, {
 				...currentState,

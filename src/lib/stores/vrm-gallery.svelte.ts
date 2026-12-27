@@ -4,6 +4,7 @@ import localforage from 'localforage';
 import { isTauri } from '$lib/services/platform/platform';
 import { createTempVrmStoreIntegration } from '$lib/utils/temp-vrm-store';
 import { isQuotaError, STORAGE_FULL_MESSAGE } from '$lib/services/storage/quota';
+import { profileStandby } from './profile-standby';
 
 export interface VrmModel {
 	id: string;
@@ -237,8 +238,10 @@ function createVrmGalleryStore() {
 	async function setActiveModel(id: string) {
 		const model = models.find((m) => m.id === id);
 		if (model) {
+			const changed = activeModelId !== id;
 			activeModelId = id;
 			modelUrl = model.url;
+			if (changed) profileStandby.recordManualEdit('avatar');
 			await saveToStorage();
 			broadcastModelChange();
 		}

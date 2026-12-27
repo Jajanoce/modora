@@ -19,6 +19,8 @@
 	let loadError = $state('');
 	let iframe = $state.raw<HTMLIFrameElement | null>(null);
 	let frameKey = $state(0);
+	let frameFailed = $state(false);
+	let loadToken = 0;
 
 	const mod = $derived(snapshot?.mods.find((item) => item.id === modId) ?? null);
 	const frameSrc = $derived.by(() => {
@@ -38,17 +40,34 @@
 		return '';
 	});
 
+	async function loadHost() {
+		const token = ++loadToken;
+		loading = true;
+		loadError = '';
+		const result = await client.list();
+		if (token !== loadToken) return;
+		if (result.status === 'ok') snapshot = result.value;
+		else if (result.status === 'error') loadError = m[modHostErrorMessageKey(result.code)]();
+		else loadError = 'The Mod Host is unavailable.';
+		loading = false;
+	}
+
+	function reloadFrame() {
+		frameFailed = false;
+		frameKey += 1;
+	}
+
+	async function reloadFallback() {
+		if (frameSrc) {
+			reloadFrame();
+			return;
+		}
+		await loadHost();
+	}
+
 	onMount(() => {
-		let cancelled = false;
-		void (async () => {
-			const result = await client.list();
-			if (cancelled) return;
-			if (result.status === 'ok') snapshot = result.value;
-			else if (result.status === 'error') loadError = m[modHostErrorMessageKey(result.code)]();
-			else loadError = 'The Mod Host is unavailable.';
-			loading = false;
-		})();
-		return () => { cancelled = true; };
+		void loadHost();
+		return () => { loadToken += 1; };
 	});
 
 	$effect(() => {
@@ -58,7 +77,7 @@
 			getFrameWindow: () => iframe?.contentWindow ?? null,
 			deps: createModUiBridgeDeps({
 				close: () => { void goto(modsHref); },
-				reload: () => { frameKey += 1; },
+				reload: reloadFrame,
 			}),
 		});
 		return () => bridge.dispose();
@@ -74,21 +93,31 @@
 		{:else if !loading && modId}
 			<span class="mod-bar-title">{modId}</span>
 		{/if}
-		<button type="button" class="z-btn z-btn--small mod-bar-reload" disabled={!frameSrc}
-			onclick={() => { frameKey += 1; }}>Reload</button>
 	</header>
 	{#if loading}
 		<p class="mod-state" role="status">{m.mod_host_screen_loading()}</p>
-	{:else if frameSrc}
+	{:else if frameSrc && !frameFailed}
 		{@const src = frameSrc}
 		{@const title = `${mod?.id ?? modId} screen`}
 		{#key frameKey}
-			<iframe class="mod-frame" bind:this={iframe} {src} {title} sandbox="allow-scripts"></iframe>
+			<iframe
+				class="mod-frame"
+				bind:this={iframe}
+				{src}
+				{title}
+				sandbox="allow-scripts"
+				onerror={() => { frameFailed = true; }}
+			></iframe>
 		{/key}
 	{:else}
 		<div class="mod-state" role="status">
-			<p>{stateMessage}</p>
-			<a class="z-btn z-btn--small" href={modsHref}>Back to Mods</a>
+			<p>{frameFailed ? 'The screen could not be loaded.' : stateMessage}</p>
+			<div class="mod-state-actions">
+				<button type="button" class="z-btn z-btn--small" onclick={() => { void reloadFallback(); }}>
+					{m.mod_host_screen_reload()}
+				</button>
+				<a class="z-btn z-btn--small" href={modsHref}>Back to Mods</a>
+			</div>
 		</div>
 	{/if}
 </div>
@@ -99,8 +128,8 @@
 		background: var(--color-bg); color: var(--ink);
 	}
 	.mod-view-bar {
-		flex: none; display: flex; align-items: center; gap: 12px; min-height: 40px;
-		padding: 4px 12px; border-bottom: 1px solid var(--hairline); background: var(--l1);
+		flex: none; display: flex; align-items: center; gap: 12px; min-height: 52px;
+		padding: 10px 28px; border-bottom: 1px solid var(--hairline); background: var(--l1);
 	}
 	.mod-bar-back { flex: none; text-decoration: none; }
 	.mod-bar-title {
@@ -112,7 +141,6 @@
 		color: var(--ink-2); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .1em;
 		text-transform: uppercase; white-space: nowrap;
 	}
-	.mod-bar-reload { flex: none; margin-left: auto; }
 	.mod-frame {
 		flex: 1 1 auto; display: block; width: 100%; height: 100%; min-height: 0;
 		margin: 0; padding: 0; border: 0; box-shadow: none; background: transparent;
@@ -122,5 +150,6 @@
 		gap: 12px; margin: 0; padding: 24px; text-align: center; color: var(--ink-2);
 	}
 	.mod-state p { margin: 0; }
+	.mod-state-actions { display: flex; align-items: center; gap: 8px; }
 	.mod-state .z-btn { text-decoration: none; }
 </style>

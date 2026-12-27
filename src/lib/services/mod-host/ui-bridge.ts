@@ -4,11 +4,19 @@
 // opaque `"null"` origin. Only messages whose `source` is the currently
 // mounted iframe's `contentWindow` and whose `origin` is exactly `"null"` are
 // accepted. The bridge exposes a fixed whitelist (records.*, companion.*,
-// theme.get, catalog.*, ui.close, ui.reload) and never forwards a raw invoke.
-// Every record/companion request is bound to the bridge's own `modId`; params
-// carrying `id` or any undeclared key are rejected.
+// theme.get, catalog.*, settings.*, ui.close, ui.reload) and never forwards a
+// raw invoke. Every record/companion/settings request is bound to the bridge's
+// own `modId`; params carrying `id` or any undeclared key are rejected.
 import type { ModHostResult } from './client.ts';
 import { mapModHostError } from './errors.ts';
+import {
+	sanitizeProfileCatalogs,
+	sanitizeSettingsSnapshot,
+	type ModUiProfileCatalogs,
+	type ModUiProfileResult,
+	type ModUiSettingsSnapshot,
+} from './profile-settings.ts';
+import { sanitizeStandbyState, type ModUiStandbyState } from './profile-standby.ts';
 import type { CompanionRoles, CompanionView, CompanionWarning, RecordWrite, ScreenView } from './types.ts';
 
 // The protocol identifier is a fixed protocol name, not a storage key. It is
@@ -116,6 +124,23 @@ export interface ModUiBridgeDeps {
 		animations(): Promise<readonly ModUiCatalogEntry[]> | readonly ModUiCatalogEntry[];
 		poses(): Promise<readonly ModUiCatalogEntry[]> | readonly ModUiCatalogEntry[];
 	};
+	settings: {
+		get(modId: string): Promise<ModUiProfileResult<ModUiSettingsSnapshot>> | ModUiProfileResult<ModUiSettingsSnapshot>;
+		catalog(
+			modId: string,
+		): Promise<ModUiProfileResult<ModUiProfileCatalogs>> | ModUiProfileResult<ModUiProfileCatalogs>;
+		apply(
+			modId: string,
+			input: unknown,
+		): Promise<ModUiProfileResult<ModUiSettingsSnapshot>> | ModUiProfileResult<ModUiSettingsSnapshot>;
+		standby(
+			modId: string,
+		): Promise<ModUiProfileResult<ModUiStandbyState>> | ModUiProfileResult<ModUiStandbyState>;
+		subscribe(
+			modId: string,
+			onChange: (snapshot: ModUiSettingsSnapshot, change: { standbyChanged: boolean }) => void,
+		): () => void;
+	};
 	theme: {
 		read(): ModUiTheme;
 		subscribe(onChange: () => void): () => void;
@@ -154,6 +179,10 @@ type Method =
 	| 'catalog.avatars'
 	| 'catalog.animations'
 	| 'catalog.poses'
+	| 'settings.get'
+	| 'settings.catalog'
+	| 'settings.apply'
+	| 'settings.standby'
 	| 'ui.close'
 	| 'ui.reload';
 
@@ -177,6 +206,10 @@ type Request =
 	| { method: 'catalog.avatars' }
 	| { method: 'catalog.animations' }
 	| { method: 'catalog.poses' }
+	| { method: 'settings.get' }
+	| { method: 'settings.catalog' }
+	| { method: 'settings.apply'; input: PlainRecord }
+	| { method: 'settings.standby' }
 	| { method: 'ui.close' }
 	| { method: 'ui.reload' };
 
@@ -199,6 +232,10 @@ const METHODS = new Set<Method>([
 	'catalog.avatars',
 	'catalog.animations',
 	'catalog.poses',
+	'settings.get',
+	'settings.catalog',
+	'settings.apply',
+	'settings.standby',
 	'ui.close',
 	'ui.reload',
 ]);
@@ -210,6 +247,9 @@ const NO_PARAM_METHODS = new Set<Method>([
 	'catalog.avatars',
 	'catalog.animations',
 	'catalog.poses',
+	'settings.get',
+	'settings.catalog',
+	'settings.standby',
 	'ui.close',
 	'ui.reload',
 ]);
@@ -221,13 +261,17 @@ const TOKEN_NAME = /^--[A-Za-z0-9-]+$/;
 // Bridge-owned errors: E_ENVELOPE (malformed request), E_METHOD (unknown
 // method), E_PARAMS (invalid params), E_TAKEOVER (companion.apply takeover is
 // Settings-only), E_OWNER (companion.clear refused because another mod owns
-// the projection), E_UNAVAILABLE and E_INTERNAL.
+// the projection), E_PERMISSION (the mod lacks the companion.profile
+// capability), E_PROFILE_INVALID (clear settings validation error),
+// E_UNAVAILABLE and E_INTERNAL.
 const MESSAGES = {
 	E_ENVELOPE: 'Malformed request envelope',
 	E_METHOD: 'Unknown bridge method',
 	E_PARAMS: 'Invalid method parameters',
 	E_TAKEOVER: 'Companion takeover is only available from Mod Host settings',
 	E_OWNER: 'Companion projection is owned by another mod',
+	E_PERMISSION: 'Companion profile permission is required',
+	E_PROFILE_INVALID: 'Invalid profile settings',
 	E_INTERNAL: 'Bridge request failed',
 	E_UNAVAILABLE: 'Mod Host is unavailable',
 	HOST_REJECTED: 'Mod Host rejected the request',
@@ -320,6 +364,11 @@ function parseRequestParams(method: Method, raw: unknown): Request | null {
 		const { screenId, expectedRevision, recordId } = raw;
 		if (!isBoundedString(screenId) || !isRevision(expectedRevision) || !isBoundedString(recordId)) return null;
 		return { method, screenId, expectedRevision, recordId };
+	}
+
+	if (method === 'settings.apply') {
+		if (!isPlainRecord(raw)) return null;
+		return { method, input: raw };
 	}
 
 	if (method === 'companion.apply') {
@@ -467,6 +516,32 @@ function companionViewOutcome(result: unknown, modId: string): Outcome {
 	return outcomeFromResult(result);
 }
 
+function profileOutcome<T>(result: ModUiProfileResult<T>, sanitize?: (value: unknown) => T | null): Outcome {
+	if (!isPlainRecord(result) || typeof result.status !== 'string') {
+		return { ok: false, code: 'E_INTERNAL', message: MESSAGES.E_INTERNAL };
+	}
+	if (result.status === 'ok') {
+		const value = sanitize ? sanitize(result.value) : (result.value as T);
+		return value === null || value === undefined
+			? { ok: false, code: 'E_INTERNAL', message: MESSAGES.E_INTERNAL }
+			: { ok: true, result: value };
+	}
+	if (result.status === 'invalid') {
+		const message =
+			typeof result.message === 'string' && result.message.length > 0 && result.message.length <= 4096
+				? result.message
+				: MESSAGES.E_PROFILE_INVALID;
+		return { ok: false, code: 'E_PROFILE_INVALID', message };
+	}
+	if (result.status === 'forbidden') {
+		return { ok: false, code: 'E_PERMISSION', message: MESSAGES.E_PERMISSION };
+	}
+	if (result.status === 'unavailable') {
+		return { ok: false, code: 'E_UNAVAILABLE', message: MESSAGES.E_UNAVAILABLE };
+	}
+	return { ok: false, code: 'E_INTERNAL', message: MESSAGES.E_INTERNAL };
+}
+
 function readSanitizedTheme(deps: ModUiBridgeDeps): ModUiTheme | null {
 	try {
 		return sanitizeTheme(deps.theme.read());
@@ -489,6 +564,7 @@ export function createModUiBridge(options: ModUiBridgeOptions): ModUiBridge {
 
 	let disposed = false;
 	let unsubscribeTheme: (() => void) | null = null;
+	let unsubscribeSettings: (() => void) | null = null;
 
 	const getFrame = (): ModUiFrameWindow | null => {
 		try {
@@ -633,6 +709,21 @@ export function createModUiBridge(options: ModUiBridgeOptions): ModUiBridge {
 				case 'catalog.poses':
 					outcome = catalogOutcome(await deps.catalogs.poses());
 					break;
+				case 'settings.get':
+					outcome = profileOutcome(await deps.settings.get(modId), sanitizeSettingsSnapshot);
+					break;
+				case 'settings.catalog':
+					outcome = profileOutcome(await deps.settings.catalog(modId), sanitizeProfileCatalogs);
+					break;
+				case 'settings.apply':
+					outcome = profileOutcome(
+						await deps.settings.apply(modId, request.input),
+						sanitizeSettingsSnapshot,
+					);
+					break;
+				case 'settings.standby':
+					outcome = profileOutcome(await deps.settings.standby(modId), sanitizeStandbyState);
+					break;
 				case 'ui.close':
 					outcome = { ok: true, result: null };
 					sideEffect = () => deps.ui.close();
@@ -677,6 +768,31 @@ export function createModUiBridge(options: ModUiBridgeOptions): ModUiBridge {
 		});
 	};
 
+	const pushSettings = (
+		snapshot: ModUiSettingsSnapshot,
+		change: { standbyChanged: boolean },
+	) => {
+		if (disposed) return;
+		const frame = getFrame();
+		if (!frame) return;
+		const clean = sanitizeSettingsSnapshot(snapshot);
+		if (clean === null) return;
+		postToFrame(frame, {
+			protocol: MOD_UI_PROTOCOL,
+			version: MOD_UI_VERSION,
+			event: 'settings.changed',
+			data: clean,
+		});
+		if (change?.standbyChanged) {
+			postToFrame(frame, {
+				protocol: MOD_UI_PROTOCOL,
+				version: MOD_UI_VERSION,
+				event: 'standby.changed',
+				data: clean.standby,
+			});
+		}
+	};
+
 	target?.addEventListener('message', handleMessage);
 	try {
 		const unsubscribe = deps.theme.subscribe(pushTheme);
@@ -684,15 +800,24 @@ export function createModUiBridge(options: ModUiBridgeOptions): ModUiBridge {
 	} catch {
 		// A missing theme source must not prevent the bridge from starting.
 	}
+	try {
+		const unsubscribe = deps.settings?.subscribe(modId, pushSettings);
+		if (typeof unsubscribe === 'function') unsubscribeSettings = unsubscribe;
+	} catch {
+		// A missing settings source must not prevent the bridge from starting.
+	}
 
 	return {
 		dispose() {
 			if (disposed) return;
 			disposed = true;
 			target?.removeEventListener('message', handleMessage);
-			const unsubscribe = unsubscribeTheme;
+			const unsubscribeThemeCurrent = unsubscribeTheme;
+			const unsubscribeSettingsCurrent = unsubscribeSettings;
 			unsubscribeTheme = null;
-			if (unsubscribe) {
+			unsubscribeSettings = null;
+			for (const unsubscribe of [unsubscribeThemeCurrent, unsubscribeSettingsCurrent]) {
+				if (!unsubscribe) continue;
 				try {
 					unsubscribe();
 				} catch {

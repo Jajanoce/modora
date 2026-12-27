@@ -10,6 +10,12 @@ import {
 	type ModUiTheme,
 } from './ui-bridge.ts';
 import type { CompanionView, ScreenView } from './types.ts';
+import type {
+	ModUiProfileCatalogs,
+	ModUiProfileSettings,
+	ModUiSettingsSnapshot,
+} from './profile-settings.ts';
+import type { ModUiStandbyState } from './profile-standby.ts';
 
 const MOD_ID = 'fixture.ui';
 const OTHER_MOD = 'other.ui';
@@ -37,6 +43,54 @@ const companionView: CompanionView = {
 	owner: MOD_ID,
 	provenance: 'local',
 	status: { applied: true, pending: null },
+};
+
+const profileSettingsInput: ModUiProfileSettings = {
+	companionName: 'Aki',
+	personality: 'Calm',
+	systemPrompt: 'Custom',
+	avatarId: 'default-vita',
+	tts: { providerId: 'omnivoice', model: 'omnivoice', voiceId: 'alloy' },
+	animations: { idlePool: ['idle_1'], thinkingId: null, enabledEmotes: ['vrma_01'] },
+};
+
+const profileStandby: ModUiStandbyState = {
+	active: true,
+	standby: false,
+	manualOverride: false,
+	revision: 2,
+	updatedAt: 100,
+};
+
+const profileSnapshot: ModUiSettingsSnapshot = {
+	currentSettings: { ...profileSettingsInput, defaultSystemPrompt: 'Default Aki' },
+	standby: profileStandby,
+};
+
+const profileCatalogs: ModUiProfileCatalogs = {
+	avatars: [
+		{ id: 'default-vita', name: 'Yuki', isCustom: false, previewUrl: 'data:image/png;base64,AAAA' },
+	],
+	ttsProviders: [
+		{
+			id: 'omnivoice',
+			label: 'OmniVoice',
+			configured: true,
+			models: [{ id: 'omnivoice', label: 'OmniVoice' }],
+			defaultModel: 'omnivoice',
+		},
+	],
+	animations: {
+		idleCandidates: [
+			{ id: 'idle_1', name: 'Idle 1', kind: 'idle', isCustom: false, description: 'Built-in idle loop', enabled: false },
+		],
+		thinkingOptions: [
+			{ id: 'idle_1', name: 'Idle 1', kind: 'idle', isCustom: false, description: 'Built-in idle loop', enabled: false },
+		],
+		emotes: [
+			{ id: 'vrma_01', name: 'Show Full Body', kind: 'emote', isCustom: false, description: 'Pose', enabled: true },
+		],
+	},
 };
 
 interface Frame {
@@ -82,6 +136,10 @@ function createHarness() {
 		['catalog.avatars', []],
 		['catalog.animations', []],
 		['catalog.poses', []],
+		['settings.get', { status: 'ok', value: profileSnapshot }],
+		['settings.catalog', { status: 'ok', value: profileCatalogs }],
+		['settings.apply', { status: 'ok', value: profileSnapshot }],
+		['settings.standby', { status: 'ok', value: profileStandby }],
 	]);
 
 	function makeFrame(): Frame {
@@ -101,6 +159,11 @@ function createHarness() {
 	let themeListener: (() => void) | null = null;
 	let themeUnsubscribed = 0;
 	let themeReads = 0;
+	let settingsListener:
+		| ((snapshot: ModUiSettingsSnapshot, change: { standbyChanged: boolean }) => void)
+		| null = null;
+	let settingsSubscribed = 0;
+	let settingsUnsubscribed = 0;
 	let uiCloseCalls = 0;
 	let uiReloadCalls = 0;
 	let closeSentAtCall = -1;
@@ -135,6 +198,20 @@ function createHarness() {
 			avatars: () => invoke('catalog.avatars', []),
 			animations: () => invoke('catalog.animations', []),
 			poses: () => invoke('catalog.poses', []),
+		},
+		settings: {
+			get: (modId) => invoke('settings.get', [modId]),
+			catalog: (modId) => invoke('settings.catalog', [modId]),
+			apply: (modId, input) => invoke('settings.apply', [modId, input]),
+			standby: (modId) => invoke('settings.standby', [modId]),
+			subscribe: (modId, onChange) => {
+				settingsSubscribed++;
+				settingsListener = onChange;
+				return () => {
+					settingsUnsubscribed++;
+					if (settingsListener === onChange) settingsListener = null;
+				};
+			},
 		},
 		theme: {
 			read: () => {
@@ -212,6 +289,13 @@ function createHarness() {
 		listenerCount: () => listeners.size,
 		themeUnsubscribed: () => themeUnsubscribed,
 		themeReads: () => themeReads,
+		settingsListener: () => settingsListener,
+		settingsSubscribed: () => settingsSubscribed,
+		settingsUnsubscribed: () => settingsUnsubscribed,
+		triggerSettings: (
+			snapshot: ModUiSettingsSnapshot = profileSnapshot,
+			change = { standbyChanged: false },
+		) => settingsListener?.(snapshot, change),
 		uiCloseCalls: () => uiCloseCalls,
 		uiReloadCalls: () => uiReloadCalls,
 		closeSentAtCall: () => closeSentAtCall,
@@ -862,4 +946,253 @@ test('mod-host errors and throws are mapped without leaking internal details', a
 		ok: false,
 		error: { code: 'E_INTERNAL', message: 'Bridge request failed' },
 	});
+});
+
+test('settings.* methods map to the deps scoped to the bridge modId and sanitize results', async () => {
+	const h = createHarness();
+	assert.equal(h.settingsSubscribed(), 1);
+
+	h.dispatch(envelope('settings.get', undefined, 'settings-get'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), { name: 'settings.get', args: [MOD_ID] });
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'settings-get',
+		ok: true,
+		result: profileSnapshot,
+	});
+
+	h.setOutcome('settings.catalog', {
+		status: 'ok',
+		value: {
+			...profileCatalogs,
+			avatars: [
+				{
+					...profileCatalogs.avatars[0],
+					previewUrl: 'blob:unsafe',
+					url: '/models/secret.vrm',
+				},
+			],
+			ttsProviders: [
+				{
+					...profileCatalogs.ttsProviders[0],
+					apiKey: 'sk-secret',
+					baseUrl: 'https://user:password@secret.invalid/v1',
+					models: [{ ...profileCatalogs.ttsProviders[0]?.models[0], apiKey: 'model-secret' }],
+				},
+			],
+			secret: 'top-secret',
+		},
+	});
+	h.dispatch(envelope('settings.catalog', undefined, 'settings-catalog'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), { name: 'settings.catalog', args: [MOD_ID] });
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'settings-catalog',
+		ok: true,
+		result: {
+			...profileCatalogs,
+			avatars: [{ ...profileCatalogs.avatars[0], previewUrl: null }],
+		},
+	});
+	const catalogSerialized = JSON.stringify(h.sent.at(-1)?.message);
+	for (const forbidden of ['sk-secret', 'password', 'model-secret', 'top-secret', 'secret.vrm', 'apiKey', 'baseUrl']) {
+		assert.ok(!catalogSerialized.includes(forbidden), `leaked ${forbidden}`);
+	}
+
+	h.dispatch(envelope('settings.standby', undefined, 'settings-standby'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), { name: 'settings.standby', args: [MOD_ID] });
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'settings-standby',
+		ok: true,
+		result: profileStandby,
+	});
+
+	h.dispatch(envelope('settings.apply', profileSettingsInput, 'settings-apply'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), {
+		name: 'settings.apply',
+		args: [MOD_ID, profileSettingsInput],
+	});
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'settings-apply',
+		ok: true,
+		result: profileSnapshot,
+	});
+
+	for (const [method, params, id] of [
+		['settings.get', { extra: true }, 'settings-get-bad'],
+		['settings.catalog', [], 'settings-catalog-bad'],
+		['settings.standby', { id: OTHER_MOD }, 'settings-standby-bad'],
+		['settings.apply', [], 'settings-apply-array'],
+		['settings.apply', null, 'settings-apply-null'],
+		['settings.apply', 'profile', 'settings-apply-string'],
+	] as const) {
+		h.dispatch(envelope(method, params, id));
+		await h.settle();
+		assert.deepEqual(h.sent.at(-1)?.message, {
+			protocol: MOD_UI_PROTOCOL,
+			version: MOD_UI_VERSION,
+			id,
+			ok: false,
+			error: { code: 'E_PARAMS', message: 'Invalid method parameters' },
+		},
+		method);
+	}
+});
+
+test('settings.* map forbidden, invalid, unavailable and thrown dependency outcomes', async () => {
+	const h = createHarness();
+	const expectations: Array<[method: string, outcome: unknown, id: string, error: unknown]> = [
+		[
+			'settings.get',
+			{ status: 'forbidden' },
+			'permission',
+			{ code: 'E_PERMISSION', message: 'Companion profile permission is required' },
+		],
+		[
+			'settings.apply',
+			{ status: 'invalid', message: 'Unknown avatar id: ghost-avatar' },
+			'invalid',
+			{ code: 'E_PROFILE_INVALID', message: 'Unknown avatar id: ghost-avatar' },
+		],
+		[
+			'settings.catalog',
+			{ status: 'unavailable' },
+			'unavailable',
+			{ code: 'E_UNAVAILABLE', message: 'Mod Host is unavailable' },
+		],
+	];
+	for (const [method, outcome, id, error] of expectations) {
+		h.setOutcome(method, outcome);
+		h.dispatch(
+			envelope(method, method === 'settings.apply' ? profileSettingsInput : undefined, id),
+		);
+		await h.settle();
+		assert.deepEqual(
+			h.sent.at(-1)?.message,
+			{ protocol: MOD_UI_PROTOCOL, version: MOD_UI_VERSION, id, ok: false, error },
+			method,
+		);
+	}
+
+	h.setOutcome('settings.standby', new Error('secret /home/private/path'));
+	h.dispatch(envelope('settings.standby', undefined, 'throw'));
+	await h.settle();
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'throw',
+		ok: false,
+		error: { code: 'E_INTERNAL', message: 'Bridge request failed' },
+	});
+	assert.ok(!JSON.stringify(h.sent.at(-1)?.message).includes('secret'));
+	assert.ok(!JSON.stringify(h.sent.at(-1)?.message).includes('/home/private/path'));
+});
+
+test('settings subscription pushes sanitized settings.changed and standby.changed events to the current frame', async () => {
+	const h = createHarness();
+	assert.ok(h.settingsListener());
+
+	h.sent.length = 0;
+	h.triggerSettings(profileSnapshot, { standbyChanged: false });
+	await h.settle();
+	assert.deepEqual(h.sent, [
+		{
+			frame: h.getFrame(),
+			targetOrigin: '*',
+			message: {
+				protocol: MOD_UI_PROTOCOL,
+				version: MOD_UI_VERSION,
+				event: 'settings.changed',
+				data: profileSnapshot,
+			},
+		},
+	]);
+
+	h.sent.length = 0;
+	const standbyAfterManual: ModUiStandbyState = {
+		active: false,
+		standby: true,
+		manualOverride: true,
+		revision: 4,
+		updatedAt: 200,
+	};
+	const snapshotAfterManual: ModUiSettingsSnapshot = {
+		currentSettings: { ...profileSnapshot.currentSettings, companionName: 'Edited' },
+		standby: standbyAfterManual,
+	};
+	h.triggerSettings(snapshotAfterManual, { standbyChanged: true });
+	await h.settle();
+	assert.deepEqual(h.sent, [
+		{
+			frame: h.getFrame(),
+			targetOrigin: '*',
+			message: {
+				protocol: MOD_UI_PROTOCOL,
+				version: MOD_UI_VERSION,
+				event: 'settings.changed',
+				data: snapshotAfterManual,
+			},
+		},
+		{
+			frame: h.getFrame(),
+			targetOrigin: '*',
+			message: {
+				protocol: MOD_UI_PROTOCOL,
+				version: MOD_UI_VERSION,
+				event: 'standby.changed',
+				data: standbyAfterManual,
+			},
+		},
+	]);
+
+	h.sent.length = 0;
+	h.setOutcome('settings.get', {
+		status: 'ok',
+		value: {
+			currentSettings: {
+				...profileSnapshot.currentSettings,
+				secret: 'leaked',
+			},
+			standby: { ...profileStandby, fingerprint: 'leaked', extra: 'leaked' },
+			extra: 'leaked',
+		},
+	});
+	h.dispatch(envelope('settings.get', undefined, 'sanitize-get'));
+	await h.settle();
+	const getSerialized = JSON.stringify(h.sent.at(-1)?.message);
+	assert.ok(!getSerialized.includes('leaked'));
+
+	const nextFrame = h.makeFrame();
+	h.sent.length = 0;
+	h.setFrame(nextFrame);
+	h.triggerSettings(profileSnapshot, { standbyChanged: true });
+	await h.settle();
+	assert.equal(h.sent.length, 2);
+	assert.ok(h.sent.every((entry) => entry.frame === nextFrame));
+
+	h.sent.length = 0;
+	h.setFrame(null);
+	h.triggerSettings(profileSnapshot, { standbyChanged: true });
+	await h.settle();
+	assert.equal(h.sent.length, 0);
+
+	const capturedListener = h.settingsListener();
+	assert.ok(capturedListener);
+	h.bridge.dispose();
+	assert.equal(h.settingsUnsubscribed(), 1);
+	assert.equal(h.settingsListener(), null);
+	h.setFrame(h.makeFrame());
+	capturedListener(profileSnapshot, { standbyChanged: true });
+	await h.settle();
+	assert.equal(h.sent.length, 0);
 });

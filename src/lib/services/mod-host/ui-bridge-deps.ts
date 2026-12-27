@@ -2,16 +2,41 @@
 // Mod Host client wrappers, local stores/catalogs, the app color mode and
 // computed SEÑAL / V3 tokens. Kept outside ui-bridge.ts so the bridge core has
 // no Svelte/store imports and stays directly testable under Node.
-import { resolveCompanionAnimations, resolveCompanionThinking } from '../animation-projection.ts';
-import { loadPoseManifest } from '../poses.ts';
-import { loadDynamicVoiceCatalog, voiceCatalogForProvider } from '../tts/companion-voice.ts';
+import { defaultSystemRules } from '$lib/ai/prompt-builder';
+import { TTS_PROVIDERS } from '$lib/services/providers/registry';
 import { animationLibraryStore } from '$lib/stores/animation-library.svelte';
+import { BUILTIN_IDLES } from '$lib/stores/animation-library-parser';
+import { characterStore } from '$lib/stores/character.svelte';
 import { modulesStore } from '$lib/stores/modules.svelte';
+import { profileStandby } from '$lib/stores/profile-standby';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { vrmGalleryStore } from '$lib/stores/vrm-gallery.svelte';
 import { getColorMode, type ColorMode } from '$lib/utils/color-mode';
+import { resolveCompanionAnimations, resolveCompanionThinking } from '../animation-projection.ts';
+import { loadPoseManifest } from '../poses.ts';
+import { loadDynamicVoiceCatalog, voiceCatalogForProvider } from '../tts/companion-voice.ts';
 import { createModHostClient } from './client.ts';
 import { companionApply, companionClear } from './screens.ts';
+import {
+	modHasCompanionProfileCapability,
+	profileTtsIsTextOnly,
+	shapeAnimationCatalog,
+	shapeAvatarCatalog,
+	shapeCurrentSettings,
+	shapeTtsProviderCatalog,
+	type ModUiCurrentSettings,
+	type ModUiProfileCatalogs,
+	type ModUiProfileResult,
+	type ModUiProfileSettings,
+	type ModUiSettingsSnapshot,
+} from './profile-settings.ts';
+import type { ModUiStandbyState } from './profile-standby.ts';
+import type { ProfileSettingsSource } from './profile-settings-service.ts';
+import {
+	applyProfileSettings,
+	readProfileSettingsSnapshot,
+	readProfileStandbyState,
+} from './profile-settings-service.ts';
 import {
 	MOD_UI_THEME_TOKENS,
 	type ModUiBridgeDeps,
@@ -25,6 +50,8 @@ export interface ModUiBridgeDepsOptions {
 	close: () => void;
 	/** Reload the current iframe. */
 	reload: () => void;
+	/** Optional injected Mod Host client (tests); defaults to the real client. */
+	client?: ReturnType<typeof createModHostClient>;
 }
 
 function readPreference(): ModUiColorPreference {
@@ -168,8 +195,122 @@ async function posesCatalog(): Promise<ModUiCatalogEntry[]> {
 	return manifest.map((pose) => ({ id: pose.id, label: pose.name, available: true }));
 }
 
-export function createModUiBridgeDeps({ close, reload }: ModUiBridgeDepsOptions): ModUiBridgeDeps {
-	const client = createModHostClient();
+function currentProfileSettings(): ModUiCurrentSettings {
+	const character = characterStore.state;
+	const speech = modulesStore.getModuleSettings('speech');
+	const entries = animationLibraryStore.entries;
+	const idleCandidates = animationLibraryStore.idleCandidates;
+	const idleCandidateIds = new Set(idleCandidates.map((entry) => entry.id));
+	const selectedIdle = animationLibraryStore.base.idlePool.filter((id) => idleCandidateIds.has(id));
+	const fallbackIdle = BUILTIN_IDLES.map((entry) => entry.id);
+	const baseThinkingId = animationLibraryStore.base.thinkingId;
+	const thinkingId =
+		baseThinkingId !== null && entries.some((entry) => entry.id === baseThinkingId)
+			? baseThinkingId
+			: null;
+	const enabledEmotes = entries
+		.filter((entry) => (entry.kind === 'emote' || entry.kind === 'custom') && entry.llmEnabled)
+		.map((entry) => entry.id);
+	return shapeCurrentSettings({
+		companionName: character.name,
+		personality: character.systemPrompt,
+		systemPrompt: character.customSystemPrompt ?? '',
+		defaultSystemPrompt: defaultSystemRules(characterStore.appMode, character.name || null),
+		avatarId: vrmGalleryStore.activeModelId ?? vrmGalleryStore.getActiveModel()?.id ?? '',
+		tts: {
+			providerId: speech.activeProvider,
+			model: speech.activeModel ?? '',
+			voiceId: speech.activeVoiceId ?? '',
+		},
+		animations: {
+			idlePool: selectedIdle.length > 0 ? selectedIdle : fallbackIdle,
+			thinkingId,
+			enabledEmotes,
+		},
+	});
+}
+
+function profileCatalogs(): ModUiProfileCatalogs {
+	const avatars = shapeAvatarCatalog(
+		vrmGalleryStore.models.map((model) => ({
+			id: model.id,
+			name: model.name,
+			isDefault: model.isDefault,
+			previewUrl: model.previewUrl ?? null,
+		}))
+	);
+	const ttsProviders = shapeTtsProviderCatalog(TTS_PROVIDERS, {
+		isConfigured: (providerId) => {
+			const provider = TTS_PROVIDERS.find((candidate) => candidate.id === providerId);
+			if (!provider) return false;
+			if (provider.isLocal || !provider.requiresApiKey) return true;
+			return Boolean(settingsStore.getProviderConfig(providerId).apiKey?.trim());
+		},
+		cachedModels: (providerId) => settingsStore.getCachedModels(providerId),
+	});
+	const animations = shapeAnimationCatalog(animationLibraryStore.entries);
+	return { avatars, ttsProviders, animations };
+}
+
+async function writeProfileSettings(settings: ModUiProfileSettings): Promise<void> {
+	characterStore.updatePersona({
+		name: settings.companionName,
+		systemPrompt: settings.personality,
+		customSystemPrompt: settings.systemPrompt,
+	});
+	await vrmGalleryStore.setActiveModel(settings.avatarId);
+	const speech = modulesStore.getModuleSettings('speech');
+	await modulesStore.setModuleSettings('speech', {
+		...speech,
+		activeProvider: settings.tts.providerId,
+		activeModel: settings.tts.model,
+		activeVoiceId: settings.tts.voiceId,
+	});
+	await modulesStore.setModuleEnabled('speech', !profileTtsIsTextOnly(settings.tts));
+	animationLibraryStore.applyProfileSettings(settings.animations);
+}
+
+function profileSource(): ProfileSettingsSource {
+	return {
+		readCatalogs: profileCatalogs,
+		readCurrentSettings: currentProfileSettings,
+		writeProfile: writeProfileSettings,
+		standby: profileStandby,
+	};
+}
+
+type ProfilePermission = 'ok' | 'forbidden' | 'unavailable';
+
+function createProfilePermission(client: ReturnType<typeof createModHostClient>) {
+	const cache = new Map<string, Promise<ProfilePermission>>();
+	return (modId: string): Promise<ProfilePermission> => {
+		let pending = cache.get(modId);
+		if (!pending) {
+			pending = client
+				.list()
+				.then((result): ProfilePermission => {
+					if (result.status === 'unavailable' || result.status === 'error') return 'unavailable';
+					const mod = result.value.mods.find((item) => item.id === modId);
+					return mod && modHasCompanionProfileCapability(mod.capabilities) ? 'ok' : 'forbidden';
+				})
+				.catch((): ProfilePermission => 'unavailable');
+			cache.set(modId, pending);
+		}
+		return pending;
+	};
+}
+
+function permissionFailure(permission: Exclude<ProfilePermission, 'ok'>): ModUiProfileResult<never> {
+	return permission === 'forbidden' ? { status: 'forbidden' } : { status: 'unavailable' };
+}
+
+export function createModUiBridgeDeps({
+	close,
+	reload,
+	client: injectedClient,
+}: ModUiBridgeDepsOptions): ModUiBridgeDeps {
+	const client = injectedClient ?? createModHostClient();
+	const checkProfilePermission = createProfilePermission(client);
 	return {
 		records: {
 			load: (modId, screenId) => client.screenLoad(modId, screenId),
@@ -201,6 +342,50 @@ export function createModUiBridgeDeps({ close, reload }: ModUiBridgeDepsOptions)
 			avatars: avatarsCatalog,
 			animations: animationsCatalog,
 			poses: posesCatalog,
+		},
+		settings: {
+			get: async (modId): Promise<ModUiProfileResult<ModUiSettingsSnapshot>> => {
+				const permission = await checkProfilePermission(modId);
+				if (permission !== 'ok') return permissionFailure(permission);
+				return { status: 'ok', value: readProfileSettingsSnapshot(profileSource()) };
+			},
+			catalog: async (modId): Promise<ModUiProfileResult<ModUiProfileCatalogs>> => {
+				const permission = await checkProfilePermission(modId);
+				if (permission !== 'ok') return permissionFailure(permission);
+				return { status: 'ok', value: profileCatalogs() };
+			},
+			apply: async (modId, input): Promise<ModUiProfileResult<ModUiSettingsSnapshot>> => {
+				const permission = await checkProfilePermission(modId);
+				if (permission !== 'ok') return permissionFailure(permission);
+				return applyProfileSettings(input, profileSource());
+			},
+			standby: async (modId): Promise<ModUiProfileResult<ModUiStandbyState>> => {
+				const permission = await checkProfilePermission(modId);
+				if (permission !== 'ok') return permissionFailure(permission);
+				return { status: 'ok', value: readProfileStandbyState(profileSource()) };
+			},
+			subscribe: (modId, onChange) => {
+				let disposed = false;
+				const unsubscribe = profileStandby.subscribe((change) => {
+					if (disposed) return;
+					void checkProfilePermission(modId).then((permission) => {
+						if (disposed || permission !== 'ok') return;
+						try {
+							const snapshot = readProfileSettingsSnapshot(profileSource());
+							onChange(snapshot, {
+								standbyChanged: change.activeChanged || change.standbyChanged,
+							});
+						} catch {
+							// A transient store read failure is retried on the next change.
+						}
+					});
+				});
+				return () => {
+					if (disposed) return;
+					disposed = true;
+					unsubscribe();
+				};
+			},
 		},
 		theme: {
 			read: readTheme,

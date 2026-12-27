@@ -106,8 +106,8 @@ const FRAME_DOCUMENT = `<!doctype html>
 </body>
 </html>`;
 
-async function stubHost(page: Page) {
-	await page.addInitScript(({ mods, customScreen, legacyScreen }) => {
+async function stubHost(page: Page, options: { failFirstList?: boolean } = {}) {
+	await page.addInitScript(({ mods, customScreen, legacyScreen, failFirstList }) => {
 		// Chromium cannot route the custom `modora-mod://` scheme in a regular
 		// browser page. Emulate the Windows user agent so the documented WebView2
 		// `http://modora-mod.localhost/...` form is produced and can be intercepted
@@ -117,6 +117,7 @@ async function stubHost(page: Page) {
 			get: () => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
 		});
 		const stub: HostStub = { calls: [], requests: [] };
+		let listAttempts = 0;
 		Object.assign(window, {
 			hostStub: stub,
 			isTauri: true,
@@ -128,6 +129,8 @@ async function stubHost(page: Page) {
 						stub.requests.push([command, args]);
 					}
 					if (command === 'mod_host_list') {
+						listAttempts += 1;
+						if (failFirstList && listAttempts === 1) throw 'E_STORAGE';
 						return structuredClone({
 							revision: 4,
 							bubble: { owner: null, mode: 'show-normal' },
@@ -144,7 +147,7 @@ async function stubHost(page: Page) {
 				},
 			},
 		});
-	}, { mods: MODS, customScreen: CUSTOM_SCREEN, legacyScreen: LEGACY_SCREEN });
+	}, { mods: MODS, customScreen: CUSTOM_SCREEN, legacyScreen: LEGACY_SCREEN, failFirstList: options.failFirstList ?? false });
 }
 
 async function enableMods(page: Page) {
@@ -195,11 +198,28 @@ test('Settings / Mods opens a clean full-screen v5 screen with a typed postMessa
 	await expect(page.locator('header')).toHaveCount(1);
 	await expect(page.locator('.settings-topbar')).toHaveCount(0);
 	await expect(page.locator('.sidebar')).toHaveCount(0);
+	await expect(bar.locator('.mod-bar-reload')).toHaveCount(0);
+	await expect(bar.getByRole('button')).toHaveCount(0);
+	const barStyle = await bar.evaluate((element) => {
+		const style = getComputedStyle(element);
+		return {
+			minHeight: style.minHeight,
+			paddingTop: style.paddingTop,
+			paddingRight: style.paddingRight,
+			paddingBottom: style.paddingBottom,
+			paddingLeft: style.paddingLeft,
+		};
+	});
+	expect(barStyle).toEqual({
+		minHeight: '52px',
+		paddingTop: '10px',
+		paddingRight: '28px',
+		paddingBottom: '10px',
+		paddingLeft: '28px',
+	});
 	await expect(bar.getByRole('link', { name: /Mods/ })).toHaveAttribute('href', '/app/settings/mods');
 	await expect(bar.getByRole('heading', { name: 'local.custom-ui', exact: true })).toBeVisible();
 	await expect(bar.getByText('v2.1.0', { exact: true })).toBeVisible();
-	const reload = bar.getByRole('button', { name: 'Reload', exact: true });
-	await expect(reload).toBeVisible();
 
 	const iframe = page.locator('iframe[sandbox="allow-scripts"]');
 	await expect(iframe).toBeVisible();
@@ -272,9 +292,19 @@ test('Settings / Mods opens a clean full-screen v5 screen with a typed postMessa
 	await page.waitForTimeout(120);
 	expect(await page.evaluate(() => (window as unknown as { spoofResponses: unknown[] }).spoofResponses)).toEqual([]);
 
-	await reload.click();
+	await frame.locator('body').evaluate(() => {
+		parent.postMessage(
+			{ protocol: 'modora-mod-ui', version: 1, id: 'reload-1', method: 'ui.reload' },
+			'*',
+		);
+	});
 	await expect.poll(() => frameRequests.length).toBe(2);
+	expect(frameRequests).toEqual([
+		'http://modora-mod.localhost/local.custom-ui/2.1.0/index.html',
+		'http://modora-mod.localhost/local.custom-ui/2.1.0/index.html',
+	]);
 	await expect(frame.locator('#response-1')).toContainText('"ok":true');
+	await expect(frame.locator('#response-2')).toContainText('"ok":true');
 
 	await bar.getByRole('link', { name: /Mods/ }).click();
 	await expect(page).toHaveURL(/\/app\/settings\/mods$/);
@@ -298,7 +328,72 @@ test('the dedicated screen route shows clear states and a way back for unavailab
 		const back = page.getByRole('link', { name: 'Back to Mods', exact: true });
 		await expect(back).toBeVisible();
 		await expect(back).toHaveAttribute('href', '/app/settings/mods');
+		const fallback = page.locator('.mod-state').getByRole('button', { name: 'Reload screen', exact: true });
+		await expect(fallback).toBeVisible();
 	}
 	await page.getByRole('link', { name: 'Back to Mods', exact: true }).click();
 	await expect(page).toHaveURL(/\/app\/settings\/mods$/);
+});
+
+test('a screen load failure keeps a fallback reload control that retries the host and mounts the iframe', async ({ page }) => {
+	await stubHost(page, { failFirstList: true });
+	const frameRequests: string[] = [];
+	await page.route('http://modora-mod.localhost/**', async (route) => {
+		const url = route.request().url();
+		frameRequests.push(url);
+		if (url === 'http://modora-mod.localhost/local.custom-ui/2.1.0/index.html') {
+			await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: FRAME_DOCUMENT });
+		} else {
+			await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+		}
+	});
+	await openApp(page);
+	const response = await page.goto('/app/settings/mods/local.custom-ui');
+	expect(response?.status()).toBe(200);
+	await waitForHydration(page);
+	const state = page.locator('.mod-state');
+	await expect(state).toBeVisible();
+	await expect(state.getByText('The Mod Host could not access its storage.', { exact: true })).toBeVisible();
+	const fallback = state.getByRole('button', { name: 'Reload screen', exact: true });
+	await expect(fallback).toBeVisible();
+	await expect(page.locator('iframe')).toHaveCount(0);
+	const before = (await hostRequests(page)).filter(([command]) => command === 'mod_host_list').length;
+	await fallback.click();
+	const iframe = page.locator('iframe[sandbox="allow-scripts"]');
+	await expect(iframe).toBeVisible();
+	await expect.poll(() => frameRequests.length).toBe(1);
+	expect(frameRequests).toEqual(['http://modora-mod.localhost/local.custom-ui/2.1.0/index.html']);
+	const after = (await hostRequests(page)).filter(([command]) => command === 'mod_host_list').length;
+	expect(after).toBe(before + 1);
+});
+
+test('a failed iframe shows a fallback reload control that remounts the screen', async ({ page }) => {
+	await stubHost(page);
+	const frameRequests: string[] = [];
+	await page.route('http://modora-mod.localhost/**', async (route) => {
+		const url = route.request().url();
+		frameRequests.push(url);
+		if (url === 'http://modora-mod.localhost/local.custom-ui/2.1.0/index.html') {
+			await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: FRAME_DOCUMENT });
+		} else {
+			await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+		}
+	});
+	await openApp(page);
+	await page.goto('/app/settings/mods/local.custom-ui');
+	await waitForHydration(page);
+	const iframe = page.locator('iframe[sandbox="allow-scripts"]');
+	await expect(iframe).toBeVisible();
+	await expect.poll(() => frameRequests.length).toBe(1);
+	await iframe.dispatchEvent('error');
+	const state = page.locator('.mod-state');
+	await expect(state).toBeVisible();
+	await expect(state.getByText('The screen could not be loaded.', { exact: true })).toBeVisible();
+	const fallback = state.getByRole('button', { name: 'Reload screen', exact: true });
+	await expect(fallback).toBeVisible();
+	await expect(page.locator('iframe')).toHaveCount(0);
+	await fallback.click();
+	await expect(page.locator('iframe[sandbox="allow-scripts"]')).toBeVisible();
+	await expect.poll(() => frameRequests.length).toBe(2);
+	await expect(page.locator('.mod-state')).toHaveCount(0);
 });
