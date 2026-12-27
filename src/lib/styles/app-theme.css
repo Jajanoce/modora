@@ -177,6 +177,7 @@ html.dark:has(.app, .overlay-app) {
 	--check-edge: var(--ink-2);
 	--sh-stamp: drop-shadow(3px 3px 0 var(--plate));
 	--bubble-seam: transparent;
+	--z-shadow: var(--plate);
 }
 
 html:not(.dark):has(.app, .overlay-app) {

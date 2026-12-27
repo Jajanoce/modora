@@ -19,7 +19,7 @@ const palette = [
 	['--color-text-muted', '#55524B', '#A8A59B'],
 	['--color-line', 'RGBA(22,22,21,.16)', 'RGBA(236,234,228,.09)'],
 	['--z-ink', '#161615', '#CFCBC2'],
-	['--z-shadow', '#161615', '#0A0A09'],
+	['--z-shadow', '#161615', '#3A3933'],
 	['--color-key-signal-edge', '#A82D04', '#A82D04'],
 	['--color-action', '#161615', '#ECEAE4'],
 	['--color-on-action', '#FFFFFF', '#2A2A27'],

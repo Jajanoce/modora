@@ -28,10 +28,18 @@ const sections = [
 ] as const;
 
 type Mode = 'day' | 'night';
-type AuditReport = {
-	failures: string[];
-	counts: { buttons: number; primary: number; cards: number; switches: number; inputs: number };
+type AuditCounts = {
+	buttons: number;
+	primary: number;
+	cards: number;
+	switches: number;
+	offSwitches: number;
+	inputs: number;
+	stamps: number;
+	toggles: number;
+	companionButtons: number;
 };
+type AuditReport = { failures: string[]; counts: AuditCounts };
 
 async function installHost(page: Page) {
 	await page.route('**/api/mcp/tools', (route) => route.fulfill({ json: { tools: [], errors: [] } }));
@@ -69,8 +77,15 @@ async function revealDetails(page: Page, open: boolean) {
 async function audit(page: Page, mode: Mode): Promise<AuditReport> {
 	return page.evaluate(({ mode, minContrast, daySeam, nightSeam, dayEdge }) => {
 		const failures: string[] = [];
-		const counts = { buttons: 0, primary: 0, cards: 0, switches: 0, inputs: 0 };
-		const cards = '.z-card, .section, .memory-graph, .modal, .mod-card, .pkg-card, .flat-card, .advanced-card, .model-card, .server-card, .tool-card, .form-card, .speech-bubble, .board-card';
+		const counts = { buttons: 0, primary: 0, cards: 0, switches: 0, offSwitches: 0, inputs: 0, stamps: 0, toggles: 0, companionButtons: 0 };
+		const cards = '.z-card, .section, .memory-graph, .modal, .mod-card, .pkg-card, .flat-card, .advanced-card, .model-card, .server-card, .tool-card, .form-card, .speech-bubble, .board-card, .privacy-notice';
+		const probes = document.createElement('div');
+		probes.dataset.h6Probe = 'true';
+		probes.className = 'z-settings-detail';
+		probes.style.cssText = 'position:fixed;left:8px;top:8px;z-index:5;display:flex;gap:8px;';
+		probes.innerHTML = '<button class="z-chip" type="button">chip</button><label class="pool-option"><input type="checkbox" checked>pool</label><button class="ui-tab" type="button" data-state="active">Tab</button><div class="segmented-control"><button type="button" aria-pressed="true">Seg</button></div>';
+		document.body.append(probes);
+		const probed = (el: Element) => !!el.closest('[data-h6-probe]');
 		const buttonBorders = '.btn-primary, .btn-secondary, .z-btn';
 		const probe = document.createElement('span');
 		probe.style.color = 'var(--z-ink)';
@@ -148,6 +163,11 @@ async function audit(page: Page, mode: Mode): Promise<AuditReport> {
 			return parts;
 		};
 		const hasSeam = (value: string, seam: string) => [...value.matchAll(/rgba?\([^)]+\)/g)].some((match) => same(match[0], seam) && (parse(match[0])?.a ?? 0) > 0);
+		const realShadow = (value: string) => layers(value).some((layer) => {
+			const color = layer.match(/rgba?\([^)]+\)/)?.[0];
+			if (color && (parse(color)?.a ?? 1) === 0) return false;
+			return (layer.match(/-?\d+px/g) ?? []).some((offset) => Number.parseFloat(offset) !== 0);
+		});
 		const insetTop = (value: string) => layers(value).some((layer) => /inset/.test(layer) && /(?:^|\s)0px 1px 0px 0px(?:\s|$)/.test(layer));
 		const shadowText = (el: Element) => {
 			const style = getComputedStyle(el);
@@ -217,12 +237,12 @@ async function audit(page: Page, mode: Mode): Promise<AuditReport> {
 			}
 		}
 		const shadowed = new Set<Element>();
-		for (const el of document.querySelectorAll(`${cards}, button, [role="button"], .z-stamp, .z-stamp__shadow`)) {
+		for (const el of document.querySelectorAll(`${cards}, button, [role="button"], .z-stamp, .z-stamp__shadow, .z-chip, .pool-option, .ui-tab, .toolbar-icon, .mic-btn, .split-btn, .input-wrapper, .mood-symbol, .stage-name`)) {
 			if (!visible(el) || shadowed.has(el)) continue;
 			shadowed.add(el);
-			if (el.matches(cards)) counts.cards += 1;
+			if (el.matches(cards) && !probed(el)) counts.cards += 1;
 			const shadow = shadowText(el);
-			const hasShadow = shadow.box !== 'none' || /drop-shadow/.test(shadow.filter);
+			const hasShadow = realShadow(shadow.box) || /drop-shadow\(/.test(shadow.filter);
 			if (!hasShadow) continue;
 			if (mode === 'day' && !hasSeam(shadow.text, daySeam)) failures.push(`${labelOf(el)} Day shadow missing --seam ${daySeam}: ${shadow.text}`);
 			if (mode === 'night' && (hasSeam(shadow.text, nightSeam) || insetTop(shadow.box))) {
@@ -238,9 +258,24 @@ async function audit(page: Page, mode: Mode): Promise<AuditReport> {
 			}
 		}
 		for (const el of document.querySelectorAll('.ui-switch, input.settings-toggle')) {
-			if (el instanceof HTMLElement && visible(el)) measureSwitch(el);
+			if (!(el instanceof HTMLElement) || !visible(el) || probed(el)) continue;
+			if (el.matches('input.settings-toggle')) counts.toggles += 1;
+			const off = el instanceof HTMLInputElement ? !el.checked : el.getAttribute('data-state') !== 'checked' && el.getAttribute('aria-checked') !== 'true';
+			if (off) counts.offSwitches += 1;
+			measureSwitch(el);
+		}
+		for (const el of document.querySelectorAll('.z-stamp__shadow')) {
+			if (!visible(el) || probed(el)) continue;
+			counts.stamps += 1;
+			const filter = getComputedStyle(el).filter;
+			if (mode === 'day' && !hasSeam(filter, daySeam)) failures.push(`${labelOf(el)} Day stamp filter missing --seam ${daySeam}: ${filter}`);
+			if (mode === 'night' && hasSeam(filter, nightSeam)) failures.push(`${labelOf(el)} Night stamp filter has --seam ${nightSeam}: ${filter}`);
+		}
+		for (const el of document.querySelectorAll('.toolbar-icon, .mic-btn, .split-btn')) {
+			if (visible(el) && !probed(el)) counts.companionButtons += 1;
 		}
 		freeze.remove();
+		probes.remove();
 		return { failures, counts };
 	}, { mode, minContrast: MIN_SWITCH_CONTRAST, daySeam: DAY_SEAM, nightSeam: NIGHT_SEAM, dayEdge: DAY_EDGE });
 }
@@ -276,7 +311,7 @@ for (const mode of ['day', 'night'] as const) {
 		await installHost(page);
 		await openApp(page);
 		await expect(page.locator('html')).toHaveClass(mode === 'night' ? /dark/ : /^(?!.*\bdark\b)/);
-		const totals = { buttons: 0, primary: 0, cards: 0, switches: 0, inputs: 0 };
+		const totals = { buttons: 0, primary: 0, cards: 0, switches: 0, offSwitches: 0, inputs: 0, stamps: 0, toggles: 0, companionButtons: 0 };
 		const failures: string[] = [];
 		const surfaces = [{ id: 'companion', ordinal: '', path: '/app', heading: '', shot: null }, ...sections];
 		for (const surface of surfaces) {
@@ -285,10 +320,22 @@ for (const mode of ['day', 'night'] as const) {
 			if (surface.heading) await expect(page.getByRole('heading', { name: surface.heading, exact: true })).toBeVisible();
 			else await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
 			if (surface.id === 'mods') await expect(page.getByRole('heading', { name: 'local.custom-ui', exact: true })).toBeVisible();
+			if (surface.id === 'companion') await seedBotBubble(page, mode);
 			await revealDetails(page, true);
 			const report = await audit(page, mode);
 			for (const failure of report.failures) failures.push(`${mode} ${surface.path}: ${failure}`);
 			for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += report.counts[key];
+			if (surface.id === 'mods') {
+				expect(report.counts.stamps, 'Mods stamps').toBeGreaterThanOrEqual(1);
+				expect(report.counts.toggles, 'Mods settings toggles').toBeGreaterThanOrEqual(1);
+				expect(report.counts.cards, 'Mods cards').toBeGreaterThanOrEqual(1);
+			}
+			if (surface.id === 'animations') expect(report.counts.primary, 'Animations primary').toBeGreaterThanOrEqual(1);
+			if (surface.id === 'display' || surface.id === 'llm-model' || surface.id === 'tts') {
+				expect(report.counts.switches, `${surface.id} switches`).toBeGreaterThanOrEqual(1);
+				expect(report.counts.offSwitches, `${surface.id} OFF switches`).toBeGreaterThanOrEqual(1);
+			}
+			if (surface.id === 'companion') expect(report.counts.companionButtons, 'Companion toolbar/composer buttons').toBeGreaterThanOrEqual(1);
 			if (surface.shot) {
 				if (surface.id !== 'mods') await revealDetails(page, false);
 				await shoot(page, `${surface.shot}-${mode}`);
@@ -302,3 +349,65 @@ for (const mode of ['day', 'night'] as const) {
 		expect(failures, failures.join('\n')).toEqual([]);
 	});
 }
+
+async function seedBotBubble(page: Page, mode: Mode) {
+	await page.evaluate(async () => {
+		const displayPath = '/src/lib/stores/display.svelte.ts';
+		const { displayStore } = await import(/* @vite-ignore */ displayPath);
+		displayStore.setChatDisplayMode('sidebar');
+		const chatPath = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ chatPath);
+		chatStore.addMessage('assistant', 'H6 seam check.');
+	});
+	const seam = page.locator('.z-chat-bubble--modora .z-bubble-seam').first();
+	await expect(seam).toBeVisible();
+	const colors = await seam.evaluate((el) => {
+		const bubble = el.closest('.z-chat-bubble--modora')!;
+		const layer = getComputedStyle(el);
+		const frame = getComputedStyle(bubble);
+		return {
+			background: layer.backgroundColor,
+			bubble: `${frame.backgroundColor} ${frame.borderTopColor} ${frame.boxShadow} ${frame.filter} ${layer.backgroundColor}`
+		};
+	});
+	if (mode === 'night') {
+		expect(colors.background).toBe('rgba(0, 0, 0, 0)');
+		expect(colors.bubble).not.toContain(NIGHT_SEAM);
+	} else expect(colors.background).toBe(DAY_SEAM);
+}
+
+test('H6 Day and Night relief tokens isolate', async ({ page }) => {
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await page.goto('/app/settings/display');
+	await waitForHydration(page);
+	const tokens = await page.evaluate(() => {
+		const read = () => {
+			const probe = document.createElement('div');
+			probe.style.cssText = 'box-shadow: var(--sh-btn); border-top: 1px solid var(--primary-edge);';
+			const card = document.createElement('div');
+			card.style.boxShadow = 'var(--sh-card)';
+			document.body.append(probe, card);
+			const value = {
+				btn: getComputedStyle(probe).boxShadow,
+				card: getComputedStyle(card).boxShadow,
+				edge: getComputedStyle(probe).borderTopColor
+			};
+			probe.remove();
+			card.remove();
+			return value;
+		};
+		const day = read();
+		document.documentElement.classList.add('dark');
+		const night = read();
+		document.documentElement.classList.remove('dark');
+		return { day, night, restored: read() };
+	});
+	expect(tokens.restored).toEqual(tokens.day);
+	expect(tokens.night.btn).not.toBe(tokens.day.btn);
+	expect(tokens.night.card).not.toBe(tokens.day.card);
+	expect(tokens.night.edge).not.toBe(tokens.day.edge);
+	for (const shadow of [tokens.night.btn, tokens.night.card]) {
+		expect(shadow).not.toContain(NIGHT_SEAM);
+		expect(shadow).not.toContain(DAY_SEAM);
+	}
+});

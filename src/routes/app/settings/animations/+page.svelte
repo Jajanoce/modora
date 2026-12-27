@@ -166,10 +166,10 @@
 	.animations-page.z-settings-detail :global(.anim-head .anim-name) { height: 32px; max-width: 240px; padding: 0 11px; font: 600 13px/1.4 var(--font-ui); }
 	.animations-page.z-settings-detail :global(.anim-row textarea.settings-field) { min-height: 58px; padding: 10px 11px; font: 400 13px/1.5 var(--font-ui); }
 	.animations-page.z-settings-detail :global(.ui-switch) { flex-basis: 44px; width: 44px; height: 24px; padding: 0; }
-	.animations-page.z-settings-detail :global(.ui-switch::before) { top: 0; height: 24px; border: 1px solid var(--in-edge); background: var(--l3); box-shadow: var(--sh-btn); transition: background .12s ease, border-color .12s ease; }
-	.animations-page.z-settings-detail :global(.ui-switch[data-state='checked']::before) { border-color: var(--act-edge); background: var(--signal); }
-	.animations-page.z-settings-detail :global(.ui-switch-thumb) { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border: 0; background: var(--ink-2); box-shadow: none; z-index: 1; transition: left .15s ease, background .15s ease; }
-	.animations-page.z-settings-detail :global(.ui-switch-thumb[data-state='checked']) { left: 23px; background: var(--color-on-signal); transform: none; }
+	.animations-page.z-settings-detail :global(.ui-switch::before) { top: 0; height: 24px; border: 1px solid var(--switch-edge); background: var(--switch-track); box-shadow: var(--sh-btn); transition: background .12s ease, border-color .12s ease; }
+	.animations-page.z-settings-detail :global(.ui-switch[data-state='checked']::before) { border-color: var(--switch-on-edge); background: var(--switch-on-track); }
+	.animations-page.z-settings-detail :global(.ui-switch-thumb) { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border: 0; background: var(--switch-thumb); box-shadow: none; z-index: 1; transition: left .15s ease, background .15s ease; }
+	.animations-page.z-settings-detail :global(.ui-switch-thumb[data-state='checked']) { left: 23px; background: var(--switch-on-thumb); transform: none; }
 	.animations-page.z-settings-detail :global(.ui-switch:disabled) { opacity: 1; cursor: not-allowed; }
 	@media (prefers-reduced-motion: reduce) {
 		.animations-page.z-settings-detail :global(.ui-switch::before), .animations-page.z-settings-detail :global(.ui-switch-thumb) { transition: none; }
