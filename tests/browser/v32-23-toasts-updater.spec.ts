@@ -7,12 +7,12 @@ const themes = {
 	day: {
 		scheme: 'light', dark: false, l2: 'rgb(255, 255, 255)', l4: 'rgb(228, 225, 216)', edge: 'rgb(22, 22, 21)',
 		ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', danger: 'rgb(217, 56, 41)', signal: 'rgb(255, 90, 31)',
-		shadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
+		shadow: 'rgb(184, 179, 164) 3px 3px 0px 0px'
 	},
 	night: {
 		scheme: 'dark', dark: true, l2: 'rgb(42, 42, 39)', l4: 'rgb(69, 68, 63)', edge: 'rgb(60, 59, 54)',
 		ink: 'rgb(236, 234, 228)', ink2: 'rgb(168, 165, 155)', danger: 'rgb(217, 56, 41)', signal: 'rgb(255, 90, 31)',
-		shadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px'
+		shadow: 'rgb(58, 57, 51) 3px 3px 0px 0px'
 	}
 } as const;
 const css = async (locator: Locator, entries: Array<[string, string | RegExp]>) => {

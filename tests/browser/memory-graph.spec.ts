@@ -298,7 +298,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(firstPill).toHaveCSS('background-color', l3);
 		await expect(firstPill).toHaveCSS('border-top-width', '1px');
 		await expect(firstPill).toHaveCSS('border-top-color', edge);
-		await expect(firstPill).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
+		await expect(firstPill).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px`);
 		await expect(firstPill).toHaveCSS('color', ink);
 		await expect(firstPill.locator('.category-dot')).toHaveCSS('opacity', '1');
 

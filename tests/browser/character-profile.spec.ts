@@ -359,7 +359,7 @@ test('T9p Character controls use the V3 field, gallery and segmented recipes', a
 	await expect(gallery.getByRole('button', { name: 'Add Custom', exact: true })).toHaveCount(1);
 	const active = gallery.locator('.model-card[aria-pressed="true"]');
 	await expect(active).toHaveCSS('border-top-color', 'rgb(22, 22, 21)');
-	await expect(active).toHaveCSS('box-shadow', / 2px 2px 0px 0px, .* 3px 3px 0px 0px/);
+	await expect(active).toHaveCSS('box-shadow', /^rgb\([^)]+\) 2px 2px 0px 0px$/);
 	await expect(active.locator('.model-preview')).toHaveCSS('background-color', 'rgb(237, 235, 229)');
 
 	const personality = page.getByRole('textbox', { name: 'Core personality', exact: true });
@@ -393,7 +393,7 @@ test('T9p Character controls use the V3 field, gallery and segmented recipes', a
 	await expect(selected).toHaveCSS('background-color', 'rgb(236, 234, 228)');
 	await expect(selected).toHaveCSS('color', 'rgb(42, 42, 39)');
 	await expect(active).toHaveCSS('border-top-color', 'rgb(255, 90, 31)');
-	await expect(active).toHaveCSS('box-shadow', /rgb\(58, 57, 51\) 2px 2px 0px 0px, rgb\(10, 10, 9\) 3px 3px 0px 0px/);
+	await expect(active).toHaveCSS('box-shadow', /^rgb\(58, 57, 51\) 2px 2px 0px 0px$/);
 	await expect(active.locator('.model-preview')).toHaveCSS('background-color', 'rgb(31, 31, 29)');
 });
 

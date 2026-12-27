@@ -118,7 +118,7 @@ html :is(.z-settings-services, .z-settings-detail) .settings-field:is(.error, [a
 	html:has(:is(.z-settings-services, .z-settings-detail) .dropdown-trigger[data-state='open']) .dropdown-content,
 	html:has(:is(.z-settings-services, .z-settings-detail) .model-dropdown-trigger[data-state='open']) .model-dropdown-content
 ) {
-	border: var(--z-stroke-width) solid var(--z-ink);
+	border: 1px solid var(--in-edge);
 	border-radius: var(--z-radius);
 	background: var(--z-paper);
 	backdrop-filter: none;
@@ -388,9 +388,13 @@ html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:disabled { o
    Consumers provide accessible names, localized labels, values, and all event wiring. */
 .z-field__input,
 .z-num,
-.z-chip,
+.z-chip {
+	border: 1px solid var(--in-edge);
+	border-radius: var(--z-radius);
+	color: var(--color-text);
+}
 .z-card {
-	border: var(--z-stroke-width) solid var(--z-ink);
+	border: var(--z-stroke-width) solid var(--btn-edge);
 	border-radius: var(--z-radius);
 	color: var(--color-text);
 }

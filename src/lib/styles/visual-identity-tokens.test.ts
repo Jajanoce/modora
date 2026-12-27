@@ -207,11 +207,12 @@ test('chat bubbles share a neutral paper frame; only the user modifier paints si
 		background: 'transparent', 'border-color': 'transparent', 'box-shadow': 'none' });
 });
 
-test('fields, numbers, chips and numbered cards have their own square ink frames', () => {
+test('fields, numbers, chips and numbered cards use softened edges instead of hard ink', () => {
 	recipe('.z-btn', { border: '1px solid var(--btn-edge)', 'border-radius': 'var(--z-radius)' });
-	for (const selector of ['.z-field__input', '.z-num', '.z-chip', '.z-card']) {
-		recipe(selector, { border: 'var(--z-stroke-width) solid var(--z-ink)', 'border-radius': 'var(--z-radius)' });
+	for (const selector of ['.z-field__input', '.z-num', '.z-chip']) {
+		recipe(selector, { border: '1px solid var(--in-edge)', 'border-radius': 'var(--z-radius)' });
 	}
+	recipe('.z-card', { border: 'var(--z-stroke-width) solid var(--btn-edge)', 'border-radius': 'var(--z-radius)' });
 	recipe('.z-field__label', { font: '700 11px/1.3 var(--font-display)', color: 'var(--color-text-muted)' });
 	recipe('.z-field__input', { font: '500 13px/1.3 var(--font-display)', padding: '8px 10px', background: 'var(--z-hi)' });
 	recipe('.z-num', { 'min-width': '30px', font: '800 12px/1.3 var(--font-display)', background: 'var(--z-hi)' });
@@ -388,6 +389,7 @@ const v32SharedTokens = [
 	['--signal', 'var(--color-signal)'], ['--signal-hi', '#FF6E38'],
 	['--on-signal', 'var(--color-on-signal)'], ['--signal-text', 'var(--color-signal-text)'],
 	['--focus', 'var(--color-focus)'], ['--sh-card', '5px 5px 0 0 var(--plate)'],
+	['--sh-btn', '3px 3px 0 0 var(--plate)'], ['--sh-seg', '2px 2px 0 0 var(--plate)'],
 	['--sh-act', '3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam)'],
 	['--o-btn', '3px'], ['--o-card', '5px'], ['--chat-frame-color', 'var(--z-ink)'],
 	['--fs-page', '30px'], ['--fs-page-sub', '13.5px'], ['--fs-section', '12px'], ['--fs-label', '10px'],
@@ -465,6 +467,26 @@ test('V32-1 App info toolbar control exposes its title', () => {
 });
 
 const modsPage = readFileSync(new URL('../../routes/app/settings/mods/+page.svelte', import.meta.url), 'utf8');
+test('H5 secondary buttons take btn-edge; primary accent and danger edges stay', () => {
+	assert.match(theme, /html:has\(\.app, \.overlay-app\) \.btn-secondary \{\s*background: var\(--control-bg\);\s*border-color: var\(--btn-edge\);\s*color: var\(--text-primary\);/);
+	assert.match(theme, /html:has\(\.app, \.overlay-app\) \.btn-primary \{\s*background: var\(--accent\);\s*border-color: var\(--accent\);/);
+	assert.match(theme, /html:has\(\.app, \.overlay-app\) \.btn-danger \{[^}]*border-color: var\(--danger-edge\);/);
+});
+
+test('H5 settings and control frames drop hard z-ink borders', () => {
+	assert.match(controls, /html:has\(:is\(\.z-settings-services, \.z-settings-detail\) \.ui-select-trigger\[data-state='open'\]\) \.ui-select-content,[\s\S]*?border: 1px solid var\(--in-edge\);/);
+	assert.doesNotMatch(controls.replace(/\.z-chat-bubble\s*\{[^}]*\}/, ''), /solid var\(--z-ink\)/);
+	recipe('.z-chat-bubble', { border: '1px solid var(--z-ink)' });
+	assert.doesNotMatch(settingsPage, /solid var\(--z-ink\)/);
+	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch::before \{\s*border: 1px solid var\(--in-edge\);/);
+	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch\[data-state='checked'\]::before \{\s*border-color: var\(--act-edge\);\s*background: var\(--signal\);/);
+	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch-thumb \{\s*border: 0;/);
+	assert.match(settingsPage, /\.z-settings-services \.llm-advanced-params \{[^}]*border: 1px solid var\(--in-edge\);/);
+	assert.match(settingsPage, /\.z-settings-developer \.section > h3::before \{[^}]*border: 1px solid var\(--in-edge\);/);
+	assert.match(settingsPage, /html:has\(\.app\) :is\(\.z-settings-detail, \.z-character-dialog\) \.btn-primary \{\s*border-color: var\(--accent\);/);
+	assert.match(settingsPage, /html:has\(\.app\) :is\(\.z-settings-detail, \.z-character-dialog\) \.btn-danger \{\s*border-color: var\(--danger-edge\);/);
+});
+
 test('Mods and stamp controls use a 1px settings edge and keep danger text distinct', () => {
 	const style = modsPage.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
 	assert.match(style, /\.mods-page :global\(\.z-btn\)\s*\{[^}]*border:\s*1px solid var\(--btn-edge\);/);

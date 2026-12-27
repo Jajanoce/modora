@@ -9,14 +9,14 @@ const themes = {
 		ink: 'rgb(22, 22, 21)', ink3: 'rgb(127, 123, 114)', edge: 'rgb(22, 22, 21)',
 		inEdge: 'rgb(22, 22, 21)', hairline: 'rgba(22, 22, 21, 0.16)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)',
 		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px',
-		seg: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px'
+		seg: 'rgb(184, 179, 164) 2px 2px 0px 0px'
 	},
 	night: {
 		scheme: 'dark', dark: true, l1: 'rgb(31, 31, 29)', l2: 'rgb(42, 42, 39)',
 		ink: 'rgb(236, 234, 228)', ink3: 'rgb(124, 121, 111)', edge: 'rgb(60, 59, 54)',
 		inEdge: 'rgba(236, 234, 228, 0.16)', hairline: 'rgba(236, 234, 228, 0.09)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(255, 122, 71)',
 		shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px',
-		seg: 'rgb(58, 57, 51) 2px 2px 0px 0px, rgb(10, 10, 9) 3px 3px 0px 0px'
+		seg: 'rgb(58, 57, 51) 2px 2px 0px 0px'
 	}
 } as const;
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD1sAAAAASUVORK5CYII=';

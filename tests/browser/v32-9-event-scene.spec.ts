@@ -84,8 +84,7 @@ test('V32-9 EventScene matches the V3.2 card, stage, choices and response in Day
 		expect.soft(s.grid).toEqual({ display: 'flex', 'flex-direction': 'column', gap: '8px', padding: '0px', 'align-items': 'normal', 'justify-content': 'normal', 'flex-wrap': 'nowrap' });
 		expect.soft(s.choice).toMatchObject({ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '12px', 'padding-top': '11px', 'padding-left': '12px', 'background-color': spec.l3, 'border-top-width': '1px', 'border-top-color': spec.edge, 'border-top-left-radius': '0px', color: spec.ink, 'font-size': '13px', 'font-weight': '500', width: '572px', 'text-align': 'left' });
 		const choice = s.choice as Record<string, string>;
-		expect.soft(choice['box-shadow']).toContain(`${spec.plate} 2px 2px 0px 0px`);
-		expect.soft(choice['box-shadow']).toContain(`${spec.seam} 3px 3px 0px 0px`);
+		expect.soft(choice['box-shadow']).toBe(`${spec.plate} 2px 2px 0px 0px`);
 		expect.soft(s.number).toMatchObject({ 'font-size': '9.5px', 'letter-spacing': '0.95px', 'padding-top': '3px', 'padding-left': '7px', 'border-top-width': '1px', 'border-top-color': spec.inEdge, 'background-color': spec.l3, color: spec.ink2, 'text-transform': 'uppercase' });
 		expect.soft((s.number as Record<string, string>)['font-family']).toContain('JetBrains Mono');
 		expect.soft(s.hint).toMatchObject({ 'font-size': '9.5px', 'letter-spacing': '0.95px', color: spec.ink3 });

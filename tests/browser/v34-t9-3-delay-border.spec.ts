@@ -8,14 +8,14 @@ const themes = {
 		controlBorder: 'rgb(22, 22, 21)',
 		buttonBorder: 'rgb(22, 22, 21)',
 		buttonShadow:
-			'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
+			'rgb(184, 179, 164) 3px 3px 0px 0px'
 	},
 	night: {
 		scheme: 'dark',
 		dark: true,
 		controlBorder: 'rgba(236, 234, 228, 0.16)',
 		buttonBorder: 'rgba(236, 234, 228, 0.16)',
-		buttonShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px'
+		buttonShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px'
 	}
 } as const;
 

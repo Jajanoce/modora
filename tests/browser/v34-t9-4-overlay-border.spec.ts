@@ -184,13 +184,13 @@ test('V34-T9-4 PRESERVE overlay Day button borders keep their Day computed style
 	expect(metrics.resizeTab).toEqual({
 		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
-		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
+		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px',
 		backgroundColor: 'rgb(255, 255, 255)'
 	});
 	expect(metrics.railButton).toEqual({
 		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
-		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
+		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px',
 		backgroundColor: 'rgb(255, 255, 255)'
 	});
 	for (const button of metrics.railButtons) {

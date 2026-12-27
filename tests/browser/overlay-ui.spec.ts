@@ -55,8 +55,8 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 });
 
 for (const theme of [
-	{ mode: 'light', paper: 'rgb(255, 255, 255)', field: 'rgb(243, 242, 238)', ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px', focus: 'rgb(22, 22, 21)' },
-	{ mode: 'dark', paper: 'rgb(42, 42, 39)', field: 'rgb(53, 53, 48)', ink: 'rgb(207, 203, 194)', edge: 'rgb(60, 59, 54)', zInk: 'rgb(207, 203, 194)', shadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px', cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px', focus: 'rgb(255, 110, 56)' }
+	{ mode: 'light', paper: 'rgb(255, 255, 255)', field: 'rgb(243, 242, 238)', ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px', btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px', cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px', focus: 'rgb(22, 22, 21)' },
+	{ mode: 'dark', paper: 'rgb(42, 42, 39)', field: 'rgb(53, 53, 48)', ink: 'rgb(207, 203, 194)', edge: 'rgb(60, 59, 54)', zInk: 'rgb(207, 203, 194)', shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px', btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px', cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px', focus: 'rgb(255, 110, 56)' }
 ]) {
 	test(`overlay chrome uses Modora recipes in ${theme.mode}`, async ({ page }) => {
 		await page.addInitScript(({ mode, withoutAvatar }) => {
@@ -75,7 +75,7 @@ for (const theme of [
 			await expect(element).toHaveCSS('border-radius', '0px');
 			await expect(element).toHaveCSS('border-top', theme.mode === 'dark' ? '1px solid rgba(236, 234, 228, 0.16)' : `1px solid ${theme.ink}`);
 			await expect(element).toHaveCSS('background-color', background);
-			await expect(element).toHaveCSS('box-shadow', theme.shadow);
+			await expect(element).toHaveCSS('box-shadow', theme.btnShadow);
 		};
 		const camera = page.getByRole('button', { name: 'Camera settings', exact: true });
 		const chat = page.getByRole('button', { name: 'Open chat', exact: true });

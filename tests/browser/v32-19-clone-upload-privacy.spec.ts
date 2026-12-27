@@ -10,7 +10,7 @@ const themes = {
 		signalText: 'rgb(192, 58, 7)', signalHi: 'rgb(255, 110, 56)', onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)',
 		error: 'rgb(193, 0, 7)', focus: 'rgb(22, 22, 21)', hairline: 'rgba(22, 22, 21, 0.16)',
 		cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px',
-		btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
+		btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px'
 	},
 	night: {
 		scheme: 'dark', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', edge: 'rgb(60, 59, 54)', btnEdge: 'rgb(60, 59, 54)',
@@ -18,7 +18,7 @@ const themes = {
 		signalText: 'rgb(255, 122, 71)', signalHi: 'rgb(255, 110, 56)', onSignal: 'rgb(17, 17, 16)', actEdge: 'rgb(255, 90, 31)',
 		error: 'rgb(255, 119, 122)', focus: 'rgb(255, 110, 56)', hairline: 'rgba(236, 234, 228, 0.09)',
 		cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px',
-		btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px'
+		btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px'
 	}
 } as const;
 const css = async (locator: Locator, entries: Array<[string, string | RegExp]>) => {

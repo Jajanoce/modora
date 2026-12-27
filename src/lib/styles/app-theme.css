@@ -225,8 +225,8 @@ html:has(.app, .overlay-app) {
 	--z-stroke-width: 2px;
 	--z-shadow-raised: var(--sh-btn);
 	--sh-card: 5px 5px 0 0 var(--plate);
-	--sh-btn: 3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam);
-	--sh-seg: 2px 2px 0 0 var(--plate), 3px 3px 0 0 var(--seam);
+	--sh-btn: 3px 3px 0 0 var(--plate);
+	--sh-seg: 2px 2px 0 0 var(--plate);
 	--sh-act: 3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam);
 	--z-focus-width: 3px;
 	--z-focus-offset: 3px;
@@ -293,6 +293,7 @@ html:has(.app, .overlay-app) .btn-primary {
 html:has(.app, .overlay-app) .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 html:has(.app, .overlay-app) .btn-secondary {
 	background: var(--control-bg);
+	border-color: var(--btn-edge);
 	color: var(--text-primary);
 }
 html:has(.app, .overlay-app) .btn-secondary:hover:not(:disabled) { background: var(--control-hover); }

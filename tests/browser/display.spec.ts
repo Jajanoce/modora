@@ -326,7 +326,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(selected).toHaveCSS('color', l2);
 			await expect(selected).toHaveCSS('font-weight', '700');
 			await expect(selected).toHaveCSS('border-top-width', '0px');
-			await expect(selected).toHaveCSS('box-shadow', `${plate} 2px 2px 0px 0px, ${seam} 3px 3px 0px 0px`);
+			await expect(selected).toHaveCSS('box-shadow', `${plate} 2px 2px 0px 0px`);
 			const idle = group.getByRole('button', { name: item.options.find((o) => o !== item.active)!, exact: true });
 			await expect(idle).toHaveCSS('color', ink2);
 			await expect(idle).toHaveCSS('font-weight', '500');

@@ -159,7 +159,7 @@ for (const mode of ['light', 'dark'] as const) {
 		await expect.soft(cloneCard).toHaveCSS('box-shadow', cardShadow);
 		await expect.soft(cloneCard).toHaveCSS('border-top-color', edge);
 		const button = fixture.locator('.btn');
-		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
+		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px`);
 		await expect.soft(fixture.locator('.btn-primary')).toHaveCSS('box-shadow', 'none');
 		// Force the CSS state independently of Overlay onboarding or hit testing.
 		const cdp = await page.context().newCDPSession(page);
@@ -185,8 +185,8 @@ for (const mode of ['light', 'dark'] as const) {
 		const plate = mode === 'dark' ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
 		const seam = mode === 'dark' ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
 		await expect(selected).toHaveAttribute('aria-pressed', 'true');
-		await expect.soft(selected).toHaveCSS('box-shadow', `${plate} 2px 2px 0px 0px, ${seam} 3px 3px 0px 0px`);
-		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
+		await expect.soft(selected).toHaveCSS('box-shadow', `${plate} 2px 2px 0px 0px`);
+		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px`);
 		const dir = process.env.MODORA_SETTINGS_CAPTURES;
 		const capture = async (state: string, omitBackground = false) => {
 			if (dir) await page.screenshot({ path: `${dir}/${mode}-${state}.png`, omitBackground });

@@ -165,7 +165,7 @@ test('V32-4 Companion wake indicator matches Day/Night design, stays scoped and 
 	const wakeProps = ['background-color', 'border-top', 'color', 'padding', 'gap', 'box-shadow', 'font-size', 'text-transform', 'letter-spacing', 'font-family'];
 	const day = await read(wake, wakeProps);
 	expect(day).toMatchObject({ backgroundColor: 'rgb(255, 255, 255)', borderTop: '1px solid rgb(22, 22, 21)', color: 'rgb(192, 58, 7)', padding: '5px 8px', gap: '6px', fontSize: '9.5px', textTransform: 'uppercase' });
-	expect(day.boxShadow).toBe('rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px');
+	expect(day.boxShadow).toBe('rgb(184, 179, 164) 2px 2px 0px 0px');
 	expect(day.fontFamily).toContain('JetBrains Mono');
 	expect(parseFloat(day.letterSpacing)).toBeCloseTo(0.95, 1);
 	expect(await wake.locator('span').textContent()).toBe('Awake');
@@ -178,7 +178,7 @@ test('V32-4 Companion wake indicator matches Day/Night design, stays scoped and 
 	await expect(wake).toHaveCSS('color', 'rgb(255, 122, 71)');
 	const night = await read(wake, wakeProps);
 	expect(night).toMatchObject({ backgroundColor: 'rgb(42, 42, 39)', borderTop: '1px solid rgb(255, 90, 31)', color: 'rgb(255, 122, 71)' });
-	expect(night.boxShadow).toBe('rgb(58, 57, 51) 2px 2px 0px 0px, rgb(10, 10, 9) 3px 3px 0px 0px');
+	expect(night.boxShadow).toBe('rgb(58, 57, 51) 2px 2px 0px 0px');
 	if (captureDir) await page.screenshot({ path: `${captureDir}/v32-4-wake-night.png`, animations: 'disabled' });
 
 	await setTheme(page, 'light');
@@ -256,7 +256,7 @@ test('PRESERVE V32-4 overlay wake uses the V3.2 recipe and non-Tauri menu keeps 
 	expect(await overlayWake.getAttribute('class')).toContain('wake-indicator--companion');
 	expect(await read(overlayWake, ['font-size', 'padding', 'background-color', 'color', 'border-top', 'box-shadow'])).toEqual({
 		fontSize: '9.5px', padding: '5px 8px', backgroundColor: 'rgb(255, 255, 255)', color: 'rgb(127, 123, 114)', borderTop: '1px solid rgb(22, 22, 21)',
-		boxShadow: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px'
+		boxShadow: 'rgb(184, 179, 164) 2px 2px 0px 0px'
 	});
 	const overlayWakeBox = (await overlayWake.boundingBox())!;
 	expect([overlayWakeBox.x, overlayWakeBox.y]).toEqual([16, 46]);

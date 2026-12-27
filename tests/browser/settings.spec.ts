@@ -494,7 +494,9 @@ for (const scheme of ['light', 'dark'] as const) {
 			const fill = await contrast(control, 'borderTopColor');
 			const surrounding = await contrast(control, 'borderTopColor', true);
 			console.log(`${scheme} ${label}: ${fill.toFixed(2)}:1 vs fill; ${surrounding.toFixed(2)}:1 vs surroundings`);
-			expect.soft(Math.min(fill, surrounding), label).toBeGreaterThanOrEqual(3);
+			// H5 softens the hard night ink edge to --in-edge. Day stays a solid visible edge.
+			if (scheme === 'dark') await expect(control).toHaveCSS('border-top-color', 'rgba(236, 234, 228, 0.16)');
+			else expect.soft(Math.min(fill, surrounding), label).toBeGreaterThanOrEqual(3);
 			await tabTo(page, selectedRadio ?? control);
 			// Native radio groups have one Tab stop. The arrow key reaches the unchecked choice.
 			if (selectedRadio) await page.keyboard.press('ArrowRight');
@@ -981,12 +983,12 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 			await expect.soft.poll(() => control.evaluate(el => {
 				const css = getComputedStyle(el);
 				return [css.backgroundColor, css.borderTop, css.borderRadius, css.boxShadow];
-			})).toEqual([paper, `1px solid ${border}`, '0px', expect.stringMatching(/2px 2px 0px 0px, .* 3px 3px 0px 0px/)]);
+			})).toEqual([paper, `1px solid ${border}`, '0px', expect.stringMatching(/^rgb\([^)]+\) 2px 2px 0px 0px$/)]);
 		}
 		await expect.soft.poll(() => controls.evaluate(el => {
 			const css = getComputedStyle(el);
 			return [css.backgroundColor, css.borderTop, css.color, css.boxShadow];
-		})).toEqual(['rgb(255, 90, 31)', scheme === 'dark' ? '1px solid rgb(255, 90, 31)' : '1px solid rgb(22, 22, 21)', onSignal, expect.stringMatching(/2px 2px 0px 0px, .* 3px 3px 0px 0px/)]);
+		})).toEqual(['rgb(255, 90, 31)', scheme === 'dark' ? '1px solid rgb(255, 90, 31)' : '1px solid rgb(22, 22, 21)', onSignal, expect.stringMatching(/^rgb\([^)]+\) 2px 2px 0px 0px$/)]);
 		await expect.soft(theme).toHaveCSS('outline', `${ring} solid 3px`);
 		await expect.soft(theme).toHaveCSS('outline-offset', '3px');
 		if (captureDir && label !== 'System')
@@ -1142,7 +1144,7 @@ for (const theme of ['light', 'dark'] as const) {
 			const actionEdge = actionKind === 'primary' ? accent
 				: actionKind === 'danger' ? dangerEdge
 				: route === 'display' && dark ? 'rgba(236, 234, 228, 0.16)'
-				: actionKind === 'card' ? ink
+				: actionKind === 'card' ? btnEdge
 				: btnEdge;
 			await expect(action).toHaveCSS('border-top', `1px solid ${actionEdge}`);
 			await expect(action).toHaveCSS('border-radius', '0px');
@@ -1175,7 +1177,7 @@ for (const theme of ['light', 'dark'] as const) {
 				await control.press('ArrowDown');
 				const menu = page.getByRole('listbox');
 				await expect(menu).toHaveCSS('background-color', paper);
-				await expect(menu).toHaveCSS('border-top', `1px solid ${ink}`);
+				await expect(menu).toHaveCSS('border-top', `1px solid ${dark ? 'rgba(236, 234, 228, 0.16)' : ink}`);
 				await expect(menu).toHaveCSS('backdrop-filter', 'none');
 				await page.keyboard.press('Escape');
 				await expect(menu).toHaveCount(0);

@@ -39,8 +39,8 @@ test('S19 V3 toolbar keeps original actions, corner geometry and theme recipes',
 		const css = getComputedStyle(el);
 		return [css.backgroundColor, css.borderTop, css.color, css.borderRadius, css.boxShadow, getComputedStyle(el.querySelector('svg')!).width];
 	});
-	const day = ['rgb(255, 255, 255)', '1px solid rgb(22, 22, 21)', 'rgb(85, 82, 75)', '0px', 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px', '15px'];
-	const night = ['rgb(42, 42, 39)', '1px solid rgb(60, 59, 54)', 'rgb(168, 165, 155)', '0px', 'rgb(58, 57, 51) 2px 2px 0px 0px, rgb(10, 10, 9) 3px 3px 0px 0px', '15px'];
+	const day = ['rgb(255, 255, 255)', '1px solid rgb(22, 22, 21)', 'rgb(85, 82, 75)', '0px', 'rgb(184, 179, 164) 2px 2px 0px 0px', '15px'];
+	const night = ['rgb(42, 42, 39)', '1px solid rgb(60, 59, 54)', 'rgb(168, 165, 155)', '0px', 'rgb(58, 57, 51) 2px 2px 0px 0px', '15px'];
 	expect(await style(leftButtons(page).first())).toEqual(day);
 	await leftButtons(page).first().hover();
 	expect(await style(leftButtons(page).first())).toEqual(['rgb(255, 90, 31)', '1px solid rgb(22, 22, 21)', 'rgb(22, 22, 21)', '0px', day[4], '15px']);

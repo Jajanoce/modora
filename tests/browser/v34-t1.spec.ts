@@ -10,7 +10,7 @@ const themes = {
 		ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', edge: 'rgb(22, 22, 21)',
 		inEdge: 'rgb(22, 22, 21)', hairline: 'rgba(22, 22, 21, 0.16)', signal: 'rgb(255, 90, 31)',
 		signalText: 'rgb(192, 58, 7)', onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)',
-		btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
+		btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px',
 		cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px'
 	},
 	night: {
@@ -19,7 +19,7 @@ const themes = {
 		ink2: 'rgb(168, 165, 155)', ink3: 'rgb(124, 121, 111)', edge: 'rgb(60, 59, 54)',
 		inEdge: 'rgba(236, 234, 228, 0.16)', hairline: 'rgba(236, 234, 228, 0.09)', signal: 'rgb(255, 90, 31)',
 		signalText: 'rgb(255, 122, 71)', onSignal: 'rgb(17, 17, 16)', actEdge: 'rgb(255, 90, 31)',
-		btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px',
+		btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px',
 		cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px'
 	}
 } as const;

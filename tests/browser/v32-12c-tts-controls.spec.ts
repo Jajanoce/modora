@@ -11,8 +11,8 @@ const SETTING_KEYS = [
 	'speed', 'numStep', 'positionTemperature', 'classTemperature', 'altSpeed', 'altNumStep', 'altPositionTemperature', 'altClassTemperature'
 ];
 const themes = {
-	day: { scheme: 'light', dark: false, l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', l4: 'rgb(228, 225, 216)', ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', signal: 'rgb(255, 90, 31)', onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)', inEdge: 'rgb(22, 22, 21)', shSeg: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px' },
-	night: { scheme: 'dark', dark: true, l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', l4: 'rgb(69, 68, 63)', ink: 'rgb(236, 234, 228)', ink2: 'rgb(168, 165, 155)', ink3: 'rgb(124, 121, 111)', signal: 'rgb(255, 90, 31)', onSignal: 'rgb(17, 17, 16)', actEdge: 'rgb(255, 90, 31)', inEdge: 'rgba(236, 234, 228, 0.16)', shSeg: 'rgb(58, 57, 51) 2px 2px 0px 0px, rgb(10, 10, 9) 3px 3px 0px 0px' }
+	day: { scheme: 'light', dark: false, l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', l4: 'rgb(228, 225, 216)', ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', signal: 'rgb(255, 90, 31)', onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)', inEdge: 'rgb(22, 22, 21)', shSeg: 'rgb(184, 179, 164) 2px 2px 0px 0px' },
+	night: { scheme: 'dark', dark: true, l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', l4: 'rgb(69, 68, 63)', ink: 'rgb(236, 234, 228)', ink2: 'rgb(168, 165, 155)', ink3: 'rgb(124, 121, 111)', signal: 'rgb(255, 90, 31)', onSignal: 'rgb(17, 17, 16)', actEdge: 'rgb(255, 90, 31)', inEdge: 'rgba(236, 234, 228, 0.16)', shSeg: 'rgb(58, 57, 51) 2px 2px 0px 0px' }
 } as const;
 
 async function prepareOmniVoice(page: Page) {

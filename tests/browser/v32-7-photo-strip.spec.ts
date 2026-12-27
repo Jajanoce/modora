@@ -230,7 +230,7 @@ test('V32-7 keeps the photo strip hidden without saved photos and renders newest
 			'justify-content': 'center'
 		});
 		expect.soft(styles.shotShadow).toContain('3px 3px 0px 0px');
-		expect.soft(styles.shotShadow).toContain('4px 4px 0px 0px');
+		expect.soft(styles.shotShadow).not.toContain('4px 4px 0px 0px');
 		expect.soft(styles.img).toEqual({ width: '72px', height: '50px', 'object-fit': 'cover', display: 'block' });
 		expect.soft(styles.stripRect[0]).toBeGreaterThan(0);
 		expect.soft(styles.stripRect[1]).toBe(56);
