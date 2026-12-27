@@ -4,6 +4,7 @@ import {
 	applyProfileSettings,
 	readProfileSettingsSnapshot,
 	readProfileStandbyState,
+	setProfileStandby,
 	type ProfileSettingsSource,
 } from './profile-settings-service.ts';
 import {
@@ -70,8 +71,9 @@ function buildCatalogs(): ModUiProfileCatalogs {
 function createFakeSource(options: { now?: () => number } = {}) {
 	const catalogs = buildCatalogs();
 	let clock = 1;
+	const storage = memoryStorage();
 	const standby = createProfileStandbyController({
-		storage: memoryStorage(),
+		storage,
 		storageKey: KEY,
 		now: options.now ?? (() => clock++),
 	});
@@ -115,6 +117,7 @@ function createFakeSource(options: { now?: () => number } = {}) {
 		catalogs,
 		source,
 		standby,
+		storage,
 		writes,
 		untouched,
 		getCurrent: () => current,
@@ -277,6 +280,82 @@ test('a manual edit after apply enters standby while leaving applied values inta
 	assert.equal(reapplied.standby.active, true);
 	assert.equal(reapplied.standby.standby, false);
 	assert.equal(reapplied.standby.manualOverride, false);
+});
+
+test('setProfileStandby validates strictly, does not write settings, survives a recreated controller, and apply clears it', async () => {
+	const fixture = createFakeSource();
+	const applied = await applyProfileSettings(validProfile, fixture.source);
+	assert.equal(applied.status, 'ok');
+	const settingsAfterApply = fixture.getCurrent();
+	const writesAfterApply = fixture.writes.length;
+	const untouched = structuredClone(fixture.untouched);
+
+	for (const input of [null, [], { standby: 'true' }, { standby: 1 }, { standby: true, extra: 1 }, {}, { active: false }]) {
+		const before = fixture.standby.snapshot();
+		assert.deepEqual(setProfileStandby(input, fixture.source), {
+			status: 'invalid',
+			message: 'Standby must be a boolean',
+		});
+		assert.deepEqual(fixture.standby.snapshot(), before);
+		assert.equal(fixture.writes.length, writesAfterApply);
+		assert.deepEqual(fixture.getCurrent(), settingsAfterApply);
+	}
+
+	const changes: Array<{ source: string; standbyChanged: boolean }> = [];
+	fixture.standby.subscribe((change) => changes.push(change));
+	const entered = setProfileStandby({ standby: true }, fixture.source);
+	assert.equal(entered.status, 'ok');
+	if (entered.status === 'ok') {
+		assert.equal(entered.value.active, false);
+		assert.equal(entered.value.standby, true);
+		assert.equal(entered.value.manualOverride, true);
+		assert.equal('fingerprint' in entered.value, false);
+	}
+	assert.equal(fixture.writes.length, writesAfterApply);
+	assert.deepEqual(fixture.getCurrent(), settingsAfterApply);
+	assert.deepEqual(fixture.untouched, untouched);
+	assert.ok(changes.some((change) => change.source === 'manual' && change.standbyChanged));
+
+	const reloaded = createProfileStandbyController({ storage: fixture.storage, storageKey: KEY });
+	assert.equal(reloaded.snapshot().standby, true);
+	assert.equal(reloaded.snapshot().manualOverride, true);
+	assert.equal(reloaded.snapshot().active, false);
+
+	const matching = setProfileStandby({ standby: false }, fixture.source);
+	assert.equal(matching.status, 'ok');
+	if (matching.status === 'ok') {
+		assert.equal(matching.value.standby, false);
+		assert.equal(matching.value.manualOverride, false);
+		assert.equal(matching.value.active, true);
+	}
+	assert.deepEqual(fixture.getCurrent(), settingsAfterApply);
+
+	assert.equal(setProfileStandby({ standby: true }, fixture.source).status, 'ok');
+	fixture.setCurrent({
+		...fixture.getCurrent(),
+		personality: 'Manually overridden personality',
+	});
+	const diverged = setProfileStandby({ standby: false }, fixture.source);
+	assert.equal(diverged.status, 'ok');
+	if (diverged.status === 'ok') {
+		assert.equal(diverged.value.standby, false);
+		assert.equal(diverged.value.manualOverride, false);
+		assert.equal(diverged.value.active, false);
+	}
+	assert.equal(fixture.getCurrent().personality, 'Manually overridden personality');
+	assert.equal(fixture.writes.length, writesAfterApply);
+
+	assert.equal(setProfileStandby({ standby: true }, fixture.source).status, 'ok');
+	changes.length = 0;
+	const clearedByApply = await applyProfileSettings(validProfile, fixture.source);
+	assert.equal(clearedByApply.status, 'ok');
+	if (clearedByApply.status === 'ok') {
+		assert.equal(clearedByApply.value.standby.standby, false);
+		assert.equal(clearedByApply.value.standby.active, true);
+		assert.equal(clearedByApply.value.standby.manualOverride, false);
+	}
+	assert.ok(changes.some((change) => change.source === 'apply' && change.standbyChanged));
+	assert.equal(fixture.writes.length, writesAfterApply + 1);
 });
 
 test('a failed profile write does not mark the profile active or throw', async () => {

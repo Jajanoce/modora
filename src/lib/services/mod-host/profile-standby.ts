@@ -24,6 +24,10 @@ export interface ProfileStandbyController {
 	subscribe(listener: (change: ProfileStandbyChange) => void): () => void;
 	markApplied(fingerprint: string): void;
 	recordManualEdit(source?: string): void;
+	// Manual Deactivate. `enabled: false` clears standby and manualOverride only.
+	// active becomes true only when currentFingerprint still equals the last
+	// applied fingerprint; a diverged or never-applied profile stays inactive.
+	setManualStandby(enabled: boolean, currentFingerprint: string): void;
 	syncFingerprint(fingerprint: string): boolean;
 	apply<T>(write: () => Promise<T> | T, fingerprint: () => string): Promise<T>;
 }
@@ -53,15 +57,33 @@ export function sanitizeStandbyState(value: unknown): ModUiStandbyState | null {
 	return { active, standby, manualOverride, revision, updatedAt };
 }
 
-function parsePersisted(raw: string | null): { state: ModUiStandbyState; fingerprint: string | null } {
-	if (!raw) return { state: { ...DEFAULT_STATE }, fingerprint: null };
+function normalizeFingerprint(fingerprint: string): string {
+	return fingerprint.length <= MAX_FINGERPRINT_LENGTH ? fingerprint : fingerprint.slice(0, MAX_FINGERPRINT_LENGTH);
+}
+
+function emptyPersisted(): {
+	state: ModUiStandbyState;
+	fingerprint: string | null;
+	appliedFingerprint: string | null;
+	hasAppliedField: boolean;
+} {
+	return { state: { ...DEFAULT_STATE }, fingerprint: null, appliedFingerprint: null, hasAppliedField: false };
+}
+
+function parsePersisted(raw: string | null): {
+	state: ModUiStandbyState;
+	fingerprint: string | null;
+	appliedFingerprint: string | null;
+	hasAppliedField: boolean;
+} {
+	if (!raw) return emptyPersisted();
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch {
-		return { state: { ...DEFAULT_STATE }, fingerprint: null };
+		return emptyPersisted();
 	}
-	if (!isRecord(parsed)) return { state: { ...DEFAULT_STATE }, fingerprint: null };
+	if (!isRecord(parsed)) return emptyPersisted();
 	const standby = parsed.standby === true;
 	const active = parsed.active === true && !standby;
 	const manualOverride = standby || parsed.manualOverride === true;
@@ -77,9 +99,23 @@ function parsePersisted(raw: string | null): { state: ModUiStandbyState; fingerp
 		typeof parsed.fingerprint === 'string' && parsed.fingerprint.length <= MAX_FINGERPRINT_LENGTH
 			? parsed.fingerprint
 			: null;
+	const hasAppliedField = Object.hasOwn(parsed, 'appliedFingerprint');
+	let appliedFingerprint: string | null = null;
+	if (hasAppliedField) {
+		appliedFingerprint =
+			typeof parsed.appliedFingerprint === 'string'
+			&& parsed.appliedFingerprint.length > 0
+			&& parsed.appliedFingerprint.length <= MAX_FINGERPRINT_LENGTH
+				? parsed.appliedFingerprint
+				: null;
+	} else if (active && fingerprint) {
+		appliedFingerprint = fingerprint;
+	}
 	return {
 		state: { active, standby, manualOverride, revision, updatedAt },
 		fingerprint,
+		appliedFingerprint,
+		hasAppliedField,
 	};
 }
 
@@ -92,22 +128,26 @@ export function createProfileStandbyController(options: {
 	const storageKey = options.storageKey ?? 'profile-standby';
 	const now = options.now ?? (() => Date.now());
 	const loaded = (() => {
-		if (!storage) return { state: { ...DEFAULT_STATE }, fingerprint: null as string | null };
+		if (!storage) return parsePersisted(null);
 		try {
 			return parsePersisted(storage.getItem(storageKey));
 		} catch {
-			return { state: { ...DEFAULT_STATE }, fingerprint: null as string | null };
+			return parsePersisted(null);
 		}
 	})();
 	let state: ModUiStandbyState = loaded.state;
 	let currentFingerprint: string | null = loaded.fingerprint;
+	let appliedFingerprint: string | null = loaded.appliedFingerprint;
+	let persistApplied = loaded.hasAppliedField;
 	let applyingCount = 0;
 	const listeners = new Set<(change: ProfileStandbyChange) => void>();
 
 	function persist() {
 		if (!storage) return;
 		try {
-			storage.setItem(storageKey, JSON.stringify({ ...state, fingerprint: currentFingerprint }));
+			const payload: Record<string, unknown> = { ...state, fingerprint: currentFingerprint };
+			if (persistApplied) payload.appliedFingerprint = appliedFingerprint;
+			storage.setItem(storageKey, JSON.stringify(payload));
 		} catch {
 			// Persistence is best effort; the in-memory state remains authoritative.
 		}
@@ -136,7 +176,8 @@ export function createProfileStandbyController(options: {
 			revision: nextRevision(previous.revision),
 			updatedAt: now(),
 		};
-		currentFingerprint = fingerprint.length <= MAX_FINGERPRINT_LENGTH ? fingerprint : fingerprint.slice(0, MAX_FINGERPRINT_LENGTH);
+		currentFingerprint = normalizeFingerprint(fingerprint);
+		appliedFingerprint = currentFingerprint;
 		persist();
 		notify({
 			source: 'apply',
@@ -199,6 +240,37 @@ export function createProfileStandbyController(options: {
 		return false;
 	}
 
+	function setManualStandby(enabled: boolean, fingerprint: string): void {
+		const previous = state;
+		const normalizedCurrent = normalizeFingerprint(fingerprint);
+		const nextActive = enabled
+			? false
+			: appliedFingerprint !== null && appliedFingerprint === normalizedCurrent;
+		const nextStandby = enabled;
+		const nextOverride = enabled;
+		if (
+			nextActive === previous.active
+			&& nextStandby === previous.standby
+			&& nextOverride === previous.manualOverride
+		) {
+			return;
+		}
+		if (enabled) persistApplied = true;
+		state = {
+			active: nextActive,
+			standby: nextStandby,
+			manualOverride: nextOverride,
+			revision: nextRevision(previous.revision),
+			updatedAt: now(),
+		};
+		persist();
+		notify({
+			source: 'manual',
+			activeChanged: previous.active !== state.active,
+			standbyChanged: previous.standby !== state.standby,
+		});
+	}
+
 	async function apply<T>(write: () => Promise<T> | T, fingerprint: () => string): Promise<T> {
 		applyingCount++;
 		try {
@@ -229,6 +301,7 @@ export function createProfileStandbyController(options: {
 		},
 		markApplied,
 		recordManualEdit,
+		setManualStandby,
 		syncFingerprint,
 		apply,
 	};

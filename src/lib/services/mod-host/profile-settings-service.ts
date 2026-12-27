@@ -32,6 +32,31 @@ export function readProfileStandbyState(source: ProfileSettingsSource): ModUiSta
 	return source.standby.snapshot();
 }
 
+function isStandbyInput(value: unknown): value is { standby: boolean } {
+	return (
+		typeof value === 'object'
+		&& value !== null
+		&& !Array.isArray(value)
+		&& Object.keys(value).length === 1
+		&& Object.hasOwn(value, 'standby')
+		&& typeof (value as { standby?: unknown }).standby === 'boolean'
+	);
+}
+
+export function setProfileStandby(
+	input: unknown,
+	source: ProfileSettingsSource,
+): ModUiProfileResult<ModUiStandbyState> {
+	if (!isStandbyInput(input)) return { status: 'invalid', message: 'Standby must be a boolean' };
+	try {
+		const fingerprint = profileSettingsFingerprint(source.readCurrentSettings());
+		source.standby.setManualStandby(input.standby, fingerprint);
+		return { status: 'ok', value: source.standby.snapshot() };
+	} catch {
+		return { status: 'unavailable' };
+	}
+}
+
 export async function applyProfileSettings(
 	input: unknown,
 	source: ProfileSettingsSource

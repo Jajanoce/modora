@@ -73,10 +73,14 @@ function installBrowser() {
 	};
 }
 
-async function loadStores() {
+async function loadStores(options: {
+	goto?: (path: string) => void;
+	setCurrentAnimation?: (url: string) => void;
+} = {}) {
 	const root = fileURLToPath(new URL('../../../', import.meta.url)).replace(/\/$/, '');
 	const stubs: Record<string, string> = {
 		'$app/environment': 'export const browser = true;',
+		'$app/navigation': 'export function goto() { return Promise.resolve(); }',
 		localforage: `export default {
 			createInstance() {
 				return {
@@ -106,6 +110,7 @@ async function loadStores() {
 				enforce: 'pre',
 				resolveId(id: string) {
 					if (id === '$app/environment') return virtualId('$app/environment');
+					if (id === '$app/navigation') return virtualId('$app/navigation');
 					if (id === 'localforage') return virtualId('localforage');
 					if (
 						id === '$lib/services/storage/character'
@@ -204,9 +209,17 @@ async function loadStores() {
 					close: () => void;
 					reload: () => void;
 					client?: typeof testClient;
+					goto?: (path: string) => void;
+					setCurrentAnimation?: (url: string) => void;
 				}) => BridgeDeps;
 			}
-		).createModUiBridgeDeps({ close() {}, reload() {}, client: testClient });
+		).createModUiBridgeDeps({
+			close() {},
+			reload() {},
+			client: testClient,
+			goto: options.goto,
+			setCurrentAnimation: options.setCurrentAnimation,
+		});
 		let closed = false;
 		return {
 			standby,
@@ -504,6 +517,84 @@ test('native settings stores and the bridge deps share apply guard, standby and 
 			} finally {
 				await loaded.close();
 			}
+		}
+	} finally {
+		browser.restore();
+	}
+});
+
+test('settings.setStandby persists across a recreated controller and animations.preview uses the library url', async () => {
+	const browser = installBrowser();
+	try {
+		const played: string[] = [];
+		const navigated: string[] = [];
+		const loaded = await loadStores({
+			goto: (path) => {
+				navigated.push(path);
+			},
+			setCurrentAnimation: (url) => {
+				played.push(url);
+			},
+		});
+		const { deps, character, modules, animation, standby } = loaded;
+		try {
+			const modId = 'local.profile-manager';
+			const forbiddenMod = 'local.no-profile';
+			assert.deepEqual(await deps.settings.setStandby(forbiddenMod, { standby: true }), { status: 'forbidden' });
+			assert.deepEqual(await deps.animations.preview(forbiddenMod, { id: 'vrma_01' }), { status: 'forbidden' });
+
+			const nameBefore = character.name;
+			const voiceBefore = modules.getModuleSettings('speech').activeVoiceId;
+			const idleBefore = [...animation.base.idlePool];
+			const thinkingBefore = animation.base.thinkingId;
+			const emoteBefore = animation.get('vrma_01')?.llmEnabled;
+			const events: Array<{ standby: boolean; standbyChanged: boolean }> = [];
+			const unsubscribe = deps.settings.subscribe(modId, (snapshot, change) => {
+				events.push({ standby: snapshot.standby.standby, standbyChanged: change.standbyChanged });
+			});
+			const entered = await deps.settings.setStandby(modId, { standby: true });
+			assert.equal(entered.status, 'ok');
+			if (entered.status === 'ok') {
+				assert.equal(entered.value.standby, true);
+				assert.equal(entered.value.manualOverride, true);
+				assert.equal(entered.value.active, false);
+			}
+			assert.equal(character.name, nameBefore);
+			assert.equal(modules.getModuleSettings('speech').activeVoiceId, voiceBefore);
+			assert.deepEqual([...animation.base.idlePool], idleBefore);
+			assert.equal(animation.base.thinkingId, thinkingBefore);
+			assert.equal(animation.get('vrma_01')?.llmEnabled, emoteBefore);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			assert.ok(events.some((event) => event.standby && event.standbyChanged));
+
+			const { createProfileStandbyController } = (await import('../services/mod-host/profile-standby.ts')) as typeof import('../services/mod-host/profile-standby.ts');
+			const storageKey = 'modora-settings:mod-host-profile-standby';
+			assert.ok(browser.values.get(storageKey));
+			const reloaded = createProfileStandbyController({
+				storage: {
+					getItem: (key) => browser.values.get(key) ?? null,
+					setItem: (key, value) => {
+						browser.values.set(key, value);
+					},
+				},
+				storageKey,
+			});
+			assert.equal(reloaded.snapshot().standby, true);
+			assert.equal(reloaded.snapshot().manualOverride, true);
+
+			const unknown = await deps.animations.preview(modId, { id: 'ghost-animation' });
+			assert.deepEqual(unknown, { status: 'invalid', message: 'Unknown animation id: ghost-animation' });
+			assert.deepEqual(played, []);
+			assert.deepEqual(navigated, []);
+			const preview = await deps.animations.preview(modId, { id: 'vrma_01' });
+			assert.equal(preview.status, 'ok');
+			if (preview.status === 'ok') assert.deepEqual(preview.value, { id: 'vrma_01' });
+			assert.deepEqual(played, [animation.get('vrma_01')?.url]);
+			assert.deepEqual(navigated, ['/app']);
+			unsubscribe();
+			assert.equal(standby.snapshot().standby, true);
+		} finally {
+			await loaded.close();
 		}
 	} finally {
 		browser.restore();

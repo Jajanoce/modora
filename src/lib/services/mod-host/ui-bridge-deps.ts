@@ -11,10 +11,12 @@ import { modulesStore } from '$lib/stores/modules.svelte';
 import { profileStandby } from '$lib/stores/profile-standby';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { vrmGalleryStore } from '$lib/stores/vrm-gallery.svelte';
+import { localPath } from '$lib/config/links';
 import { getColorMode, type ColorMode } from '$lib/utils/color-mode';
 import { resolveCompanionAnimations, resolveCompanionThinking } from '../animation-projection.ts';
 import { loadPoseManifest } from '../poses.ts';
 import { loadDynamicVoiceCatalog, voiceCatalogForProvider } from '../tts/companion-voice.ts';
+import { previewAnimation } from './animation-preview.ts';
 import { createModHostClient } from './client.ts';
 import { companionApply, companionClear } from './screens.ts';
 import {
@@ -36,6 +38,7 @@ import {
 	applyProfileSettings,
 	readProfileSettingsSnapshot,
 	readProfileStandbyState,
+	setProfileStandby,
 } from './profile-settings-service.ts';
 import {
 	MOD_UI_THEME_TOKENS,
@@ -52,6 +55,26 @@ export interface ModUiBridgeDepsOptions {
 	reload: () => void;
 	/** Optional injected Mod Host client (tests); defaults to the real client. */
 	client?: ReturnType<typeof createModHostClient>;
+	/** Navigate to a path. Defaults to SvelteKit `goto` so unit tests need no Kit runtime. */
+	goto?: (path: string) => void | Promise<void>;
+	/** Play an animation URL. Defaults to `vrmStore.setCurrentAnimation`. */
+	setCurrentAnimation?: (url: string) => void;
+}
+
+function playPreview(url: string, path: string, options: ModUiBridgeDepsOptions): void {
+	if (options.setCurrentAnimation || options.goto) {
+		options.setCurrentAnimation?.(url);
+		void options.goto?.(path);
+		return;
+	}
+	void (async () => {
+		const [{ vrmStore }, navigation] = await Promise.all([
+			import('$lib/stores/vrm.svelte'),
+			import('$app/navigation'),
+		]);
+		vrmStore.setCurrentAnimation(url);
+		void navigation.goto(path);
+	})();
 }
 
 function readPreference(): ModUiColorPreference {
@@ -304,11 +327,8 @@ function permissionFailure(permission: Exclude<ProfilePermission, 'ok'>): ModUiP
 	return permission === 'forbidden' ? { status: 'forbidden' } : { status: 'unavailable' };
 }
 
-export function createModUiBridgeDeps({
-	close,
-	reload,
-	client: injectedClient,
-}: ModUiBridgeDepsOptions): ModUiBridgeDeps {
+export function createModUiBridgeDeps(options: ModUiBridgeDepsOptions): ModUiBridgeDeps {
+	const { close, reload, client: injectedClient, goto: injectedGoto, setCurrentAnimation: injectedPlay } = options;
 	const client = injectedClient ?? createModHostClient();
 	const checkProfilePermission = createProfilePermission(client);
 	return {
@@ -364,6 +384,11 @@ export function createModUiBridgeDeps({
 				if (permission !== 'ok') return permissionFailure(permission);
 				return { status: 'ok', value: readProfileStandbyState(profileSource()) };
 			},
+			setStandby: async (modId, input): Promise<ModUiProfileResult<ModUiStandbyState>> => {
+				const permission = await checkProfilePermission(modId);
+				if (permission !== 'ok') return permissionFailure(permission);
+				return setProfileStandby(input, profileSource());
+			},
 			subscribe: (modId, onChange) => {
 				let disposed = false;
 				const unsubscribe = profileStandby.subscribe((change) => {
@@ -390,6 +415,35 @@ export function createModUiBridgeDeps({
 		theme: {
 			read: readTheme,
 			subscribe: subscribeTheme,
+		},
+		animations: {
+			preview: async (modId, input) => {
+				const permission = await checkProfilePermission(modId);
+				if (permission !== 'ok') return permissionFailure(permission);
+				const appPath = localPath('app');
+				let queuedUrl: string | null = null;
+				return previewAnimation(input, {
+					lookup: (id) => {
+						const entry = animationLibraryStore.get(id);
+						return entry ? { id: entry.id, url: entry.url } : null;
+					},
+					setCurrentAnimation: (url) => {
+						if (injectedPlay) injectedPlay(url);
+						else queuedUrl = url;
+					},
+					goto: (path) => {
+						if (injectedGoto) {
+							void injectedGoto(path);
+							return;
+						}
+						if (!queuedUrl) return;
+						const url = queuedUrl;
+						queuedUrl = null;
+						playPreview(url, path, { close, reload });
+					},
+					appPath,
+				});
+			},
 		},
 		ui: { close, reload },
 	};

@@ -318,3 +318,102 @@ test('works without storage and keeps state in memory', () => {
 		updatedAt: 3,
 	});
 });
+
+test('setManualStandby(true) persists manual standby across a recreated controller and keeps the last applied fingerprint', () => {
+	const storage = createStorage();
+	let now = 100;
+	const changes: ProfileStandbyChange[] = [];
+	const controller = createProfileStandbyController({ storage, storageKey: KEY, now: () => now });
+	controller.subscribe((change) => changes.push(change));
+	controller.markApplied('fingerprint-1');
+	changes.length = 0;
+	now = 150;
+	controller.setManualStandby(true, 'fingerprint-1');
+	assert.deepEqual(controller.snapshot(), {
+		active: false,
+		standby: true,
+		manualOverride: true,
+		revision: 2,
+		updatedAt: 150,
+	});
+	assert.equal(controller.fingerprint(), 'fingerprint-1');
+	assert.deepEqual(changes, [{ source: 'manual', activeChanged: true, standbyChanged: true }]);
+	assert.equal(JSON.parse(storage.raw() ?? 'null').standby, true);
+
+	const reloaded = createProfileStandbyController({ storage, storageKey: KEY, now: () => 300 });
+	assert.deepEqual(reloaded.snapshot(), {
+		active: false,
+		standby: true,
+		manualOverride: true,
+		revision: 2,
+		updatedAt: 150,
+	});
+	assert.equal(reloaded.fingerprint(), 'fingerprint-1');
+	now = 400;
+	reloaded.setManualStandby(false, 'fingerprint-1');
+	assert.equal(reloaded.snapshot().active, true);
+	assert.equal(reloaded.snapshot().standby, false);
+	assert.equal(reloaded.snapshot().manualOverride, false);
+});
+
+test('setManualStandby(false) clears standby flags and reactivates only when the current fingerprint still matches the last apply', () => {
+	const storage = createStorage();
+	let now = 1;
+	const changes: ProfileStandbyChange[] = [];
+	const controller = createProfileStandbyController({ storage, storageKey: KEY, now: () => now });
+	controller.subscribe((change) => changes.push(change));
+
+	controller.setManualStandby(false, 'never-applied');
+	assert.equal(controller.snapshot().revision, 0);
+	assert.deepEqual(changes, []);
+
+	now = 2;
+	controller.setManualStandby(true, 'never-applied');
+	assert.equal(controller.snapshot().active, false);
+	assert.equal(controller.snapshot().standby, true);
+	assert.equal(controller.snapshot().manualOverride, true);
+	const standbyRevision = controller.snapshot().revision;
+	changes.length = 0;
+	controller.setManualStandby(true, 'never-applied');
+	assert.equal(controller.snapshot().revision, standbyRevision);
+	assert.deepEqual(changes, []);
+
+	now = 3;
+	controller.setManualStandby(false, 'never-applied');
+	assert.deepEqual(controller.snapshot(), {
+		active: false,
+		standby: false,
+		manualOverride: false,
+		revision: standbyRevision + 1,
+		updatedAt: 3,
+	});
+
+	controller.markApplied('fp-applied');
+	now = 4;
+	assert.equal(controller.syncFingerprint('fp-diverged'), true);
+	now = 5;
+	controller.setManualStandby(false, 'fp-diverged');
+	assert.equal(controller.snapshot().active, false);
+	assert.equal(controller.snapshot().standby, false);
+	assert.equal(controller.snapshot().manualOverride, false);
+
+	controller.markApplied('fp-applied');
+	now = 6;
+	controller.recordManualEdit('character');
+	assert.equal(controller.fingerprint(), null);
+	now = 7;
+	controller.setManualStandby(false, 'fp-changed');
+	assert.equal(controller.snapshot().active, false);
+	assert.equal(controller.snapshot().standby, false);
+	assert.equal(controller.snapshot().manualOverride, false);
+
+	controller.markApplied('fp-applied');
+	now = 8;
+	controller.setManualStandby(true, 'fp-applied');
+	now = 9;
+	controller.setManualStandby(false, 'fp-applied');
+	assert.equal(controller.snapshot().active, true);
+	assert.equal(controller.snapshot().standby, false);
+	assert.equal(controller.snapshot().manualOverride, false);
+	assert.equal(controller.fingerprint(), 'fp-applied');
+});

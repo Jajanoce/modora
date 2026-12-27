@@ -140,6 +140,8 @@ function createHarness() {
 		['settings.catalog', { status: 'ok', value: profileCatalogs }],
 		['settings.apply', { status: 'ok', value: profileSnapshot }],
 		['settings.standby', { status: 'ok', value: profileStandby }],
+		['settings.setStandby', { status: 'ok', value: profileStandby }],
+		['animations.preview', { status: 'ok', value: { id: 'vrma_01' } }],
 	]);
 
 	function makeFrame(): Frame {
@@ -204,6 +206,7 @@ function createHarness() {
 			catalog: (modId) => invoke('settings.catalog', [modId]),
 			apply: (modId, input) => invoke('settings.apply', [modId, input]),
 			standby: (modId) => invoke('settings.standby', [modId]),
+			setStandby: (modId, input) => invoke('settings.setStandby', [modId, input]),
 			subscribe: (modId, onChange) => {
 				settingsSubscribed++;
 				settingsListener = onChange;
@@ -225,6 +228,9 @@ function createHarness() {
 					if (themeListener === onChange) themeListener = null;
 				};
 			},
+		},
+		animations: {
+			preview: (modId, input) => invoke('animations.preview', [modId, input]),
 		},
 		ui: {
 			close: () => {
@@ -1032,6 +1038,7 @@ test('settings.* methods map to the deps scoped to the bridge modId and sanitize
 		['settings.get', { extra: true }, 'settings-get-bad'],
 		['settings.catalog', [], 'settings-catalog-bad'],
 		['settings.standby', { id: OTHER_MOD }, 'settings-standby-bad'],
+		['settings.standby', { standby: true }, 'settings-standby-write-shape'],
 		['settings.apply', [], 'settings-apply-array'],
 		['settings.apply', null, 'settings-apply-null'],
 		['settings.apply', 'profile', 'settings-apply-string'],
@@ -1195,4 +1202,161 @@ test('settings subscription pushes sanitized settings.changed and standby.change
 	capturedListener(profileSnapshot, { standbyChanged: true });
 	await h.settle();
 	assert.equal(h.sent.length, 0);
+});
+
+test('settings.setStandby validates input and returns the sanitized standby state', async () => {
+	const h = createHarness();
+	const standby: ModUiStandbyState = {
+		active: false,
+		standby: true,
+		manualOverride: true,
+		revision: 3,
+		updatedAt: 9,
+	};
+	h.setOutcome('settings.setStandby', {
+		status: 'ok',
+		value: { ...standby, fingerprint: 'hidden', extra: 'hidden' },
+	});
+	h.dispatch(envelope('settings.setStandby', { standby: true }, 'set-standby'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), {
+		name: 'settings.setStandby',
+		args: [MOD_ID, { standby: true }],
+	});
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'set-standby',
+		ok: true,
+		result: standby,
+	});
+	assert.ok(!JSON.stringify(h.sent.at(-1)?.message).includes('hidden'));
+
+	const callsBeforeInvalid = h.calls.length;
+	for (const [params, id] of [
+		[{ standby: 'yes' }, 'set-string'],
+		[{ standby: 1 }, 'set-number'],
+		[{}, 'set-missing'],
+		[{ standby: true, extra: true }, 'set-extra'],
+		[null, 'set-null'],
+		[[], 'set-array'],
+		[{ standby: true, id: OTHER_MOD }, 'set-mod-override'],
+	] as const) {
+		h.dispatch(envelope('settings.setStandby', params, id));
+		await h.settle();
+		assert.deepEqual(h.sent.at(-1)?.message, {
+			protocol: MOD_UI_PROTOCOL,
+			version: MOD_UI_VERSION,
+			id,
+			ok: false,
+			error: { code: 'E_PARAMS', message: 'Invalid method parameters' },
+		});
+	}
+	assert.equal(h.calls.length, callsBeforeInvalid);
+
+	h.setOutcome('settings.setStandby', { status: 'forbidden' });
+	h.dispatch(envelope('settings.setStandby', { standby: false }, 'set-forbidden'));
+	await h.settle();
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'set-forbidden',
+		ok: false,
+		error: { code: 'E_PERMISSION', message: 'Companion profile permission is required' },
+	});
+});
+
+test('animations.preview validates the id, strips urls, and maps unknown ids without navigating itself', async () => {
+	const h = createHarness();
+	h.setOutcome('animations.preview', {
+		status: 'ok',
+		value: { id: 'vrma_01', url: 'blob:secret-animation', path: '/animations/secret.vrma' },
+	});
+	h.dispatch(envelope('animations.preview', { id: 'vrma_01' }, 'preview-ok'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), {
+		name: 'animations.preview',
+		args: [MOD_ID, { id: 'vrma_01' }],
+	});
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'preview-ok',
+		ok: true,
+		result: { id: 'vrma_01' },
+	});
+	const serialized = JSON.stringify(h.sent.at(-1)?.message);
+	assert.ok(!serialized.includes('blob:secret-animation'));
+	assert.ok(!serialized.includes('secret.vrma'));
+	assert.ok(!serialized.includes('path'));
+
+	const callsBeforeInvalid = h.calls.length;
+	for (const [params, id] of [
+		[{}, 'preview-missing'],
+		[{ id: '' }, 'preview-empty'],
+		[{ id: 1 }, 'preview-number'],
+		[{ id: 'vrma_01', extra: true }, 'preview-extra'],
+		[null, 'preview-null'],
+		[[], 'preview-array'],
+	] as const) {
+		h.dispatch(envelope('animations.preview', params, id));
+		await h.settle();
+		assert.deepEqual(h.sent.at(-1)?.message, {
+			protocol: MOD_UI_PROTOCOL,
+			version: MOD_UI_VERSION,
+			id,
+			ok: false,
+			error: { code: 'E_PARAMS', message: 'Invalid method parameters' },
+		});
+	}
+	assert.equal(h.calls.length, callsBeforeInvalid);
+
+	h.setOutcome('animations.preview', { status: 'invalid', message: 'Unknown animation id: ghost' });
+	h.dispatch(envelope('animations.preview', { id: 'ghost' }, 'preview-unknown'));
+	await h.settle();
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'preview-unknown',
+		ok: false,
+		error: { code: 'E_PROFILE_INVALID', message: 'Unknown animation id: ghost' },
+	});
+
+	h.setOutcome('animations.preview', { status: 'forbidden' });
+	h.dispatch(envelope('animations.preview', { id: 'vrma_01' }, 'preview-forbidden'));
+	await h.settle();
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'preview-forbidden',
+		ok: false,
+		error: { code: 'E_PERMISSION', message: 'Companion profile permission is required' },
+	});
+});
+
+test('existing settings.standby and settings.apply keep their previous results', async () => {
+	const h = createHarness();
+	h.dispatch(envelope('settings.standby', undefined, 'preserve-standby'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), { name: 'settings.standby', args: [MOD_ID] });
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'preserve-standby',
+		ok: true,
+		result: profileStandby,
+	});
+	h.dispatch(envelope('settings.apply', profileSettingsInput, 'preserve-apply'));
+	await h.settle();
+	assert.deepEqual(h.calls.at(-1), {
+		name: 'settings.apply',
+		args: [MOD_ID, profileSettingsInput],
+	});
+	assert.deepEqual(h.sent.at(-1)?.message, {
+		protocol: MOD_UI_PROTOCOL,
+		version: MOD_UI_VERSION,
+		id: 'preserve-apply',
+		ok: true,
+		result: profileSnapshot,
+	});
 });

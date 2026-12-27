@@ -4,9 +4,10 @@
 // opaque `"null"` origin. Only messages whose `source` is the currently
 // mounted iframe's `contentWindow` and whose `origin` is exactly `"null"` are
 // accepted. The bridge exposes a fixed whitelist (records.*, companion.*,
-// theme.get, catalog.*, settings.*, ui.close, ui.reload) and never forwards a
-// raw invoke. Every record/companion/settings request is bound to the bridge's
-// own `modId`; params carrying `id` or any undeclared key are rejected.
+// theme.get, catalog.*, settings.*, animations.preview, ui.close, ui.reload)
+// and never forwards a raw invoke. Every record/companion/settings request is
+// bound to the bridge's own `modId`; params carrying `id` or any undeclared
+// key are rejected.
 import type { ModHostResult } from './client.ts';
 import { mapModHostError } from './errors.ts';
 import {
@@ -16,6 +17,7 @@ import {
 	type ModUiProfileResult,
 	type ModUiSettingsSnapshot,
 } from './profile-settings.ts';
+import { sanitizeAnimationPreview } from './animation-preview.ts';
 import { sanitizeStandbyState, type ModUiStandbyState } from './profile-standby.ts';
 import type { CompanionRoles, CompanionView, CompanionWarning, RecordWrite, ScreenView } from './types.ts';
 
@@ -136,6 +138,10 @@ export interface ModUiBridgeDeps {
 		standby(
 			modId: string,
 		): Promise<ModUiProfileResult<ModUiStandbyState>> | ModUiProfileResult<ModUiStandbyState>;
+		setStandby(
+			modId: string,
+			input: unknown,
+		): Promise<ModUiProfileResult<ModUiStandbyState>> | ModUiProfileResult<ModUiStandbyState>;
 		subscribe(
 			modId: string,
 			onChange: (snapshot: ModUiSettingsSnapshot, change: { standbyChanged: boolean }) => void,
@@ -144,6 +150,12 @@ export interface ModUiBridgeDeps {
 	theme: {
 		read(): ModUiTheme;
 		subscribe(onChange: () => void): () => void;
+	};
+	animations: {
+		preview(
+			modId: string,
+			input: unknown,
+		): Promise<ModUiProfileResult<{ id: string }>> | ModUiProfileResult<{ id: string }>;
 	};
 	ui: {
 		close(): void;
@@ -183,6 +195,8 @@ type Method =
 	| 'settings.catalog'
 	| 'settings.apply'
 	| 'settings.standby'
+	| 'settings.setStandby'
+	| 'animations.preview'
 	| 'ui.close'
 	| 'ui.reload';
 
@@ -210,6 +224,8 @@ type Request =
 	| { method: 'settings.catalog' }
 	| { method: 'settings.apply'; input: PlainRecord }
 	| { method: 'settings.standby' }
+	| { method: 'settings.setStandby'; standby: boolean }
+	| { method: 'animations.preview'; id: string }
 	| { method: 'ui.close' }
 	| { method: 'ui.reload' };
 
@@ -236,6 +252,8 @@ const METHODS = new Set<Method>([
 	'settings.catalog',
 	'settings.apply',
 	'settings.standby',
+	'settings.setStandby',
+	'animations.preview',
 	'ui.close',
 	'ui.reload',
 ]);
@@ -369,6 +387,16 @@ function parseRequestParams(method: Method, raw: unknown): Request | null {
 	if (method === 'settings.apply') {
 		if (!isPlainRecord(raw)) return null;
 		return { method, input: raw };
+	}
+
+	if (method === 'settings.setStandby') {
+		if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['standby']) || typeof raw.standby !== 'boolean') return null;
+		return { method, standby: raw.standby };
+	}
+
+	if (method === 'animations.preview') {
+		if (!isPlainRecord(raw) || !hasOnlyKeys(raw, ['id']) || !isBoundedString(raw.id)) return null;
+		return { method, id: raw.id };
 	}
 
 	if (method === 'companion.apply') {
@@ -723,6 +751,18 @@ export function createModUiBridge(options: ModUiBridgeOptions): ModUiBridge {
 					break;
 				case 'settings.standby':
 					outcome = profileOutcome(await deps.settings.standby(modId), sanitizeStandbyState);
+					break;
+				case 'settings.setStandby':
+					outcome = profileOutcome(
+						await deps.settings.setStandby(modId, { standby: request.standby }),
+						sanitizeStandbyState,
+					);
+					break;
+				case 'animations.preview':
+					outcome = profileOutcome(
+						await deps.animations.preview(modId, { id: request.id }),
+						sanitizeAnimationPreview,
+					);
 					break;
 				case 'ui.close':
 					outcome = { ok: true, result: null };

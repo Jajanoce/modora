@@ -106,7 +106,12 @@ const FRAME_DOCUMENT = `<!doctype html>
 </body>
 </html>`;
 
-async function stubHost(page: Page, options: { failFirstList?: boolean } = {}) {
+async function stubHost(page: Page, options: { failFirstList?: boolean; profile?: boolean } = {}) {
+	const mods = options.profile
+		? MODS.map((mod) => mod.id === 'local.custom-ui'
+			? { ...mod, capabilities: ['ui.screens', 'companion.profile'] }
+			: mod)
+		: MODS;
 	await page.addInitScript(({ mods, customScreen, legacyScreen, failFirstList }) => {
 		// Chromium cannot route the custom `modora-mod://` scheme in a regular
 		// browser page. Emulate the Windows user agent so the documented WebView2
@@ -147,7 +152,69 @@ async function stubHost(page: Page, options: { failFirstList?: boolean } = {}) {
 				},
 			},
 		});
-	}, { mods: MODS, customScreen: CUSTOM_SCREEN, legacyScreen: LEGACY_SCREEN, failFirstList: options.failFirstList ?? false });
+	}, { mods, customScreen: CUSTOM_SCREEN, legacyScreen: LEGACY_SCREEN, failFirstList: options.failFirstList ?? false });
+}
+
+const BRIDGE_PROBE_DOCUMENT = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Custom mod UI</title></head>
+<body>
+<script>
+window.__replies = [];
+window.__events = [];
+window.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || data.protocol !== 'modora-mod-ui') return;
+  if (typeof data.id === 'string') window.__replies.push(data);
+  if (typeof data.event === 'string') window.__events.push(data);
+});
+</script>
+</body>
+</html>`;
+
+async function routeCustomFrame(page: Page, body = FRAME_DOCUMENT) {
+	await page.route('http://modora-mod.localhost/**', async (route) => {
+		const url = route.request().url();
+		if (url === 'http://modora-mod.localhost/local.custom-ui/2.1.0/index.html') {
+			await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body });
+		} else {
+			await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+		}
+	});
+}
+
+async function openCustomScreen(page: Page) {
+	await openApp(page);
+	const response = await page.goto('/app/settings/mods/local.custom-ui');
+	expect(response?.status()).toBe(200);
+	await waitForHydration(page);
+	await expect(page.locator('iframe[sandbox="allow-scripts"]')).toBeVisible();
+}
+
+async function bridgeCall(page: Page, id: string, method: string, params?: Record<string, unknown>) {
+	const frame = page.frameLocator('iframe[sandbox="allow-scripts"]');
+	await expect.poll(async () => {
+		await frame.locator('body').evaluate((_body, request) => {
+			const state = window as unknown as { __replies: Array<{ id: string }> };
+			if (state.__replies.some((reply) => reply.id === request.id)) return;
+			const message: Record<string, unknown> = {
+				protocol: 'modora-mod-ui',
+				version: 1,
+				id: request.id,
+				method: request.method,
+			};
+			if (request.params !== undefined) message.params = request.params;
+			parent.postMessage(message, '*');
+		}, { id, method, params });
+		return frame.locator('body').evaluate((_body, requestId) => {
+			const replies = (window as unknown as { __replies: Array<{ id: string }> }).__replies;
+			return replies.some((reply) => reply.id === requestId);
+		}, id);
+	}).toBe(true);
+	return frame.locator('body').evaluate((_body, requestId) => {
+		const replies = (window as unknown as { __replies: Array<{ id: string }> }).__replies;
+		return replies.find((reply) => reply.id === requestId) ?? null;
+	}, id);
 }
 
 async function enableMods(page: Page) {
@@ -396,4 +463,104 @@ test('a failed iframe shows a fallback reload control that remounts the screen',
 	await expect(page.locator('iframe[sandbox="allow-scripts"]')).toBeVisible();
 	await expect.poll(() => frameRequests.length).toBe(2);
 	await expect(page.locator('.mod-state')).toHaveCount(0);
+});
+
+test('settings.setStandby and animations.preview require companion.profile', async ({ page }) => {
+	await stubHost(page);
+	await routeCustomFrame(page, BRIDGE_PROBE_DOCUMENT);
+	await openCustomScreen(page);
+	const deniedStandby = await bridgeCall(page, 'deny-standby', 'settings.setStandby', { standby: true });
+	expect(deniedStandby).toMatchObject({
+		ok: false,
+		error: { code: 'E_PERMISSION', message: 'Companion profile permission is required' },
+	});
+	const deniedPreview = await bridgeCall(page, 'deny-preview', 'animations.preview', { id: 'vrma_02' });
+	expect(deniedPreview).toMatchObject({
+		ok: false,
+		error: { code: 'E_PERMISSION', message: 'Companion profile permission is required' },
+	});
+	await expect(page).toHaveURL(/\/app\/settings\/mods\/local\.custom-ui$/);
+});
+
+test('settings.setStandby persists manual standby across reload and does not change companion settings', async ({ page }) => {
+	await stubHost(page, { profile: true });
+	await routeCustomFrame(page, BRIDGE_PROBE_DOCUMENT);
+	await openCustomScreen(page);
+	const nameBefore = await page.evaluate(async () => {
+		const path = '/src/lib/stores/character.svelte.ts';
+		const { characterStore } = await import(/* @vite-ignore */ path);
+		return characterStore.name;
+	});
+
+	const invalid = await bridgeCall(page, 'standby-invalid', 'settings.setStandby', { standby: 'yes' });
+	expect(invalid).toMatchObject({
+		ok: false,
+		error: { code: 'E_PARAMS', message: 'Invalid method parameters' },
+	});
+
+	const entered = await bridgeCall(page, 'standby-set', 'settings.setStandby', { standby: true });
+	expect(entered).toMatchObject({
+		ok: true,
+		result: { active: false, standby: true, manualOverride: true },
+	});
+	const frame = page.frameLocator('iframe[sandbox="allow-scripts"]');
+	await expect.poll(async () => frame.locator('body').evaluate(() => {
+		const events = (window as unknown as { __events: Array<{ event: string; data?: { standby?: boolean } }> }).__events;
+		return events.some((event) => event.event === 'standby.changed' && event.data?.standby === true);
+	})).toBe(true);
+	const stored = await page.evaluate(() => localStorage.getItem('modora-settings:mod-host-profile-standby'));
+	expect(stored).toBeTruthy();
+	expect(JSON.parse(stored ?? 'null')).toMatchObject({ standby: true, manualOverride: true, active: false });
+	const nameAfter = await page.evaluate(async () => {
+		const path = '/src/lib/stores/character.svelte.ts';
+		const { characterStore } = await import(/* @vite-ignore */ path);
+		return characterStore.name;
+	});
+	expect(nameAfter).toBe(nameBefore);
+
+	await page.reload();
+	await waitForHydration(page);
+	await expect(page.locator('iframe[sandbox="allow-scripts"]')).toBeVisible();
+	const reread = await bridgeCall(page, 'standby-read', 'settings.standby');
+	expect(reread).toMatchObject({
+		ok: true,
+		result: { active: false, standby: true, manualOverride: true },
+	});
+	const cleared = await bridgeCall(page, 'standby-clear', 'settings.setStandby', { standby: false });
+	expect(cleared).toMatchObject({
+		ok: true,
+		result: { active: false, standby: false, manualOverride: false },
+	});
+});
+
+test('animations.preview rejects an unknown id and navigates like Settings animations', async ({ page }) => {
+	await stubHost(page, { profile: true });
+	await routeCustomFrame(page, BRIDGE_PROBE_DOCUMENT);
+	await openCustomScreen(page);
+	const invalid = await bridgeCall(page, 'preview-invalid', 'animations.preview', { id: '' });
+	expect(invalid).toMatchObject({
+		ok: false,
+		error: { code: 'E_PARAMS', message: 'Invalid method parameters' },
+	});
+	const unknown = await bridgeCall(page, 'preview-unknown', 'animations.preview', { id: 'ghost-animation' });
+	expect(unknown).toMatchObject({
+		ok: false,
+		error: { code: 'E_PROFILE_INVALID', message: 'Unknown animation id: ghost-animation' },
+	});
+	await expect(page).toHaveURL(/\/app\/settings\/mods\/local\.custom-ui$/);
+	const animationBefore = await page.evaluate(async () => {
+		const path = '/src/lib/stores/vrm.svelte.ts';
+		const { vrmStore } = await import(/* @vite-ignore */ path);
+		return vrmStore.currentAnimation;
+	});
+	expect(animationBefore).toBeNull();
+
+	const preview = await bridgeCall(page, 'preview-ok', 'animations.preview', { id: 'vrma_02' });
+	expect(preview).toMatchObject({ ok: true, result: { id: 'vrma_02' } });
+	await expect(page).toHaveURL(/\/app$/);
+	await expect.poll(async () => page.evaluate(async () => {
+		const path = '/src/lib/stores/vrm.svelte.ts';
+		const { vrmStore } = await import(/* @vite-ignore */ path);
+		return vrmStore.currentAnimation;
+	})).toBe('/animations/VRMA_02.vrma');
 });
