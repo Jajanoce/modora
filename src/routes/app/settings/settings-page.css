@@ -186,7 +186,7 @@
 	border-radius: var(--z-radius);
 }
 .z-settings-detail :is(.ui-tab[data-state='active'], .segmented-control > button[aria-pressed='true']) {
-	border-color: var(--z-ink);
+	border-color: var(--btn-edge);
 	background: var(--color-signal);
 	color: var(--color-on-signal);
 	font-weight: 700;
@@ -257,11 +257,18 @@ html:has(.app) .z-character-dialog {
 	box-shadow: var(--z-shadow-raised);
 }
 html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn {
-	border: var(--z-stroke-width) solid var(--z-ink);
+	border: 1px solid var(--btn-edge);
 	border-radius: var(--z-radius);
 	font-weight: 700;
 	box-shadow: var(--z-shadow-raised);
 	transition: transform 80ms ease-out, box-shadow 80ms ease-out;
+}
+/* Equal specificity, later source: the shorthand above must not repaint accent or danger edges. */
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-primary {
+	border-color: var(--accent);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-danger {
+	border-color: var(--danger-edge);
 }
 html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-ghost { color: var(--color-text); }
 html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:not(.btn-primary, .btn-danger):not(:hover) {

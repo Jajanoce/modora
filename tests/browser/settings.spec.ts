@@ -1131,7 +1131,19 @@ for (const theme of ['light', 'dark'] as const) {
 				persona: 'Add Custom', display: 'Reset to defaults',
 				animations: 'Upload', memory: 'Expand graph'
 			})[route], exact: true });
-			const actionEdge = route === 'display' && dark ? 'rgba(236, 234, 228, 0.16)' : ink;
+			const btnEdge = dark ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
+			const accent = 'rgb(255, 90, 31)';
+			const dangerEdge = dark ? 'rgb(142, 32, 24)' : 'rgb(22, 22, 21)';
+			const actionKind = await action.evaluate((el) =>
+				el.classList.contains('btn-primary') ? 'primary'
+				: el.classList.contains('btn-danger') ? 'danger'
+				: el.classList.contains('btn') ? 'neutral' : 'card');
+			// Display night keeps its --in-edge override. Add Custom is a card, not a .btn.
+			const actionEdge = actionKind === 'primary' ? accent
+				: actionKind === 'danger' ? dangerEdge
+				: route === 'display' && dark ? 'rgba(236, 234, 228, 0.16)'
+				: actionKind === 'card' ? ink
+				: btnEdge;
 			await expect(action).toHaveCSS('border-top', `1px solid ${actionEdge}`);
 			await expect(action).toHaveCSS('border-radius', '0px');
 			if (route === 'display') {

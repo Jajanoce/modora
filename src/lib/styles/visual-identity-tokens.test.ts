@@ -180,7 +180,16 @@ test('ZBtn has three tones, two sizes, and enabled-only hover and press', () => 
 	recipe('.z-btn--signal', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
 	recipe('.z-btn--ink', { background: 'var(--color-action)', color: 'var(--color-on-action)' });
 	recipe('.z-btn--small', { padding: '4px 12px', 'font-size': '13px' });
-	recipe('.z-btn:hover:not(:disabled)', { 'text-decoration': 'underline' });
+	recipe('.z-btn', { 'user-select': 'none', '-webkit-user-select': 'none' });
+	recipe('a.z-btn', { 'text-decoration': 'none' });
+	recipe('a.z-btn:hover:not(:disabled)', { 'text-decoration': 'none' });
+	recipe('.z-btn:hover:not(:disabled)', {
+		background: 'var(--control-hover)',
+		'border-color': 'color-mix(in srgb, var(--btn-edge) 65%, var(--ink))',
+		'text-decoration': 'none'
+	});
+	recipe('.z-btn--signal:hover:not(:disabled)', { background: 'var(--color-signal)' });
+	recipe('.z-btn--ink:hover:not(:disabled)', { background: 'var(--color-action)' });
 	recipe('.z-btn:disabled', { cursor: 'not-allowed' });
 	recipe('.z-btn:active:not(:disabled)', { 'box-shadow': 'none', transform: 'translate(3px, 3px)' });
 	assert.match(controls, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.z-btn\s*\{\s*transition: none;/);
