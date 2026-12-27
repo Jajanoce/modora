@@ -36,7 +36,7 @@ const themes = {
 		onSignal: 'rgb(22, 22, 21)',
 		actEdge: 'rgb(22, 22, 21)',
 		focus: 'rgb(22, 22, 21)',
-		shBtn: 'rgb(184, 179, 164) 3px 3px 0px 0px',
+		shBtn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
 		shAct: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
 	},
 	night: {
@@ -57,7 +57,7 @@ const themes = {
 		actEdge: 'rgb(255, 90, 31)',
 		focus: 'rgb(255, 110, 56)',
 		shBtn: 'rgb(58, 57, 51) 3px 3px 0px 0px',
-		shAct: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px'
+		shAct: 'rgb(58, 57, 51) 3px 3px 0px 0px'
 	}
 } as const;
 

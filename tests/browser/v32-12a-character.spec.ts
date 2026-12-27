@@ -15,7 +15,7 @@ const themes = {
 		inEdge: 'rgb(22, 22, 21)',
 		l3: 'rgb(243, 242, 238)',
 		l4: 'rgb(228, 225, 216)',
-		shSeg: 'rgb(184, 179, 164) 2px 2px 0px 0px'
+		shSeg: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px'
 	},
 	night: {
 		scheme: 'dark',

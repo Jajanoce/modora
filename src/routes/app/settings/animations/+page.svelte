@@ -152,7 +152,8 @@
 	.sq-check input:checked + .box { background: var(--color-signal); border-color: var(--act-edge); }
 	.sq-check input:checked + .box::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border-right: 2px solid var(--color-on-signal); border-bottom: 2px solid var(--color-on-signal); transform: rotate(45deg); }
 	.sq-check input:focus-visible + .box { outline: 3px solid var(--color-focus); outline-offset: 2px; }
-	.sq-check input:disabled ~ * { opacity: .45; }
+	.sq-check input:disabled ~ .box { background: var(--l4); border-color: var(--in-edge); opacity: 1; }
+	.sq-check input:disabled ~ .ck-t { color: var(--ink-2); }
 	.sq-check input:checked ~ .ck-t { color: var(--ink); }
 	.ck-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.page :global(.thinking-select) { width: 100%; }
@@ -169,7 +170,7 @@
 	.animations-page.z-settings-detail :global(.ui-switch[data-state='checked']::before) { border-color: var(--act-edge); background: var(--signal); }
 	.animations-page.z-settings-detail :global(.ui-switch-thumb) { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border: 0; background: var(--ink-2); box-shadow: none; z-index: 1; transition: left .15s ease, background .15s ease; }
 	.animations-page.z-settings-detail :global(.ui-switch-thumb[data-state='checked']) { left: 23px; background: var(--color-on-signal); transform: none; }
-	.animations-page.z-settings-detail :global(.ui-switch:disabled) { opacity: .45; }
+	.animations-page.z-settings-detail :global(.ui-switch:disabled) { opacity: 1; cursor: not-allowed; }
 	@media (prefers-reduced-motion: reduce) {
 		.animations-page.z-settings-detail :global(.ui-switch::before), .animations-page.z-settings-detail :global(.ui-switch-thumb) { transition: none; }
 	}

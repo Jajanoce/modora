@@ -553,7 +553,7 @@ test('T9k shared bubble recipes: YOU, MODORA fold, labels and copy icon in both 
 	expect(botLabelDay).toMatchObject(dayLabel);
 	expect(await bubbleStyle(userBubble)).toEqual([
 		'rgb(255, 90, 31)', '1px solid rgb(236, 234, 228)', 'rgb(22, 22, 21)', '700',
-		'rgb(184, 179, 164) 3px 3px 0px 0px'
+		'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
 	]);
 	expect(await user.evaluate((el) => getComputedStyle(el).alignItems)).toBe('flex-end');
 	const userMsgBox = (await user.boundingBox())!;
@@ -603,7 +603,7 @@ test('T9k shared bubble recipes: YOU, MODORA fold, labels and copy icon in both 
 		'rgb(58, 57, 51) 3px 3px 0px 0px'
 	]);
 	const modoraNight = await modoraStyle(botBubble);
-	expect(modoraNight).toMatchObject({ fold: '14px', fill: 'rgb(42, 42, 39)', text: 'rgb(236, 234, 228)', border: 'rgb(168, 165, 155)', plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)' });
+	expect(modoraNight).toMatchObject({ fold: '14px', fill: 'rgb(42, 42, 39)', text: 'rgb(236, 234, 228)', border: 'rgb(168, 165, 155)', plate: 'rgb(58, 57, 51)', seam: 'rgba(0, 0, 0, 0)' });
 	expect(modoraNight.flap.slice(0, 4)).toEqual(['15px', '15px', 'rgb(168, 165, 155)', 'rgb(168, 165, 155)']);
 	expect(modoraNight.flap[4]).toContain('rgb(69, 68, 63)');
 	expect(modoraNight.flap[4]).toContain('rgb(168, 165, 155)');

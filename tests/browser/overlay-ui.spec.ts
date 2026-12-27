@@ -55,7 +55,7 @@ test('overlay controls work with keyboard and touch and theme changes sync betwe
 });
 
 for (const theme of [
-	{ mode: 'light', paper: 'rgb(255, 255, 255)', field: 'rgb(243, 242, 238)', ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px', btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px', cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px', focus: 'rgb(22, 22, 21)' },
+	{ mode: 'light', paper: 'rgb(255, 255, 255)', field: 'rgb(243, 242, 238)', ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px', btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px', cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px', focus: 'rgb(22, 22, 21)' },
 	{ mode: 'dark', paper: 'rgb(42, 42, 39)', field: 'rgb(53, 53, 48)', ink: 'rgb(207, 203, 194)', edge: 'rgb(60, 59, 54)', zInk: 'rgb(207, 203, 194)', shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px', btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px', cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px', focus: 'rgb(255, 110, 56)' }
 ]) {
 	test(`overlay chrome uses Modora recipes in ${theme.mode}`, async ({ page }) => {
@@ -594,7 +594,7 @@ const dockThemes: DockTheme[] = [
 		mode: 'light', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', l4: 'rgb(228, 225, 216)',
 		edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', inEdge: '1px solid rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)',
 		ink2: 'rgb(85, 82, 75)', onSignal: 'rgb(22, 22, 21)',
-		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px',
+		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px',
 		plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)'
 	},
 	{

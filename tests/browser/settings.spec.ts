@@ -109,7 +109,9 @@ test('T9b settings rail keeps its numbering, focus, and companion link', async (
 		await expect(display).toHaveCSS('background-color', 'rgb(255, 90, 31)');
 		await expect(display).toHaveCSS('color', `rgb(${onSignal})`);
 		await expect.soft(display).toHaveCSS('border-top', `1px solid rgb(${ink})`);
-		await expect(display).toHaveCSS('box-shadow', `${mode === 'day' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)'} 3px 3px 0px 0px, rgb(${shadow}) 4px 4px 0px 0px`);
+		await expect(display).toHaveCSS('box-shadow', mode === 'day'
+			? 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
+			: 'rgb(58, 57, 51) 3px 3px 0px 0px');
 		await expect(display).toHaveCSS('font-weight', '700');
 		await expect(display).toHaveCSS('white-space', 'nowrap');
 		await expect.soft(page.getByRole('heading', { name: 'Display', exact: true })).toHaveCSS('font-size', '30px');
@@ -479,7 +481,7 @@ test('T8b Settings checkboxes and radios use native borders in forced colors', a
 		});
 		await expect.soft(control).toHaveCSS('border-top', nativeBorder, { timeout: 1000 });
 		await page.emulateMedia({ forcedColors: 'none' });
-		await expect.soft(control).toHaveCSS('border-top-width', '6px', { timeout: 1000 });
+		await expect.soft(control).toHaveCSS('border-top-width', '1px', { timeout: 1000 });
 	}
 });
 
@@ -675,7 +677,8 @@ for (const theme of ['light', 'dark'] as const) {
 		await menu.getByRole('menuitem', { name: 'OpenAI-Compatible' }).click();
 		await expect(page.getByRole('button', { name: 'OpenAI-Compatible', exact: true })).toHaveCSS('background-color', field);
 		const cardPlate = theme === 'light' ? 'rgb(184, 179, 164)' : 'rgb(58, 57, 51)';
-		await expect(page.locator('.settings-section > .settings-group').first()).toHaveCSS('box-shadow', `${cardPlate} 5px 5px 0px 0px`);
+		const cardShadow = theme === 'light' ? `${cardPlate} 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px` : `${cardPlate} 5px 5px 0px 0px`;
+		await expect(page.locator('.settings-section > .settings-group').first()).toHaveCSS('box-shadow', cardShadow);
 		const advanced = page.getByText('Advanced Parameters', { exact: true });
 		const disclosure = page.locator('details').filter({ has: advanced });
 		await expect(disclosure).toHaveCSS('border-radius', '0px');
@@ -983,12 +986,12 @@ test('T6c: top controls keep keyboard order and repaint while open', async ({ pa
 			await expect.soft.poll(() => control.evaluate(el => {
 				const css = getComputedStyle(el);
 				return [css.backgroundColor, css.borderTop, css.borderRadius, css.boxShadow];
-			})).toEqual([paper, `1px solid ${border}`, '0px', expect.stringMatching(/^rgb\([^)]+\) 2px 2px 0px 0px$/)]);
+			})).toEqual([paper, `1px solid ${border}`, '0px', scheme === 'dark' ? 'rgb(58, 57, 51) 2px 2px 0px 0px' : 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px']);
 		}
 		await expect.soft.poll(() => controls.evaluate(el => {
 			const css = getComputedStyle(el);
 			return [css.backgroundColor, css.borderTop, css.color, css.boxShadow];
-		})).toEqual(['rgb(255, 90, 31)', scheme === 'dark' ? '1px solid rgb(255, 90, 31)' : '1px solid rgb(22, 22, 21)', onSignal, expect.stringMatching(/^rgb\([^)]+\) 2px 2px 0px 0px$/)]);
+		})).toEqual(['rgb(255, 90, 31)', scheme === 'dark' ? '1px solid rgb(255, 90, 31)' : '1px solid rgb(22, 22, 21)', onSignal, scheme === 'dark' ? 'rgb(58, 57, 51) 2px 2px 0px 0px' : 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px']);
 		await expect.soft(theme).toHaveCSS('outline', `${ring} solid 3px`);
 		await expect.soft(theme).toHaveCSS('outline-offset', '3px');
 		if (captureDir && label !== 'System')
@@ -1125,7 +1128,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(card).toHaveCSS('background-color', paper);
 			await expect(card).toHaveCSS('border-top', `1px solid ${dark ? 'rgb(60, 59, 54)' : ink}`);
 			await expect(card).toHaveCSS('border-radius', '0px');
-			await expect(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px`);
+			await expect(card).toHaveCSS('box-shadow', dark ? `${plate} 5px 5px 0px 0px` : `${plate} 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px`);
 			const actionScope = route === 'animations'
 				? page.locator('section').filter({ has: page.getByRole('heading', { name: 'Your animations' }) })
 				: page;
@@ -1141,7 +1144,7 @@ for (const theme of ['light', 'dark'] as const) {
 				: el.classList.contains('btn-danger') ? 'danger'
 				: el.classList.contains('btn') ? 'neutral' : 'card');
 			// Display night keeps its --in-edge override. Add Custom is a card, not a .btn.
-			const actionEdge = actionKind === 'primary' ? accent
+			const actionEdge = actionKind === 'primary' ? (dark ? accent : 'rgb(22, 22, 21)')
 				: actionKind === 'danger' ? dangerEdge
 				: route === 'display' && dark ? 'rgba(236, 234, 228, 0.16)'
 				: actionKind === 'card' ? btnEdge
@@ -1364,7 +1367,7 @@ for (const mode of ['light', 'dark'] as const) {
 		await expect.soft(page.locator('.display-page h2')).toHaveCSS('font-family', /^Rubik/);
 		await expect.soft(page.locator('.settings-section > header h3').first()).toHaveCSS('font-family', /^"JetBrains Mono"/);
 		const plate = rgb(dark ? '58, 57, 51' : '184, 179, 164');
-		await expect.soft(card).toHaveCSS('box-shadow', `${plate} 5px 5px 0px 0px`);
+		await expect.soft(card).toHaveCSS('box-shadow', dark ? `${plate} 5px 5px 0px 0px` : `${plate} 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px`);
 		for (const side of ['right', 'bottom']) await expect.soft(card).toHaveCSS(`margin-${side}`, '5px');
 	});
 }

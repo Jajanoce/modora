@@ -522,7 +522,7 @@
 	.facts-view .sq-range:focus-visible { outline: none; }
 	.facts-view .sq-range:focus-visible::-webkit-slider-thumb, .facts-view .sq-range:focus-visible::-moz-range-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 	@media (max-width: 640px) { .facts-view .filters { grid-template-columns: minmax(0, 1fr); } }
-	.advanced-card { min-width: 0; margin: 0 5px 5px 0; padding: 18px; border: var(--z-stroke-width) solid var(--edge); border-radius: 0; background: var(--l2); box-shadow: var(--sh-card); }
+	.advanced-card { min-width: 0; margin: 0 5px 5px 0; padding: 18px; border: 1px solid var(--edge); border-radius: 0; background: var(--l2); box-shadow: var(--sh-card); }
 	.memory-page .advanced { display: block; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 	.memory-page .advanced > summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; color: var(--ink); font: 700 11px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; }
 	.memory-page .advanced > summary::-webkit-details-marker { display: none; }

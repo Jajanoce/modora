@@ -162,6 +162,38 @@ html.dark:has(.app, .overlay-app) {
 	--t3-warning: #fe9a00;
 	--t3-warning-foreground: #ffb900;
 	--t3-warning-surface: #312108;
+	/* Night relief is plate-only. These values must not inherit the Day seam. */
+	--sh-card: 5px 5px 0 0 var(--plate);
+	--sh-btn: 3px 3px 0 0 var(--plate);
+	--sh-seg: 2px 2px 0 0 var(--plate);
+	--sh-act: 3px 3px 0 0 var(--plate);
+	--primary-edge: var(--accent);
+	--switch-track: var(--l3);
+	--switch-thumb: var(--ink-2);
+	--switch-edge: var(--in-edge);
+	--switch-on-track: var(--signal);
+	--switch-on-edge: var(--act-edge);
+	--switch-on-thumb: var(--on-signal);
+	--check-edge: var(--ink-2);
+	--sh-stamp: drop-shadow(3px 3px 0 var(--plate));
+	--bubble-seam: transparent;
+}
+
+html:not(.dark):has(.app, .overlay-app) {
+	--sh-card: 5px 5px 0 0 var(--plate), 6px 6px 0 0 var(--seam);
+	--sh-btn: 3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam);
+	--sh-seg: 2px 2px 0 0 var(--plate), 3px 3px 0 0 var(--seam);
+	--sh-act: 3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam);
+	--primary-edge: #161615;
+	--switch-track: var(--l3);
+	--switch-thumb: var(--ink-2);
+	--switch-edge: #161615;
+	--switch-on-track: var(--signal);
+	--switch-on-edge: var(--act-edge);
+	--switch-on-thumb: var(--on-signal);
+	--check-edge: #161615;
+	--sh-stamp: drop-shadow(3px 3px 0 var(--plate)) drop-shadow(4px 4px 0 var(--seam));
+	--bubble-seam: var(--seam);
 }
 
 html:has(.app, .overlay-app) {
@@ -218,16 +250,12 @@ html:has(.app, .overlay-app) {
 	--menu-drop: var(--z-menu-drop);
 	--scrim-ink: var(--z-scrim-ink);
 	--scrim-a: var(--z-scrim-a);
-	/* Shared relief; the single seam remains for legacy effects. */
+	/* Shared geometry. Relief tokens live in the Day and Night blocks above. */
 	--o-btn: 3px;
 	--o-card: 5px;
 	--z-radius: 0px;
 	--z-stroke-width: 2px;
 	--z-shadow-raised: var(--sh-btn);
-	--sh-card: 5px 5px 0 0 var(--plate);
-	--sh-btn: 3px 3px 0 0 var(--plate);
-	--sh-seg: 2px 2px 0 0 var(--plate);
-	--sh-act: 3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam);
 	--z-focus-width: 3px;
 	--z-focus-offset: 3px;
 	--radius-badge: var(--z-radius);
@@ -287,7 +315,7 @@ html:has(.app, .overlay-app) .btn-lg { min-height: 36px; padding: 7px 13px; }
 :where(html:has(.app, .overlay-app)) .btn-block { width: 100%; }
 html:has(.app, .overlay-app) .btn-primary {
 	background: var(--accent);
-	border-color: var(--accent);
+	border-color: var(--primary-edge);
 	color: var(--accent-contrast);
 }
 html:has(.app, .overlay-app) .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }

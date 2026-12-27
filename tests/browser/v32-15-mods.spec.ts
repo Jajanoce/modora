@@ -4,7 +4,7 @@ import { waitForHydration } from './helpers';
 
 const captureDir = process.env.MODORA_V32_15_CAPTURES;
 const themes = {
-	day: { scheme: 'light', l1: 'rgb(237, 235, 229)', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', edge: 'rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', inEdge: 'rgb(22, 22, 21)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)', hairline: 'rgba(22, 22, 21, 0.16)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px' },
+	day: { scheme: 'light', l1: 'rgb(237, 235, 229)', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', edge: 'rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', inEdge: 'rgb(22, 22, 21)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)', hairline: 'rgba(22, 22, 21, 0.16)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px' },
 	night: { scheme: 'dark', l1: 'rgb(31, 31, 29)', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', edge: 'rgb(60, 59, 54)', ink: 'rgb(236, 234, 228)', ink2: 'rgb(168, 165, 155)', ink3: 'rgb(124, 121, 111)', inEdge: 'rgba(236, 234, 228, 0.16)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(255, 122, 71)', hairline: 'rgba(236, 234, 228, 0.09)', shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px' }
 } as const;
 const css = async (l: Locator, entries: Array<[string, string | RegExp]>) => { for (const [p, v] of entries) await expect(l).toHaveCSS(p, v); };
@@ -68,7 +68,7 @@ for (const [name, t] of Object.entries(themes)) {
 		await css(page.getByRole('heading', { name: 'Mods', exact: true }), [['font-size', '30px'], ['font-family', /Rubik/], ['color', t.ink]]);
 		const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
 		await expect(refresh).toBeVisible(); await expect(refresh).toBeDisabled(); await expect(refresh.locator('svg')).toHaveCount(1);
-		await css(refresh, [['font-size', '13px'], ['background-color', t.l2], ['color', t.ink], ['border-top-style', 'solid']]);
+		await css(refresh, [['font-size', '13px'], ['background-color', t.l3], ['color', t.ink2], ['border-top-style', 'solid']]);
 		const strip = root.locator(':scope > .info-strip');
 		await expect(strip).toBeVisible(); await expect(strip.locator('.tag')).toHaveText('Developer setting');
 		await expect(strip).toContainText('Enable Mods administration in Developer settings to manage packages here.');

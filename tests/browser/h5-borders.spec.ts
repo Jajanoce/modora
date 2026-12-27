@@ -9,8 +9,8 @@ const themes = {
 		btnEdge: 'rgb(22, 22, 21)',
 		actEdge: 'rgb(22, 22, 21)',
 		signal: 'rgb(255, 90, 31)',
-		shBtn: 'rgb(184, 179, 164) 3px 3px 0px 0px',
-		shSeg: 'rgb(184, 179, 164) 2px 2px 0px 0px'
+		shBtn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
+		shSeg: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px'
 	},
 	dark: {
 		scheme: 'dark' as const,
@@ -95,8 +95,12 @@ for (const [mode, theme] of Object.entries(themes)) {
 		const segShadow = await paint(page, 'box-shadow: var(--sh-seg)');
 		expect(btnShadow.boxShadow).toBe(theme.shBtn);
 		expect(segShadow.boxShadow).toBe(theme.shSeg);
-		expect(btnShadow.boxShadow).not.toContain('4px 4px');
-		expect(segShadow.boxShadow).not.toContain('3px 3px');
+		expect(btnShadow.boxShadow).not.toContain('inset');
+		expect(segShadow.boxShadow).not.toContain('inset');
+		if (mode === 'dark') {
+			expect(btnShadow.boxShadow).not.toContain('4px 4px');
+			expect(segShadow.boxShadow).not.toContain('3px 3px');
+		}
 
 		await page.goto('/app/settings/memory');
 		await waitForHydration(page);

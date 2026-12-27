@@ -9,7 +9,7 @@ const themes = {
 		ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', edge: 'rgb(22, 22, 21)', inEdge: 'rgb(22, 22, 21)',
 		signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)', actEdge: 'rgb(22, 22, 21)', onSignal: 'rgb(22, 22, 21)',
 		error: 'rgb(193, 0, 7)', focus: 'rgb(22, 22, 21)', hover: 'rgba(22, 22, 21, 0.06)',
-		shCard: 'rgb(184, 179, 164) 5px 5px 0px 0px',
+		shCard: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px',
 		shAct: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
 	},
 	night: {
@@ -18,7 +18,7 @@ const themes = {
 		signal: 'rgb(255, 90, 31)', signalText: 'rgb(255, 122, 71)', actEdge: 'rgb(255, 90, 31)', onSignal: 'rgb(17, 17, 16)',
 		error: 'rgb(255, 119, 122)', focus: 'rgb(255, 110, 56)', hover: 'rgba(236, 234, 228, 0.06)',
 		shCard: 'rgb(58, 57, 51) 5px 5px 0px 0px',
-		shAct: 'rgb(58, 57, 51) 3px 3px 0px 0px, rgb(10, 10, 9) 4px 4px 0px 0px'
+		shAct: 'rgb(58, 57, 51) 3px 3px 0px 0px'
 	}
 } as const;
 const css = async (locator: Locator, entries: Array<[string, string | RegExp]>) => {

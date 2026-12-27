@@ -395,7 +395,8 @@
 	.sq-check input:checked + .box::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border-right: 2px solid var(--on-signal); border-bottom: 2px solid var(--on-signal); transform: rotate(45deg); }
 	.sq-check input:focus-visible + .box { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: 2px; }
 	.sq-check input:checked ~ .ck-t { color: var(--ink); }
-	.sq-check input:disabled ~ * { opacity: .45; }
+	.sq-check input:disabled ~ .box { background: var(--l4); border-color: var(--in-edge); opacity: 1; }
+	.sq-check input:disabled ~ .ck-t { color: var(--ink-2); }
 
 	.omnivoice-design-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 0.75rem; }
 	.sliders-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 26px; }

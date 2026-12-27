@@ -307,7 +307,7 @@ for (const theme of ['light', 'dark'] as const) {
 		const ok = dark ? 'rgb(52, 211, 153)' : 'rgb(10, 143, 91)';
 		const okText = dark ? 'rgb(52, 211, 153)' : 'rgb(6, 104, 74)';
 		const okBg = dark ? 'rgba(52, 211, 153, 0.12)' : 'rgb(227, 243, 235)';
-		const cardShadow = `${plate} 5px 5px 0px 0px`;
+		const cardShadow = dark ? `${plate} 5px 5px 0px 0px` : `${plate} 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px`;
 
 		const outerTabs = page.getByRole('tablist', { name: 'Memory views' });
 		await expect(outerTabs).toHaveCSS('border-top-width', '0px');

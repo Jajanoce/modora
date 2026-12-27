@@ -127,14 +127,16 @@ for (const mode of ['light', 'dark'] as const) {
 		const plate = mode === 'dark' ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
 		const seam = mode === 'dark' ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
 		await expect.soft(fixture.locator('.z-stamp__shadow')).toHaveCSS('filter',
-			`drop-shadow(${plate} 3px 3px 0px) drop-shadow(${seam} 4px 4px 0px)`);
+			mode === 'dark'
+				? `drop-shadow(${plate} 3px 3px 0px)`
+				: `drop-shadow(${plate} 3px 3px 0px) drop-shadow(${seam} 4px 4px 0px)`);
 		await expect.soft(fixture.locator('svg')).toHaveCSS('border-radius', '50%');
 		await expect.soft(fixture.locator('circle')).toHaveCSS('border-radius', '50%');
 		const corner = fixture.locator('.t9a-corner');
 		await expect.soft(corner).toHaveCSS('border-radius', '0px');
 		expect.soft(await corner.evaluate(el => getComputedStyle(el, '::before').borderRadius)).toBe('0px');
 		const edge = mode === 'dark' ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
-		const cardShadow = `${plate} 5px 5px 0px 0px`;
+		const cardShadow = mode === 'dark' ? `${plate} 5px 5px 0px 0px` : `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px`;
 		const btnEdge = mode === 'dark' ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
 		const stampFrame = fixture.locator('.z-stamp__frame');
 		await expect.soft(stampFrame).toHaveCSS('background-color', btnEdge);
@@ -159,7 +161,7 @@ for (const mode of ['light', 'dark'] as const) {
 		await expect.soft(cloneCard).toHaveCSS('box-shadow', cardShadow);
 		await expect.soft(cloneCard).toHaveCSS('border-top-color', edge);
 		const button = fixture.locator('.btn');
-		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px`);
+		await expect.soft(button).toHaveCSS('box-shadow', mode === 'dark' ? `${plate} 3px 3px 0px 0px` : `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
 		await expect.soft(fixture.locator('.btn-primary')).toHaveCSS('box-shadow', 'none');
 		// Force the CSS state independently of Overlay onboarding or hit testing.
 		const cdp = await page.context().newCDPSession(page);
@@ -185,8 +187,8 @@ for (const mode of ['light', 'dark'] as const) {
 		const plate = mode === 'dark' ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
 		const seam = mode === 'dark' ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
 		await expect(selected).toHaveAttribute('aria-pressed', 'true');
-		await expect.soft(selected).toHaveCSS('box-shadow', `${plate} 2px 2px 0px 0px`);
-		await expect.soft(button).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px`);
+		await expect.soft(selected).toHaveCSS('box-shadow', mode === 'dark' ? `${plate} 2px 2px 0px 0px` : `${plate} 2px 2px 0px 0px, ${seam} 3px 3px 0px 0px`);
+		await expect.soft(button).toHaveCSS('box-shadow', mode === 'dark' ? `${plate} 3px 3px 0px 0px` : `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
 		const dir = process.env.MODORA_SETTINGS_CAPTURES;
 		const capture = async (state: string, omitBackground = false) => {
 			if (dir) await page.screenshot({ path: `${dir}/${mode}-${state}.png`, omitBackground });

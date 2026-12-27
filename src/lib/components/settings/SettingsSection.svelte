@@ -43,7 +43,7 @@
 	}
 	p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
 	.settings-group {
-		min-width: 0; border: var(--z-stroke-width) solid var(--edge); background: var(--l2);
+		min-width: 0; border: 1px solid var(--edge); background: var(--l2);
 		box-shadow: var(--sh-card); margin: 0 5px 5px 0; padding: 18px;
 	}
 </style>

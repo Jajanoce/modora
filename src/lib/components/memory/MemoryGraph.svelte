@@ -364,7 +364,7 @@
 	.section-meta { color: var(--ink-3); font: 400 9.5px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap; }
 	.memory-graph.graph-card {
 		display: flex; flex-direction: column; min-width: 0; padding: 0; gap: 0; overflow: hidden;
-		border: var(--z-stroke-width) solid var(--edge); border-radius: var(--z-radius);
+		border: 1px solid var(--edge); border-radius: var(--z-radius);
 		background: var(--l2); box-shadow: var(--sh-card); margin: 0 5px 5px 0;
 	}
 	.graph-container { position: relative; height: 340px; min-width: 0; overflow: hidden; background: var(--l1); border: 0; border-radius: 0; }
@@ -377,7 +377,7 @@
 	.graph-hint { flex: 1 1 200px; text-align: right; font-size: 12px; line-height: 1.45; color: var(--ink-3); }
 	.inspector-card {
 		display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 18px;
-		border: var(--z-stroke-width) solid var(--edge); border-radius: var(--z-radius);
+		border: 1px solid var(--edge); border-radius: var(--z-radius);
 		background: var(--l2); box-shadow: var(--sh-card); margin: 0 5px 5px 0;
 	}
 	.selected-detail { align-self: stretch; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 0.875rem; }

@@ -2,7 +2,6 @@
    the existing sb-line normalization until their own settings unit. */
 .settings-layout {
 	--cv-line: var(--sb-line);
-	--z-stroke-width: 1px;
 }
 
 /* The unconstrained shell owns the scrollbar so it sits at the window edge. */
@@ -94,7 +93,7 @@
 .settings-layout .z-settings-developer .section { counter-increment: settings-card; }
 .z-settings-detail :is(.memory-graph, .advanced),
 .settings-layout :is(.z-settings-developer .section, .z-settings-mcp .notice) {
-	border: var(--z-stroke-width) solid var(--btn-edge);
+	border: 1px solid var(--btn-edge);
 	border-radius: var(--z-radius);
 	padding: 14px 16px 16px;
 	background: var(--z-paper);
@@ -127,14 +126,19 @@
 	border-radius: var(--z-radius);
 }
 :is(.z-settings-services, .z-settings-detail) .ui-switch::before {
-	border: 1px solid var(--in-edge);
+	border: 1px solid var(--switch-edge);
+	background: var(--switch-track);
 }
 :is(.z-settings-services, .z-settings-detail) .ui-switch[data-state='checked']::before {
-	border-color: var(--act-edge);
-	background: var(--signal);
+	border-color: var(--switch-on-edge);
+	background: var(--switch-on-track);
 }
 :is(.z-settings-services, .z-settings-detail) .ui-switch-thumb {
 	border: 0;
+	background: var(--switch-thumb);
+}
+:is(.z-settings-services, .z-settings-detail) .ui-switch-thumb[data-state='checked'] {
+	background: var(--switch-on-thumb);
 }
 .z-settings-services .ai-field > .settings-label {
 	color: var(--color-text-muted);
@@ -218,7 +222,7 @@
 .display-page.z-settings-detail .ui-switch[data-state='checked']::before { border-color: var(--act-edge); background: var(--signal); }
 .display-page.z-settings-detail .ui-switch-thumb { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border: 0; background: var(--ink-2); box-shadow: none; z-index: 1; transition: left .15s ease, background .15s ease; }
 .display-page.z-settings-detail .ui-switch-thumb[data-state='checked'] { left: 23px; background: var(--color-on-signal); transform: none; }
-.display-page.z-settings-detail .ui-switch:disabled { opacity: .45; }
+.display-page.z-settings-detail .ui-switch:disabled { opacity: 1; cursor: not-allowed; }
 .display-page.z-settings-detail .btn-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 3px 16px 0; }
 .display-page.z-settings-detail .delay-ctrl { display: flex; align-items: center; gap: 6px; flex: none; }
 .display-page.z-settings-detail .delay-ctrl .btn { height: 32px; width: 32px; min-height: 32px; padding: 0; font-size: 15px; line-height: 1; }
@@ -250,7 +254,7 @@
 }
 
 html:has(.app) .z-character-dialog {
-	border: var(--z-stroke-width) solid var(--btn-edge);
+	border: 1px solid var(--btn-edge);
 	border-radius: var(--z-radius);
 	background: var(--z-paper);
 	backdrop-filter: none;
@@ -266,7 +270,7 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn {
 }
 /* Equal specificity, later source: the shorthand above must not repaint accent or danger edges. */
 html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-primary {
-	border-color: var(--accent);
+	border-color: var(--primary-edge);
 }
 html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-danger {
 	border-color: var(--danger-edge);
@@ -287,7 +291,7 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 }
 
 .settings-layout .z-settings-detail .model-card {
-	border: var(--z-stroke-width) solid var(--btn-edge);
+	border: 1px solid var(--btn-edge);
 	border-radius: var(--z-radius);
 	box-shadow: 2px 2px 0 var(--z-shadow);
 }
@@ -303,7 +307,7 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 .z-settings-detail .pool-option:has(:checked) { box-shadow: 2px 2px 0 var(--z-shadow); }
 .settings-layout .z-settings-detail .graph-container { border-radius: var(--z-radius); }
 .settings-layout .z-settings-detail .selected-detail {
-	border: var(--z-stroke-width) solid var(--in-edge);
+	border: 1px solid var(--in-edge);
 	border-radius: var(--z-radius);
 	background: var(--z-hi);
 }
@@ -316,14 +320,27 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 /* Retain the shared checked marks and native keyboard semantics; ink defines the edge in both themes. */
 @media (forced-colors: none) {
 	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):not(.settings-toggle) {
-		border: var(--z-stroke-width) solid var(--in-edge);
+		border: 1px solid var(--in-edge);
 	}
-	html:has(.app) .settings-layout input.settings-toggle:not(:checked) {
-		box-shadow: inset 0 0 0 var(--z-stroke-width) var(--z-ink);
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):disabled:not(.settings-toggle) {
+		opacity: 1;
+		border: 1px solid var(--in-edge);
+		background: var(--l4);
+		cursor: not-allowed;
 	}
-	html:has(.app) .settings-layout input.settings-toggle:not(:checked)::before {
-		background: var(--z-ink);
-	}
+}
+html:has(.app) .settings-layout .z-btn:disabled:not(.btn-danger) {
+	opacity: 1;
+	color: var(--ink-2);
+	background: var(--l3);
+	border-color: var(--in-edge);
+	box-shadow: none;
+	cursor: not-allowed;
+}
+html:has(.app) .settings-layout input.settings-toggle:disabled {
+	opacity: 1;
+	border-color: var(--switch-edge);
+	cursor: not-allowed;
 }
 @media (forced-colors: active) {
 	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']) {
@@ -349,5 +366,5 @@ html:has(.settings-layout .ui-select-trigger[data-state='open']) .ui-select-cont
 html:has(.settings-layout .dropdown-trigger[data-state='open']) .dropdown-content,
 html:has(.settings-layout .model-dropdown-trigger[data-state='open']) .model-dropdown-content,
 html:has(.settings-layout) .z-character-dialog {
-	--z-stroke-width: 1px;
+	border-width: 1px;
 }

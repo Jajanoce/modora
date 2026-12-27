@@ -359,7 +359,7 @@ test('T9p Character controls use the V3 field, gallery and segmented recipes', a
 	await expect(gallery.getByRole('button', { name: 'Add Custom', exact: true })).toHaveCount(1);
 	const active = gallery.locator('.model-card[aria-pressed="true"]');
 	await expect(active).toHaveCSS('border-top-color', 'rgb(22, 22, 21)');
-	await expect(active).toHaveCSS('box-shadow', /^rgb\([^)]+\) 2px 2px 0px 0px$/);
+	await expect(active).toHaveCSS('box-shadow', 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px');
 	await expect(active.locator('.model-preview')).toHaveCSS('background-color', 'rgb(237, 235, 229)');
 
 	const personality = page.getByRole('textbox', { name: 'Core personality', exact: true });

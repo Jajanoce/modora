@@ -4,7 +4,7 @@ import { waitForHydration, selectOption } from './helpers';
 
 const captureDir = process.env.MODORA_V32_16_CAPTURES;
 const themes = {
-	day: { scheme: 'light', dark: false, l1: 'rgb(237, 235, 229)', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', edge: 'rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', inEdge: 'rgb(22, 22, 21)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)', onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)', focus: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px' },
+	day: { scheme: 'light', dark: false, l1: 'rgb(237, 235, 229)', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', edge: 'rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', inEdge: 'rgb(22, 22, 21)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)', onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)', focus: 'rgb(22, 22, 21)', shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px' },
 	night: { scheme: 'dark', dark: true, l1: 'rgb(31, 31, 29)', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', edge: 'rgb(60, 59, 54)', ink: 'rgb(236, 234, 228)', ink2: 'rgb(168, 165, 155)', ink3: 'rgb(124, 121, 111)', inEdge: 'rgba(236, 234, 228, 0.16)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(255, 122, 71)', onSignal: 'rgb(17, 17, 16)', actEdge: 'rgb(255, 90, 31)', focus: 'rgb(255, 110, 56)', shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px' }
 } as const;
 
@@ -85,7 +85,7 @@ for (const [name, t] of Object.entries(themes)) {
 		const check = mods.locator('.sq-check');
 		await css(check, [['display', 'flex'], ['gap', '9px'], ['font-size', '13px'], ['color', t.ink2]]);
 		const box = check.locator('.box');
-		await css(box, [['width', '18px'], ['height', '18px'], ['background-color', t.l3], ['border-top-width', '1px'], ['border-top-color', t.ink]]);
+		await css(box, [['width', '18px'], ['height', '18px'], ['background-color', t.l3], ['border-top-width', '1px'], ['border-top-color', t.dark ? t.ink2 : t.ink]]);
 		await css(modsCard.locator('.field-hint'), [['margin', '0px'], ['font-size', '12px'], ['line-height', '17.4px'], ['color', t.ink3]]);
 		await admin.check();
 		await css(box, [['background-color', t.signal], ['border-top-color', t.actEdge]]);

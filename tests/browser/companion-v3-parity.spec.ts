@@ -124,7 +124,7 @@ test('S19 exact Companion buttons, square V3 style, and right corner placement',
 		const css = getComputedStyle(el);
 		return [css.backgroundColor, css.borderTop, css.color, css.borderRadius, css.boxShadow, getComputedStyle(el.querySelector('svg')!).width];
 	});
-	const day = ['rgb(255, 255, 255)', '1px solid rgb(22, 22, 21)', 'rgb(85, 82, 75)', '0px', 'rgb(184, 179, 164) 2px 2px 0px 0px', '15px'];
+	const day = ['rgb(255, 255, 255)', '1px solid rgb(22, 22, 21)', 'rgb(85, 82, 75)', '0px', 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px', '15px'];
 	expect(await buttonStyles(leftButtons(page).first())).toEqual(day);
 	expect(await buttonStyles(rightButtons(page).nth(3))).toEqual(day);
 	const overlay = rightButtons(page).nth(2);
@@ -157,7 +157,7 @@ test('V32-1 Companion toolbar chrome, arc mark and App info title in Día and No
 	const control = trigger(page);
 	const day = {
 		width: '28px', height: '28px', bg: 'rgb(255, 255, 255)', border: '1px solid rgb(22, 22, 21)', color: 'rgb(85, 82, 75)',
-		shadow: 'rgb(184, 179, 164) 2px 2px 0px 0px'
+		shadow: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px'
 	};
 	const night = {
 		width: '28px', height: '28px', bg: 'rgb(42, 42, 39)', border: '1px solid rgb(60, 59, 54)', color: 'rgb(168, 165, 155)',
@@ -553,7 +553,7 @@ for (const theme of ['day', 'night'] as const) {
 				expect(frame.bg, `${label} background`).toBe(l1);
 				expect(frame.border, `${label} border`).toBe('1px solid rgb(255, 90, 31)');
 				expect(frame.radius).toBe('0px');
-				expect(frame.shadow).toBe(`${plate} 5px 5px 0px 0px`);
+				expect(frame.shadow).toBe(theme === 'day' ? `${plate} 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px` : `${plate} 5px 5px 0px 0px`);
 				expect(frame.padding).toBe('0px 8px 8px 10px');
 				const cardBox = (await composer.boundingBox())!;
 				const root = page.locator(mode.root);

@@ -388,9 +388,7 @@ const compact = (value: string) => value.replace(/\s+/g, '').toUpperCase();
 const v32SharedTokens = [
 	['--signal', 'var(--color-signal)'], ['--signal-hi', '#FF6E38'],
 	['--on-signal', 'var(--color-on-signal)'], ['--signal-text', 'var(--color-signal-text)'],
-	['--focus', 'var(--color-focus)'], ['--sh-card', '5px 5px 0 0 var(--plate)'],
-	['--sh-btn', '3px 3px 0 0 var(--plate)'], ['--sh-seg', '2px 2px 0 0 var(--plate)'],
-	['--sh-act', '3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam)'],
+	['--focus', 'var(--color-focus)'],
 	['--o-btn', '3px'], ['--o-card', '5px'], ['--chat-frame-color', 'var(--z-ink)'],
 	['--fs-page', '30px'], ['--fs-page-sub', '13.5px'], ['--fs-section', '12px'], ['--fs-label', '10px'],
 	['--fs-meta', '9.5px'], ['--fs-row', '13px'], ['--fs-desc', '12px'], ['--fs-body', '13px'],
@@ -467,9 +465,9 @@ test('V32-1 App info toolbar control exposes its title', () => {
 });
 
 const modsPage = readFileSync(new URL('../../routes/app/settings/mods/+page.svelte', import.meta.url), 'utf8');
-test('H5 secondary buttons take btn-edge; primary accent and danger edges stay', () => {
+test('H5 secondary buttons take btn-edge; primary uses the per-theme edge and danger stays', () => {
 	assert.match(theme, /html:has\(\.app, \.overlay-app\) \.btn-secondary \{\s*background: var\(--control-bg\);\s*border-color: var\(--btn-edge\);\s*color: var\(--text-primary\);/);
-	assert.match(theme, /html:has\(\.app, \.overlay-app\) \.btn-primary \{\s*background: var\(--accent\);\s*border-color: var\(--accent\);/);
+	assert.match(theme, /html:has\(\.app, \.overlay-app\) \.btn-primary \{\s*background: var\(--accent\);\s*border-color: var\(--primary-edge\);/);
 	assert.match(theme, /html:has\(\.app, \.overlay-app\) \.btn-danger \{[^}]*border-color: var\(--danger-edge\);/);
 });
 
@@ -478,12 +476,12 @@ test('H5 settings and control frames drop hard z-ink borders', () => {
 	assert.doesNotMatch(controls.replace(/\.z-chat-bubble\s*\{[^}]*\}/, ''), /solid var\(--z-ink\)/);
 	recipe('.z-chat-bubble', { border: '1px solid var(--z-ink)' });
 	assert.doesNotMatch(settingsPage, /solid var\(--z-ink\)/);
-	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch::before \{\s*border: 1px solid var\(--in-edge\);/);
-	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch\[data-state='checked'\]::before \{\s*border-color: var\(--act-edge\);\s*background: var\(--signal\);/);
+	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch::before \{\s*border: 1px solid var\(--switch-edge\);/);
+	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch\[data-state='checked'\]::before \{\s*border-color: var\(--switch-on-edge\);\s*background: var\(--switch-on-track\);/);
 	assert.match(settingsPage, /:is\(\.z-settings-services, \.z-settings-detail\) \.ui-switch-thumb \{\s*border: 0;/);
 	assert.match(settingsPage, /\.z-settings-services \.llm-advanced-params \{[^}]*border: 1px solid var\(--in-edge\);/);
 	assert.match(settingsPage, /\.z-settings-developer \.section > h3::before \{[^}]*border: 1px solid var\(--in-edge\);/);
-	assert.match(settingsPage, /html:has\(\.app\) :is\(\.z-settings-detail, \.z-character-dialog\) \.btn-primary \{\s*border-color: var\(--accent\);/);
+	assert.match(settingsPage, /html:has\(\.app\) :is\(\.z-settings-detail, \.z-character-dialog\) \.btn-primary \{\s*border-color: var\(--primary-edge\);/);
 	assert.match(settingsPage, /html:has\(\.app\) :is\(\.z-settings-detail, \.z-character-dialog\) \.btn-danger \{\s*border-color: var\(--danger-edge\);/);
 });
 
@@ -494,4 +492,101 @@ test('Mods and stamp controls use a 1px settings edge and keep danger text disti
 	assert.match(style, /\.mod-lifecycle \.z-stamp__face\s*\{[^}]*--z-cut:\s*calc\(var\(--z-stamp-cut\) - 1px\);/);
 	assert.match(style, /\.mod-lifecycle \.mod-uninstall\s*\{[^}]*color:\s*var\(--color-error-text\);[^}]*border-color:\s*var\(--color-error-text\);/);
 	assert.match(style, /\.mod-lifecycle \.mod-uninstall:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--color-error-bg\);[^}]*color:\s*var\(--color-error-text\);[^}]*border-color:\s*var\(--color-error-text\);/);
+});
+
+const dayOnlySelector = 'html:not(.dark):has(.app, .overlay-app)';
+const dayShadows = {
+	'--sh-card': '5px 5px 0 0 var(--plate), 6px 6px 0 0 var(--seam)',
+	'--sh-btn': '3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam)',
+	'--sh-seg': '2px 2px 0 0 var(--plate), 3px 3px 0 0 var(--seam)',
+	'--sh-act': '3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam)'
+} as const;
+const nightShadows = {
+	'--sh-card': '5px 5px 0 0 var(--plate)',
+	'--sh-btn': '3px 3px 0 0 var(--plate)',
+	'--sh-seg': '2px 2px 0 0 var(--plate)',
+	'--sh-act': '3px 3px 0 0 var(--plate)'
+} as const;
+
+function resolved(map: Map<string, string>, name: string): string {
+	const value = map.get(name);
+	assert.ok(value, `Missing ${name}`);
+	const alias = /^var\((--[\w-]+)\)$/.exec(value.trim());
+	return alias ? resolved(map, alias[1]) : value;
+}
+
+test('H6 shadow tokens are defined per theme, not in the shared block', () => {
+	for (const name of Object.keys(dayShadows)) assert.equal(day.get(name), undefined, name);
+	const dayOnly = tokens(theme, dayOnlySelector);
+	const nightOnly = tokens(theme, darkSelector);
+	for (const [name, value] of Object.entries(dayShadows)) {
+		assert.equal(compact(dayOnly.get(name) ?? ''), compact(value), name);
+		assert.doesNotMatch(dayOnly.get(name) ?? '', /inset/);
+	}
+	for (const [name, value] of Object.entries(nightShadows)) {
+		assert.equal(compact(nightOnly.get(name) ?? ''), compact(value), name);
+		assert.doesNotMatch(nightOnly.get(name) ?? '', /--seam|inset/);
+	}
+});
+
+test('H6 Day and Night edges, primary edge and switch tokens stay independent', () => {
+	const dayTheme = new Map([...day, ...tokens(theme, dayOnlySelector)]);
+	const nightTheme = new Map([...day, ...tokens(theme, darkSelector)]);
+	assert.equal(dayTheme.get('--primary-edge'), '#161615');
+	assert.equal(nightTheme.get('--primary-edge'), 'var(--accent)');
+	assert.equal(resolved(dayTheme, '--switch-track').toUpperCase(), '#F3F2EE');
+	assert.equal(resolved(dayTheme, '--switch-thumb').toUpperCase(), '#55524B');
+	assert.equal(dayTheme.get('--switch-edge'), '#161615');
+	assert.equal(dayTheme.get('--switch-on-track'), 'var(--signal)');
+	assert.equal(dayTheme.get('--switch-on-edge'), 'var(--act-edge)');
+	assert.equal(dayTheme.get('--switch-on-thumb'), 'var(--on-signal)');
+	assert.equal(nightTheme.get('--switch-track'), 'var(--l3)');
+	assert.equal(nightTheme.get('--switch-thumb'), 'var(--ink-2)');
+	assert.equal(nightTheme.get('--switch-edge'), 'var(--in-edge)');
+	assert.equal(nightTheme.get('--switch-on-track'), 'var(--signal)');
+	assert.equal(nightTheme.get('--switch-on-edge'), 'var(--act-edge)');
+	assert.equal(nightTheme.get('--switch-on-thumb'), 'var(--on-signal)');
+	assert.equal(compact(dayTheme.get('--sh-stamp') ?? ''), compact('drop-shadow(3px 3px 0 var(--plate)) drop-shadow(4px 4px 0 var(--seam))'));
+	assert.equal(compact(nightTheme.get('--sh-stamp') ?? ''), compact('drop-shadow(3px 3px 0 var(--plate))'));
+	assert.doesNotMatch(nightTheme.get('--sh-stamp') ?? '', /--seam/);
+	assert.equal(dayTheme.get('--bubble-seam'), 'var(--seam)');
+	assert.equal(nightTheme.get('--bubble-seam'), 'transparent');
+	assert.equal(dayTheme.get('--check-edge'), '#161615');
+	assert.equal(nightTheme.get('--check-edge'), 'var(--ink-2)');
+	assert.equal(resolved(dayTheme, '--edge').toUpperCase(), '#161615');
+	assert.equal(resolved(nightTheme, '--in-edge').toUpperCase(), 'RGBA(236,234,228,.16)');
+});
+
+test('H6 Settings controls drop the z-ink layer and consume the per-theme tokens', () => {
+	const switchStyle = componentStyle('../components/ui/Switch.svelte');
+	assert.match(switchStyle, /background:\s*var\(--switch-track\)/);
+	assert.match(switchStyle, /border:\s*1px solid var\(--switch-edge\)/);
+	assert.match(switchStyle, /background:\s*var\(--switch-on-track\)/);
+	assert.match(switchStyle, /border-color:\s*var\(--switch-on-edge\)/);
+	assert.match(switchStyle, /background:\s*var\(--switch-thumb\)/);
+	assert.match(switchStyle, /background:\s*var\(--switch-on-thumb\)/);
+	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle \{[^}]*border:\s*1px solid var\(--switch-edge\);[^}]*background:\s*var\(--switch-track\);/);
+	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle::before \{[^}]*background:\s*var\(--switch-thumb\);/);
+	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle:checked \{[^}]*background:\s*var\(--switch-on-track\);[^}]*border-color:\s*var\(--switch-on-edge\);/);
+	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle:checked::before \{[^}]*background:\s*var\(--switch-on-thumb\);/);
+	assert.match(controls, /html :is\(\.z-settings-services, \.z-settings-detail\) :is\(\.ui-select-trigger, \.dropdown-trigger, \.model-dropdown-trigger, \.settings-field, \.z-field__input\) \{\s*border: 1px solid var\(--in-edge\);/);
+	recipe('.z-stamp__shadow', { filter: 'var(--sh-stamp)' });
+	assert.match(controls, /\.z-chat-bubble--modora \.z-bubble-seam \{[^}]*background-color:\s*var\(--bubble-seam\);/);
+	const controlSelector = /\.z-field__input|\.z-btn|\.ui-select-content|\.dropdown-content|\.model-dropdown-content|settings-toggle|\[type=['"]checkbox['"]\]|\[type=['"]radio['"]\]|\.ui-switch|\.z-stamp/;
+	for (const [name, css] of [
+		['settings-page', settingsPage],
+		['controls', controls],
+		['modal', readFileSync(new URL('./modora-modal.css', import.meta.url), 'utf8')]
+	] as const) {
+		for (const [, head, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+			if (!controlSelector.test(head)) continue;
+			assert.doesNotMatch(body, /var\(--z-ink\)/, `${name} ${head.trim()} still uses --z-ink`);
+		}
+	}
+	assert.doesNotMatch(settingsPage, /settings-toggle[^}]*var\(--z-ink\)/);
+	assert.match(settingsPage, /input:is\(\[type='checkbox'\], \[type='radio'\]\):not\(\.settings-toggle\) \{\s*border: 1px solid var\(--in-edge\);/);
+	assert.match(settingsPage, /html:has\(\.app\) \.settings-layout \.z-btn:disabled:not\(\.btn-danger\) \{[^}]*opacity:\s*1;[^}]*color:\s*var\(--ink-2\);[^}]*background:\s*var\(--l3\);[^}]*border-color:\s*var\(--in-edge\);/);
+	const developer = readFileSync(new URL('../../routes/app/settings/developer/+page.svelte', import.meta.url), 'utf8');
+	assert.match(developer, /\.sq-check \.box \{[^}]*border:\s*1px solid var\(--check-edge\);/);
+	assert.doesNotMatch(developer, /\.sq-check \.box \{[^}]*solid var\(--ink\)/);
 });

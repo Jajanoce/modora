@@ -9,8 +9,8 @@ const themes = {
 		ink3: 'rgb(127, 123, 114)', edge: 'rgb(22, 22, 21)', inEdge: 'rgb(22, 22, 21)', signal: 'rgb(255, 90, 31)',
 		onSignal: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)', ok: 'rgb(10, 143, 91)',
 		okBg: 'rgb(227, 243, 235)', okText: 'rgb(6, 104, 74)',
-		seg: 'rgb(184, 179, 164) 2px 2px 0px 0px',
-		btn: 'rgb(184, 179, 164) 3px 3px 0px 0px'
+		seg: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px',
+		btn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
 	},
 	night: {
 		scheme: 'dark', dark: true, l3: 'rgb(53, 53, 48)', ink: 'rgb(236, 234, 228)', ink2: 'rgb(168, 165, 155)',

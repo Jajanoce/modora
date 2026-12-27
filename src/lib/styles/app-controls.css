@@ -93,7 +93,7 @@ html:has(.app, .overlay-app) .search-input { min-width: 0; font-size: 14px; }
 /* Modora settings pages opt into square fields. Portal panels are matched
    through their open trigger, not an ancestor that the portal leaves behind. */
 html :is(.z-settings-services, .z-settings-detail) :is(.ui-select-trigger, .dropdown-trigger, .model-dropdown-trigger, .settings-field, .z-field__input) {
-	border: var(--z-stroke-width) solid var(--in-edge);
+	border: 1px solid var(--in-edge);
 	border-radius: var(--z-radius);
 	background: var(--z-hi);
 	color: var(--color-text);
@@ -359,19 +359,19 @@ html:has(.app, .overlay-app) .settings-select > select.settings-field:hover:not(
 /* Native boolean settings retain checkbox semantics with the same geometry as Switch.svelte. */
 html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle {
 	appearance: none; -webkit-appearance: none; flex: 0 0 30px; width: 30px; height: 18px; margin: 0;
-	border: 0; border-radius: var(--radius-full); background: var(--bg-tertiary);
-	position: relative; cursor: pointer; vertical-align: middle; transition: background 200ms ease-out;
+	border: 1px solid var(--switch-edge); border-radius: var(--radius-full); background: var(--switch-track);
+	position: relative; cursor: pointer; vertical-align: middle; transition: background 200ms ease-out, border-color 200ms ease-out;
 }
 html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle::before {
 	content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
-	border-radius: 50%; background: var(--bg-page); box-shadow: var(--shadow-xs);
+	border-radius: 50%; background: var(--switch-thumb); box-shadow: none;
 	transition: transform 200ms ease-out, background 200ms ease-out;
 }
 html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:checked {
-	background: var(--accent); border-color: transparent; background-image: none;
+	background: var(--switch-on-track); border-color: var(--switch-on-edge); background-image: none;
 }
 html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:checked::before {
-	background: var(--accent-contrast); transform: translateX(12px);
+	background: var(--switch-on-thumb); transform: translateX(12px);
 }
 html:has(.app, .overlay-app) input[type='checkbox'].settings-toggle:disabled { opacity: 0.64; cursor: not-allowed; }
 @media (pointer: coarse) {
@@ -565,7 +565,7 @@ html:has(.app, .overlay-app) .ui-dialog.z-card {
 }
 .z-chat-bubble--modora .z-bubble-seam {
 	z-index: -4;
-	background-color: var(--seam);
+	background-color: var(--bubble-seam);
 	transform: translate(4px, 4px);
 }
 .z-chat-bubble--modora .z-bubble-plate {
@@ -685,7 +685,7 @@ html:has(.app, .overlay-app) .ui-dialog.z-card {
 }
 .z-stamp__shadow {
 	display: block;
-	filter: drop-shadow(3px 3px 0 var(--plate)) drop-shadow(4px 4px 0 var(--seam));
+	filter: var(--sh-stamp);
 }
 .z-stamp__frame {
 	--z-cut: var(--z-stamp-cut);
@@ -733,6 +733,9 @@ html:has(.app, .overlay-app) .settings-layout :is(.section, .memory-graph) {
 	box-shadow: var(--sh-card);
 	margin-right: 5px;
 	margin-bottom: 5px;
+}
+html:has(.app, .overlay-app) .settings-layout .z-card {
+	border-width: 1px;
 }
 html:has(.app, .overlay-app) :is(.settings-field, .z-field__input):hover:not(:disabled),
 html:has(.app, .overlay-app) .segmented-control > button:not([aria-pressed='true']):hover:not(:disabled) {

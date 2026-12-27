@@ -255,7 +255,7 @@ for (const theme of ['light', 'dark'] as const) {
 		const seam = dark ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
 		const ink3 = dark ? 'rgb(124, 121, 111)' : 'rgb(127, 123, 114)';
 		const signalText = dark ? 'rgb(255, 122, 71)' : 'rgb(192, 58, 7)';
-		const cardShadow = `${plate} 5px 5px 0px 0px`;
+		const cardShadow = dark ? `${plate} 5px 5px 0px 0px` : `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px`;
 
 		await expect(page.getByRole('heading', { name: 'Memory', exact: true })).toBeVisible();
 		await expect(page.locator('.page-header p')).toHaveText(
@@ -298,7 +298,7 @@ for (const theme of ['light', 'dark'] as const) {
 		await expect(firstPill).toHaveCSS('background-color', l3);
 		await expect(firstPill).toHaveCSS('border-top-width', '1px');
 		await expect(firstPill).toHaveCSS('border-top-color', edge);
-		await expect(firstPill).toHaveCSS('box-shadow', `${plate} 3px 3px 0px 0px`);
+		await expect(firstPill).toHaveCSS('box-shadow', dark ? `${plate} 3px 3px 0px 0px` : `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`);
 		await expect(firstPill).toHaveCSS('color', ink);
 		await expect(firstPill.locator('.category-dot')).toHaveCSS('opacity', '1');
 

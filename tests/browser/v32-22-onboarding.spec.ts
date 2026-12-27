@@ -7,7 +7,7 @@ const themes = {
 	day: {
 		scheme: 'light', dark: false, l2: 'rgb(255, 255, 255)', l4: 'rgb(228, 225, 216)', ink3: 'rgb(127, 123, 114)',
 		edge: 'rgb(22, 22, 21)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)',
-		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px'
+		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px'
 	},
 	night: {
 		scheme: 'dark', dark: true, l2: 'rgb(42, 42, 39)', l4: 'rgb(69, 68, 63)', ink3: 'rgb(124, 121, 111)',

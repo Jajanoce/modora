@@ -4,7 +4,7 @@ import { waitForHydration } from './helpers';
 type Mode = 'light' | 'dark';
 const captureDir = process.env.MODORA_T11_SHOTS;
 const T = {
-	light: { ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)', btn: 'rgb(184, 179, 164) 3px 3px 0px 0px' },
+	light: { ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)', btn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px' },
 	dark: { ink: 'rgba(236, 234, 228, 0.16)', edge: 'rgb(60, 59, 54)', plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)', btn: 'rgb(58, 57, 51) 3px 3px 0px 0px' }
 } as const;
 async function openOverlay(page: Page, options: { autoHide?: boolean; border?: boolean; mode?: Mode; reducedMotion?: 'reduce' | 'no-preference'; opaqueFailFirst?: number; borderFailFirst?: number } = {}) {

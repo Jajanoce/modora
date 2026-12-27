@@ -177,7 +177,7 @@
 	.quick-chat-message.bot .quick-chat-bub-wrap { position: relative; isolation: isolate; margin: 0 var(--o-btn) var(--o-btn) 0; }
 	.quick-chat-message.bot .quick-chat-bub-wrap::before,
 	.quick-chat-message.bot .quick-chat-bub-wrap::after { content: ''; position: absolute; inset: 0; pointer-events: none; clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%); }
-	.quick-chat-message.bot .quick-chat-bub-wrap::before { z-index: -2; background: var(--seam); transform: translate(calc(var(--o-btn) + 1px), calc(var(--o-btn) + 1px)); }
+	.quick-chat-message.bot .quick-chat-bub-wrap::before { z-index: -2; background: var(--bubble-seam); transform: translate(calc(var(--o-btn) + 1px), calc(var(--o-btn) + 1px)); }
 	.quick-chat-message.bot .quick-chat-bub-wrap::after { z-index: -1; background: var(--plate); transform: translate(var(--o-btn), var(--o-btn)); }
 	.quick-chat-message.bot .quick-chat-bub { background: var(--l2); border: 1px solid var(--ink-2); clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%); padding-right: 20px; color: var(--ink); }
 	.quick-chat-message.bot .quick-chat-bub::after { content: ''; position: absolute; top: -1px; right: -1px; width: 15px; height: 15px; border-left: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); background: linear-gradient(to top right, var(--l4) 50%, transparent 50%), linear-gradient(to top right, transparent calc(50% - 0.6px), var(--ink-2) calc(50% - 0.6px), var(--ink-2) calc(50% + 0.6px), transparent calc(50% + 0.6px)); }
