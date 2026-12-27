@@ -185,7 +185,7 @@ test('ZBtn has three tones, two sizes, and enabled-only hover and press', () => 
 	recipe('a.z-btn:hover:not(:disabled)', { 'text-decoration': 'none' });
 	recipe('.z-btn:hover:not(:disabled)', {
 		background: 'var(--control-hover)',
-		'border-color': 'color-mix(in srgb, var(--btn-edge) 65%, var(--ink))',
+		'border-color': 'var(--btn-hover-edge)',
 		'text-decoration': 'none'
 	});
 	recipe('.z-btn--signal:hover:not(:disabled)', { background: 'var(--color-signal)' });

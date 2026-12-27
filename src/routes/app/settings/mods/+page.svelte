@@ -419,6 +419,7 @@
 	.page-title-row h2 { margin: 0; }
 	.page-title-row .z-btn { gap: 7px; }
 	.mods-page :global(.z-btn) { border: 1px solid var(--btn-edge); }
+	.mods-page :global(.z-btn:hover:not(:disabled)) { border-color: var(--btn-hover-edge); }
 	.info-strip { display: flex; align-items: center; gap: 14px; padding: 11px 16px; border: 1px solid var(--hairline); border-left: 3px solid var(--signal); background: var(--l1); color: var(--ink-2); font: 400 12.5px/1.5 var(--font-ui); }
 	.info-strip .tag { color: var(--color-signal-text); font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; text-transform: uppercase; white-space: nowrap; }
 	.info-strip b { color: var(--ink); }

@@ -427,7 +427,7 @@ a.z-btn:hover:not(:disabled) {
 .z-btn--ink { background: var(--color-action); color: var(--color-on-action); }
 .z-btn:hover:not(:disabled) {
 	background: var(--control-hover);
-	border-color: color-mix(in srgb, var(--btn-edge) 65%, var(--ink));
+	border-color: var(--btn-hover-edge);
 	text-decoration: none;
 }
 .z-btn--signal:hover:not(:disabled) { background: var(--color-signal); }

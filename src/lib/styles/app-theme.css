@@ -12,6 +12,7 @@ html:has(.app, .overlay-app) {
 	--ink-3: #7F7B72;
 	--edge: #161615;
 	--btn-edge: #161615;
+	--btn-hover-edge: #161615;
 	--in-edge: #161615;
 	--hairline: rgba(22,22,21,.16);
 	--hover-tint: rgba(22,22,21,.06);
@@ -118,6 +119,7 @@ html.dark:has(.app, .overlay-app) {
 	--ink-3: #7C796F;
 	--edge: #3C3B36;
 	--btn-edge: #3C3B36;
+	--btn-hover-edge: #7A7873;
 	--in-edge: rgba(236,234,228,.16);
 	--hairline: rgba(236,234,228,.09);
 	--hover-tint: rgba(236,234,228,.06);
