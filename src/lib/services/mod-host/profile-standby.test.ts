@@ -54,6 +54,7 @@ test('standby state persists across controller reloads and never persists a fing
 		revision: 1,
 		updatedAt: 100,
 		fingerprint: 'fingerprint-1',
+		appliedFingerprint: 'fingerprint-1',
 	});
 	now = 200;
 	controller.recordManualEdit('character');
@@ -416,4 +417,28 @@ test('setManualStandby(false) clears standby flags and reactivates only when the
 	assert.equal(controller.snapshot().standby, false);
 	assert.equal(controller.snapshot().manualOverride, false);
 	assert.equal(controller.fingerprint(), 'fp-applied');
+});
+
+test('clearing standby after a manual edit matches with and without reload', () => {
+	function cleared(reload: boolean, current: string, enableAgain: boolean) {
+		const storage = createStorage();
+		const controller = createProfileStandbyController({ storage, storageKey: KEY, now: () => 1 });
+		controller.markApplied('fp-applied');
+		controller.recordManualEdit('character');
+		if (enableAgain) controller.setManualStandby(true, 'fp-edited');
+		const subject = reload
+			? createProfileStandbyController({ storage, storageKey: KEY, now: () => 2 })
+			: controller;
+		subject.setManualStandby(false, current);
+		const snapshot = subject.snapshot();
+		return { active: snapshot.active, standby: snapshot.standby, manualOverride: snapshot.manualOverride };
+	}
+	const restored = { active: true, standby: false, manualOverride: false };
+	const diverged = { active: false, standby: false, manualOverride: false };
+	assert.deepEqual(cleared(false, 'fp-applied', true), restored);
+	assert.deepEqual(cleared(true, 'fp-applied', true), restored);
+	assert.deepEqual(cleared(false, 'fp-still-different', true), diverged);
+	assert.deepEqual(cleared(true, 'fp-still-different', true), diverged);
+	assert.deepEqual(cleared(false, 'fp-applied', false), restored);
+	assert.deepEqual(cleared(true, 'fp-applied', false), restored);
 });

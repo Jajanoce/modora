@@ -178,6 +178,7 @@ export function createProfileStandbyController(options: {
 		};
 		currentFingerprint = normalizeFingerprint(fingerprint);
 		appliedFingerprint = currentFingerprint;
+		persistApplied = true;
 		persist();
 		notify({
 			source: 'apply',
@@ -248,14 +249,15 @@ export function createProfileStandbyController(options: {
 			: appliedFingerprint !== null && appliedFingerprint === normalizedCurrent;
 		const nextStandby = enabled;
 		const nextOverride = enabled;
+		if (enabled) persistApplied = true;
 		if (
 			nextActive === previous.active
 			&& nextStandby === previous.standby
 			&& nextOverride === previous.manualOverride
 		) {
+			if (enabled) persist();
 			return;
 		}
-		if (enabled) persistApplied = true;
 		state = {
 			active: nextActive,
 			standby: nextStandby,
