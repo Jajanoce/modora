@@ -389,14 +389,12 @@
 
 	.sq-check { position: relative; display: inline-flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; font-size: 13px; line-height: 1.35; color: var(--ink-2); user-select: none; }
 	.sq-check input { position: absolute; left: 0; top: 50%; width: 18px; height: 18px; margin: 0; transform: translateY(-50%); opacity: 0; cursor: pointer; z-index: 2; }
-	.sq-check .box { width: 18px; height: 18px; flex-shrink: 0; position: relative; display: inline-block; background: var(--l3); border: 1px solid var(--in-edge); transition: background .1s ease; }
+	.sq-check .box { width: 18px; height: 18px; flex-shrink: 0; position: relative; display: inline-block; background: var(--l3); border: 1px solid var(--check-edge); transition: background .1s ease; }
 	.sq-check:hover .box { background: var(--l4); }
 	.sq-check input:checked + .box { background: var(--signal); border-color: var(--act-edge); }
 	.sq-check input:checked + .box::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border-right: 2px solid var(--on-signal); border-bottom: 2px solid var(--on-signal); transform: rotate(45deg); }
 	.sq-check input:focus-visible + .box { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: 2px; }
 	.sq-check input:checked ~ .ck-t { color: var(--ink); }
-	.sq-check input:disabled ~ .box { background: var(--l4); border-color: var(--in-edge); opacity: 1; }
-	.sq-check input:disabled ~ .ck-t { color: var(--ink-2); }
 
 	.omnivoice-design-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 0.75rem; }
 	.sliders-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 26px; }

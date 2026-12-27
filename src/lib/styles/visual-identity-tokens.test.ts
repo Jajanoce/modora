@@ -559,12 +559,12 @@ test('H6 Day and Night edges, primary edge and switch tokens stay independent', 
 
 test('H6 Settings controls drop the z-ink layer and consume the per-theme tokens', () => {
 	const switchStyle = componentStyle('../components/ui/Switch.svelte');
-	assert.match(switchStyle, /background:\s*var\(--switch-track\)/);
-	assert.match(switchStyle, /border:\s*1px solid var\(--switch-edge\)/);
-	assert.match(switchStyle, /background:\s*var\(--switch-on-track\)/);
-	assert.match(switchStyle, /border-color:\s*var\(--switch-on-edge\)/);
-	assert.match(switchStyle, /background:\s*var\(--switch-thumb\)/);
-	assert.match(switchStyle, /background:\s*var\(--switch-on-thumb\)/);
+	assert.match(switchStyle, /background:\s*var\(--switch-track, var\(--bg-tertiary\)\)/);
+	assert.match(switchStyle, /border:\s*1px solid var\(--switch-edge, var\(--border-light, currentColor\)\)/);
+	assert.match(switchStyle, /background:\s*var\(--switch-on-track, var\(--accent\)\)/);
+	assert.match(switchStyle, /border-color:\s*var\(--switch-on-edge, var\(--accent\)\)/);
+	assert.match(switchStyle, /background:\s*var\(--switch-thumb, var\(--text-secondary\)\)/);
+	assert.match(switchStyle, /background:\s*var\(--switch-on-thumb, var\(--accent-contrast\)\)/);
 	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle \{[^}]*border:\s*1px solid var\(--switch-edge\);[^}]*background:\s*var\(--switch-track\);/);
 	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle::before \{[^}]*background:\s*var\(--switch-thumb\);/);
 	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle:checked \{[^}]*background:\s*var\(--switch-on-track\);[^}]*border-color:\s*var\(--switch-on-edge\);/);

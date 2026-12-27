@@ -47,14 +47,14 @@
 		right: 0;
 		height: 18px;
 		border-radius: inherit;
-		border: 1px solid var(--switch-edge);
-		background: var(--switch-track);
+		border: 1px solid var(--switch-edge, var(--border-light, currentColor));
+		background: var(--switch-track, var(--bg-tertiary));
 		box-sizing: border-box;
 		transition: background 200ms ease-out, border-color 200ms ease-out;
 	}
 	:global(.ui-switch[data-state='checked'])::before {
-		background: var(--switch-on-track);
-		border-color: var(--switch-on-edge);
+		background: var(--switch-on-track, var(--accent));
+		border-color: var(--switch-on-edge, var(--accent));
 	}
 	:global(.ui-switch-thumb) {
 		display: block;
@@ -63,25 +63,32 @@
 		margin-left: 0;
 		border: 0;
 		border-radius: 50%;
-		background: var(--switch-thumb);
+		background: var(--switch-thumb, var(--text-secondary));
 		box-shadow: none;
 		z-index: 1;
 		transition: transform 200ms ease-out, background 200ms ease-out;
 	}
 	:global(.ui-switch-thumb[data-state='checked']) {
-		background: var(--switch-on-thumb);
+		background: var(--switch-on-thumb, var(--accent-contrast));
 		transform: translateX(12px);
 	}
 	:global(.ui-switch:disabled) {
 		opacity: 1;
 		cursor: not-allowed;
 	}
-	:global(.ui-switch:disabled)::before {
-		background: var(--l4);
-		border-color: var(--switch-edge);
+	:global(.ui-switch:disabled:not([data-state='checked']))::before {
+		background: var(--l4, var(--bg-tertiary));
+		border-color: var(--switch-edge, var(--border-light, currentColor));
 	}
-	:global(.ui-switch:disabled) :global(.ui-switch-thumb) {
-		background: var(--ink-3);
+	:global(.ui-switch:disabled[data-state='checked'])::before {
+		background: var(--switch-on-track, var(--accent));
+		border-color: var(--switch-on-edge, var(--accent));
+	}
+	:global(.ui-switch:disabled:not([data-state='checked'])) :global(.ui-switch-thumb) {
+		background: var(--ink-2, var(--text-secondary));
+	}
+	:global(.ui-switch:disabled[data-state='checked']) :global(.ui-switch-thumb) {
+		background: var(--switch-on-thumb, var(--accent-contrast));
 	}
 	:global(.ui-switch)::after { content: ''; position: absolute; inset: -13px -7px; }
 	@media (pointer: coarse) {

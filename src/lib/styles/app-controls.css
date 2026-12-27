@@ -264,6 +264,18 @@ html:has(.app, .overlay-app) input[type='checkbox']:checked {
 }
 html:has(.app, .overlay-app) input[type='radio']:checked { background-image: radial-gradient(circle, var(--accent-contrast) 0 3px, transparent 3.5px); }
 html:has(.app, .overlay-app) input:is([type='checkbox'], [type='radio']):disabled { opacity: 0.64; cursor: not-allowed; }
+html:has(.app, .overlay-app) input:is([type='checkbox'], [type='radio']):disabled:checked:not(.settings-toggle) {
+	background-color: var(--accent); border-color: var(--accent);
+}
+/* One disabled .sq-check recipe. Checked stays signal and dimmed; unchecked uses --check-edge. */
+html:has(.app, .overlay-app) .sq-check .box { border-color: var(--check-edge); }
+html:has(.app, .overlay-app) .sq-check input:disabled:not(:checked) ~ .box {
+	background: var(--l4); border-color: var(--check-edge); opacity: 1;
+}
+html:has(.app, .overlay-app) .sq-check input:disabled:checked ~ .box {
+	background: var(--signal); border-color: var(--act-edge); opacity: 0.64;
+}
+html:has(.app, .overlay-app) .sq-check input:disabled ~ .ck-t { color: var(--ink-2); }
 
 /* T3's dialog and popover surfaces, shared by every app entry point. */
 html:has(.app, .overlay-app) :is(.ui-dialog-backdrop, .modal-overlay, .confirm-modal) {

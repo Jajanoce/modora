@@ -295,7 +295,7 @@ html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:dis
 	border-radius: var(--z-radius);
 	box-shadow: 2px 2px 0 var(--z-shadow);
 }
-/* Night cards stay plate-only. Day keeps the seam offset above. */
+/* Day keeps the 2px --z-shadow seam above. Night replaces that offset with plate-only --sh-seg. */
 html.dark:has(.app, .overlay-app) .settings-layout .z-settings-detail .model-card {
 	box-shadow: var(--sh-seg);
 }
@@ -326,10 +326,16 @@ html.dark:has(.app, .overlay-app) .settings-layout .z-settings-detail .model-car
 	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):not(.settings-toggle) {
 		border: 1px solid var(--in-edge);
 	}
-	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):disabled:not(.settings-toggle) {
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):disabled:not(.settings-toggle):not(:checked) {
 		opacity: 1;
-		border: 1px solid var(--in-edge);
+		border: 1px solid var(--check-edge);
 		background: var(--l4);
+		cursor: not-allowed;
+	}
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):disabled:checked:not(.settings-toggle) {
+		opacity: 0.64;
+		border-color: var(--accent);
+		background-color: var(--accent);
 		cursor: not-allowed;
 	}
 }

@@ -168,12 +168,8 @@ html.dark:has(.app, .overlay-app) {
 	--sh-seg: 2px 2px 0 0 var(--plate);
 	--sh-act: 3px 3px 0 0 var(--plate);
 	--primary-edge: var(--accent);
-	--switch-track: var(--l3);
-	--switch-thumb: var(--ink-2);
+	/* --switch-edge and --check-edge differ per theme; the other switch tokens are shared. */
 	--switch-edge: var(--in-edge);
-	--switch-on-track: var(--signal);
-	--switch-on-edge: var(--act-edge);
-	--switch-on-thumb: var(--on-signal);
 	--check-edge: var(--ink-2);
 	--sh-stamp: drop-shadow(3px 3px 0 var(--plate));
 	--bubble-seam: transparent;
@@ -186,18 +182,19 @@ html:not(.dark):has(.app, .overlay-app) {
 	--sh-seg: 2px 2px 0 0 var(--plate), 3px 3px 0 0 var(--seam);
 	--sh-act: 3px 3px 0 0 var(--plate), 4px 4px 0 0 var(--seam);
 	--primary-edge: #161615;
-	--switch-track: var(--l3);
-	--switch-thumb: var(--ink-2);
+	/* --switch-edge and --check-edge differ per theme; the other switch tokens are shared. */
 	--switch-edge: #161615;
-	--switch-on-track: var(--signal);
-	--switch-on-edge: var(--act-edge);
-	--switch-on-thumb: var(--on-signal);
 	--check-edge: #161615;
 	--sh-stamp: drop-shadow(3px 3px 0 var(--plate)) drop-shadow(4px 4px 0 var(--seam));
 	--bubble-seam: var(--seam);
 }
 
 html:has(.app, .overlay-app) {
+	--switch-track: var(--l3);
+	--switch-thumb: var(--ink-2);
+	--switch-on-track: var(--signal);
+	--switch-on-edge: var(--act-edge);
+	--switch-on-thumb: var(--on-signal);
 	--bg-page: var(--t3-canvas);
 	--bg-primary: var(--t3-surface);
 	--bg-secondary: var(--t3-accent-surface);

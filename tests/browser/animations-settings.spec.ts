@@ -135,13 +135,13 @@ test('T9q Animations controls use the V3 check grid, field labels and list rows'
 	await expect(empty).toHaveCSS('border-top-style', 'dashed');
 	await expect(empty).toContainText('No custom animations');
 
-	// Night palette: the empty square uses the dark L3 track and in-edge border.
+	// Night palette: the empty square uses the dark L3 track and --check-edge.
 	await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
 	await expect(boxes.first()).toHaveCSS('background-color', 'rgb(53, 53, 48)');
 	await checks.nth(1).click();
 	await page.mouse.move(0, 0);
 	await expect(boxes.nth(1)).toHaveCSS('background-color', 'rgb(53, 53, 48)');
-	await expect(boxes.nth(1)).toHaveCSS('border-top-color', 'rgba(236, 234, 228, 0.16)');
+	await expect(boxes.nth(1)).toHaveCSS('border-top-color', 'rgb(168, 165, 155)');
 	await expect(boxes.nth(1).locator('xpath=../span[2]')).toHaveCSS('color', 'rgb(168, 165, 155)');
 	await expect(boxes.nth(2).locator('xpath=../span[2]')).toHaveCSS('color', 'rgb(236, 234, 228)');
 	await expect(rows.first().locator('.anim-title')).toHaveCSS('color', 'rgb(236, 234, 228)');

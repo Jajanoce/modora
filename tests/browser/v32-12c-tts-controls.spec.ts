@@ -158,7 +158,7 @@ test('V32-12c TTS mode radios, checkboxes and sliders match V3.2 in Day/Night', 
 		expect(tick).toEqual({ right: t.onSignal, bottom: t.onSignal, width: '5px', height: '10px' });
 		await forceCheck.click();
 		await page.mouse.move(0, 0);
-		await css(forceCheck.locator('.box'), [['background-color', t.l3], ['border-top-color', t.inEdge]]);
+		await css(forceCheck.locator('.box'), [['background-color', t.l3], ['border-top-color', t.dark ? t.ink2 : t.inEdge]]);
 		await css(forceCheck.locator('.ck-t'), [['color', t.ink2]]);
 		await forceCheck.click();
 		await expect(forceCheck.locator('input[type="checkbox"]')).toBeChecked();

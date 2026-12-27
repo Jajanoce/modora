@@ -6,8 +6,11 @@ import { openApp, waitForHydration } from './helpers';
 // Switch contrast threshold: WCAG 2.2 non-text 3:1 between the thumb fill and the
 // track fill. A thumb whose own border is at least 1px and also ≥ 3:1 against the
 // track satisfies the same bar. Do not lower this if a control fails.
+// Screenshots: set H6_AUDIT_SHOT_DIR to an absolute directory. The owner review
+// path is /mnt/Datos-2TB/AI/Tools/utsuwa-modded/test-builds/custom-ui-2026-12-27/audit-h6.
+// When H6_AUDIT_SHOT_DIR is unset, captures go to Playwright's testInfo.outputPath().
 const MIN_SWITCH_CONTRAST = 3;
-const SHOT_DIR = '/mnt/Datos-2TB/AI/Tools/utsuwa-modded/test-builds/custom-ui-2026-12-27/audit-h6';
+const SIGNAL = 'rgb(255, 90, 31)';
 const DAY_SEAM = 'rgb(22, 22, 21)';
 const NIGHT_SEAM = 'rgb(10, 10, 9)';
 const DAY_EDGE = 'rgb(22, 22, 21)';
@@ -296,8 +299,9 @@ async function shoot(page: Page, name: string) {
 		document.querySelector('.settings-content')?.scrollTo(0, 0);
 		await document.fonts.ready;
 	});
-	mkdirSync(SHOT_DIR, { recursive: true });
-	const path = `${SHOT_DIR}/${name}.png`;
+	const shotDir = process.env.H6_AUDIT_SHOT_DIR;
+	if (shotDir) mkdirSync(shotDir, { recursive: true });
+	const path = shotDir ? `${shotDir}/${name}.png` : test.info().outputPath(`${name}.png`);
 	await page.screenshot({ path, fullPage: true, animations: 'disabled' });
 	await page.setViewportSize(base);
 	expect(statSync(path).size, path).toBeGreaterThan(1000);
@@ -411,3 +415,48 @@ test('H6 Day and Night relief tokens isolate', async ({ page }) => {
 		expect(shadow).not.toContain(DAY_SEAM);
 	}
 });
+
+for (const mode of ['day', 'night'] as const) {
+	test(`H6 disabled checked controls stay legible (${mode})`, async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 900 });
+		await page.emulateMedia({ colorScheme: mode === 'day' ? 'light' : 'dark', reducedMotion: 'reduce' });
+		await page.goto('/app/settings/display');
+		await waitForHydration(page);
+		await page.evaluate(() => {
+			document.body.insertAdjacentHTML('beforeend', `
+				<button class="ui-switch h6-disabled-on" type="button" disabled data-state="checked" aria-checked="true"><span class="ui-switch-thumb" data-state="checked"></span></button>
+				<button class="ui-switch h6-disabled-off" type="button" disabled data-state="unchecked" aria-checked="false"><span class="ui-switch-thumb" data-state="unchecked"></span></button>
+			`);
+			document.querySelector('.settings-content')?.insertAdjacentHTML('beforeend', '<input class="h6-native-check" type="checkbox" checked disabled>');
+		});
+		const onTrack = await page.locator('.h6-disabled-on').evaluate((el) => getComputedStyle(el, '::before').backgroundColor);
+		expect(onTrack, 'disabled ON track').toBe(SIGNAL);
+		const native = await page.locator('.h6-native-check').evaluate((el) => getComputedStyle(el).backgroundColor);
+		expect(native, 'disabled checked checkbox').toBe(SIGNAL);
+		const offContrast = await page.locator('.h6-disabled-off').evaluate((el) => {
+			const parse = (value: string) => {
+				const match = value.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+				return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : [0, 0, 0];
+			};
+			const channel = (value: number) => {
+				const unit = value / 255;
+				return unit <= 0.04045 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
+			};
+			const lum = (rgb: number[]) => 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+			const thumb = lum(parse(getComputedStyle(el.querySelector('.ui-switch-thumb')!).backgroundColor));
+			const track = lum(parse(getComputedStyle(el, '::before').backgroundColor));
+			return (Math.max(thumb, track) + 0.05) / (Math.min(thumb, track) + 0.05);
+		});
+		expect(offContrast, 'disabled OFF thumb/track').toBeGreaterThanOrEqual(3);
+		await page.goto('/app/settings/animations');
+		await waitForHydration(page);
+		const box = page.locator('.sq-check .box').first();
+		await page.locator('.sq-check input').first().evaluate((el) => {
+			if (!(el instanceof HTMLInputElement)) return;
+			el.checked = true;
+			el.disabled = true;
+		});
+		await expect(box).toHaveCSS('background-color', SIGNAL);
+		await expect(box).toHaveCSS('opacity', '0.64');
+	});
+}
