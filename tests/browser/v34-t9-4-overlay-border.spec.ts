@@ -163,7 +163,7 @@ test('V34-T9-4 overlay Night buttons match the dock control border color with 1p
 	expect(metrics.dockFace.widths).toEqual(['1px', '1px', '1px', '1px']);
 	expect(metrics.dockPlate).toEqual({
 		background: 'rgb(58, 57, 51)',
-		boxShadow: 'rgb(10, 10, 9) 1px 1px 0px 0px',
+		boxShadow: 'rgb(58, 57, 51) 1px 1px 0px 0px',
 		transform: 'matrix(1, 0, 0, 1, 5, 5)',
 		opacity: '1'
 	});
@@ -184,13 +184,13 @@ test('V34-T9-4 PRESERVE overlay Day button borders keep their Day computed style
 	expect(metrics.resizeTab).toEqual({
 		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
-		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px',
+		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
 		backgroundColor: 'rgb(255, 255, 255)'
 	});
 	expect(metrics.railButton).toEqual({
 		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
-		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px',
+		boxShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px',
 		backgroundColor: 'rgb(255, 255, 255)'
 	});
 	for (const button of metrics.railButtons) {
@@ -210,7 +210,7 @@ test('V34-T9-4 PRESERVE overlay Day button borders keep their Day computed style
 	expect(metrics.dockFace).toEqual({
 		widths: ['1px', '1px', '1px', '1px'],
 		colors: [dayInk, dayInk, dayInk, dayInk],
-		boxShadow: 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset',
+		boxShadow: 'none',
 		backgroundColor: 'rgb(255, 255, 255)'
 	});
 	expect(metrics.dockPlate).toEqual({

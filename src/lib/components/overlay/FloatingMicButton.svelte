@@ -154,7 +154,7 @@
 		letter-spacing: 0.02em;
 		white-space: nowrap;
 		background: var(--z-paper);
-		border: var(--z-stroke-width) solid var(--z-ink);
+		border: 1px solid var(--in-edge);
 		color: var(--color-signal-text);
 		box-shadow: 2px 2px 0 var(--z-shadow);
 		animation: pill-appear 0.25s ease-out;

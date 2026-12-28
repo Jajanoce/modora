@@ -4,8 +4,8 @@ import { waitForHydration } from './helpers';
 type Mode = 'light' | 'dark';
 const captureDir = process.env.MODORA_T11_SHOTS;
 const T = {
-	light: { ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)', btn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px' },
-	dark: { ink: 'rgba(236, 234, 228, 0.16)', edge: 'rgb(60, 59, 54)', plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)', btn: 'rgb(58, 57, 51) 3px 3px 0px 0px' }
+	light: { ink: 'rgb(22, 22, 21)', edge: 'rgb(22, 22, 21)', plate: 'rgb(184, 179, 164)', layer: 'rgb(22, 22, 21)', btn: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px' },
+	dark: { ink: 'rgba(236, 234, 228, 0.16)', edge: 'rgb(60, 59, 54)', plate: 'rgb(58, 57, 51)', layer: 'rgb(58, 57, 51)', btn: 'rgb(58, 57, 51) 3px 3px 0px 0px' }
 } as const;
 async function openOverlay(page: Page, options: { autoHide?: boolean; border?: boolean; mode?: Mode; reducedMotion?: 'reduce' | 'no-preference'; opaqueFailFirst?: number; borderFailFirst?: number } = {}) {
 	const { autoHide = false, border = false, mode = 'light', reducedMotion = 'no-preference', opaqueFailFirst = 0, borderFailFirst = 0 } = options;
@@ -78,7 +78,7 @@ for (const mode of ['light', 'dark'] as const) {
 		await expect(chat).toHaveCSS('opacity', '1');
 		await expect(face).toHaveCSS('padding', '6px');
 		await expect(face).toHaveCSS('border-top', `1px solid ${T[mode].edge}`);
-		await expect(face).toHaveCSS('box-shadow', 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset');
+		await expect(face).toHaveCSS('box-shadow', 'none');
 		expect(await chat.evaluate((el) => { const css = getComputedStyle(el, '::after'); return { opacity: css.opacity, transform: css.transform }; })).toEqual({ opacity: '1', transform: 'matrix(1, 0, 0, 1, 5, 5)' });
 		await expect(page.locator('.overlay-frame')).toHaveCount(0);
 		expect(await rail.evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }))).toEqual(Array.from({ length: 6 }, (_, i) => [1233, 12 + i * 38, 30, 30]));
@@ -225,11 +225,11 @@ for (const mode of ['light', 'dark'] as const) {
 		await expect(page.locator('.resize-tab')).toHaveCSS('box-shadow', t.btn);
 		await expect(page.locator('.rail-btn').first()).toHaveCSS('box-shadow', t.btn);
 		await expect(page.locator('.chat-controls-face')).toHaveCSS('border-top', `1px solid ${t.edge}`);
-		await expect(page.locator('.chat-controls-face')).toHaveCSS('box-shadow', 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset');
+		await expect(page.locator('.chat-controls-face')).toHaveCSS('box-shadow', 'none');
 		expect(await page.locator('.chat-controls').evaluate((el) => {
 			const css = getComputedStyle(el, '::after');
 			return { background: css.backgroundColor, shadow: css.boxShadow, transform: css.transform, opacity: css.opacity };
-		})).toEqual({ background: t.plate, shadow: `${t.seam} 1px 1px 0px 0px`, transform: 'matrix(1, 0, 0, 1, 5, 5)', opacity: '1' });
+		})).toEqual({ background: t.plate, shadow: `${t.layer} 1px 1px 0px 0px`, transform: 'matrix(1, 0, 0, 1, 5, 5)', opacity: '1' });
 		if (captureDir) { mkdirSync(captureDir, { recursive: true }); await page.screenshot({ path: `${captureDir}/${mode}-focused.png`, omitBackground: true, animations: 'allow' }); }
 		await page.evaluate(() => window.dispatchEvent(new Event('blur')));
 		await page.waitForTimeout(140);
@@ -237,7 +237,7 @@ for (const mode of ['light', 'dark'] as const) {
 			wire: getComputedStyle(el, '::before').borderTopColor, wireWidth: getComputedStyle(el, '::before').borderTopWidth,
 			plate: getComputedStyle(el, '::after').backgroundColor, seam: getComputedStyle(el, '::after').boxShadow
 		}));
-		expect(pseudo.wire).toBe(t.ink); expect(pseudo.wireWidth).toBe('1px'); expect(pseudo.plate).toBe(t.plate); expect(pseudo.seam).toContain(t.seam);
+		expect(pseudo.wire).toBe(t.ink); expect(pseudo.wireWidth).toBe('1px'); expect(pseudo.plate).toBe(t.plate); expect(pseudo.seam).toContain(t.layer);
 		if (captureDir) await page.screenshot({ path: `${captureDir}/${mode}-mid-exit.png`, omitBackground: true, animations: 'allow' });
 		await page.waitForFunction(() => { const r = document.querySelector('.overlay-container'); return r?.getAttribute('data-focus') === 'blurred' && !r.hasAttribute('data-phase'); });
 		if (captureDir) await page.screenshot({ path: `${captureDir}/${mode}-blurred.png`, omitBackground: true, animations: 'allow' });

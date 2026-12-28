@@ -587,7 +587,7 @@ type DockTheme = {
 	onSignal: string;
 	shadow: string;
 	plate: string;
-	seam: string;
+	layer: string;
 };
 const dockThemes: DockTheme[] = [
 	{
@@ -595,14 +595,14 @@ const dockThemes: DockTheme[] = [
 		edge: 'rgb(22, 22, 21)', zInk: 'rgb(22, 22, 21)', inEdge: '1px solid rgb(22, 22, 21)', ink: 'rgb(22, 22, 21)',
 		ink2: 'rgb(85, 82, 75)', onSignal: 'rgb(22, 22, 21)',
 		shadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px',
-		plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)'
+		plate: 'rgb(184, 179, 164)', layer: 'rgb(22, 22, 21)'
 	},
 	{
 		mode: 'dark', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', l4: 'rgb(69, 68, 63)',
 		edge: 'rgb(60, 59, 54)', zInk: 'rgb(207, 203, 194)', inEdge: '1px solid rgba(236, 234, 228, 0.16)', ink: 'rgb(236, 234, 228)',
 		ink2: 'rgb(168, 165, 155)', onSignal: 'rgb(17, 17, 16)',
 		shadow: 'rgb(58, 57, 51) 5px 5px 0px 0px',
-		plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)'
+		plate: 'rgb(58, 57, 51)', layer: 'rgb(58, 57, 51)'
 	}
 ];
 
@@ -620,11 +620,11 @@ for (const theme of dockThemes) {
 		await expect(bar).toHaveCSS('border-radius', '0px');
 		await expect(face).toHaveCSS('background-color', theme.l2);
 		await expect(face).toHaveCSS('border-top', `1px solid ${theme.edge}`);
-		await expect(face).toHaveCSS('box-shadow', 'rgba(255, 255, 255, 0.09) 0px 1px 0px 0px inset');
+		await expect(face).toHaveCSS('box-shadow', 'none');
 		expect(await bar.evaluate((el) => {
 			const css = getComputedStyle(el, '::after');
 			return { background: css.backgroundColor, shadow: css.boxShadow, transform: css.transform, opacity: css.opacity };
-		})).toEqual({ background: theme.plate, shadow: `${theme.seam} 1px 1px 0px 0px`, transform: 'matrix(1, 0, 0, 1, 5, 5)', opacity: '1' });
+		})).toEqual({ background: theme.plate, shadow: `${theme.layer} 1px 1px 0px 0px`, transform: 'matrix(1, 0, 0, 1, 5, 5)', opacity: '1' });
 		const barBox = (await bar.boundingBox())!;
 		expect(Math.abs(barBox.y + barBox.height - (800 - 18))).toBeLessThanOrEqual(1);
 		expect(Math.abs(barBox.x + barBox.width / 2 - 640)).toBeLessThanOrEqual(1);

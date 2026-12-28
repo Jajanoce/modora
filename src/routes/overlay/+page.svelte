@@ -782,7 +782,7 @@
 	}
 
 	.overlay-wake-status { position: fixed; top: 46px; left: 16px; z-index: 5; }
-	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--color-error-bg); border: var(--z-stroke-width) solid var(--color-error-text); color: var(--color-error-text); box-shadow: var(--z-shadow-raised); font-size: 13px; z-index: 100; }
+	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--color-error-bg); border: 1px solid var(--color-error-text); color: var(--color-error-text); box-shadow: var(--z-shadow-raised); font-size: 13px; z-index: 100; }
 	/* Auto-hide "shadow decoupling" layers: wireframe (::before), plate (::after), solid face. */
 	.resize-slot { position: fixed; left: 8px; top: 8px; width: 26px; height: 26px; z-index: 55; pointer-events: none; }
 	.rail-slot { position: relative; display: flex; flex: none; isolation: isolate; pointer-events: none; --ah-delay: 0ms; --ah-plate: 3px; }
@@ -793,12 +793,12 @@
 	.overlay-rail-group > .rail-slot:nth-child(6) { --ah-delay: 40ms; }
 	.resize-slot::before, .resize-slot::after, .rail-slot::before, .rail-slot::after,
 	.chat-controls::before { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; z-index: 0; }
-	.chat-controls::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: var(--plate); box-shadow: 1px 1px 0 0 var(--seam); transform: translate(5px, 5px); --ah-plate: 5px; }
+	.chat-controls::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: var(--plate); box-shadow: 1px 1px 0 0 var(--z-shadow); transform: translate(5px, 5px); --ah-plate: 5px; }
 	.resize-slot::before, .rail-slot::before, .chat-controls::before { border: 1px solid var(--z-ink); z-index: 2; }
 	.chat-controls::before { border-color: var(--edge); }
 	:global(html.dark) .resize-slot::before, :global(html.dark) .rail-slot::before { border-color: var(--in-edge); }
-	.resize-slot::after, .rail-slot::after { background: var(--plate); box-shadow: 1px 1px 0 0 var(--seam); transform: translate(var(--ah-plate), var(--ah-plate)); }
-	.chat-controls-face { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px; border: 1px solid var(--edge); background: var(--l2); box-shadow: inset 0 1px 0 rgb(255 255 255 / 9%); }
+	.resize-slot::after, .rail-slot::after { background: var(--plate); box-shadow: 1px 1px 0 0 var(--z-shadow); transform: translate(var(--ah-plate), var(--ah-plate)); }
+	.chat-controls-face { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px; border: 1px solid var(--edge); background: var(--l2); }
 	.overlay-container[data-autohide='on'] .rail-slot > .rail-btn { position: relative; z-index: 1; }
 	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
 	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .chat-controls { opacity: 1; }
