@@ -44,7 +44,7 @@ test('V32-10 Overlay quick chat, wake and camera match the V3.2 design in Day/Ni
 	});
 	expect(popGeo.head).toMatchObject({ padding: '8px 10px', 'border-bottom': `1px solid ${themes.day.hairline}`, 'font-size': '10px', 'text-transform': 'uppercase', 'align-items': 'center', 'justify-content': 'space-between', gap: '8px' });
 	expect((popGeo.head as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((popGeo.head as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.4, 1);
-	expect(popGeo.close).toEqual({ width: '34px', height: '34px', 'border-top': '1px solid rgba(0, 0, 0, 0)', 'background-color': 'rgba(0, 0, 0, 0)', 'box-shadow': 'none', color: themes.day.ink3 });
+	expect(popGeo.close).toEqual({ width: '34px', height: '34px', 'border-top': `1px solid ${themes.day.inEdge}`, 'background-color': 'rgba(0, 0, 0, 0)', 'box-shadow': 'none', color: themes.day.ink3 });
 	expect(popGeo.msgs).toEqual({ display: 'flex', 'flex-direction': 'column', gap: '12px', padding: '12px', 'max-height': '240px', 'overflow-y': 'auto' });
 	expect(popGeo.whoMe).toMatchObject({ 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((popGeo.whoMe as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((popGeo.whoMe as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
 	expect(popGeo.me).toMatchObject({ 'font-size': '13.5px', 'line-height': '20.25px', 'font-weight': '700', padding: '10px 14px', 'margin-right': '3px', 'margin-bottom': '3px' }); expect((popGeo.me as Record<string, string>)['font-family']).toContain('Rubik');

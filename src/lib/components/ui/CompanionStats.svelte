@@ -61,7 +61,7 @@
 	.stats-header > div { min-width: 0; }
 	.stats-header h3 { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); font: 700 16px/1.2 var(--font-ui); letter-spacing: -0.01em; text-transform: none; }
 	.stats-header p { margin: 3px 0 0; color: var(--ink-3); font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; }
-	:global(.companion-stats-popover .stats-close.z-btn) { flex: none; width: 34px; height: 34px; min-height: 34px; padding: 0; border: 1px solid transparent; border-radius: 0; background: transparent; color: var(--ink-3); box-shadow: none; }
+	:global(.companion-stats-popover .stats-close.z-btn) { flex: none; width: 34px; height: 34px; min-height: 34px; padding: 0; border: 1px solid var(--in-edge); border-radius: 0; background: transparent; color: var(--ink-3); box-shadow: none; }
 	:global(.companion-stats-popover .stats-close.z-btn:hover) { background: var(--l3); color: var(--ink); }
 	:global(.companion-stats-popover .stats-close.z-btn:active) { transform: none; }
 	.stats-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 12px 14px 14px; }
@@ -84,6 +84,7 @@
 	:global(html:has(.app, .overlay-app) .companion-stats-popover .companion-state-summary .mood-symbol svg) { width: 18px; height: 18px; }
 	:global(html:has(.app, .overlay-app) .companion-stats-popover .companion-state-summary .mood-summary strong) { display: block; color: var(--ink); font: 600 var(--fs-row)/1.35 var(--font-ui); }
 	:global(html:has(.app, .overlay-app) .companion-stats-popover .companion-state-summary .mood-summary p) { margin: 1px 0 0; color: var(--ink-3); font-size: var(--fs-desc); line-height: 1.45; }
+	:global(html:has(.app, .overlay-app) .companion-stats-popover .companion-state-summary .z-meter-cell) { border-color: var(--in-edge); }
 	:global(html:has(.app, .overlay-app) .companion-stats-popover .companion-state-summary .stage-name) { display: inline-block; padding: 3px 7px; border: 1px solid var(--signal); border-radius: 0; background: var(--l3); box-shadow: none; color: var(--signal-text); font: 400 9.5px/1.3 var(--font-mono); letter-spacing: 0.1em; white-space: nowrap; }
 	:global(html:has(.app, .overlay-app) .companion-stats-popover .companion-state-summary .metric) { grid-template-columns: 96px max-content minmax(0, 1fr); gap: 10px; }
 	:global(html:has(.app, .overlay-app) .companion-stats-popover .companion-state-summary .metric dd) { color: var(--ink); font-family: var(--font-mono); font-size: 11px; }

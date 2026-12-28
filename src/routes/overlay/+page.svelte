@@ -766,9 +766,9 @@
 
 	/* V3.2 docked speech bubble: centered above the dock with a square tail. */
 	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked) { bottom: 112px; max-width: min(340px, 86vw); }
-	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble) { padding: 10px 14px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); font-size: 13px; line-height: 1.5; color: var(--ink); text-align: center; }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble) { padding: 10px 14px; background: var(--l2); border: 1px solid var(--edge); border-radius: 0; box-shadow: var(--sh-card); font-size: 13px; line-height: 1.5; color: var(--ink); text-align: center; }
 	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble-content) { padding: 0; max-height: 150px; }
-	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .bubble-tail-down) { left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border: 0; border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .bubble-tail-down) { left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border: 0; border-right: 1px solid var(--edge); border-bottom: 1px solid var(--edge); transform: translateX(-50%) rotate(45deg); }
 
 	@keyframes slideUp {
 		from {

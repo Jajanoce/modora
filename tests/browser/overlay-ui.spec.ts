@@ -109,7 +109,7 @@ for (const theme of [
 		await expect(send).toBeEnabled();
 		const popoverInput = page.locator('.chat-bar-container .input-wrapper');
 		await expect(popoverInput).toHaveCSS('border-radius', '0px');
-		await expect(popoverInput).toHaveCSS('border-top', `1px solid ${theme.ink}`);
+		await expect(popoverInput).toHaveCSS('border-top', `1px solid ${theme.mode === 'dark' ? 'rgba(236, 234, 228, 0.16)' : theme.ink}`);
 		await expect(popoverInput).toHaveCSS('background-color', theme.field);
 		await expect(popoverInput).toHaveCSS('box-shadow', 'none');
 		await expect(send).toHaveCSS('color', theme.mode === 'light' ? 'rgb(22, 22, 21)' : 'rgb(17, 17, 16)');

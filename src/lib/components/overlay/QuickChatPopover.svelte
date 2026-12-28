@@ -131,7 +131,7 @@
 	}
 
 	.quick-chat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--hairline); font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.14em; color: var(--ink-2); text-transform: uppercase; }
-	.quick-chat-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; padding: 0; border: 1px solid transparent; background: transparent; color: var(--ink-3); box-shadow: none; cursor: pointer; }
+	.quick-chat-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 34px; padding: 0; border: 1px solid var(--in-edge); background: transparent; color: var(--ink-3); box-shadow: none; cursor: pointer; }
 	.quick-chat-close:hover { background: var(--l3); color: var(--ink); }
 	.quick-chat-close:focus-visible { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
 
@@ -173,7 +173,7 @@
 
 	.quick-chat-who { font-family: var(--font-mono); font-size: 9.5px; line-height: 1.3; letter-spacing: 0.14em; color: var(--ink-3); text-transform: uppercase; }
 	.quick-chat-bub { position: relative; margin: 0; padding: 10px 14px; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
-	.quick-chat-message.me .quick-chat-bub { margin: 0 var(--o-btn) var(--o-btn) 0; background: var(--signal); border: 1px solid var(--ink); box-shadow: var(--sh-btn); color: var(--on-signal); font-weight: 700; }
+	.quick-chat-message.me .quick-chat-bub { margin: 0 var(--o-btn) var(--o-btn) 0; background: var(--signal); border: 1px solid var(--edge); box-shadow: var(--sh-btn); color: var(--on-signal); font-weight: 700; }
 	.quick-chat-message.bot .quick-chat-bub-wrap { position: relative; isolation: isolate; margin: 0 var(--o-btn) var(--o-btn) 0; }
 	.quick-chat-message.bot .quick-chat-bub-wrap::before,
 	.quick-chat-message.bot .quick-chat-bub-wrap::after { content: ''; position: absolute; inset: 0; pointer-events: none; clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%); }
@@ -189,8 +189,7 @@
 		border-top: 1px solid var(--hairline);
 	}
 
-	/* 1px ink frame keeps the focused field and border legible in both themes
-	   (matches the existing overlay composer contrast contract). */
+	/* Day keeps the crisp ink frame; Night uses the subtle control edge. */
 	.input-wrapper {
 		display: flex;
 		align-items: center;
@@ -198,7 +197,7 @@
 		min-width: 0;
 		height: 34px;
 		background: var(--l3);
-		border: 1px solid var(--z-ink);
+		border: 1px solid var(--in-edge);
 	}
 
 	.input-wrapper:focus-within {

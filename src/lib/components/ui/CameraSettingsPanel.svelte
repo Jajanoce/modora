@@ -252,7 +252,7 @@
 	.panel-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px 10px 14px; border-bottom: 1px solid var(--hairline); }
 	.panel-title { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--ink); font: 700 var(--fs-label)/1.3 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; }
 	.panel-title .sq { width: 7px; height: 7px; flex: none; background: var(--signal); }
-	.panel-header .btn-icon { width: 34px; height: 34px; min-height: 34px; padding: 0; background: transparent; border-color: transparent; color: var(--ink-3); box-shadow: none; }
+	.panel-header .btn-icon { width: 34px; height: 34px; min-height: 34px; padding: 0; background: transparent; border-color: var(--in-edge); color: var(--ink-3); box-shadow: none; }
 	.panel-header .btn-icon:hover { background: var(--l3); color: var(--ink); }
 	.panel-header .btn-icon:active { transform: none; }
 	.panel-body { display: flex; flex-direction: column; gap: 13px; padding: 12px 14px 14px; }
