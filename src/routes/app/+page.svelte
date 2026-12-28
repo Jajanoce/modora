@@ -1,16 +1,19 @@
 <script lang="ts">
 	import WakeLockIndicator from '$lib/components/display/WakeLockIndicator.svelte';
 	import VrmScene from '$lib/components/vrm/VrmScene.svelte';
+	import ZStageArcs from '$lib/components/visual-identity/ZStageArcs.svelte';
 	import FloatingStatIndicators from '$lib/components/ui/FloatingStatIndicators.svelte';
-	import { TopRightButtons, TopLeftButtons, InfoModal } from '$lib/components/ui';
+	import { TopRightButtons, InfoModal, Icon } from '$lib/components/ui';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
 	import PhotoModeDock from '$lib/components/photomode/PhotoModeDock.svelte';
+	import PhotoStrip from '$lib/components/photomode/PhotoStrip.svelte';
 	import PhotoStickerLayer from '$lib/components/photomode/PhotoStickerLayer.svelte';
 	import PhotoFramePreview from '$lib/components/photomode/PhotoFramePreview.svelte';
 	import { photomodeStore, PHOTO_FILTERS } from '$lib/stores/photomode.svelte';
-	import { backgroundToCss, type SceneBackground } from '$lib/services/scene-backgrounds';
+	import { backgroundToCss, MODORA_GRID, type SceneBackground } from '$lib/services/scene-backgrounds';
 
 	// Live preview filter shared with the capture composite
 	const photoFilterCss = $derived(
@@ -28,6 +31,15 @@
 		if (displayStore.sceneBackground.type !== 'default') return displayStore.sceneBackground;
 		return null;
 	});
+	// Legacy unset records still resolve to the Modora grid preset; S13 treats
+	// both it and the Default preset as the stage's own default background.
+	const defaultStageBackdrop = $derived(
+		!effectiveBackdrop ||
+			(effectiveBackdrop.type === 'pattern' && effectiveBackdrop.value === MODORA_GRID)
+	);
+	const backdropLayer = $derived(
+		(photomodeStore.active || !defaultStageBackdrop) && effectiveBackdrop ? effectiveBackdrop : null
+	);
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
 	import { shouldSuppress } from '$lib/stores/mod-host-logic';
 	import { modHostStore } from '$lib/stores/mod-host.svelte';
@@ -40,12 +52,11 @@
 	import { goto } from '$app/navigation';
 	import { localPath } from '$lib/config/links';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
-	import { vrmGalleryStore } from '$lib/stores/vrm-gallery.svelte';
 	import { chatStore } from '$lib/stores/chat.svelte';
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { characterStore } from '$lib/stores/character.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
-	import { displayStore } from '$lib/stores/display.svelte';
+	import { displayStore, type ChatWindowSplit } from '$lib/stores/display.svelte';
 	import { startWaitTone, stopWaitTone, destroyWaitTone } from '$lib/utils/wait-tone';
 	import { getLLMProvider } from '$lib/services/providers/registry';
 	import { isLocalLLMProvider } from '$lib/services/providers/local-endpoints';
@@ -73,6 +84,7 @@
 	// Info modal state
 	let showInfoModal = $state(false);
 	let showBoard = $state(false);
+	let showClearConfirm = $state(false);
 	// Her impression from the latest turn, attached to a kept photo as its note.
 	let lastNewMemory: string | undefined;
 
@@ -113,14 +125,52 @@
 		}
 	});
 
-	const showBubble = $derived(displayStore.chatDisplayMode === 'bubble');
+	// D1: latest-response bubble is eligible in Immersive and full avatar only;
+	// docked layouts keep their history panel. The projection can only hide it.
+	const showBubble = $derived(
+		displayStore.chatDisplayMode === 'bubble' ||
+			(displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full')
+	);
 	// A bubble with real content: non-empty text or a visible typing indicator, the
 	// same condition that renders it natively. The projection can only hide one.
 	const hasRealContent = $derived(Boolean(latestResponse || (isTyping && typingDotsVisible)));
 	const suppressBubble = $derived(shouldSuppress(modHostStore.projection, hasRealContent));
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
+	import { m } from '$lib/paraglide/messages';
+
 	const dockedChat = $derived(windowMode && !photomodeStore.active);
-	let availableHeight = $state(0);
+	// S11: one split control cycles full avatar → 50/50 → 70/30 over the persisted split.
+	const CHAT_LAYOUT_CLASS: Record<ChatWindowSplit, string> = {
+		full: 'full',
+		'50-50': 'balanced',
+		'70-30': 'avatar'
+	};
+	const NEXT_CHAT_SPLIT: Record<ChatWindowSplit, ChatWindowSplit> = {
+		full: '50-50',
+		'50-50': '70-30',
+		'70-30': 'full'
+	};
+	const chatLayout = $derived(CHAT_LAYOUT_CLASS[displayStore.chatWindowSplit]);
+	const nextChatSplit = $derived(NEXT_CHAT_SPLIT[displayStore.chatWindowSplit]);
+	// Accessible name states the state the next activation opens.
+	const chatSplitLabel = $derived(
+		displayStore.chatWindowSplit === 'full'
+			? m.chat_layout_to_balanced()
+			: displayStore.chatWindowSplit === '50-50'
+				? m.chat_layout_to_avatar()
+				: m.chat_layout_to_full()
+	);
+	// Full points toward where the panel opens; 50/50 and 70/30 point toward the avatar.
+	// Both are mirrored when the chat is docked on the left.
+	const chatSplitArrow = $derived(
+		(displayStore.chatWindowSplit === 'full') !== (displayStore.sidebarPosition === 'left')
+			? 'chevron-left'
+			: 'chevron-right'
+	);
+
+	function cycleChatSplit() {
+		displayStore.setChatWindowSplit(nextChatSplit);
+	}
 	let frameWidth = $state(0);
 	let frameHeight = $state(0);
 	// Images she's currently being shown, floated above her head while she thinks
@@ -216,6 +266,13 @@
 	function handleBubbleHide() {
 		latestResponse = '';
 	}
+
+	// Clear lives in the docked top-right toolbar (S19), never in the panel.
+	function handleClearChat() { if (!browser) return; showClearConfirm = true; }
+
+	function confirmClearChat() { showClearConfirm = false; chatStore.clearMessages(); }
+
+	const hasVisibleChatMessages = $derived(chatStore.messages.some((msg) => msg.role !== 'system'));
 </script>
 
 <svelte:head>
@@ -223,11 +280,14 @@
 </svelte:head>
 
 <div class="app-container">
-	<div class="wake-status"><WakeLockIndicator /></div>
+	<div class="wake-status" class:photo-hidden={photomodeStore.active}><WakeLockIndicator companion /></div>
 {#if !photomodeStore.active}
-		<TopLeftButtons onOpenMemoryGraph={() => goto(localPath('app', '/settings/memory?view=graph'))} onBoardClick={() => showBoard = true} />
 		<TopRightButtons
+			onOpenMemoryGraph={() => goto(localPath('app', '/settings/memory?view=graph'))}
+			onBoardClick={() => showBoard = true}
 			onInfoClick={() => showInfoModal = true}
+			onClearChat={dockedChat && displayStore.chatWindowSplit !== 'full' ? handleClearChat : undefined}
+			clearChatDisabled={!hasVisibleChatMessages}
 			upcomingReminders={reminderStore.upcoming}
 			onDeleteReminder={reminderStore.deleteReminder}
 			recentFired={reminderStore.recentFired}
@@ -238,17 +298,30 @@
 		<InfoModal onClose={() => showInfoModal = false} />
 	{/if}
 	<McpConfirmDialog />
+	<ConfirmDialog open={showClearConfirm} kicker="Chat" title="Delete all messages?"
+		text="This clears the whole conversation on this device. It cannot be undone."
+		confirmLabel="Clear chat" danger onCancel={() => (showClearConfirm = false)} onConfirm={confirmClearChat} />
 	{#if showBoard}
 		<Photoboard onClose={() => showBoard = false} />
 	{/if}
 
-	<main class="main-content" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}
-		bind:clientHeight={availableHeight}
-		style:--chat-dock-height={availableHeight > 0 && availableHeight < 500 ? '70%' : '50%'}>
+	<main class="main-content {dockedChat ? `layout-${chatLayout}` : ''}" class:docked-chat={dockedChat} class:dock-left={displayStore.sidebarPosition === 'left'}>
 		<div class="character-frame" aria-hidden="true" bind:clientWidth={frameWidth} bind:clientHeight={frameHeight}></div>
 		<!-- VRM Stage (Full Background) -->
-		<div class="stage-container">
-			{#if vrmStore.isLoading || !vrmGalleryStore.modelUrl}
+		<div class="stage-container" class:companion-stage={!photomodeStore.active}>
+			{#if !photomodeStore.active}
+				<div class="companion-stage-art" class:custom-backdrop={!!backdropLayer}
+					aria-hidden="true">
+					{#if !backdropLayer}
+						<div class="companion-stage-grid"></div>
+					{/if}
+					<ZStageArcs />
+				</div>
+				{#if personaStore.activeCard.name?.trim()}
+					<p class="companion-stage-name">{personaStore.activeCard.name}</p>
+				{/if}
+			{/if}
+			{#if vrmStore.isLoading || !vrmStore.effectiveModelUrl}
 				<div class="loading-dots" out:fadeFast={{ duration: 300 }}>
 					<span class="dot"></span>
 					<span class="dot"></span>
@@ -259,18 +332,18 @@
 			<!-- Backdrop behind the transparent GL canvas: the persistent scene
 			     background in daily use, or the photo-mode override while posing.
 			     Captures composite the identical background. -->
-			{#if effectiveBackdrop}
+			{#if backdropLayer}
 				<div
 					class="photo-bg-layer"
 					style:filter={photoFilterCss}
-					style:background={backgroundToCss(effectiveBackdrop, displayStore.activeBackgroundImage?.url)}
+					style:background={backgroundToCss(backdropLayer, displayStore.activeBackgroundImage?.url)}
 				></div>
 			{/if}
 
 			<!-- The avatar resolves into focus once the model is ready -->
 			<div
 				class="vrm-stage"
-				class:is-loading={vrmStore.isLoading || !vrmGalleryStore.modelUrl}
+				class:is-loading={vrmStore.isLoading || !vrmStore.effectiveModelUrl}
 				style:filter={photoFilterCss}
 			>
 				<VrmScene framing={{ width: frameWidth, height: frameHeight, left: displayStore.sidebarPosition === 'left' }} />
@@ -299,6 +372,8 @@
 			<!-- Floating Stat Indicators -->
 			<FloatingStatIndicators />
 
+		<!-- Floating Speech Bubble. D1: shown as the latest response in Immersive and
+		     full avatar, never as message history; kept gated by the Mod Host projection. -->
 		<!-- Speech Bubble (shows latest response, click to dismiss) -->
 			{#if showBubble && (latestResponse || (isTyping && typingDotsVisible))}
 			<SpeechBubble
@@ -310,7 +385,14 @@
 			/>
 		{/if}
 
-			<!-- Chat window (hides with the rest of the chat UI in photo mode) -->
+		{#if dockedChat}
+			{#if displayStore.chatWindowSplit !== 'full'}<span class="layout-divider" aria-hidden="true"></span>{/if}
+			<button type="button" class="split-btn" data-state={displayStore.chatWindowSplit}
+				aria-label={chatSplitLabel} title={chatSplitLabel} onclick={cycleChatSplit}
+			><Icon name={chatSplitArrow} size={14} /></button>
+		{/if}
+
+		<!-- Chat window (hides with the rest of the chat UI in photo mode) -->
 			<ChatWindow
 				open={windowMode}
 				isTyping={isTyping && typingDotsVisible}
@@ -334,6 +416,7 @@
 			/>
 		</div>
 		{#if photomodeStore.active}
+			<PhotoStrip />
 			<PhotoModeDock />
 		{/if}
 
@@ -364,15 +447,30 @@
 
 <style>
 	.app-container {
+		/* The chat column keeps a reading measure; spare width is divided by
+		   --chat-gutter-divisor, so each side's gutter takes one quarter of it. */
+		--companion-gutter: 1rem;
+		--chat-measure: 42rem;
+		--chat-gutter-divisor: 4;
+		--chat-dock-width: 50vw;
+		--chat-gutter: max(clamp(12px, 2vw, 24px), calc((var(--chat-dock-width) - var(--chat-measure)) / var(--chat-gutter-divisor)));
+		--chat-frame-color: var(--z-ink);
+		--chat-frame-width: 2px;
+		--chat-frame-radius: 0;
 		display: flex;
 		flex-direction: column;
 		height: 100%;
 		overflow: hidden;
 	}
 
+	:global(html.dark) .app-container { --chat-frame-color: var(--color-signal); }
+	.app-container:has(.layout-avatar) { --chat-dock-width: 30vw; }
+	.app-container:has(.layout-full) { --chat-gutter: var(--companion-gutter); }
+	@media (max-width: 760px) {
+		.app-container { --chat-gutter: var(--companion-gutter); }
+	}
+
 	.main-content {
-		--chat-dock-width: clamp(320px, 36vw, 440px);
-		--chat-dock-height: 50%;
 		min-height: 0;
 		flex: 1;
 		display: flex;
@@ -388,6 +486,108 @@
 		z-index: 0;
 	}
 
+	@media (width > 760px) {
+		.docked-chat:not(.layout-full) {
+			--stage-left: 0px;
+			--stage-right: var(--chat-dock-width);
+		}
+		.docked-chat.dock-left:not(.layout-full) {
+			--stage-left: var(--chat-dock-width);
+			--stage-right: 0px;
+		}
+		.docked-chat:not(.layout-full) :is(.stage-container, .character-frame) {
+			inset: 0 var(--stage-right) 0 var(--stage-left);
+		}
+	}
+
+	.layout-divider { position: absolute; z-index: 46; inset-block: 0; left: calc(100% - var(--chat-dock-width)); width: 1px; background: var(--ink-2); opacity: 0.85; pointer-events: none; }
+	.split-btn {
+		position: absolute; z-index: 46; top: 50%; left: calc(100% - var(--chat-dock-width));
+		margin: -13px 0 0 -13px; box-sizing: border-box; width: 26px; height: 26px; padding: 0;
+		display: inline-flex; align-items: center; justify-content: center; background: var(--l1); color: var(--color-signal-text);
+		border: 1px solid var(--color-signal); border-radius: 0; box-shadow: var(--z-shadow-raised); cursor: pointer; transition: background 100ms ease;
+	}
+	.split-btn :global(svg) { width: 14px; height: 14px; stroke-width: 2.4; }
+	.split-btn:hover { background: var(--color-signal); color: var(--color-on-signal); }
+	.split-btn:active { box-shadow: none; transform: translate(3px, 3px); }
+	.split-btn:focus-visible { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
+	.dock-left :is(.layout-divider, .split-btn) { left: var(--chat-dock-width); }
+	/* Full screen has no divider: the button waits 10px inside the edge the chat returns to. */
+	.layout-full .split-btn { left: auto; right: 10px; margin-left: 0; }
+	.layout-full.dock-left .split-btn { left: 10px; right: auto; margin-left: 0; }
+
+	/* S15/T9m: Avatar completo uses the floating composer geometry: bottom 20px,
+	   width min(600px, calc(100% - 48px)), centered inside the full-width panel. */
+	.main-content.layout-full :global(.chat-window.docked) { padding: 16px 24px 20px; }
+
+	.companion-stage-art {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		overflow: hidden;
+		pointer-events: none;
+		background-color: var(--z-stage);
+	}
+
+	.companion-stage-grid {
+		position: absolute;
+		inset: 0;
+		background-image:
+			linear-gradient(var(--z-grid-2) 1px, transparent 1px),
+			linear-gradient(90deg, var(--z-grid-2) 1px, transparent 1px),
+			linear-gradient(var(--z-grid) 1px, transparent 1px),
+			linear-gradient(90deg, var(--z-grid) 1px, transparent 1px);
+		background-size: 192px 192px, 192px 192px, 48px 48px, 48px 48px;
+		background-position: -1px -1px;
+	}
+
+	.companion-stage-grid::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(ellipse at 50% 55%, transparent 30%, var(--l0) 100%);
+		opacity: 0.7;
+	}
+
+	/* D1: the latest-response bubble follows the V3.2 centered card over the composer in Immersive/full. */
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: 50% !important; right: auto !important; bottom: 160px; transform: translateX(-50%); z-index: 10; width: max-content; max-width: min(440px, calc(100% - 48px)); pointer-events: auto; text-align: left; }
+	.app-container :global(.speech-bubble-container:not(.docked)::after) { content: ''; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
+	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: 12px; left: 16px; z-index: 1; pointer-events: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px 16px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: left; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble:hover) { transform: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble-content) { max-height: none; overflow: visible; padding: 16px 0 0; }
+	.app-container :global(.speech-bubble-container:not(.docked) .message) { font: inherit; color: inherit; }
+	.app-container :global(.speech-bubble-container:not(.docked) :is(.z-bubble-seam, .z-bubble-plate, .z-flap, .bubble-tail)) { display: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::before), .app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::after) { display: none; }
+	@media (max-width: 760px) {
+		.app-container :global(.speech-bubble-container:not(.docked)) { bottom: 152px; }
+		.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { max-height: 130px; }
+	}
+
+	.custom-backdrop { background-color: transparent; }
+	/* S19/T9l + T9m: Immersive and Avatar completo have no stage name label; it
+	   stays only in the narrow ≤760 docked fallback. */
+	.main-content:not(.docked-chat) .companion-stage-name { display: none; }
+	@media (width > 760px) { .docked-chat .companion-stage-name { display: none; } }
+	.companion-stage .vrm-stage { z-index: 3; }
+
+	.companion-stage-name {
+		position: absolute;
+		z-index: 4;
+		inset: auto 16px 8px;
+		margin: 0;
+		pointer-events: none;
+		overflow-wrap: anywhere;
+		text-align: center;
+		font: 800 11px/1.25 var(--font-display);
+		color: var(--color-text-muted);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.companion-stage .vrm-stage { transition: none; }
+		.companion-stage .loading-dots .dot { animation: none; }
+	}
+
 	/* Photo-mode background preview sits behind the transparent GL canvas */
 	.photo-bg-layer {
 		position: absolute;
@@ -399,7 +599,7 @@
 	.photo-vignette {
 		position: absolute;
 		inset: 0;
-		z-index: 2;
+		z-index: 5;
 		pointer-events: none;
 		background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.38) 100%);
 	}
@@ -408,7 +608,7 @@
 	.photo-grid {
 		position: absolute;
 		inset: 0;
-		z-index: 4;
+		z-index: 6;
 		pointer-events: none;
 		background:
 			linear-gradient(to right, transparent calc(33.33% - 0.5px), rgba(255, 255, 255, 0.35) 33.33%, transparent calc(33.33% + 0.5px)),
@@ -471,13 +671,18 @@
 		}
 	}
 
-	.docked-chat .character-frame { right: var(--chat-dock-width); }
-	.docked-chat.dock-left .character-frame { left: var(--chat-dock-width); right: 0; }
-	@media (max-width: 720px) {
-		.docked-chat .character-frame, .docked-chat.dock-left .character-frame {
-			left: 0; right: 0; bottom: var(--chat-dock-height);
+	@media (max-width: 760px) {
+		.main-content { --portrait-clearance: min(148px, 25%); }
+		.split-btn, .layout-divider { display: none; }
+		.character-frame:has(+ .companion-stage) {
+			inset-block: var(--portrait-clearance);
+		}
+		.companion-stage .vrm-stage {
+			top: var(--portrait-clearance);
+			height: calc(100% - 2 * var(--portrait-clearance));
 		}
 	}
 
-	.wake-status { position: fixed; top: 68px; left: 1rem; z-index: 46; }
+	.wake-status { position: fixed; top: 50px; left: 14px; z-index: 46; }
+	.wake-status.photo-hidden { display: none; }
 </style>

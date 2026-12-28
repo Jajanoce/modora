@@ -11,17 +11,23 @@ export interface CameraSettings {
 
 export type CameraProfile = 'main' | 'overlay';
 export type ChatDisplayMode = 'bubble' | 'sidebar';
+export type ChatWindowSplit = 'full' | '50-50' | '70-30';
 export type SidebarPosition = 'left' | 'right';
 export type TextRevealSpeed = 'off' | 'slow' | 'normal' | 'fast';
 export type ChatBarAlignment = 'left' | 'center' | 'right';
 
 export const CAMERA_DEFAULTS: CameraSettings = { fov: 35, zoom: 1, height: 0, panX: 0 };
-export const DEFAULT_CHAT_DISPLAY_MODE: ChatDisplayMode = 'bubble';
+export const DEFAULT_CHAT_DISPLAY_MODE: ChatDisplayMode = 'sidebar';
+export const LEGACY_CHAT_DISPLAY_MODE: ChatDisplayMode = 'bubble';
+export const DEFAULT_CHAT_WINDOW_SPLIT: ChatWindowSplit = '70-30';
 export const DEFAULT_SIDEBAR_POSITION: SidebarPosition = 'right';
 export const DEFAULT_WAIT_TONE_ENABLED = false;
 export const DEFAULT_TYPING_INDICATOR_DELAY_MS = 0;
 export const DEFAULT_TEXT_REVEAL_SPEED: TextRevealSpeed = 'normal';
 export const DEFAULT_CHAT_BAR_ALIGNMENT: ChatBarAlignment = 'center';
+export const DEFAULT_AUTO_HIDE_CONTROLS = false;
+export const DEFAULT_DISABLE_BACKGROUND_BLUR = false;
+export const DEFAULT_DISABLE_WINDOW_BORDER = false;
 
 /** Per-word reveal cadence for each speed; 0 disables the effect. */
 export const REVEAL_SPEED_MS: Record<TextRevealSpeed, number> = {

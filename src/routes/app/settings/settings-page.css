@@ -1,13 +1,75 @@
-/* T3 settings pages use one readable column, grouped rows, and restrained headings.
-   position: relative keeps sr-only labels inside the scroller; without it they
-   anchor to the viewport and the whole window scrolls behind the page. */
-.settings-layout .settings-content > :is(.page, .display-page, .character-screen, .dev-layout) {
-	position: relative; width: 100%; max-width: 960px; margin: 0 auto; min-height: 0; height: 100%; overflow-y: auto;
+/* Shared V3.2 palette tokens come from app-theme.css; the canvas rings keep
+   the existing sb-line normalization until their own settings unit. */
+.settings-layout {
+	--cv-line: var(--sb-line);
 }
-.settings-layout :is(.page, .display-page) { display: flex; flex-direction: column; gap: 28px; padding-bottom: 24px; }
-.settings-layout .page-header { flex-shrink: 0; margin-bottom: 0; padding: 0 16px; }
-.settings-layout .page-header h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); }
-.settings-layout .page-header p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+
+/* The unconstrained shell owns the scrollbar so it sits at the window edge. */
+.settings-layout .settings-content {
+	--settings-frame-padding: 30px 36px 56px;
+	container-type: inline-size;
+	overflow-y: auto; overflow-x: hidden;
+}
+/* Style containment from container-type scopes counters to nested wrappers, so the
+   section counter resets on the route root inside the container, once per page. */
+.settings-layout .settings-content > * {
+	position: relative; box-sizing: border-box; width: 100%; margin: 0 auto;
+	min-height: 100%; height: auto; flex: 1 0 auto;
+	overflow-y: visible;
+	counter-reset: settings-card;
+}
+/* Each tab panel owns its own sequence, independent of the page and its columns. */
+.settings-layout .settings-content .ui-tab-panel { counter-reset: settings-card; }
+/* Keep the Memory override until T9v; the shell owns all frame insets. */
+.settings-layout main.content > .settings-content > * {
+	max-width: var(--settings-frame-max, 1040px);
+	padding: var(--settings-frame-padding);
+}
+/* Developer keeps its split layout but scrolls with the shell. */
+.settings-layout main.content > .settings-content > .developer-settings {
+	height: auto; min-height: 100%; overflow-y: visible;
+}
+.settings-layout .settings-content > .memory-page { --settings-frame-max: 1200px; }
+.settings-layout .page { display: flex; flex-direction: column; gap: 30px; }
+.settings-layout :is(.settings-columns, .display-page) {
+	display: grid; grid-template-columns: minmax(0, 1fr);
+	align-content: start; align-items: start; gap: 30px 28px;
+}
+/* Display groups Typing and (Floating bar +) Overlay on the left and Behavior on the right;
+   narrow mode keeps the natural DOM, visual and keyboard order. */
+.settings-layout .display-page .display-columns {
+	grid-column: 1 / -1;
+	display: flex; flex-direction: column; gap: 30px; min-width: 0;
+}
+.settings-layout .display-page .display-column { display: contents; }
+/* 320 + 460 + 28 for the grid, plus 72 for the frame and room for the scrollbar. */
+@container (min-width: 900px) {
+	.settings-layout :is(.settings-columns, .display-page) {
+		grid-template-columns: minmax(320px, .85fr) minmax(460px, 1.15fr);
+	}
+	.settings-layout .display-page {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.settings-layout .display-page .display-columns { display: flow-root; }
+	.settings-layout .display-page .display-column {
+		display: flex; flex-direction: column; gap: 30px; min-width: 0;
+	}
+	.settings-layout .display-page .display-column--top-left { float: left; width: calc(50% - 14px); }
+	.settings-layout .display-page .display-column--right { float: right; width: calc(50% - 14px); }
+	.settings-layout .display-page .display-column--bottom-left { float: left; clear: left; width: calc(50% - 14px); margin-top: 30px; }
+	/* TTS OmniVoice: Speech + Alternative stacked left, Primary spanning right. */
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) {
+		grid-template-areas: 's1 s2' 's3 s2';
+	}
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) > .settings-section:has(> .settings-group > .ai-fields) { grid-area: s1; }
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) > .settings-section:has(#omnivoice-language) { grid-area: s2; }
+	.settings-layout .tts-sections:has(> .settings-section > .settings-group > .ai-fields):has(#omnivoice-language) > .settings-section:has(> .settings-group > .card-stack):not(:has(#omnivoice-language)) { grid-area: s3; }
+	/* Display marks its full-width sections explicitly; Typing and Behavior share a row. */
+	.settings-layout .display-page > :is(.page-header, .settings-section[data-span='full']) { grid-column: 1 / -1; }
+}
+.settings-layout .page-header { flex-shrink: 0; margin-bottom: 0; }
+.settings-layout .page-header h2 { margin: 0 0 6px; font: 700 30px/1.1 var(--font-ui); letter-spacing: -0.02em; color: var(--color-text); }
+.settings-layout .page-header p { margin: 0; font: 400 14px/1.45 var(--font-ui); color: var(--color-text-muted); }
 .settings-layout .section { min-width: 0; flex-shrink: 0; background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-panel); padding: 16px; box-shadow: none; }
 
 /* The one settings row: label and description on the left, control on the right. */
@@ -27,9 +89,292 @@
 .ai-fields .hint { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
 .api-key-input { flex: 1; }
 
+/* Page-specific cards remain in place until their composition units. */
+.settings-layout .z-settings-developer .section { counter-increment: settings-card; }
+.z-settings-detail :is(.memory-graph, .advanced),
+.settings-layout :is(.z-settings-developer .section, .z-settings-mcp .notice) {
+	border: 1px solid var(--btn-edge);
+	border-radius: var(--z-radius);
+	padding: 14px 16px 16px;
+	background: var(--z-paper);
+	box-shadow: var(--z-shadow-raised);
+}
+.z-settings-developer .section > h3 {
+	margin: 0 0 12px;
+	padding-bottom: 12px;
+	border-bottom: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent);
+}
+.z-settings-developer .section > h3 {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--color-text);
+	font: 800 12px/1.3 var(--font-display);
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+.z-settings-developer .section > h3::before {
+	content: counter(settings-card, decimal-leading-zero) / '';
+	display: inline-grid;
+	place-items: center;
+	min-width: 30px;
+	min-height: 26px;
+	border: 1px solid var(--in-edge);
+	background: var(--z-hi);
+}
+:is(.z-settings-services, .z-settings-detail) :is(.ui-switch, .ui-switch-thumb) {
+	border-radius: var(--z-radius);
+}
+:is(.z-settings-services, .z-settings-detail) .ui-switch::before {
+	border: 1px solid var(--switch-edge);
+	background: var(--switch-track);
+}
+:is(.z-settings-services, .z-settings-detail) .ui-switch[data-state='checked']::before {
+	border-color: var(--switch-on-edge);
+	background: var(--switch-on-track);
+}
+:is(.z-settings-services, .z-settings-detail) .ui-switch-thumb {
+	border: 0;
+	background: var(--switch-thumb);
+}
+:is(.z-settings-services, .z-settings-detail) .ui-switch-thumb[data-state='checked'] {
+	background: var(--switch-on-thumb);
+}
+.z-settings-services .ai-field > .settings-label {
+	color: var(--color-text-muted);
+	font: 700 11px/1.3 var(--font-display);
+}
+.z-settings-services .llm-advanced-params {
+	border: 1px solid var(--in-edge);
+	border-radius: var(--z-radius);
+	background: var(--z-hi);
+}
+.z-settings-services .llm-advanced-params summary {
+	font: 700 12px/1.4 var(--font-display);
+}
+.z-settings-services summary:focus-visible {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
+}
+
 @media (max-width: 640px) {
-	.settings-layout :is(.page, .display-page) { gap: 24px; }
-	.settings-layout .page-header { padding: 0; }
+	.z-settings-services .llm-param-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 640px) {
+	.settings-layout .settings-content { --settings-frame-padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px)); }
 	.settings-layout .section { padding: 12px; }
 	.settings-layout .setting-row { gap: 12px; }
+}
+
+/* Character, Display, Animations and Memory keep their existing control types. */
+.z-settings-detail {
+	--detail-rule: 2px dotted color-mix(in srgb, var(--z-ink) 35%, transparent);
+}
+.settings-layout .z-settings-detail .page-header { padding-inline: 0; }
+.z-settings-detail :is(.profile-sections, .state-panel) { gap: 18px; }
+.z-settings-detail .setting-row + .setting-row { border-top: var(--detail-rule); }
+.z-settings-detail :is(.setting-label, .settings-label) {
+	color: var(--color-text-muted);
+	font: 700 11px/1.3 var(--font-display);
+}
+
+.z-settings-detail :is(.ui-tabs-list, .segmented-control) {
+	gap: 6px;
+	padding: 8px;
+	border: 1px solid var(--in-edge);
+	border-radius: var(--z-radius);
+	background: var(--z-hi);
+}
+.z-settings-detail :is(.ui-tab, .segmented-control > button) {
+	border: 1px solid transparent;
+	border-radius: var(--z-radius);
+}
+.z-settings-detail :is(.ui-tab[data-state='active'], .segmented-control > button[aria-pressed='true']) {
+	border-color: var(--btn-edge);
+	background: var(--color-signal);
+	color: var(--color-on-signal);
+	font-weight: 700;
+	box-shadow: 2px 2px 0 var(--z-shadow);
+}
+/* Display follows V3.2 rows: opt rows, switch rows, delay control and range. */
+.display-page.z-settings-detail .setting-row { padding: 16px 0; gap: 24px; }
+.display-page.z-settings-detail .settings-group > .setting-row:first-child { padding-top: 2px; }
+.display-page.z-settings-detail .settings-group > .setting-row:last-child { padding-bottom: 2px; }
+.display-page.z-settings-detail .settings-group > .setting-row:not(:first-child) { border-top: 1px dashed var(--hairline); }
+.display-page.z-settings-detail .settings-group > .setting-row:is(.switch-row, .delay-row):not(:first-child) { border-top-style: solid; }
+.display-page.z-settings-detail .setting-row.switch-row { gap: 16px; }
+.display-page.z-settings-detail .setting-row.delay-row { gap: 14px; }
+.display-page.z-settings-detail .setting-info { gap: 2px; }
+.display-page.z-settings-detail :is(.setting-label, .settings-label) { color: var(--ink); font: 600 13px/1.35 var(--font-ui); letter-spacing: normal; }
+.display-page.z-settings-detail .setting-desc { max-width: 520px; color: var(--ink-3); font: 400 12px/1.45 var(--font-ui); }
+.display-page.z-settings-detail .setting-desc strong { color: var(--ink); font-weight: 600; }
+.display-page.z-settings-detail .segmented-control { gap: 3px; padding: 3px; border: 1px solid var(--in-edge); background: var(--l3); }
+.display-page.z-settings-detail .segmented-control > button { height: 30px; min-height: 30px; padding: 0 13px; border: 0; color: var(--ink-2); font-size: 12.5px; font-weight: 500; }
+.display-page.z-settings-detail .segmented-control > button:hover:not([aria-pressed='true']):not(:disabled) { background: var(--l4); color: var(--ink); }
+.display-page.z-settings-detail .segmented-control > button[aria-pressed='true'] { background: var(--ink); color: var(--l2); font-weight: 700; }
+.display-page.z-settings-detail .section-meta { font: 700 9.5px/1.3 var(--font-display); letter-spacing: .14em; color: var(--ink-3); text-transform: uppercase; white-space: nowrap; }
+.display-page.z-settings-detail .switch-control { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.display-page.z-settings-detail .toggle-state { min-width: 24px; text-align: right; color: var(--ink-3); font: 700 10.5px/1.3 var(--font-display); letter-spacing: .12em; }
+.display-page.z-settings-detail .toggle-state.on { color: var(--color-signal-text); }
+.display-page.z-settings-detail .ui-switch { flex-basis: 44px; width: 44px; height: 24px; padding: 0; }
+.display-page.z-settings-detail .ui-switch::before { top: 0; height: 24px; border: 1px solid var(--switch-edge); background: var(--switch-track); box-shadow: var(--sh-btn); transition: background .12s ease, border-color .12s ease; }
+.display-page.z-settings-detail .ui-switch[data-state='checked']::before { border-color: var(--switch-on-edge); background: var(--switch-on-track); }
+.display-page.z-settings-detail .ui-switch-thumb { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border: 0; background: var(--switch-thumb); box-shadow: none; z-index: 1; transition: left .15s ease, background .15s ease; }
+.display-page.z-settings-detail .ui-switch-thumb[data-state='checked'] { left: 23px; background: var(--switch-on-thumb); transform: none; }
+.display-page.z-settings-detail .ui-switch:disabled { opacity: 1; cursor: not-allowed; }
+.display-page.z-settings-detail .btn-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 3px 16px 0; }
+.display-page.z-settings-detail .delay-ctrl { display: flex; align-items: center; gap: 6px; flex: none; }
+.display-page.z-settings-detail .delay-ctrl .btn { height: 32px; width: 32px; min-height: 32px; padding: 0; font-size: 15px; line-height: 1; }
+.display-page.z-settings-detail .delay-ctrl .delay-input { width: 64px; height: 32px; min-height: 32px; padding: 0 8px; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink); text-align: right; font: 400 12px/1.3 var(--font-display); appearance: textfield; -moz-appearance: textfield; }
+.display-page.z-settings-detail .delay-input::-webkit-outer-spin-button,
+.display-page.z-settings-detail .delay-input::-webkit-inner-spin-button { -webkit-appearance: none; }
+.display-page.z-settings-detail .delay-unit { display: inline-flex; align-items: center; padding: 0 4px; font: 400 11px/1.3 var(--font-display); color: var(--ink-3); white-space: nowrap; }
+.display-page.z-settings-detail .setting-row.range-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+.display-page.z-settings-detail .range-row .setting-info { flex: none; width: 100%; min-width: 0; }
+.display-page.z-settings-detail .range-line { display: flex; align-items: center; gap: 12px; width: 100%; }
+.display-page.z-settings-detail .range-line .settings-range { flex: 1; width: auto; min-width: 0; margin: 0; height: 20px; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; }
+.display-page.z-settings-detail .range-line .slider-val { min-width: 64px; padding: 2px 9px; text-align: right; flex-shrink: 0; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink); font: 700 11.5px/1.3 var(--font-display); font-variant-numeric: tabular-nums; }
+.display-page.z-settings-detail .range-line .settings-range::-webkit-slider-runnable-track { height: 4px; border-radius: 0; box-shadow: none; background: linear-gradient(to right, var(--signal) var(--settings-slider-progress), var(--l4) var(--settings-slider-progress)); }
+.display-page.z-settings-detail .range-line .settings-range::-moz-range-track { height: 4px; border-radius: 0; background: var(--l4); }
+.display-page.z-settings-detail .range-line .settings-range::-moz-range-progress { height: 4px; background: var(--signal); }
+.display-page.z-settings-detail .range-line .settings-range::-webkit-slider-thumb,
+.display-page.z-settings-detail .range-line .settings-range:hover::-webkit-slider-thumb,
+.display-page.z-settings-detail .range-line .settings-range:active::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 12px; height: 20px; margin-top: -8px; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); transform: none; transition: none; }
+.display-page.z-settings-detail .range-line .settings-range::-moz-range-thumb,
+.display-page.z-settings-detail .range-line .settings-range:hover::-moz-range-thumb,
+.display-page.z-settings-detail .range-line .settings-range:active::-moz-range-thumb { width: 11px; height: 19px; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); transform: none; transition: none; }
+.display-page.z-settings-detail .range-line .settings-range:focus-visible { outline: none; }
+.display-page.z-settings-detail .range-line .settings-range:focus-visible::-webkit-slider-thumb,
+.display-page.z-settings-detail .range-line .settings-range:focus-visible::-moz-range-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; box-shadow: 2px 2px 0 var(--thumb-sh); }
+@media (prefers-reduced-motion: reduce) { .display-page.z-settings-detail :is(.ui-switch::before, .ui-switch-thumb) { transition: none; } }
+.z-settings-detail :is(.ui-tab, .segmented-control > button, summary, input.settings-range):focus-visible {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
+}
+
+html:has(.app) .z-character-dialog {
+	border: 1px solid var(--btn-edge);
+	border-radius: var(--z-radius);
+	background: var(--z-paper);
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	box-shadow: var(--z-shadow-raised);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn {
+	border: 1px solid var(--btn-edge);
+	border-radius: var(--z-radius);
+	font-weight: 700;
+	box-shadow: var(--z-shadow-raised);
+	transition: transform 80ms ease-out, box-shadow 80ms ease-out;
+}
+/* Equal specificity, later source: the shorthand above must not repaint accent or danger edges. */
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-primary {
+	border-color: var(--primary-edge);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-danger {
+	border-color: var(--danger-edge);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn-ghost { color: var(--color-text); }
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:not(.btn-primary, .btn-danger):not(:hover) {
+	background: var(--z-paper);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:hover:not(:disabled) {
+	box-shadow: var(--z-shadow-raised);
+}
+html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn:active:not(:disabled) {
+	box-shadow: 1px 1px 0 var(--z-shadow);
+	transform: translate(2px, 2px);
+}
+@media (prefers-reduced-motion: reduce) {
+	html:has(.app) :is(.z-settings-detail, .z-character-dialog) .btn { transition: none; }
+}
+
+.settings-layout .z-settings-detail .model-card {
+	border: 1px solid var(--btn-edge);
+	border-radius: var(--z-radius);
+	box-shadow: 2px 2px 0 var(--z-shadow);
+}
+/* Day keeps the 2px --z-shadow seam above. Night replaces that offset with plate-only --sh-seg. */
+html.dark:has(.app, .overlay-app) .settings-layout .z-settings-detail .model-card {
+	box-shadow: var(--sh-seg);
+}
+.settings-layout .z-settings-detail .model-card[aria-pressed='true'] { border-color: var(--color-signal-text); }
+.settings-layout .z-settings-detail :is(.model-preview, .active-check) { border-radius: var(--z-radius); }
+.settings-layout .z-settings-detail .active-check { border: 1px solid var(--in-edge); }
+
+.z-settings-detail .pool-option {
+	padding: 4px 10px;
+	border: 1px solid var(--in-edge);
+	background: var(--z-hi);
+}
+.z-settings-detail .pool-option:has(:checked) { box-shadow: 2px 2px 0 var(--z-shadow); }
+.settings-layout .z-settings-detail .graph-container { border-radius: var(--z-radius); }
+.settings-layout .z-settings-detail .selected-detail {
+	border: 1px solid var(--in-edge);
+	border-radius: var(--z-radius);
+	background: var(--z-hi);
+}
+.z-settings-detail .advanced > summary { font: 700 12px/1.4 var(--font-display); }
+
+/* Keep native radios, checkboxes and the hidden VRM input keyboard-visible. */
+.z-settings-detail :is(.data-management, .transport-toggle, .checkbox-row) input:is([type='radio'], [type='checkbox']),
+.z-settings-developer input[type='checkbox'] { accent-color: var(--color-signal); }
+
+/* Retain the shared checked marks and native keyboard semantics; ink defines the edge in both themes. */
+@media (forced-colors: none) {
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):not(.settings-toggle) {
+		border: 1px solid var(--in-edge);
+	}
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):disabled:not(.settings-toggle):not(:checked) {
+		opacity: 1;
+		border: 1px solid var(--check-edge);
+		background: var(--l4);
+		cursor: not-allowed;
+	}
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']):disabled:checked:not(.settings-toggle) {
+		opacity: 0.64;
+		border-color: var(--accent);
+		background-color: var(--accent);
+		cursor: not-allowed;
+	}
+}
+html:has(.app) .settings-layout .z-btn:disabled:not(.btn-danger) {
+	opacity: 1;
+	color: var(--ink-2);
+	background: var(--l3);
+	border-color: var(--in-edge);
+	box-shadow: none;
+	cursor: not-allowed;
+}
+html:has(.app) .settings-layout input.settings-toggle:disabled {
+	opacity: 1;
+	border-color: var(--switch-edge);
+	cursor: not-allowed;
+}
+@media (forced-colors: active) {
+	html:has(.app) .settings-layout input:is([type='checkbox'], [type='radio']) {
+		appearance: auto;
+		background: revert;
+		border: revert;
+	}
+	html:has(.app) .settings-layout input.settings-toggle::before { content: none; }
+}
+.z-settings-detail :is(.data-management, .transport-toggle, .checkbox-row) input:is([type='radio'], [type='checkbox']):focus-visible,
+.z-settings-developer :is(input[type='checkbox']:focus-visible, label.btn:has(input:focus-visible)) {
+	outline: var(--z-focus-width) solid var(--color-focus);
+	outline-offset: var(--z-focus-offset);
+}
+
+@media (max-width: 640px) {
+	.z-settings-detail :is(.memory-graph, .advanced),
+	.settings-layout .z-settings-developer .section { padding: 12px; }
+}
+
+/* Settings-opened portals keep the Settings stroke without changing other surfaces. */
+html:has(.settings-layout .ui-select-trigger[data-state='open']) .ui-select-content,
+html:has(.settings-layout .dropdown-trigger[data-state='open']) .dropdown-content,
+html:has(.settings-layout .model-dropdown-trigger[data-state='open']) .model-dropdown-content,
+html:has(.settings-layout) .z-character-dialog {
+	border-width: 1px;
 }

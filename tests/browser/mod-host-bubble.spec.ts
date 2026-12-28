@@ -312,7 +312,7 @@ test('activating local.bubble-control hands the bubble policy to the mod and sup
 	await page.getByRole('button', { name: 'Approve and install', exact: true }).click();
 	const mod = page.getByRole('region', { name: 'local.bubble-control', exact: true });
 	await expect(mod.getByText('Inactive', { exact: true })).toBeVisible();
-	await mod.getByRole('button', { name: 'Activate', exact: true }).click();
+	await mod.getByRole('switch', { name: 'Mod activation', exact: true }).click();
 	await expect(mod.getByText('Active', { exact: true })).toBeVisible();
 
 	const readsBefore = await projectionReads(page);
@@ -351,6 +351,19 @@ test('the main window keeps observe and show-normal native and suppresses hide-w
 	await setBubble(page, { mode: 'show-normal', revision: 4 });
 	await emitRevision(page, 4);
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
+});
+
+test('D1 full avatar follows the same Mod Host projection and shows the latest reply when allowed', async ({ page }) => {
+	await stubBubbleHost(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 2 });
+	await openApp(page, { chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: 'full' }); await settleProjection(page);
+	await answerChat(page, 'probe'); await configureTestProvider(page, true); await completeFirstMeeting(page); await sendMessage(page); await finishTurn(page);
+	await expect(bubble(page)).toHaveCount(0);
+	await setBubble(page, { mode: 'observe', owner: 'local.bubble-control', revision: 3 }); await emitRevision(page, 3);
+	await expect(bubble(page)).toContainText(CHAT_REPLY); await expect(bubble(page)).toBeVisible();
+	await setBubble(page, { mode: 'show-normal', revision: 4 }); await emitRevision(page, 4);
+	await expect(bubble(page)).toContainText(CHAT_REPLY); await expect(bubble(page)).toBeVisible();
+	await setBubble(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 5 }); await emitRevision(page, 5);
+	await expect(bubble(page)).toHaveCount(0); await expect(page.locator('.speech-bubble')).toHaveCount(0);
 });
 
 test('the overlay follows the same decision per mode and keeps its bubble docked when shown', async ({
@@ -442,8 +455,10 @@ test('the overlay only invokes the projection among mod host commands', async ({
 	await expect.poll(async () => projectionReads(page)).toBeGreaterThan(readsBefore);
 	const commands = (await stubState(page)).calls;
 	expect(commands.length).toBeGreaterThan(0);
-	// ADR-001: the overlay is a read-only projection, never list/snapshot/mutations.
-	expect(commands.filter((command) => command !== 'mod_host_projection')).toEqual([]);
+	// ADR-001: the overlay is a read-only projection, never list/snapshot/mutations;
+	// desktop conversation flags are host coordination, not mod state.
+	const coordination = new Set(['mod_host_conversation_state', 'mod_host_set_wake_barge_in']);
+	expect(commands.filter((command) => command !== 'mod_host_projection' && !coordination.has(command))).toEqual([]);
 });
 
 test('no bubble content renders nothing in either window under any mode', async ({ page }) => {

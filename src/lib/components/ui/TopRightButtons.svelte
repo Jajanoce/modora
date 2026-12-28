@@ -1,17 +1,22 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { Icon } from '$lib/components/ui';
+	import TopLeftButtons from './TopLeftButtons.svelte';
 	import CameraSettingsPanel from '$lib/components/ui/CameraSettingsPanel.svelte';
 	import ArUnsupportedModal from '$lib/components/ui/ArUnsupportedModal.svelte';
 	import { localPath } from '$lib/config/links';
 	import { isTauri } from '$lib/services/platform';
 	import { arStore } from '$lib/stores/ar.svelte';
 	import { getColorMode, cycleColorMode, type ColorMode } from '$lib/utils/color-mode';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import type { Reminder } from '$lib/types/memory';
 
 	interface Props {
+		onOpenMemoryGraph?: () => void;
+		onBoardClick?: () => void;
 		onInfoClick: () => void;
+		onClearChat?: () => void;
+		clearChatDisabled?: boolean;
 		upcomingReminders?: Reminder[];
 		onDeleteReminder?: (id: number) => void;
 		recentFired?: Reminder[];
@@ -19,7 +24,11 @@
 	}
 
 	let {
+		onOpenMemoryGraph,
+		onBoardClick,
 		onInfoClick,
+		onClearChat,
+		clearChatDisabled = false,
 		upcomingReminders = [],
 		onDeleteReminder,
 		recentFired = [],
@@ -33,18 +42,43 @@
 	let rootEl = $state<HTMLDivElement | null>(null);
 	let showArModal = $state(false);
 
+	function focusControls() {
+		rootEl?.querySelector<HTMLButtonElement>('.cluster-trigger')?.focus();
+	}
+
+	function closeMenu(focusTrigger = true) {
+		clusterOpen = false;
+		if (focusTrigger) focusControls();
+	}
+
+	function focusCameraOrigin() {
+		const origin = clusterOpen
+			? rootEl?.querySelector<HTMLButtonElement>('button[aria-label="Camera settings"]')
+			: null;
+		(origin ?? rootEl?.querySelector<HTMLButtonElement>('.cluster-trigger'))?.focus();
+	}
+
+	function closeCamera() {
+		showCamera = false;
+		focusCameraOrigin();
+	}
+
+	function toggleCameraFromMenu() {
+		const opening = !showCamera;
+		closeMenu(false);
+		showCamera = opening;
+		if (opening) void tick().then(() => rootEl?.querySelector<HTMLElement>('.camera-panel')?.focus());
+		else focusControls();
+	}
+
 	function handleArClick() {
+		closeMenu();
 		if (!arStore.supported) {
-			rootEl?.querySelector<HTMLButtonElement>('.cluster-trigger')?.focus();
 			showArModal = true;
-			clusterOpen = false;
 			return;
 		}
-		if (arStore.active) {
-			arStore.exit();
-		} else {
-			arStore.enter();
-		}
+		if (arStore.active) void arStore.exit();
+		else void arStore.enter();
 	}
 
 	const themeIcon = $derived(
@@ -53,6 +87,18 @@
 	const themeLabel = $derived(
 		colorMode === 'system' ? 'Theme: System' : colorMode === 'light' ? 'Theme: Light' : 'Theme: Dark'
 	);
+
+	type MenuItem = { key: string; icon: string; label: string; title: string; onclick: () => unknown; expanded?: boolean; pressed?: boolean };
+	function menuItems(): MenuItem[] {
+		const items: MenuItem[] = [
+			{ key: 'settings', icon: 'settings', label: 'Settings', title: 'Settings', onclick: () => { clusterOpen = false; goto(localPath('app', '/settings')); } },
+			{ key: 'camera', icon: 'video', label: 'Camera settings', title: 'Camera', onclick: toggleCameraFromMenu, expanded: showCamera },
+			{ key: 'theme', icon: themeIcon, label: themeLabel, title: themeLabel, onclick: () => { closeMenu(); colorMode = cycleColorMode(); } },
+			{ key: 'ar', icon: 'cube', label: arStore.active ? 'Exit AR' : 'Enter AR', title: arStore.active ? 'Exit AR' : 'View in AR', onclick: handleArClick, pressed: arStore.active }
+		];
+		if (isTauri()) items.push({ key: 'quit', icon: 'power', label: 'Quit Modora', title: 'Quit Modora', onclick: () => { closeMenu(); return handleQuit(); } });
+		return items;
+	}
 
 	onMount(() => {
 		showOverlayBtn = isTauri();
@@ -68,13 +114,21 @@
 		const onKeydown = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
 			if (event.target instanceof Element && event.target.closest('[role="dialog"]:not(.camera-panel)')) return;
-			let target: string;
-			if (showCamera) { showCamera = false; target = '[aria-label="Camera settings"]'; }
-			else if (remindersOpen) { remindersOpen = false; target = '.reminder-trigger'; }
-			else if (clusterOpen) { clusterOpen = false; target = '.cluster-trigger'; }
-			else return;
-			event.preventDefault();
-			rootEl?.querySelector<HTMLButtonElement>(target)?.focus();
+			if (showCamera) {
+				event.preventDefault();
+				closeCamera();
+				return;
+			}
+			if (remindersOpen) {
+				event.preventDefault();
+				remindersOpen = false;
+				rootEl?.querySelector<HTMLButtonElement>('.reminder-trigger')?.focus();
+				return;
+			}
+			if (clusterOpen) {
+				event.preventDefault();
+				closeMenu();
+			}
 		};
 		document.addEventListener('pointerdown', onPointerDown);
 		document.addEventListener('keydown', onKeydown);
@@ -87,7 +141,6 @@
 	function toggleCluster() {
 		clusterOpen = !clusterOpen;
 		remindersOpen = false;
-		if (!clusterOpen) showCamera = false;
 	}
 
 	function formatTimeLabel(date: Date): string {
@@ -130,148 +183,128 @@
 	}
 </script>
 
-<div class="top-right-buttons" bind:this={rootEl}>
-	<div class="button-row">
-		<div class="reminder-wrapper">
-			<button
-				class="btn btn-secondary btn-icon reminder-trigger"
-				aria-expanded={remindersOpen}
-				onclick={() => (remindersOpen = !remindersOpen)}
-				aria-label={upcomingReminders.length > 0 ? `Open reminders, ${upcomingReminders.length} open` : 'Open reminders'}
-				title="Open reminders"
-			>
-				<Icon name="bell" size={16} />
-				{#if upcomingReminders.length > 0}
-					<span class="reminder-badge">{upcomingReminders.length}</span>
-				{/if}
-			</button>
-			{#if remindersOpen}
-				<div class="reminder-dropdown">
-					<div class="reminder-header">Open tasks</div>
-					{#if upcomingReminders.length === 0}
-						<div class="reminder-empty">No open tasks or timers</div>
-					{:else}
-						<ul class="reminder-list">
-							{#each upcomingReminders as reminder (reminder.id)}
-								<li class="reminder-item">
-									<div class="reminder-text">
-										<span class="reminder-content">{reminder.content}</span>
-										<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
-									</div>
-									<button
-										class="reminder-delete"
-										onclick={() => deleteReminder(reminder.id)}
-										aria-label="Delete reminder"
-										title="Delete reminder"
-									>
-										<Icon name="trash" size={14} />
-									</button>
-								</li>
-							{/each}
-						</ul>
+<div class="top-toolbar" bind:this={rootEl}>
+	<TopLeftButtons {onOpenMemoryGraph} {onBoardClick} />
+	<div class="toolbar-right">
+		<div class="button-row">
+			{#if onClearChat}
+				<button
+					class="toolbar-icon clear-chat-btn"
+					disabled={clearChatDisabled}
+					onclick={(event) => { event.currentTarget.focus(); onClearChat(); }}
+					aria-label="Clear chat history"
+					title="Clear chat history"
+				>
+					<Icon name="trash" size={15} />
+				</button>
+			{/if}
+			<div class="reminder-wrapper">
+				<button
+					class="toolbar-icon reminder-trigger"
+					class:attn={upcomingReminders.length > 0}
+					aria-expanded={remindersOpen}
+					onclick={() => (remindersOpen = !remindersOpen)}
+					aria-label={upcomingReminders.length > 0 ? `Open reminders, ${upcomingReminders.length} open` : 'Open reminders'}
+					title="Open reminders"
+				>
+					<Icon name="bell" size={15} />
+					{#if upcomingReminders.length > 0}
+						<span class="reminder-badge">{upcomingReminders.length}</span>
 					{/if}
+				</button>
+				{#if remindersOpen}
+					<div class="rem-dropdown">
+						<div class="reminder-header">Open tasks</div>
+						{#if upcomingReminders.length === 0}
+							<div class="reminder-empty">No open tasks or timers</div>
+						{:else}
+							<ul class="reminder-list">
+								{#each upcomingReminders as reminder (reminder.id)}
+									<li class="reminder-item">
+										<div class="reminder-text">
+											<span class="reminder-content">{reminder.content}</span>
+											<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
+										</div>
+										<button
+											class="reminder-delete"
+											onclick={() => deleteReminder(reminder.id)}
+											aria-label="Delete reminder"
+											title="Delete reminder"
+										>
+											<Icon name="trash" size={14} />
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
 
-					{#if recentFired.length > 0}
-						<div class="reminder-header reminder-header--fired">Fired or missed</div>
-						<ul class="reminder-list">
-							{#each recentFired as reminder (reminder.id)}
-								<li class="reminder-item reminder-item--fired">
-									<div class="reminder-text">
-										<span class="reminder-content">{reminder.content}</span>
-										<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
-									</div>
-									<button
-										class="reminder-delete"
-										onclick={() => dismissRecentFired(reminder.id)}
-										aria-label="Dismiss reminder"
-										title="Dismiss reminder"
-									>
-										<Icon name="check" size={14} />
-									</button>
-								</li>
-							{/each}
-						</ul>
-					{/if}
+						{#if recentFired.length > 0}
+							<div class="reminder-header reminder-header--fired">Fired or missed</div>
+							<ul class="reminder-list">
+								{#each recentFired as reminder (reminder.id)}
+									<li class="reminder-item reminder-item--fired">
+										<div class="reminder-text">
+											<span class="reminder-content">{reminder.content}</span>
+											<span class="reminder-time">{formatTimeLabel(reminder.triggerAt)}</span>
+										</div>
+										<button
+											class="reminder-delete"
+											onclick={() => dismissRecentFired(reminder.id)}
+											aria-label="Dismiss reminder"
+											title="Dismiss reminder"
+										>
+											<Icon name="check" size={14} />
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				{/if}
+			</div>
+			{#if showOverlayBtn}
+				<button class="toolbar-icon overlay-btn accent" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
+					<Icon name="overlay" size={15} />
+				</button>
+			{/if}
+			<button class="toolbar-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info" title="App info">
+				<Icon name="info" size={15} />
+			</button>
+			<button
+				class="toolbar-icon cluster-trigger"
+				aria-expanded={clusterOpen}
+				aria-label="Controls"
+				title="Controls"
+				onclick={toggleCluster}
+			>
+				<Icon name={clusterOpen ? 'x' : 'bars'} size={15} />
+			</button>
+			{#if clusterOpen}
+				<div class="cluster">
+					{#each menuItems() as item (item.key)}
+						<button
+							class="toolbar-icon cluster-item"
+							class:cluster-item--quit={item.key === 'quit'}
+							aria-expanded={item.expanded}
+							aria-pressed={item.pressed}
+							onclick={item.onclick}
+							aria-label={item.label}
+							title={item.title}
+						>
+							<Icon name={item.icon} size={15} />
+						</button>
+					{/each}
 				</div>
 			{/if}
 		</div>
-		{#if showOverlayBtn}
-			<button class="btn btn-primary btn-icon" onclick={launchOverlay} aria-label="Launch overlay" title="Launch Overlay Mode">
-				<Icon name="monitor" size={16} />
-			</button>
-		{/if}
-		<button class="btn btn-secondary btn-icon" onclick={(event) => { event.currentTarget.focus(); onInfoClick(); }} aria-label="App info">
-			<Icon name="info" size={16} />
-		</button>
-		<button
-			class="btn btn-secondary btn-icon cluster-trigger"
-			onclick={toggleCluster}
-			aria-label="Controls"
-			aria-expanded={clusterOpen}
-			title="Controls"
-		>
-			<Icon name={clusterOpen ? 'x' : 'sliders'} size={16} />
-		</button>
 	</div>
-
 	{#if clusterOpen}
-		<div class="cluster">
-			<button
-				class="btn btn-secondary btn-icon cluster-item"
-				style="--i: 0"
-				onclick={() => goto(localPath('app', '/settings'))}
-				aria-label="Settings"
-				title="Settings"
-			>
-				<Icon name="settings" size={16} />
-			</button>
-			<button
-				class="btn btn-secondary btn-icon cluster-item"
-				aria-expanded={showCamera}
-				style="--i: 1"
-				onclick={() => (showCamera = !showCamera)}
-				aria-label="Camera settings"
-				title="Camera"
-			>
-				<Icon name="video" size={16} />
-			</button>
-			<button
-				class="btn btn-secondary btn-icon cluster-item"
-				style="--i: 2"
-				onclick={() => (colorMode = cycleColorMode())}
-				aria-label={themeLabel}
-				title={themeLabel}
-			>
-				<Icon name={themeIcon} size={16} />
-			</button>
-			<button
-				class="btn btn-secondary btn-icon cluster-item"
-				aria-pressed={arStore.active}
-				style="--i: 3"
-				onclick={handleArClick}
-				aria-label={arStore.active ? 'Exit AR' : 'Enter AR'}
-				title={arStore.active ? 'Exit AR' : 'View in AR'}
-			>
-				<Icon name="cube" size={16} />
-			</button>
-			{#if isTauri()}
-				<button
-					class="btn btn-secondary btn-icon cluster-item"
-					style="--i: 4"
-					onclick={handleQuit}
-					aria-label="Quit Modora"
-					title="Quit Modora"
-				>
-					<Icon name="power" size={16} />
-				</button>
-			{/if}
+		<div class="corner-scrim" aria-hidden="true"><div class="glow"></div></div>
+	{/if}
+	{#if showCamera}
+		<div class="camera-anchor">
+			<CameraSettingsPanel onclose={closeCamera} />
 		</div>
-
-		{#if showCamera}
-			<div class="camera-anchor">
-				<CameraSettingsPanel onclose={() => (showCamera = false)} />
-			</div>
-		{/if}
 	{/if}
 </div>
 
@@ -280,49 +313,145 @@
 {/if}
 
 <style>
-	.top-right-buttons {
+	.top-toolbar {
 		position: fixed;
-		top: 1rem;
-		right: 1rem;
+		top: 14px;
+		left: 14px;
+		right: 14px;
 		z-index: 50;
 		display: flex;
-		flex-direction: column;
-		align-items: flex-end;
+		align-items: flex-start;
+		justify-content: space-between;
+		pointer-events: none;
+	}
+
+	.top-toolbar :global(.top-left-buttons),
+	.toolbar-right {
+		position: relative;
+		z-index: 2;
+		pointer-events: auto;
 	}
 
 	.button-row {
+		position: relative;
 		display: flex;
-		gap: 0.5rem;
+		align-items: flex-start;
+		gap: 8px;
+		padding-right: 3px;
 	}
 
-	/* Expanded column hangs below the trigger */
+	.top-toolbar :global(.toolbar-icon) {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		background: var(--l2);
+		border: 1px solid var(--btn-edge);
+		color: var(--ink-2);
+		box-shadow: var(--sh-seg);
+		cursor: pointer;
+		transition: transform 80ms ease-out, background 100ms ease, color 100ms ease, border-color 100ms ease;
+	}
+
+	.top-toolbar :global(.toolbar-icon svg) { width: 15px; height: 15px; }
+
+	.top-toolbar :global(.toolbar-icon:hover),
+	.top-toolbar :global(.toolbar-icon.accent),
+	.top-toolbar :global(.cluster-trigger[aria-expanded="true"]) {
+		background: var(--signal);
+		border-color: var(--act-edge);
+		color: var(--on-signal);
+	}
+
+	.top-toolbar :global(.toolbar-icon:active) {
+		transform: translate(var(--o-btn), var(--o-btn));
+		box-shadow: none;
+	}
+
+	.top-toolbar :global(.toolbar-icon:disabled) {
+		opacity: 0.4;
+		cursor: default;
+	}
+
+	.top-toolbar :global(.toolbar-icon:disabled:hover) {
+		background: var(--l2);
+		border-color: var(--btn-edge);
+		color: var(--ink-2);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.top-toolbar :global(.toolbar-icon) { transition: none; }
+	}
+
+	.cluster-item--quit {
+		position: relative;
+	}
+
+	.cluster-item--quit::before {
+		content: "";
+		position: absolute;
+		top: -5px;
+		left: 50%;
+		width: 22px;
+		height: 1px;
+		background: var(--hairline);
+		transform: translateX(-50%);
+		pointer-events: none;
+	}
+
 	.cluster {
+		position: absolute;
+		top: calc(100% + 8px);
+		right: 0;
+		left: auto;
+		z-index: 20;
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
-		margin-top: 0.5rem;
+		align-items: flex-end;
+		gap: 8px;
+		padding: 0 3px 3px 0;
+		background: none;
+		border: 0;
+		filter: drop-shadow(0 10px 14px var(--z-menu-drop, rgba(0, 0, 0, 0.3)));
 	}
 
-	.cluster-item {
-		animation: clusterIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
-		animation-delay: calc(var(--i) * 45ms);
+	.corner-scrim {
+		position: fixed;
+		top: 0;
+		right: 0;
+		width: 400px;
+		height: 400px;
+		z-index: 1;
+		pointer-events: none;
+		-webkit-mask-image: radial-gradient(circle 400px at 100% 0, #000 0, #000 45%, transparent 100%);
+		mask-image: radial-gradient(circle 400px at 100% 0, #000 0, #000 45%, transparent 100%);
 	}
 
-	@keyframes clusterIn {
-		from {
-			opacity: 0;
-			transform: translateY(-8px) scale(0.9);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0) scale(1);
-		}
+	.corner-scrim .glow {
+		position: absolute;
+		inset: 0;
+		background: radial-gradient(
+			circle 400px at 100% 0,
+			rgba(var(--z-scrim-ink), var(--z-scrim-a)) 0,
+			rgba(var(--z-scrim-ink), calc(var(--z-scrim-a) * 0.62)) 28%,
+			rgba(var(--z-scrim-ink), calc(var(--z-scrim-a) * 0.22)) 58%,
+			rgba(var(--z-scrim-ink), 0) 100%
+		);
 	}
 
 	.camera-anchor {
-		position: absolute;
-		top: 3.25rem;
-		right: 3.25rem;
+		position: fixed;
+		top: 54px;
+		left: 50px;
+		z-index: 78;
+		pointer-events: auto;
+	}
+
+	@media (max-width: 760px) {
+		.camera-anchor { top: 50px; left: 8px; }
 	}
 
 
@@ -330,47 +459,75 @@
 		position: relative;
 	}
 
+	.reminder-trigger.attn::after {
+		content: "";
+		position: absolute;
+		top: -3px;
+		right: -3px;
+		width: 7px;
+		height: 7px;
+		background: var(--signal);
+		border: 1px solid var(--l0);
+	}
+
 	.reminder-badge {
 		position: absolute;
-		top: -2px;
-		right: -2px;
-		min-width: 18px;
-		height: 18px;
-		padding: 0 5px;
-		background: var(--color-error-fill);
-		color: var(--color-error-contrast);
-		font-size: 10px;
+		top: -4px;
+		right: -4px;
+		min-width: 15px;
+		height: 15px;
+		padding: 0 3px;
+		background: var(--signal);
+		color: var(--on-signal);
+		font-size: 9px;
 		font-weight: 700;
-		border-radius: 9px;
+		line-height: 1;
+		border: 1px solid var(--l0);
+		border-radius: 0;
+		font-family: var(--font-display);
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 	}
 
-	.reminder-dropdown {
-		position: absolute;
-		top: calc(100% + 8px);
-		right: 0;
-		width: 280px;
+	.rem-dropdown {
+		position: fixed;
+		top: 50px;
+		right: 14px;
+		left: auto;
+		width: min(300px, calc(100vw - 28px));
 		max-height: 320px;
 		overflow-y: auto;
-		padding: 0.75rem;
-		z-index: 60;
+		padding: 10px 12px 12px;
+		z-index: 24;
+		background: var(--l2);
+		border: 1px solid var(--edge);
+		border-radius: 0;
+		box-shadow: var(--sh-card);
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
 	}
 
-	.reminder-header { font-size: 12px; font-weight: 500; color: var(--text-secondary); margin-bottom: 8px; padding: 0 4px; }
+	.reminder-header {
+		font: 700 9.5px/1.3 var(--font-mono);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: var(--ink-3);
+		padding: 4px 0 6px;
+	}
 
 	.reminder-header--fired {
-		margin-top: 0.75rem;
-		color: var(--color-error);
+		margin-top: 6px;
+		padding-top: 10px;
+		border-top: 1px solid var(--hairline);
+		color: #FFB020;
 	}
 
 	.reminder-empty {
-		font-size: 0.85rem;
-		color: var(--text-secondary);
-		padding: 0.75rem 0.25rem;
-		text-align: center;
+		font-size: 12px;
+		color: var(--ink-3);
+		padding: 6px 0 8px;
 	}
 
 	.reminder-list {
@@ -379,63 +536,62 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.4rem;
 	}
 
 	.reminder-item {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.5rem;
-		padding: 0.5rem;
-		background: var(--bg-secondary);
-		border-radius: var(--radius-md);
-		transition: background 0.15s ease;
+		gap: 10px;
+		padding: 7px 0;
+		border-bottom: 1px dashed var(--hairline);
 	}
 
-	.reminder-item:hover {
-		background: var(--bg-primary);
+	.reminder-item:last-child {
+		border-bottom: 0;
 	}
 
 	.reminder-text {
 		display: flex;
 		flex-direction: column;
-		gap: 0.1rem;
+		gap: 0;
 		min-width: 0;
 		flex: 1;
 	}
 
 	.reminder-content {
-		font-size: 0.85rem;
+		font-size: 12.5px;
 		color: var(--text-primary);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		font-weight: 500;
+		overflow-wrap: anywhere;
 	}
 
 	.reminder-time {
-		font-size: 0.75rem;
-		color: var(--text-secondary);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--ink-3);
+		margin-top: 2px;
+	}
+
+	.reminder-item--fired .reminder-time {
+		color: #FFB020;
 	}
 
 	.reminder-delete {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 28px;
-		height: 28px;
+		width: 24px;
+		height: 24px;
 		padding: 0;
-		background: transparent;
-		border: 1px solid var(--border-light);
-		border-radius: var(--control-radius);
-		color: var(--text-secondary);
-		cursor: pointer;
-		transition: color 0.15s ease, background 0.15s ease;
 		flex-shrink: 0;
+		background: transparent;
+		border: 1px solid transparent;
+		color: var(--ink-2);
+		box-shadow: none;
 	}
 
 	.reminder-delete:hover {
-		color: var(--color-error);
-		background: color-mix(in srgb, var(--color-error) 10%, transparent);
+		color: var(--ink);
 	}
 </style>

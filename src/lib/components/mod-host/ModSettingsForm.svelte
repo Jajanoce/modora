@@ -37,27 +37,51 @@
 	}
 </script>
 
-<details>
+<details class="mod-settings">
 	<summary>Settings</summary>
-	<form onsubmit={submit}>
-		{#each fields as [name, field] (name)}
-			{@const value = values[name] ?? field.default}
-			<label class="setting-row">
-				<span>{name}</span>
+	<form class="mod-settings-form" onsubmit={submit}>
+		<div class="mod-settings-fields">
+			{#each fields as [name, field] (name)}
+				{@const value = values[name] ?? field.default}
 				{#if field.type === 'boolean'}
-					<input type="checkbox" {name} checked={value === true} {disabled} />
-				{:else if field.type === 'integer'}
-					<input type="number" {name} value={Number(value)} min={field.min} max={field.max} step="1" required {disabled} />
-				{:else if field.type === 'string'}
-					<input type="text" {name} value={String(value)} maxlength={field.maxLength} {disabled} />
+					<label class="setting-row mod-setting-row">
+						<span class="setting-info"><span class="setting-label">{name}</span></span>
+						<input type="checkbox" class="settings-toggle" {name} checked={value === true} {disabled} />
+					</label>
 				{:else}
-					<select {name} value={String(value)} {disabled}>
-						{#each field.values as choice (choice)}<option value={choice}>{choice}</option>{/each}
-					</select>
+					<label class="z-field">
+						<span class="z-field__label">{name}</span>
+						{#if field.type === 'integer'}
+							<input type="number" class="z-field__input" {name} value={Number(value)} min={field.min} max={field.max} step="1" required {disabled} />
+						{:else if field.type === 'string'}
+							<input type="text" class="z-field__input" {name} value={String(value)} maxlength={field.maxLength} {disabled} />
+						{:else}
+							<span class="settings-select">
+								<select class="z-field__input" {name} value={String(value)} {disabled}>
+									{#each field.values as choice (choice)}<option value={choice}>{choice}</option>{/each}
+								</select>
+							</span>
+						{/if}
+					</label>
 				{/if}
-			</label>
-		{/each}
+			{/each}
+		</div>
 		{#if error}<p role="alert">{error}</p>{/if}
-		<button type="submit" class="btn btn-sm btn-secondary" {disabled}>Save settings</button>
+		<div class="form-actions">
+			<button type="submit" class="z-btn z-btn--small" {disabled}>Save settings</button>
+		</div>
 	</form>
 </details>
+
+<style>
+	.mod-settings { margin: 0; }
+	.mod-settings > summary { cursor: pointer; font: 700 13px/1.4 var(--font-display); color: var(--color-text-muted); }
+	.mod-settings > summary:focus-visible { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
+	.mod-settings[open] > summary { margin-bottom: 12px; color: var(--text-primary); }
+	.mod-settings-form { display: flex; flex-direction: column; gap: 16px; background-color: var(--z-paper); }
+	.mod-settings-fields { display: flex; flex-direction: column; gap: 14px; }
+	.mod-settings-fields :global(.setting-row.mod-setting-row) { padding: 0; }
+	.settings-select > select { appearance: none; width: 100%; padding-inline-end: 32px; cursor: pointer; }
+	.form-actions { display: flex; justify-content: flex-end; }
+	p[role='alert'] { margin: 0; font-size: 13px; color: var(--color-error-text); }
+</style>

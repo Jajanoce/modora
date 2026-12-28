@@ -13,12 +13,17 @@ use std::{
 };
 
 use super::{
+    companion::{self, AppliedSnapshot},
     import,
-    manifest::{ProcessManifest, Setting},
+    manifest::{self, ProcessManifest, Setting},
     records::{self, RecordsDocument},
 };
 
 const STORAGE: &str = "E_STORAGE";
+const SNAPSHOT_DIR: &str = "companion";
+const SNAPSHOT_FILE: &str = "snapshot.json";
+const SNAPSHOT_REVISION_FILE: &str = "revision";
+const MAX_REVISION_BYTES: usize = 32;
 
 pub(super) struct Store {
     root: PathBuf,
@@ -29,6 +34,14 @@ pub(super) struct Store {
     fail_records_before_rename: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     fail_records_after_rename: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_snapshot_before_rename: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_snapshot_after_rename: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_snapshot_clear_sync: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    snapshot_clear_syncs: std::sync::atomic::AtomicU32,
 }
 
 impl Store {
@@ -76,6 +89,14 @@ impl Store {
             fail_records_before_rename: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             fail_records_after_rename: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_snapshot_before_rename: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_snapshot_after_rename: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_snapshot_clear_sync: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            snapshot_clear_syncs: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -178,6 +199,131 @@ impl Store {
             sync_dir(parent).map_err(|_| STORAGE)?;
         }
         Ok(())
+    }
+
+    /// Publishes a v5 screens package: `mod.json` plus every declared `ui/`
+    /// file, staged privately and published by one rename. An existing version
+    /// is accepted only when its manifest bytes and entire ui bundle verify.
+    pub(super) fn place_ui_package(
+        &self,
+        id: &str,
+        version: &str,
+        bytes: &[u8],
+        ui: &import::VerifiedUi,
+    ) -> Result<(), &'static str> {
+        let packages = self.root.join("packages");
+        let package = packages.join(id);
+        let directory = package.join(version);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if !metadata.is_dir() => return Err(STORAGE),
+            Ok(_) => {
+                let manifest = directory.join("mod.json");
+                let metadata = fs::symlink_metadata(&manifest).map_err(|_| STORAGE)?;
+                if !metadata.is_file() || fs::read(&manifest).map_err(|_| STORAGE)? != bytes {
+                    return Err("E_DIGEST");
+                }
+                let verified = import::verify_ui_bundle(&directory, &ui.spec)?;
+                drop(verified);
+                sync_package(&directory, &package, &packages, &self.root)?;
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
+        }
+
+        let staging = self.staging_install_dir(id, version)?;
+        let mut staged = StagingDir::new(staging);
+        let root = staged.path.clone();
+        write_private(&root.join("mod.json"), bytes, 0o600)?;
+        let mut directories = Vec::new();
+        for entry in &ui.files {
+            let parts: Vec<&str> = entry.relative.split('/').collect();
+            let (name, parents) = parts.split_last().ok_or("E_SCHEMA")?;
+            if name.is_empty() || parents.is_empty() {
+                return Err("E_SCHEMA");
+            }
+            let mut parent = root.clone();
+            for component in parents {
+                parent.push(component);
+                match create_private_dir(&parent) {
+                    Ok(()) => directories.push(parent.clone()),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(_) => return Err(STORAGE),
+                }
+            }
+            copy_private(&entry.file, &parent.join(name), entry.size, 0o600, "E_DIGEST")?;
+        }
+        for directory in directories.iter().rev() {
+            sync_dir(directory).map_err(|_| STORAGE)?;
+        }
+        sync_dir(&root).map_err(|_| STORAGE)?;
+
+        // Re-read the staged tree before it can become the committed package:
+        // a source modified after candidate verification can never publish.
+        let verified = import::verify_ui_bundle(&root, &ui.spec)?;
+        drop(verified);
+        ensure_dir(&package)?;
+        fs::rename(&root, &directory).map_err(|_| STORAGE)?;
+        staged.disarm();
+        // Persist the source removal too, so a crash cannot resurrect staging.
+        sync_dir(&self.root.join("staging")).map_err(|_| STORAGE)?;
+        sync_package(&directory, &package, &packages, &self.root)
+    }
+
+    /// Verifies a stored package whose manifest digest is trusted by the
+    /// caller: manifest digest, validated manifest and (for v5) the complete
+    /// stored `ui/` bundle. A v1-v4 package returns `None`.
+    pub(super) fn verified_ui_bundle_at(
+        &self,
+        id: &str,
+        version: &str,
+        digest: &str,
+    ) -> Result<Option<(PathBuf, manifest::UiSpec)>, &'static str> {
+        if !manifest::valid_id(id) || semver::Version::parse(version).is_err() {
+            return Ok(None);
+        }
+        let bytes = self.package_bytes(id, version)?;
+        if import::sha256(&bytes) != digest {
+            return Err("E_DIGEST");
+        }
+        let parsed = manifest::validate_candidate(&bytes).map_err(|_| "E_SCHEMA")?;
+        let Some(spec) = parsed.ui() else {
+            return Ok(None);
+        };
+        let spec = spec.clone();
+        let directory = self.package_dir(id, version);
+        let verified = import::verify_ui_bundle(&directory, &spec)?;
+        drop(verified);
+        let root = fs::canonicalize(directory.join("ui")).map_err(|_| STORAGE)?;
+        if !fs::symlink_metadata(&root).map_err(|_| STORAGE)?.is_dir() {
+            return Err(STORAGE);
+        }
+        Ok(Some((root, spec)))
+    }
+
+    /// Standalone store-level resolver for one committed active v5 screens
+    /// version to its fully re-verified ui bundle and absolute `ui/` root.
+    /// "Active" here is the persisted registry flag (`Installed.active`) for
+    /// that exact id and version; runtime-only gates (safe mode and the
+    /// in-memory disabled map) are enforced by `Host::active_ui_bundle`, which
+    /// now returns the committed validated declaration without filesystem I/O
+    /// on the serve path (the protocol verifies the requested file at serve
+    /// time). This method keeps the complete bundle re-verification for
+    /// callers that only hold the store.
+    pub(super) fn active_ui_bundle(
+        &self,
+        id: &str,
+        version: &str,
+    ) -> Result<Option<(PathBuf, manifest::UiSpec)>, &'static str> {
+        if !manifest::valid_id(id) || semver::Version::parse(version).is_err() {
+            return Ok(None);
+        }
+        let state = self.load::<super::host::State>()?.unwrap_or_default();
+        let Some(digest) = state.active_screens_digest(id, version) else {
+            return Ok(None);
+        };
+        let digest = digest.to_owned();
+        self.verified_ui_bundle_at(id, version, &digest)
     }
 
     /// Publishes a v2 process package: only `mod.json` and the current-platform
@@ -404,6 +550,21 @@ impl Store {
         self.fail_records_after_rename
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+
+    #[cfg(test)]
+    pub(super) fn fail_snapshot_before_rename(&self) {
+        self.fail_snapshot_before_rename
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_snapshot_after_rename(&self) {
+        self.fail_snapshot_after_rename
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_snapshot_clear_sync(&self) { self.fail_snapshot_clear_sync.store(true, std::sync::atomic::Ordering::SeqCst); }
 
     pub(super) fn package_dir_exists(&self, id: &str) -> Result<bool, &'static str> {
         match fs::symlink_metadata(self.root.join("packages").join(id)) {
@@ -843,23 +1004,39 @@ fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), &'static st
 }
 
 fn copy_entry(source: &File, path: &Path, size: u64) -> Result<(), &'static str> {
+    copy_private(source, path, size, 0o700, "E_ENTRY")
+}
+
+/// Copies one verified source descriptor into a private destination file while
+/// reading at most `size + 1` source bytes. Both the v2 entry (0700, read
+/// failures reported as `E_ENTRY`) and v5 ui files (0600, integrity failures
+/// as `E_DIGEST`) reuse this one bounded, no-follow output path.
+fn copy_private(
+    source: &File,
+    path: &Path,
+    size: u64,
+    mode: u32,
+    read_error: &'static str,
+) -> Result<(), &'static str> {
     let mut output = private_write()
         .create_new(true)
         .open(path)
         .map_err(|_| STORAGE)?;
-    // The entry must be executable but never readable or writable by others.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         output
-            .set_permissions(fs::Permissions::from_mode(0o700))
+            .set_permissions(fs::Permissions::from_mode(mode))
             .map_err(|_| STORAGE)?;
     }
-    let mut source = source;
+    #[cfg(not(unix))]
+    let _ = mode;
+    let source = source;
+    let mut reader = source.take(size.saturating_add(1));
     let mut copied = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = source.read(&mut buffer).map_err(|_| "E_ENTRY")?;
+        let read = reader.read(&mut buffer).map_err(|_| read_error)?;
         if read == 0 {
             break;
         }
@@ -938,6 +1115,20 @@ pub(super) enum RecordsLoad {
     Missing,
     Loaded(RecordsDocument),
     Incompatible(&'static str),
+}
+
+/// On-disk state of the single host-owned applied snapshot. Only `Valid`
+/// carries a snapshot; every failure is explicit and never partial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AppliedSnapshotState {
+    Absent,
+    Empty,
+    Corrupt,
+    Unreadable,
+    Oversized,
+    UnknownKey,
+    InvalidSchema,
+    Valid(AppliedSnapshot),
 }
 
 /// Applies the save revision fence to one classified document.
@@ -1084,6 +1275,414 @@ impl Store {
             directory = next;
         }
         Ok(())
+    }
+}
+
+impl Store {
+    /// Reads the single host-owned applied snapshot without creating or
+    /// changing storage; it never resolves inside any mod's data directory.
+    pub(super) fn load_applied_snapshot(&self) -> AppliedSnapshotState {
+        #[cfg(unix)]
+        {
+            self.load_snapshot_unix()
+        }
+        #[cfg(not(unix))]
+        {
+            self.load_snapshot_path()
+        }
+    }
+
+    #[cfg(unix)]
+    fn load_snapshot_unix(&self) -> AppliedSnapshotState {
+        let directory = match self.open_companion_dir() {
+            Ok(Some(directory)) => directory,
+            Ok(None) => return AppliedSnapshotState::Absent,
+            Err(_) => return AppliedSnapshotState::Unreadable,
+        };
+        match openat_nofollow(&directory, SNAPSHOT_FILE, libc::O_RDONLY | libc::O_NONBLOCK) {
+            Ok(file) => read_snapshot(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => AppliedSnapshotState::Absent,
+            Err(_) => AppliedSnapshotState::Unreadable,
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn load_snapshot_path(&self) -> AppliedSnapshotState {
+        let directory = self.root.join(SNAPSHOT_DIR);
+        match private_dir_exists(&directory) {
+            Ok(true) => {}
+            Ok(false) => return AppliedSnapshotState::Absent,
+            Err(_) => return AppliedSnapshotState::Unreadable,
+        }
+        let path = directory.join(SNAPSHOT_FILE);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return AppliedSnapshotState::Unreadable,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return AppliedSnapshotState::Absent
+            }
+            Err(_) => return AppliedSnapshotState::Unreadable,
+        }
+        match private_read().open(&path) {
+            Ok(file) => read_snapshot(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                AppliedSnapshotState::Absent
+            }
+            Err(_) => AppliedSnapshotState::Unreadable,
+        }
+    }
+
+    /// Effective companion revision: monotonic max of the persisted counter and
+    /// a valid snapshot's applied revision. A missing counter reads as 0; a
+    /// corrupt or unreadable counter is `E_STORAGE`.
+    pub(super) fn effective_companion_revision(&self) -> Result<u64, &'static str> {
+        let counter = self.read_revision_counter()?.unwrap_or(0);
+        let snapshot = match self.load_applied_snapshot() {
+            AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision,
+            _ => 0,
+        };
+        Ok(counter.max(snapshot))
+    }
+
+    fn read_revision_counter(&self) -> Result<Option<u64>, &'static str> {
+        #[cfg(unix)]
+        {
+            match self.open_companion_dir()? {
+                Some(directory) => read_revision_counter_at(&directory),
+                None => Ok(None),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let directory = self.root.join(SNAPSHOT_DIR);
+            if !private_dir_exists(&directory)? { return Ok(None); }
+            read_revision_counter_path(&directory)
+        }
+    }
+
+    /// Validates and encodes first, then atomically replaces the single
+    /// host-owned applied snapshot; invalid snapshots never reach disk.
+    pub(super) fn write_applied_snapshot(
+        &self,
+        snapshot: &AppliedSnapshot,
+    ) -> Result<(), &'static str> {
+        companion::serialize(snapshot)?;
+        #[cfg(unix)]
+        {
+            self.write_snapshot_unix(snapshot)
+        }
+        #[cfg(not(unix))]
+        {
+            self.write_snapshot_path(snapshot)
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_snapshot_unix(&self, snapshot: &AppliedSnapshot) -> Result<(), &'static str> {
+        let directory = match self.open_companion_dir()? {
+            Some(directory) => directory,
+            None => self.create_companion_dir()?,
+        };
+        // Refuse an existing symlink or non-regular snapshot path before publishing.
+        match openat_nofollow(&directory, SNAPSHOT_FILE, libc::O_RDONLY | libc::O_NONBLOCK) {
+            Ok(file) => {
+                if !file.metadata().map_err(|_| STORAGE)?.is_file() {
+                    return Err(STORAGE);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
+        }
+        let counter = read_revision_counter_at(&directory)?.unwrap_or(0);
+        let current = match self.load_applied_snapshot() {
+            AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision,
+            _ => 0,
+        };
+        let next = counter.max(current).checked_add(1).ok_or(STORAGE)?;
+        let bytes = stamped_snapshot_bytes(snapshot, next)?;
+        write_atomic_at_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)?;
+        #[cfg(test)]
+        let (before_rename, after_rename) = (
+            || {
+                self.fail_snapshot_before_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+            || {
+                self.fail_snapshot_after_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+        );
+        #[cfg(not(test))]
+        let (before_rename, after_rename) = (|| false, || false);
+        write_atomic_at_hooked(&directory, SNAPSHOT_FILE, &bytes, &before_rename, &after_rename)
+    }
+
+    #[cfg(unix)]
+    fn create_companion_dir(&self) -> Result<File, &'static str> {
+        let root = self.open_records_root()?.ok_or(STORAGE)?;
+        let created = match mkdir_at(&root, SNAPSHOT_DIR) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(_) => return Err(STORAGE),
+        };
+        let directory = self.open_companion_dir()?.ok_or(STORAGE)?;
+        if created {
+            root.sync_all().map_err(|_| STORAGE)?;
+        }
+        Ok(directory)
+    }
+
+    #[cfg(not(unix))]
+    fn write_snapshot_path(&self, snapshot: &AppliedSnapshot) -> Result<(), &'static str> {
+        let directory = self.root.join(SNAPSHOT_DIR);
+        if !private_dir_exists(&directory)? {
+            match create_private_dir(&directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(STORAGE),
+            }
+            private_real_dir(&directory)?;
+            sync_dir(&self.root).map_err(|_| STORAGE)?;
+        }
+        match fs::symlink_metadata(directory.join(SNAPSHOT_FILE)) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err(STORAGE),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
+        }
+        let counter = read_revision_counter_path(&directory)?.unwrap_or(0);
+        let current = match self.load_applied_snapshot() {
+            AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision,
+            _ => 0,
+        };
+        let next = counter.max(current).checked_add(1).ok_or(STORAGE)?;
+        let bytes = stamped_snapshot_bytes(snapshot, next)?;
+        write_atomic_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)?;
+        #[cfg(test)]
+        let (before_rename, after_rename) = (
+            || {
+                self.fail_snapshot_before_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+            || {
+                self.fail_snapshot_after_rename
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            },
+        );
+        #[cfg(not(test))]
+        let (before_rename, after_rename) = (|| false, || false);
+        write_atomic_hooked(&directory, SNAPSHOT_FILE, &bytes, &before_rename, &after_rename)
+    }
+
+    /// Removes the single host-owned snapshot, bumping the persisted revision
+    /// counter first whenever an entry exists; a missing file in an existing
+    /// companion directory still syncs it so a retry is durable.
+    pub(super) fn clear_applied_snapshot(&self) -> Result<(), &'static str> {
+        self.clear_snapshot(false)
+    }
+
+    /// Strict clear removes the snapshot even when the auxiliary counter cannot
+    /// be bumped, returning `E_UNCERTAIN` after the removal; best-effort mode
+    /// (safe-mode open and purge only) stays silent. The counter is never
+    /// repaired: Apply wrote it first, so it is always >= any applied revision
+    /// (a later Apply cannot reuse a revision), while a corrupt counter keeps
+    /// blocking Apply and the effective-revision getter with `E_STORAGE`.
+    pub(super) fn clear_applied_snapshot_best_effort(&self) -> Result<(), &'static str> {
+        self.clear_snapshot(true)
+    }
+
+    fn clear_snapshot(&self, ignore_counter_error: bool) -> Result<(), &'static str> {
+        #[cfg(unix)]
+        {
+            self.clear_snapshot_unix(ignore_counter_error)
+        }
+        #[cfg(not(unix))]
+        {
+            self.clear_snapshot_path(ignore_counter_error)
+        }
+    }
+
+    fn clear_sync_precheck(&self) -> Result<(), &'static str> {
+        #[cfg(test)]
+        {
+            self.snapshot_clear_syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_snapshot_clear_sync.swap(false, std::sync::atomic::Ordering::SeqCst) { return Err(STORAGE); }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn clear_snapshot_unix(&self, ignore_counter_error: bool) -> Result<(), &'static str> {
+        let Some(directory) = self.open_companion_dir()? else {
+            return Ok(());
+        };
+        let mut bump_failed = false;
+        match openat_nofollow(&directory, SNAPSHOT_FILE, libc::O_RDONLY | libc::O_NONBLOCK) {
+            Ok(file) => {
+                if !file.metadata().map_err(|_| STORAGE)?.is_file() { return Err(STORAGE); }
+                drop(file);
+                let bumped = (|| -> Result<(), &'static str> {
+                    let current = match self.load_applied_snapshot() { AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision, _ => 0 };
+                    let next = read_revision_counter_at(&directory)?.unwrap_or(0).max(current).checked_add(1).ok_or(STORAGE)?;
+                    write_atomic_at_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)
+                })();
+                bump_failed = !ignore_counter_error && bumped.is_err();
+                match unlink_at(&directory, SNAPSHOT_FILE) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(STORAGE),
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
+        }
+        self.clear_sync_precheck()?;
+        directory.sync_all().map_err(|_| STORAGE)?;
+        if bump_failed { Err("E_UNCERTAIN") } else { Ok(()) }
+    }
+
+    #[cfg(not(unix))]
+    fn clear_snapshot_path(&self, ignore_counter_error: bool) -> Result<(), &'static str> {
+        let directory = self.root.join(SNAPSHOT_DIR);
+        if !private_dir_exists(&directory)? {
+            return Ok(());
+        }
+        let path = directory.join(SNAPSHOT_FILE);
+        let mut bump_failed = false;
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {
+                let bumped = (|| -> Result<(), &'static str> {
+                    let current = match self.load_applied_snapshot() { AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision, _ => 0 };
+                    let next = read_revision_counter_path(&directory)?.unwrap_or(0).max(current).checked_add(1).ok_or(STORAGE)?;
+                    write_atomic_hooked(&directory, SNAPSHOT_REVISION_FILE, next.to_string().as_bytes(), &|| false, &|| false)
+                })();
+                bump_failed = !ignore_counter_error && bumped.is_err();
+                if let Err(error) = fs::remove_file(&path) {
+                    if error.kind() != io::ErrorKind::NotFound { return Err(STORAGE); }
+                }
+            }
+            Ok(_) => return Err(STORAGE),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(STORAGE),
+        }
+        self.clear_sync_precheck()?;
+        sync_dir(&directory).map_err(|_| STORAGE)?;
+        if bump_failed { Err("E_UNCERTAIN") } else { Ok(()) }
+    }
+
+    /// Opens the host-owned companion directory from the verified private
+    /// root descriptor with the same `O_NOFOLLOW`/0700/owner rule as records.
+    #[cfg(unix)]
+    fn open_companion_dir(&self) -> Result<Option<File>, &'static str> {
+        use std::os::unix::fs::MetadataExt;
+        let Some(root) = self.open_records_root()? else {
+            return Ok(None);
+        };
+        let directory = match openat_nofollow(&root, SNAPSHOT_DIR, libc::O_RDONLY | libc::O_DIRECTORY) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(STORAGE),
+        };
+        let metadata = directory.metadata().map_err(|_| STORAGE)?;
+        // SAFETY: `geteuid` takes no arguments and has no failure mode.
+        let owner = unsafe { libc::geteuid() };
+        if !metadata.is_dir() || metadata.mode() & 0o777 != 0o700 || metadata.uid() != owner {
+            return Err(STORAGE);
+        }
+        Ok(Some(directory))
+    }
+}
+
+fn stamped_snapshot_bytes(snapshot: &AppliedSnapshot, applied_revision: u64) -> Result<Vec<u8>, &'static str> {
+    let mut stamped = snapshot.clone();
+    stamped.applied_revision = applied_revision;
+    companion::serialize(&stamped)
+}
+
+#[cfg(unix)]
+fn read_revision_counter_at(directory: &File) -> Result<Option<u64>, &'static str> {
+    let file = match openat_nofollow(directory, SNAPSHOT_REVISION_FILE, libc::O_RDONLY | libc::O_NONBLOCK) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(STORAGE),
+    };
+    let metadata = file.metadata().map_err(|_| STORAGE)?;
+    if !metadata.is_file() || metadata.len() > MAX_REVISION_BYTES as u64 {
+        return Err(STORAGE);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_REVISION_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| STORAGE)?;
+    parse_revision_counter(&bytes).map(Some)
+}
+
+#[cfg(not(unix))]
+fn read_revision_counter_path(directory: &Path) -> Result<Option<u64>, &'static str> {
+    let path = directory.join(SNAPSHOT_REVISION_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_REVISION_BYTES as u64 => {}
+        Ok(_) => return Err(STORAGE),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(STORAGE),
+    }
+    let file = private_read().open(&path).map_err(|_| STORAGE)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_REVISION_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| STORAGE)?;
+    parse_revision_counter(&bytes).map(Some)
+}
+
+fn parse_revision_counter(bytes: &[u8]) -> Result<u64, &'static str> {
+    if bytes.is_empty()
+        || bytes.len() > MAX_REVISION_BYTES
+        || (bytes.len() > 1 && bytes[0] == b'0')
+        || !bytes.iter().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(STORAGE);
+    }
+    std::str::from_utf8(bytes)
+        .map_err(|_| STORAGE)?
+        .parse::<u64>()
+        .map_err(|_| STORAGE)
+}
+
+fn read_snapshot(file: File) -> AppliedSnapshotState {
+    match file.metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            if metadata.len() > companion::MAX_BYTES as u64 {
+                return AppliedSnapshotState::Oversized;
+            }
+        }
+        _ => return AppliedSnapshotState::Unreadable,
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(companion::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return AppliedSnapshotState::Unreadable;
+    }
+    classify_snapshot(&bytes)
+}
+
+fn classify_snapshot(bytes: &[u8]) -> AppliedSnapshotState {
+    if bytes.len() > companion::MAX_BYTES {
+        return AppliedSnapshotState::Oversized;
+    }
+    if bytes.is_empty() {
+        return AppliedSnapshotState::Empty;
+    }
+    match companion::parse(bytes) {
+        Ok(snapshot) => AppliedSnapshotState::Valid(snapshot),
+        Err("E_SNAPSHOT_LIMIT") => AppliedSnapshotState::Oversized,
+        Err("E_SNAPSHOT_JSON") => AppliedSnapshotState::Corrupt,
+        Err("E_SNAPSHOT_SCHEMA") if companion::has_unknown_key(bytes) => {
+            AppliedSnapshotState::UnknownKey
+        }
+        Err(_) => AppliedSnapshotState::InvalidSchema,
     }
 }
 
@@ -1567,6 +2166,11 @@ fn process_parent(pid: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mod_host::{
+        companion::{RoleValue, SnapshotOwner, SnapshotSource},
+        manifest::CompanionRole,
+        trust::ApprovalKind,
+    };
     use serde_json::{json, Value};
 
     fn names(path: &Path) -> Vec<String> {
@@ -1595,6 +2199,509 @@ mod tests {
             builder.mode(0o700);
         }
         builder.create(path).unwrap();
+    }
+
+    fn applied_snapshot() -> AppliedSnapshot {
+        AppliedSnapshot {
+            schema: companion::SCHEMA_VERSION,
+            owner: SnapshotOwner {
+                id: "profile.screens".into(),
+                digest: "a".repeat(64),
+                capabilities: vec!["ui.screens".into(), "companion.profile".into()],
+                provenance: ApprovalKind::CuratedPin,
+            },
+            source: SnapshotSource {
+                screen: "list".into(),
+                record: "r3".into(),
+                revision: 7,
+            },
+            applied_revision: 1,
+            roles: BTreeMap::from([
+                (CompanionRole::Name, Some(RoleValue::Scalar("Aki".into()))),
+                (CompanionRole::Personality, None),
+                (CompanionRole::Voice, Some(RoleValue::Scalar("voice-1".into()))),
+                (CompanionRole::Avatar, Some(RoleValue::Scalar("default-vita".into()))),
+                (CompanionRole::AnimationsIdle, Some(RoleValue::IdSet(vec!["idle-1".into()]))),
+                (CompanionRole::AnimationsGesture, Some(RoleValue::IdSet(vec![]))),
+            ]),
+        }
+    }
+
+    fn seed_snapshot(root: &Path, bytes: &[u8]) {
+        let directory = root.join("companion");
+        if !directory.exists() {
+            private_dir(&directory);
+        }
+        let path = directory.join("snapshot.json");
+        fs::write(&path, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    fn snapshot_revision(store: &Store) -> u64 {
+        match store.load_applied_snapshot() {
+            AppliedSnapshotState::Valid(snapshot) => snapshot.applied_revision,
+            other => panic!("expected valid snapshot: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn applied_snapshot_read_round_trips_provenance_and_typed_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let original = applied_snapshot();
+        seed_snapshot(&root, &companion::serialize(&original).unwrap());
+        let AppliedSnapshotState::Valid(loaded) = store.load_applied_snapshot() else {
+            panic!("expected a valid snapshot");
+        };
+        assert_eq!(loaded, original);
+        assert_eq!(loaded.owner.provenance, ApprovalKind::CuratedPin);
+        assert_eq!(loaded.roles.get(&CompanionRole::Personality), Some(&None));
+        assert_eq!(loaded.roles.get(&CompanionRole::Poses), None);
+        assert_eq!(
+            loaded.roles.get(&CompanionRole::AnimationsIdle),
+            Some(&Some(RoleValue::IdSet(vec!["idle-1".into()])))
+        );
+        assert!(!root.join("data").exists());
+    }
+
+    #[test]
+    fn applied_snapshot_read_reports_each_explicit_state_never_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!root.join("companion").exists());
+        let snapshot = applied_snapshot();
+        let valid = companion::serialize(&snapshot).unwrap();
+        let text = std::str::from_utf8(&valid).unwrap();
+        seed_snapshot(&root, b"");
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Empty);
+        seed_snapshot(&root, b"{not json");
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Corrupt);
+        seed_snapshot(&root, b"   ");
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Corrupt);
+        seed_snapshot(&root, &vec![b' '; companion::MAX_BYTES + 1]);
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Oversized);
+        for (from, to, state) in [
+            ("\"schema\":1", "\"schema\":1,\"path\":\"/tmp/x\"", AppliedSnapshotState::UnknownKey),
+            ("\"name\":\"Aki\"", "\"name\":\"Aki\",\"extra\":true", AppliedSnapshotState::UnknownKey),
+            ("\"schema\":1", "\"schema\":2", AppliedSnapshotState::InvalidSchema),
+            ("\"revision\":7", "\"revision\":0", AppliedSnapshotState::InvalidSchema),
+        ] {
+            seed_snapshot(&root, text.replacen(from, to, 1).as_bytes());
+            assert_eq!(store.load_applied_snapshot(), state);
+        }
+        seed_snapshot(&root, &valid);
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Valid(snapshot));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn applied_snapshot_read_is_private_and_refuses_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let bytes = companion::serialize(&applied_snapshot()).unwrap();
+        seed_snapshot(&root, &bytes);
+        let companion = root.join("companion");
+        let path = companion.join("snapshot.json");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&companion), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        assert!(matches!(
+            store.load_applied_snapshot(),
+            AppliedSnapshotState::Valid(_)
+        ));
+        fs::set_permissions(&companion, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Unreadable);
+        fs::set_permissions(&companion, fs::Permissions::from_mode(0o700)).unwrap();
+        let outside = dir.path().join("outside.json");
+        fs::write(&outside, &bytes).unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&outside, &path).unwrap();
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Unreadable);
+        assert_eq!(fs::read(&outside).unwrap(), bytes);
+        let elsewhere = dir.path().join("elsewhere");
+        private_dir(&elsewhere);
+        fs::write(elsewhere.join("snapshot.json"), &bytes).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&companion).unwrap();
+        symlink(&elsewhere, &companion).unwrap();
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Unreadable);
+        assert_eq!(names(&elsewhere), ["snapshot.json"]);
+        assert_eq!(fs::read(elsewhere.join("snapshot.json")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn applied_snapshot_read_does_not_read_or_change_mod_records_or_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let doc = document(0, &["r1"], Some("r1"));
+        assert_eq!(store.save_records("profile.screens", "list", 2, 0, &doc), Ok(1));
+        let settings = BTreeMap::from([("volume".into(), json!(3))]);
+        store.write_settings("profile.screens", &settings).unwrap();
+        let module = root.join("data/profile.screens");
+        let screens = module.join("screens");
+        let record_path = screens.join("list.json");
+        let settings_path = module.join("settings.json");
+        let record_bytes = fs::read(&record_path).unwrap();
+        let settings_bytes = fs::read(&settings_path).unwrap();
+        let data_names = names(&module);
+        let screens_names = names(&screens);
+        let record = loaded(&store, "profile.screens", "list", 2);
+        let snapshot = applied_snapshot();
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&module, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Valid(snapshot));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&module, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(fs::read(&record_path).unwrap(), record_bytes);
+        assert_eq!(fs::read(&settings_path).unwrap(), settings_bytes);
+        assert_eq!(names(&module), data_names);
+        assert_eq!(names(&screens), screens_names);
+        assert_eq!(loaded(&store, "profile.screens", "list", 2), record);
+        assert!(!module.join("snapshot.json").exists());
+        assert!(!root.join("data/companion").exists());
+    }
+
+    #[test]
+    fn applied_snapshot_write_round_trips_overwrites_and_keeps_unset_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let original = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&original), Ok(()));
+        let path = root.join("companion/snapshot.json");
+        assert_eq!(fs::read(&path).unwrap(), companion::serialize(&original).unwrap());
+        assert_eq!(
+            store.load_applied_snapshot(),
+            AppliedSnapshotState::Valid(original.clone())
+        );
+        let AppliedSnapshotState::Valid(loaded) = store.load_applied_snapshot() else {
+            panic!("expected a valid snapshot");
+        };
+        assert_eq!(loaded.owner.provenance, ApprovalKind::CuratedPin);
+        assert_eq!(loaded.roles.get(&CompanionRole::Personality), Some(&None));
+        assert_eq!(loaded.roles.get(&CompanionRole::Poses), None);
+        assert_eq!(
+            loaded.roles.get(&CompanionRole::AnimationsIdle),
+            Some(&Some(RoleValue::IdSet(vec!["idle-1".into()])))
+        );
+        assert_eq!(names(&root.join("companion")), ["revision", "snapshot.json"]);
+
+        let mut replacement = original.clone();
+        replacement.owner.provenance = ApprovalKind::LocalApproval;
+        replacement.source.revision = 8;
+        replacement
+            .roles
+            .insert(CompanionRole::Name, Some(RoleValue::Scalar("Yuki".into())));
+        replacement.roles.insert(CompanionRole::Voice, None);
+        replacement.applied_revision = 2;
+        assert_eq!(store.write_applied_snapshot(&replacement), Ok(()));
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            companion::serialize(&replacement).unwrap()
+        );
+        assert_eq!(
+            store.load_applied_snapshot(),
+            AppliedSnapshotState::Valid(replacement)
+        );
+        assert_eq!(names(&root.join("companion")), ["revision", "snapshot.json"]);
+        assert!(!root.join("data").exists());
+    }
+
+    #[test]
+    fn applied_snapshot_failed_writes_keep_previous_bytes_or_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let companion = root.join("companion");
+        let path = companion.join("snapshot.json");
+
+        store.fail_snapshot_before_rename();
+        let mut first = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&first), Err(STORAGE));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(names(&companion), ["revision"]);
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"1");
+
+        assert_eq!(store.write_applied_snapshot(&first), Ok(()));
+        first.applied_revision = 2;
+        let before = fs::read(&path).unwrap();
+        let mut next = first.clone();
+        next.source.revision = 8;
+        next.roles
+            .insert(CompanionRole::Name, Some(RoleValue::Scalar("Yuki".into())));
+        store.fail_snapshot_before_rename();
+        assert_eq!(store.write_applied_snapshot(&next), Err(STORAGE));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            store.load_applied_snapshot(),
+            AppliedSnapshotState::Valid(first)
+        );
+        assert_eq!(names(&companion), ["revision", "snapshot.json"]);
+    }
+
+    #[test]
+    fn applied_snapshot_failure_after_rename_leaves_new_snapshot_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let first = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&first), Ok(()));
+        let mut next = first.clone();
+        next.source.revision = 8;
+        next.applied_revision = 2;
+
+        store.fail_snapshot_after_rename();
+        assert_eq!(store.write_applied_snapshot(&next), Err(STORAGE));
+        let companion = root.join("companion");
+        assert_eq!(
+            fs::read(companion.join("snapshot.json")).unwrap(),
+            companion::serialize(&next).unwrap()
+        );
+        assert_eq!(
+            store.load_applied_snapshot(),
+            AppliedSnapshotState::Valid(next.clone())
+        );
+        assert_eq!(names(&companion), ["revision", "snapshot.json"]);
+        // One-shot hook: the committed bytes are already visible, so a retry works.
+        assert_eq!(store.write_applied_snapshot(&next), Ok(()));
+    }
+
+    #[test]
+    fn invalid_applied_snapshot_is_rejected_without_touching_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let mut bad = applied_snapshot();
+        bad.schema = companion::SCHEMA_VERSION + 1;
+        let error = companion::serialize(&bad).unwrap_err();
+        assert_eq!(error, "E_SNAPSHOT_SCHEMA");
+        assert_eq!(store.write_applied_snapshot(&bad), Err(error));
+        assert!(!root.join("companion").exists());
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+
+        let valid = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&valid), Ok(()));
+        let path = root.join("companion/snapshot.json");
+        let before = fs::read(&path).unwrap();
+        let mut bad_value = valid;
+        bad_value
+            .roles
+            .insert(CompanionRole::Name, Some(RoleValue::Scalar(String::new())));
+        let error = companion::serialize(&bad_value).unwrap_err();
+        assert_eq!(error, "E_SNAPSHOT_VALUE");
+        assert_eq!(store.write_applied_snapshot(&bad_value), Err(error));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(names(&root.join("companion")), ["revision", "snapshot.json"]);
+    }
+
+    #[test]
+    fn clear_applied_snapshot_removes_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert!(!root.join("companion").exists());
+
+        assert_eq!(store.write_applied_snapshot(&applied_snapshot()), Ok(()));
+        let companion = root.join("companion");
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(names(&companion), ["revision"]);
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(names(&companion), ["revision"]);
+        assert!(!root.join("data").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn applied_snapshot_write_and_clear_are_private_and_refuse_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let snapshot = applied_snapshot();
+        let bytes = companion::serialize(&snapshot).unwrap();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        let companion = root.join("companion");
+        let path = companion.join("snapshot.json");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&companion), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&companion.join("revision")), 0o600);
+
+        fs::set_permissions(&companion, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Err(STORAGE));
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::set_permissions(&companion, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let outside = dir.path().join("outside.json");
+        fs::write(&outside, b"outside").unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&outside, &path).unwrap();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Err(STORAGE));
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        assert_eq!(names(&companion), ["revision", "snapshot.json"]);
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(companion.join("revision")).unwrap();
+        fs::remove_dir(&companion).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        private_dir(&elsewhere);
+        let target = elsewhere.join("snapshot.json");
+        fs::write(&target, b"outside").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&elsewhere, &companion).unwrap();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Err(STORAGE));
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(names(&elsewhere), ["snapshot.json"]);
+        assert_eq!(fs::read(&target).unwrap(), b"outside");
+    }
+
+    #[test]
+    fn applied_snapshot_write_and_clear_do_not_touch_mod_records_or_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let doc = document(0, &["r1"], Some("r1"));
+        assert_eq!(store.save_records("profile.screens", "list", 2, 0, &doc), Ok(1));
+        let settings = BTreeMap::from([("volume".into(), json!(3))]);
+        store.write_settings("profile.screens", &settings).unwrap();
+        let module = root.join("data/profile.screens");
+        let screens = module.join("screens");
+        let record_path = screens.join("list.json");
+        let settings_path = module.join("settings.json");
+        let record_bytes = fs::read(&record_path).unwrap();
+        let settings_bytes = fs::read(&settings_path).unwrap();
+        let data_names = names(&module);
+        let screens_names = names(&screens);
+        let record = loaded(&store, "profile.screens", "list", 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&module, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let snapshot = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&module, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(fs::read(&record_path).unwrap(), record_bytes);
+        assert_eq!(fs::read(&settings_path).unwrap(), settings_bytes);
+        assert_eq!(names(&module), data_names);
+        assert_eq!(names(&screens), screens_names);
+        assert_eq!(loaded(&store, "profile.screens", "list", 2), record);
+        assert!(!module.join("snapshot.json").exists());
+        assert!(!root.join("data/companion").exists());
+    }
+
+    #[test]
+    fn applied_snapshot_revision_is_monotonic_across_clear_updates_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let original = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&original), Ok(()));
+        assert_eq!(snapshot_revision(&store), 1);
+        let mut updated = original.clone();
+        updated.source.revision = 8;
+        assert_eq!(store.write_applied_snapshot(&updated), Ok(()));
+        assert_eq!(snapshot_revision(&store), 2);
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"3");
+        drop(store);
+        let store = reopen(&root);
+        assert_eq!(store.write_applied_snapshot(&original), Ok(()));
+        assert_eq!(snapshot_revision(&store), 4);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"4");
+    }
+
+    #[test]
+    fn legacy_snapshot_without_applied_revision_loads_as_zero_and_next_write_publishes_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let mut document = serde_json::to_value(applied_snapshot()).unwrap();
+        document.as_object_mut().unwrap().remove("appliedRevision");
+        seed_snapshot(&root, &serde_json::to_vec(&document).unwrap());
+        let AppliedSnapshotState::Valid(legacy) = store.load_applied_snapshot() else { panic!() };
+        assert_eq!(legacy.applied_revision, 0);
+        assert_eq!(store.write_applied_snapshot(&legacy), Ok(()));
+        assert_eq!(snapshot_revision(&store), 1);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn applied_snapshot_refuses_untrusted_revision_counter_without_writing() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let snapshot = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        let companion = root.join("companion");
+        let snapshot_path = companion.join("snapshot.json");
+        let counter_path = companion.join("revision");
+        let snapshot_before = fs::read(&snapshot_path).unwrap();
+        let mut next = snapshot.clone();
+        next.source.revision = 8;
+        let oversized = vec![b'9'; 33];
+        for bad in [b"".as_slice(), b"abc", b"-1", b" 1", b"1\n", b"01", oversized.as_slice(), b"99999999999999999999"] {
+            fs::write(&counter_path, bad).unwrap();
+            assert_eq!(store.write_applied_snapshot(&next), Err(STORAGE), "{bad:?}");
+            assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
+            assert_eq!(fs::read(&counter_path).unwrap(), bad);
+        }
+        assert_eq!(store.clear_applied_snapshot(), Err("E_UNCERTAIN"));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
+        assert_eq!(fs::read(&counter_path).unwrap(), b"99999999999999999999");
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"2").unwrap();
+        fs::remove_file(&counter_path).unwrap();
+        symlink(&outside, &counter_path).unwrap();
+        assert_eq!(store.write_applied_snapshot(&next), Err(STORAGE));
+        assert_eq!(fs::read(&outside).unwrap(), b"2");
+        assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
+        fs::remove_file(&counter_path).unwrap();
+        fs::create_dir(&counter_path).unwrap();
+        assert_eq!(store.write_applied_snapshot(&next), Err(STORAGE));
+        assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
+        assert_eq!(fs::read_dir(&counter_path).unwrap().count(), 0);
+        fs::remove_dir(&counter_path).unwrap();
+        let max = u64::MAX.to_string();
+        fs::write(&counter_path, &max).unwrap();
+        assert_eq!(store.write_applied_snapshot(&next), Err(STORAGE));
+        assert_eq!(fs::read(&counter_path).unwrap(), max.as_bytes());
+        assert_eq!(fs::read(&snapshot_path).unwrap(), snapshot_before);
     }
 
     #[test]
@@ -2992,5 +4099,333 @@ mod tests {
         assert_eq!(store.create_records_screens("fixture.two").err(), Some(STORAGE));
         assert!(!data.join("fixture.two").exists());
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn effective_companion_revision_uses_max_of_counter_and_valid_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.effective_companion_revision(), Ok(0));
+        let original = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&original), Ok(()));
+        assert_eq!(store.effective_companion_revision(), Ok(1));
+        let companion = root.join("companion");
+        let mut higher: serde_json::Value = serde_json::to_value(&original).unwrap();
+        higher["appliedRevision"] = json!(5);
+        seed_snapshot(&root, &serde_json::to_vec(&higher).unwrap());
+        fs::write(companion.join("revision"), b"2").unwrap();
+        assert_eq!(store.effective_companion_revision(), Ok(5));
+        fs::write(companion.join("revision"), b"9").unwrap();
+        assert_eq!(store.effective_companion_revision(), Ok(9));
+        fs::write(companion.join("revision"), b"abc").unwrap();
+        assert_eq!(store.effective_companion_revision(), Err(STORAGE));
+        fs::write(companion.join("revision"), b"9").unwrap();
+        drop(store);
+        let store = reopen(&root);
+        assert_eq!(store.effective_companion_revision(), Ok(9));
+    }
+
+    #[test]
+    fn clear_bumps_counter_only_when_it_removes_a_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let companion = root.join("companion");
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert!(!companion.exists());
+        assert_eq!(store.effective_companion_revision(), Ok(0));
+        let original = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&original), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"1");
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"2");
+        assert_eq!(store.effective_companion_revision(), Ok(2));
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"2");
+        let mut higher: serde_json::Value = serde_json::to_value(&original).unwrap();
+        higher["appliedRevision"] = json!(7);
+        seed_snapshot(&root, &serde_json::to_vec(&higher).unwrap());
+        assert_eq!(store.effective_companion_revision(), Ok(7));
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"8");
+        assert_eq!(store.effective_companion_revision(), Ok(8));
+        seed_snapshot(&root, b"{not json");
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(companion.join("revision")).unwrap(), b"9");
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+
+    #[test]
+    fn strict_clear_removes_snapshot_and_reports_uncertain_when_counter_cannot_be_read_or_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let snapshot = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        let companion = root.join("companion");
+        let snapshot_path = companion.join("snapshot.json");
+        let counter_path = companion.join("revision");
+        fs::write(&counter_path, b"abc").unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Err("E_UNCERTAIN"));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
+        assert_eq!(store.effective_companion_revision(), Err(STORAGE));
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        fs::remove_file(&counter_path).unwrap();
+        fs::create_dir(&counter_path).unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Err("E_UNCERTAIN"));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
+        assert!(counter_path.is_dir());
+        fs::remove_dir(&counter_path).unwrap();
+        fs::write(&counter_path, b"abc").unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        fs::remove_file(&snapshot_path).unwrap();
+        fs::create_dir(&snapshot_path).unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert!(snapshot_path.is_dir());
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn best_effort_clear_removes_snapshot_ignoring_corrupt_or_unwritable_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let snapshot = applied_snapshot();
+        assert_eq!(store.write_applied_snapshot(&snapshot), Ok(()));
+        let companion = root.join("companion");
+        let snapshot_path = companion.join("snapshot.json");
+        let counter_path = companion.join("revision");
+        fs::write(&counter_path, b"abc").unwrap();
+        assert_eq!(store.clear_applied_snapshot_best_effort(), Ok(()));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&counter_path).unwrap(), b"abc");
+        assert_eq!(store.effective_companion_revision(), Err(STORAGE));
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        fs::remove_file(&counter_path).unwrap();
+        fs::create_dir(&counter_path).unwrap();
+        assert_eq!(store.clear_applied_snapshot_best_effort(), Ok(()));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!snapshot_path.exists());
+        assert!(counter_path.is_dir());
+        fs::remove_dir(&counter_path).unwrap();
+        seed_snapshot(&root, &companion::serialize(&snapshot).unwrap());
+        assert_eq!(store.clear_applied_snapshot_best_effort(), Ok(()));
+        let expected = (snapshot.applied_revision + 1).to_string().into_bytes();
+        assert_eq!(fs::read(&counter_path).unwrap(), expected);
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use crate::mod_host::import::Candidate;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    fn names(path: &Path) -> Vec<String> {
+        let mut values: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        values.sort();
+        values
+    }
+
+    fn v5_candidate(directory: &Path, files: &[(&str, &[u8])]) -> (PathBuf, Candidate) {
+        let package = directory.join("package");
+        fs::create_dir_all(&package).unwrap();
+        for (path, bytes) in files {
+            let destination = package.join(path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::write(destination, bytes).unwrap();
+        }
+        let entry = files
+            .iter()
+            .find(|(path, _)| path.ends_with(".html"))
+            .unwrap()
+            .0;
+        let manifest = serde_json::to_vec(&json!({
+            "schemaVersion": 5,
+            "kind": "screens",
+            "id": "fixture.ui",
+            "version": "1.0.0",
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens", "companion.profile"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": 8,
+                "fields": [{"id": "name", "label": "Name", "type": "string", "maxLength": 80, "default": ""}],
+                "actions": ["create", "edit", "delete", "select"]
+            },
+            "ui": {
+                "entry": entry,
+                "files": files.iter().map(|(path, bytes)| json!({
+                    "path": path,
+                    "sha256": import::sha256(bytes),
+                    "bytes": bytes.len(),
+                })).collect::<Vec<_>>()
+            }
+        }))
+        .unwrap();
+        let path = package.join("mod.json");
+        fs::write(&path, &manifest).unwrap();
+        let candidate = Candidate::read(&path).unwrap();
+        (path, candidate)
+    }
+
+    fn ui_files() -> Vec<(&'static str, &'static [u8])> {
+        vec![
+            ("ui/index.html", b"<!doctype html><html><body>ui</body></html>".as_slice()),
+            ("ui/assets/app.js", b"console.log('ui');".as_slice()),
+        ]
+    }
+
+    #[test]
+    fn ui_package_placement_is_private_complete_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("v1");
+        let store = Store::open(&root).unwrap();
+        let files = ui_files();
+        let (_manifest, candidate) = v5_candidate(dir.path(), &files);
+        let ui = candidate.ui.as_ref().unwrap();
+        let id = "fixture.ui";
+        let version = "1.0.0";
+        let package = root.join("packages").join(id).join(version);
+
+        store
+            .place_ui_package(id, version, &candidate.bytes, ui)
+            .unwrap();
+        assert_eq!(names(&package), ["mod.json", "ui"]);
+        assert_eq!(names(&package.join("ui")), ["assets", "index.html"]);
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), candidate.bytes);
+        for (path, bytes) in &files {
+            let stored = package.join(path);
+            assert_eq!(fs::read(&stored).unwrap(), *bytes);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&stored).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(package.join("ui")).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        assert_eq!(fs::read_dir(root.join("staging")).unwrap().count(), 0);
+
+        // Repeating the exact bytes is idempotent, resyncs the version tree and
+        // refuses changed manifest bytes or a damaged stored ui bundle.
+        store
+            .place_ui_package(id, version, &candidate.bytes, ui)
+            .unwrap();
+        let mut changed_manifest = candidate.bytes.clone();
+        changed_manifest.push(b'\n');
+        assert_eq!(
+            store.place_ui_package(id, version, &changed_manifest, ui),
+            Err("E_DIGEST")
+        );
+        let stored = package.join("ui/assets/app.js");
+        let original = fs::read(&stored).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&stored, changed).unwrap();
+        assert_eq!(
+            store.place_ui_package(id, version, &candidate.bytes, ui),
+            Err("E_DIGEST")
+        );
+        fs::write(&stored, &original).unwrap();
+        fs::write(package.join("ui/extra.js"), b"extra").unwrap();
+        assert_eq!(
+            store.place_ui_package(id, version, &candidate.bytes, ui),
+            Err("E_SCHEMA")
+        );
+    }
+
+    #[test]
+    fn failed_ui_package_placement_removes_its_staging_directory() {
+        for mismatch in ["digest", "size"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("v1");
+            let store = Store::open(&root).unwrap();
+            let files = ui_files();
+            let (_manifest, mut candidate) = v5_candidate(dir.path(), &files);
+            if mismatch == "digest" {
+                candidate.ui.as_mut().unwrap().spec.files[0].sha256 = "0".repeat(64);
+            } else {
+                let size = candidate.ui.as_mut().unwrap().spec.files[0].bytes;
+                candidate.ui.as_mut().unwrap().spec.files[0].bytes = size - 1;
+            }
+            let ui = candidate.ui.as_ref().unwrap();
+            assert_eq!(
+                store.place_ui_package("fixture.ui", "1.0.0", &candidate.bytes, ui),
+                Err("E_DIGEST"),
+                "{mismatch}"
+            );
+            assert!(!root.join("packages/fixture.ui/1.0.0").exists(), "{mismatch}");
+            assert!(!root.join("packages/fixture.ui").exists(), "{mismatch}");
+            assert_eq!(
+                fs::read_dir(root.join("staging")).unwrap().count(),
+                0,
+                "{mismatch}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod t5a_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn snapshot() -> AppliedSnapshot {
+        AppliedSnapshot {
+            schema: companion::SCHEMA_VERSION,
+            owner: companion::SnapshotOwner { id: "profile.screens".into(), digest: "a".repeat(64), capabilities: vec!["ui.screens".into(), "companion.profile".into()], provenance: crate::mod_host::trust::ApprovalKind::CuratedPin },
+            source: companion::SnapshotSource { screen: "list".into(), record: "r3".into(), revision: 7 },
+            applied_revision: 1,
+            roles: BTreeMap::new(),
+        }
+    }
+    #[test]
+    fn clear_retries_directory_sync_when_file_is_already_missing() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("v1"); let store = Store::open(&root).unwrap();
+        assert_eq!(store.clear_applied_snapshot(), Ok(())); assert!(!root.join("companion").exists());
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 0);
+        assert_eq!(store.write_applied_snapshot(&snapshot()), Ok(()));
+        fs::remove_file(root.join("companion/snapshot.json")).unwrap();
+        store.fail_snapshot_clear_sync.store(true, Ordering::SeqCst);
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 1);
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn clear_after_unlink_sync_failure_retries_the_directory_sync() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("v1"); let store = Store::open(&root).unwrap();
+        assert_eq!(store.write_applied_snapshot(&snapshot()), Ok(()));
+        store.fail_snapshot_clear_sync.store(true, Ordering::SeqCst);
+        assert_eq!(store.clear_applied_snapshot(), Err(STORAGE));
+        assert_eq!(store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 1);
+        assert_eq!(store.clear_applied_snapshot(), Ok(()));
+        assert_eq!(store.snapshot_clear_syncs.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"2");
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 1);
+        assert!(!root.join("data").exists());
     }
 }

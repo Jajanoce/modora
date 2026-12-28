@@ -4,9 +4,24 @@
 	import { onMount } from 'svelte';
 	import { onNavigate } from '$app/navigation';
 	import UpdateBanner from '$lib/components/updater/UpdateBanner.svelte';
+	import { getPlatformWorkarounds } from '$lib/services/platform';
+	import { shouldUseViewTransition } from '$lib/utils/view-transition';
 
 	let { children } = $props();
 	let viewportHeight = $state<number>();
+	let webkitCompositing: boolean | undefined;
+
+	// Resolve the cached environment flag as early as possible so onNavigate can
+	// read it synchronously. Until it settles, the helper skips transitions:
+	// a missing crossfade is harmless, while the WebKitGTK crash is not.
+	void getPlatformWorkarounds().then(
+		(workarounds) => {
+			webkitCompositing = workarounds.webkitCompositing;
+		},
+		() => {
+			webkitCompositing = true;
+		}
+	);
 	onMount(() => {
 		// Asks the browser not to evict saves under storage pressure (Safari drops
 		// site data after a week without a visit otherwise)
@@ -22,9 +37,17 @@
 		return () => { viewport?.removeEventListener('resize', resize); window.removeEventListener('resize', resize); };
 	});
 
-	// Crossfade app-side navigations (app <-> settings) where supported.
+	// Crossfade app-side navigations (app <-> settings) where supported, except
+	// when the environment workaround flags WebKitGTK compositing (CachyOS or
+	// Hyprland): snapshotting the WebGL page there crashes when Settings opens.
 	onNavigate((navigation) => {
-		if (!document.startViewTransition) return;
+		if (
+			!shouldUseViewTransition({
+				supported: !!document.startViewTransition,
+				webkitCompositing
+			})
+		)
+			return;
 		return new Promise((resolve) => {
 			document.startViewTransition(async () => {
 				resolve();

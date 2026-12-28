@@ -15,6 +15,8 @@ const MAX_RECORDS: u32 = 1000;
 const MAX_TEXT_BYTES: usize = 8192;
 const MAX_LABEL_BYTES: usize = 80;
 const MAX_ACTIONS: usize = 4;
+const MAX_ID_SET_ITEMS: usize = 64;
+const MAX_ID_SET_ITEM_BYTES: usize = 64;
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -56,10 +58,24 @@ enum FieldValue {
         max_length: usize,
         default: String,
     },
+    /// v4-only bounded set of opaque reference ids, never arbitrary JSON text.
+    IdSet {
+        max_items: usize,
+        max_item_length: usize,
+    },
 }
 
 impl Screen {
     pub(super) fn validate(&self) -> bool {
+        self.validate_with(false)
+    }
+
+    /// v4 is the only version that may declare an `id-set` field.
+    pub(super) fn validate_v4(&self) -> bool {
+        self.validate_with(true)
+    }
+
+    fn validate_with(&self, id_sets: bool) -> bool {
         valid_identifier(&self.id)
             && valid_label(&self.title)
             && (1..=MAX_RECORDS).contains(&self.max_records)
@@ -70,7 +86,13 @@ impl Screen {
                     .iter()
                     .any(|prior| prior.id == field.id)
             })
-            && self.fields.iter().all(Field::valid)
+            && self.fields.iter().all(|field| {
+                if id_sets {
+                    field.valid_v4()
+                } else {
+                    field.valid()
+                }
+            })
             && self
                 .fields
                 .iter()
@@ -155,6 +177,15 @@ enum ValueShape<'a> {
         max_length: usize,
         default: &'a str,
     },
+    IdSet {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        #[serde(rename = "maxItems")]
+        max_items: usize,
+        #[serde(rename = "maxItemLength")]
+        max_item_length: usize,
+        default: &'a [String],
+    },
 }
 
 impl Serialize for Field {
@@ -168,6 +199,15 @@ impl Serialize for Field {
                 kind: "text",
                 max_length: *max_length,
                 default,
+            },
+            FieldValue::IdSet {
+                max_items,
+                max_item_length,
+            } => ValueShape::IdSet {
+                kind: "id-set",
+                max_items: *max_items,
+                max_item_length: *max_item_length,
+                default: &[],
             },
         };
         FieldShape {
@@ -206,6 +246,20 @@ impl Field {
                 max_length,
                 default,
             }
+        } else if kind == "id-set" {
+            let max_items = take_usize(&mut object, "maxItems")?;
+            let max_item_length = take_usize(&mut object, "maxItemLength")?;
+            let empty_default = matches!(
+                object.remove("default"),
+                Some(Value::Array(values)) if values.is_empty()
+            );
+            if !empty_default || !object.is_empty() {
+                return Err(SCHEMA);
+            }
+            FieldValue::IdSet {
+                max_items,
+                max_item_length,
+            }
         } else {
             object.insert("type".to_owned(), Value::String(kind));
             FieldValue::Setting(serde_json::from_value(Value::Object(object)).map_err(|_| SCHEMA)?)
@@ -228,6 +282,14 @@ impl Field {
                 *max_length <= MAX_TEXT_BYTES
                     && value.as_str().is_some_and(|v| v.len() <= *max_length)
             }
+            FieldValue::IdSet {
+                max_items,
+                max_item_length,
+            } => {
+                (1..=MAX_ID_SET_ITEMS).contains(max_items)
+                    && (1..=MAX_ID_SET_ITEM_BYTES).contains(max_item_length)
+                    && accepts_id_set(value, *max_items, *max_item_length)
+            }
         }
     }
 
@@ -235,10 +297,19 @@ impl Field {
         match &self.value {
             FieldValue::Setting(setting) => setting.default_value(),
             FieldValue::Text { default, .. } => Value::from(default.clone()),
+            FieldValue::IdSet { .. } => Value::Array(Vec::new()),
         }
     }
 
     fn valid(&self) -> bool {
+        self.valid_with(false)
+    }
+
+    fn valid_v4(&self) -> bool {
+        self.valid_with(true)
+    }
+
+    fn valid_with(&self, id_sets: bool) -> bool {
         valid_identifier(&self.id)
             && valid_label(&self.label)
             && match &self.value {
@@ -249,6 +320,14 @@ impl Field {
                     max_length,
                     default,
                 } => *max_length <= MAX_TEXT_BYTES && default.len() <= *max_length,
+                FieldValue::IdSet {
+                    max_items,
+                    max_item_length,
+                } => {
+                    id_sets
+                        && (1..=MAX_ID_SET_ITEMS).contains(max_items)
+                        && (1..=MAX_ID_SET_ITEM_BYTES).contains(max_item_length)
+                }
             }
     }
 
@@ -270,6 +349,31 @@ fn take_usize(object: &mut Map<String, Value>, key: &str) -> Result<usize, &'sta
         .and_then(|value| value.as_u64())
         .and_then(|value| usize::try_from(value).ok())
         .ok_or(SCHEMA)
+}
+
+/// One v4 `id-set` value: a JSON array of unique opaque ids inside the declared
+/// item and byte bounds. Ids are lexical tokens only: no paths, `..`, URLs,
+/// markup, whitespace or controls.
+fn accepts_id_set(value: &Value, max_items: usize, max_item_length: usize) -> bool {
+    let Some(items) = value.as_array() else {
+        return false;
+    };
+    items.len() <= max_items
+        && items.iter().enumerate().all(|(index, item)| {
+            item.as_str().is_some_and(|id| {
+                !id.is_empty()
+                    && id.len() <= max_item_length
+                    && id.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+                    && !id.starts_with('.')
+                    && !id.ends_with('.')
+                    && !id.contains("..")
+                    && !items[..index]
+                        .iter()
+                        .any(|prior| prior.as_str() == Some(id))
+            })
+        })
 }
 
 /// `^[a-z][a-z0-9-]{0,31}$`, the stable identifier shape of screens and fields.
@@ -574,5 +678,83 @@ mod tests {
         assert_eq!(serialized["fields"], declaration["fields"]);
         assert_eq!(serialized["actions"], declaration["actions"]);
         assert_eq!(serialized, declaration);
+    }
+
+    fn id_set_field(max_items: usize, max_item_length: usize) -> Value {
+        json!({"id":"ids","label":"Ids","type":"id-set","maxItems":max_items,
+            "maxItemLength":max_item_length,"default":[]})
+    }
+
+    #[test]
+    fn id_set_fields_parse_bound_values_and_reject_unsafe_identifiers() {
+        let parsed = field(id_set_field(3, 8)).unwrap();
+        assert_eq!(parsed.default_value(), json!([]));
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap(),
+            json!({"id":"ids","label":"Ids","required":false,"type":"id-set",
+                "maxItems":3,"maxItemLength":8,"default":[]})
+        );
+        for accepted in [
+            json!([]),
+            json!(["a", "b"]),
+            json!(["12345678"]),
+            json!(["idle_1", "vrma-01", "pose.one"]),
+        ] {
+            assert!(parsed.accepts(&accepted), "{accepted}");
+        }
+        for refused in [
+            json!(["a", "b", "c", "d"]),
+            json!(["123456789"]),
+            json!(["a", "a"]),
+            json!([""]),
+            json!([1]),
+            json!("[\"a\"]"),
+            json!(null),
+            json!({"a": 1}),
+            json!(["a/b"]),
+            json!(["a\\b"]),
+            json!(["."]),
+            json!([".."]),
+            json!(["../a"]),
+            json!(["id..x"]),
+            json!([".hidden"]),
+            json!(["https://example.invalid/x"]),
+            json!(["javascript:alert(1)"]),
+            json!(["<script>"]),
+            json!(["a&b"]),
+            json!(["a b"]),
+            json!(["a\tb"]),
+            json!(["a\u{0}b"]),
+        ] {
+            assert!(!parsed.accepts(&refused), "{refused}");
+        }
+        let wide = field(id_set_field(64, 64)).unwrap();
+        assert!(wide.accepts(&json!(["a".repeat(64)])));
+        assert!(!wide.accepts(&json!(["a".repeat(65)])));
+        for (items, bytes) in [(0, 8), (65, 8), (1, 0), (1, 65)] {
+            let invalid = field(id_set_field(items, bytes)).unwrap();
+            assert!(!invalid.accepts(&json!([])), "{items}/{bytes}");
+        }
+        for raw in [
+            json!({"id":"ids","label":"Ids","type":"id-set","maxItems":1,"maxItemLength":8}),
+            json!({"id":"ids","label":"Ids","type":"id-set","maxItems":1,"maxItemLength":8,"default":["a"]}),
+            json!({"id":"ids","label":"Ids","type":"id-set","maxItems":1,"maxItemLength":8,"default":[],"extra":true}),
+        ] {
+            assert!(field(raw.clone()).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn v3_screens_reject_id_set_fields_while_drafts_keep_an_explicit_default() {
+        let raw = json!({"id":"list","title":"List","titleField":"first","maxRecords":1,
+            "fields":[
+                {"id":"first","label":"First","type":"string","maxLength":8,"default":""},
+                id_set_field(2, 8)],
+            "actions":["create","edit"]});
+        let parsed: Screen = serde_json::from_value(raw).unwrap();
+        assert!(!parsed.validate());
+        assert_eq!(parsed.defaults()["ids"], json!([]));
+        assert!(parsed.field("ids").unwrap().accepts(&json!(["a"])));
+        assert!(parsed.field("ids").unwrap().accepts(&json!([])));
     }
 }

@@ -5,6 +5,7 @@ import {
 	applyBuiltinOverrides,
 	parseAnimationMetadata,
 	resolveIdlePool,
+	BUILTIN_ANIMATIONS,
 	BUILTIN_IDLES,
 	MAX_DESCRIPTION_LENGTH,
 	MAX_NAME_LENGTH,
@@ -16,6 +17,7 @@ import {
 import { checkAnimationFile, parseAnimationBlob } from '$lib/services/storage/animations';
 import { isQuotaError, STORAGE_FULL_MESSAGE } from '$lib/services/storage/quota';
 import { evictVrmAnimation } from '$lib/services/vrm-animations';
+import { profileStandby } from './profile-standby';
 
 export type { AnimationEntry } from './animation-library-parser';
 
@@ -36,6 +38,7 @@ function createAnimationLibraryStore() {
 	const playable = $derived(entries.filter((e) => e.kind !== 'idle'));
 	const idleCandidates = $derived(entries.filter((e) => e.kind !== 'emote'));
 	let base = $state<BaseBehavior>({ idlePool: [], thinkingId: null });
+	let isReady = $state(!browser);
 	const idlePoolUrls = $derived(resolveIdlePool(base, idleCandidates, BUILTIN_IDLES.map((e) => e.url)));
 	const thinkingUrl = $derived(base.thinkingId ? (entries.find((e) => e.id === base.thinkingId)?.url ?? null) : null);
 
@@ -97,6 +100,7 @@ function createAnimationLibraryStore() {
 	if (browser) {
 		void applyStored(localStorage.getItem(STORAGE_KEY)).finally(() => {
 			restored = true;
+			isReady = true;
 			readyResolve();
 		});
 		const onStorage = (event: StorageEvent) => {
@@ -140,6 +144,8 @@ function createAnimationLibraryStore() {
 	function update(id: string, patch: { name?: string; description?: string; llmEnabled?: boolean }) {
 		const description = patch.description?.slice(0, MAX_DESCRIPTION_LENGTH);
 		const index = custom.findIndex((e) => e.id === id);
+		const existing = index !== -1 ? custom[index] : entries.find((e) => e.id === id);
+		if (!existing) return;
 		if (index !== -1) {
 			const name = patch.name?.trim().slice(0, MAX_NAME_LENGTH);
 			const next = { ...custom[index] };
@@ -157,25 +163,79 @@ function createAnimationLibraryStore() {
 			return;
 		}
 		save();
+		const emoteEnabledChanged =
+			patch.llmEnabled !== undefined
+			&& patch.llmEnabled !== existing.llmEnabled
+			&& (existing.kind === 'emote' || existing.kind === 'custom');
+		if (emoteEnabledChanged) profileStandby.recordManualEdit('animations.emotes');
 	}
 
 	async function remove(id: string): Promise<void> {
 		const entry = custom.find((e) => e.id === id);
 		if (!entry) return;
+		const affectsControlled =
+			entry.llmEnabled || base.idlePool.includes(id) || base.thinkingId === id;
 		custom = custom.filter((e) => e.id !== id);
 		save();
+		if (affectsControlled) profileStandby.recordManualEdit('animations.remove');
 		releaseUrl(entry.url);
 		await blobStorage?.removeItem(blobKey(id));
 	}
 
+	function sameIds(left: readonly string[], right: readonly string[]): boolean {
+		return left.length === right.length && left.every((id, index) => id === right[index]);
+	}
+
 	function setIdlePool(ids: string[]) {
-		base = { ...base, idlePool: [...new Set(ids)] };
+		const previous = base.idlePool;
+		const next = [...new Set(ids)];
+		base = { ...base, idlePool: next };
 		save();
+		if (!sameIds(previous, next)) profileStandby.recordManualEdit('animations.idlePool');
 	}
 
 	function setThinkingId(id: string | null) {
+		const previous = base.thinkingId;
 		base = { ...base, thinkingId: id };
 		save();
+		if (previous !== id) profileStandby.recordManualEdit('animations.thinkingId');
+	}
+
+	function applyProfileSettings(settings: {
+		idlePool: readonly string[];
+		thinkingId: string | null;
+		enabledEmotes: readonly string[];
+	}) {
+		const enabled = new Set(settings.enabledEmotes);
+		let controlledChanged = false;
+		const nextCustom = custom.map((entry) => {
+			const llmEnabled = enabled.has(entry.id);
+			if (entry.llmEnabled === llmEnabled) return entry;
+			controlledChanged = true;
+			return { ...entry, llmEnabled };
+		});
+		const nextOverrides = { ...overrides };
+		for (const emote of BUILTIN_ANIMATIONS) {
+			const current = nextOverrides[emote.id];
+			const desired = enabled.has(emote.id);
+			const currentEffective = current?.llmEnabled ?? emote.llmEnabled;
+			if (currentEffective === desired) continue;
+			controlledChanged = true;
+			const nextOverride = { ...current };
+			if (desired === emote.llmEnabled) delete nextOverride.llmEnabled;
+			else nextOverride.llmEnabled = desired;
+			if (Object.keys(nextOverride).length === 0) delete nextOverrides[emote.id];
+			else nextOverrides[emote.id] = nextOverride;
+		}
+		const nextIdlePool = [...new Set(settings.idlePool)];
+		if (!sameIds(base.idlePool, nextIdlePool) || base.thinkingId !== settings.thinkingId) {
+			controlledChanged = true;
+		}
+		custom = nextCustom;
+		overrides = nextOverrides;
+		base = { ...base, idlePool: nextIdlePool, thinkingId: settings.thinkingId };
+		save();
+		if (controlledChanged) profileStandby.recordManualEdit('animations');
 	}
 
 	return {
@@ -193,6 +253,10 @@ function createAnimationLibraryStore() {
 		get base(): Readonly<BaseBehavior> {
 			return base;
 		},
+		/** Metadata restore has settled (built-ins are readable before that). */
+		get isReady(): boolean {
+			return isReady;
+		},
 		get idlePoolUrls(): readonly string[] {
 			return idlePoolUrls;
 		},
@@ -201,6 +265,7 @@ function createAnimationLibraryStore() {
 		},
 		setIdlePool,
 		setThinkingId,
+		applyProfileSettings,
 		get enabledForLlm(): readonly AnimationEntry[] {
 			return enabledForLlm;
 		},

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
+	import CompanionProjectionControls from '$lib/components/mod-host/CompanionProjectionControls.svelte';
 	import ScreenRecordForm from '$lib/components/mod-host/ScreenRecordForm.svelte';
 	import { createModHostClient, type ModHostResult } from '$lib/services/mod-host/client';
 	import { modHostErrorMessageKey } from '$lib/services/mod-host/errors';
@@ -34,19 +35,23 @@
 	let saveError = $state('');
 	let actionError = $state('');
 	let pendingDelete = $state.raw<{ recordId: string; revision: number } | null>(null);
-	// activeWrite owns the write IPC in flight; awaitingRefresh keeps writes locked
-	// until the latest load applies the refreshed view. feedbackEpoch and editor
-	// instance tokens only decide which stale callbacks may still touch the UI.
+	// writePending owns the write IPC in flight; awaitingRefresh keeps writes locked
+	// until the latest load applies the refreshed view. Cancel during either closes
+	// only the editor; canceledWriteId is owned by that write and holds Reload until
+	// its write and refresh settle. feedbackEpoch and editor instance tokens only
+	// decide which stale callbacks may still touch the UI.
 	let editorInstanceSeq = 0;
-	let nextWriteId = 0;
-	let activeWrite = $state(0);
+	let writePending = $state(false);
 	let awaitingRefresh = $state(false);
+	let writeSeq = 0;
+	let activeWriteId = 0;
+	let canceledWriteId: number | null = $state(null);
+	const canceledWrite = $derived(canceledWriteId !== null);
 	let feedbackEpoch = 0;
 	const canCreate = $derived(view?.screen.actions.includes('create') ?? false);
 	const canEdit = $derived(view?.screen.actions.includes('edit') ?? false);
 	const canDelete = $derived(view?.screen.actions.includes('delete') ?? false);
 	const canSelect = $derived(view?.screen.actions.includes('select') ?? false);
-	const writePending = $derived(activeWrite !== 0);
 	const writesLocked = $derived(writePending || awaitingRefresh);
 	const actionsLocked = $derived(writesLocked || loading);
 
@@ -77,10 +82,9 @@
 		saveError = '';
 	}
 
-	/** Dismiss the editor from Cancel, invalidating feedback from an earlier write. */
+	/** Dismiss the editor from Cancel without aborting a write; late save errors route to the panel alert. */
 	function cancelEditor() {
-		if (actionsLocked) return;
-		feedbackEpoch++;
+		if (writesLocked && activeWriteId !== 0) canceledWriteId = activeWriteId;
 		resetEditorState();
 	}
 
@@ -103,24 +107,29 @@
 		onError: (message: string) => void,
 	) {
 		if (!view || actionsLocked || view.problem !== null) return;
+		const writeId = ++writeSeq;
+		activeWriteId = writeId;
 		const generation = panelGeneration;
 		const targetId = id;
 		const screenId = view.screen.id;
 		const expectedRevision = view.revision;
-		const writeId = ++nextWriteId;
 		const feedback = ++feedbackEpoch;
-		activeWrite = writeId;
+		writePending = true;
 		const result = await call(targetId, screenId, expectedRevision);
-		if (generation !== panelGeneration || targetId !== id) return;
-		const feedbackCurrent = feedback === feedbackEpoch;
+		if (generation !== panelGeneration) return;
 		if (result.status === 'ok') {
 			awaitingRefresh = true;
-			activeWrite = 0;
-			if (feedbackCurrent) onSuccess();
-			if (targetId === id) await load(targetId, true, true);
+			writePending = false;
+			await load(targetId, true, true);
+			if (generation !== panelGeneration) return;
+			if (activeWriteId === writeId) activeWriteId = 0;
+			if (canceledWriteId === writeId) canceledWriteId = null;
+			if (feedback === feedbackEpoch) onSuccess();
 		} else {
-			activeWrite = 0;
-			if (feedbackCurrent) onError(m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]());
+			writePending = false;
+			if (activeWriteId === writeId) activeWriteId = 0;
+			if (canceledWriteId === writeId) canceledWriteId = null;
+			if (feedback === feedbackEpoch) onError(m[modHostErrorMessageKey(result.status === 'error' ? result.code : 'UNKNOWN')]());
 		}
 	}
 
@@ -135,7 +144,10 @@
 				? client.screenCreate(targetId, screenId, expectedRevision, values)
 				: client.screenEdit(targetId, screenId, expectedRevision, recordId, values),
 			() => { if (editor?.instance === instance) resetEditorState(); },
-			(message) => { if (editor?.instance === instance) saveError = message; },
+			(message) => {
+				if (editor?.instance === instance) saveError = message;
+				else actionError = message;
+			},
 		);
 	}
 
@@ -170,6 +182,7 @@
 	}
 
 	function reload() {
+		if (canceledWrite) return;
 		feedbackEpoch++;
 		resetEditorState();
 		pendingDelete = null;
@@ -190,8 +203,10 @@
 				loading = false;
 				error = '';
 				feedbackEpoch++;
-				activeWrite = 0;
+				writePending = false;
 				awaitingRefresh = false;
+				activeWriteId = 0;
+				canceledWriteId = null;
 				pendingDelete = null;
 				actionError = '';
 				resetEditorState();
@@ -264,10 +279,25 @@
 							save={(values) => { void save(values); }} cancel={cancelEditor} />
 					{/key}
 				{/if}
+				<CompanionProjectionControls id={id} screenId={view.screen.id} screenRevision={view.revision}
+					selection={view.selection} locked={actionsLocked} />
 			{/if}
 		</section>
 	{/if}
 	{#if !loading && (error || view)}
-		<button type="button" class="btn btn-sm btn-secondary" onclick={reload}>{m.mod_host_screen_reload()}</button>
+		<button type="button" class="btn btn-sm btn-secondary" disabled={canceledWrite} onclick={reload}>{m.mod_host_screen_reload()}</button>
 	{/if}
 </details>
+
+<style>
+	details { margin: 0; }
+	summary { cursor: pointer; font-size: 14px; font-weight: 500; color: var(--text-secondary); }
+	details[open] > summary { margin-bottom: 12px; color: var(--text-primary); }
+	section { display: flex; flex-direction: column; gap: 12px; }
+	h4 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); }
+	ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+	li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-secondary); font-size: 13px; color: var(--text-primary); }
+	li > .hint { flex-basis: 100%; margin: 0; color: var(--text-secondary); }
+	p[role='alert'] { margin: 0; font-size: 13px; color: var(--color-error); }
+	details > button { align-self: flex-start; margin-top: 12px; }
+</style>

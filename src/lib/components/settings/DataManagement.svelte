@@ -162,19 +162,23 @@
 		browser.
 	</p></header>
 
-	<div class="actions">
+	<div class="cols eq">
 		<!-- Export -->
-		<SettingsSection title="Export Save" description="Download all your data as a JSON file. Includes character states, memories, conversation history, and milestones.">
-			<Button variant="secondary" onclick={handleExport} disabled={isExporting}>
-				{#snippet children()}
-					{#if isExporting}
-						Exporting...
-					{:else}
-						<Icon name="download" size={16} />
-						Download Save File
-					{/if}
-				{/snippet}
-			</Button>
+		<SettingsSection title="Export Save">
+			<p class="card-text">Download all your data as a JSON file. Includes character states, memories, conversation history, and milestones.</p>
+			<div class="dialog-info"><b>Save files</b> stay on your machine. They hold your save, memories, and conversations — not provider keys or settings.</div>
+			<div class="btn-row">
+				<Button variant="secondary" onclick={handleExport} disabled={isExporting}>
+					{#snippet children()}
+						{#if isExporting}
+							Exporting...
+						{:else}
+							<Icon name="download" size={16} />
+							Download Save File
+						{/if}
+					{/snippet}
+				</Button>
+			</div>
 			{#if exportMessage}
 				<div
 					class={exportMessage.kind === 'error' ? 'error-message' : 'success-message'}
@@ -187,19 +191,24 @@
 		</SettingsSection>
 
 		<!-- Import -->
-		<SettingsSection title="Import Save" description="Restore data from a previously exported save file.">
-
-			<input
-				type="file"
-				accept=".json"
-				onchange={handleFileSelect}
-				bind:this={fileInput}
-				class="settings-field settings-file" aria-label="Import save file"
-			/>
+		<SettingsSection title="Import Save">
+			<p class="card-text">Restore data from a previously exported save file.</p>
+			<div class="drop">
+				<span>{importFile?.name ?? 'No file selected'}</span>
+				<input
+					type="file"
+					accept=".json"
+					onchange={handleFileSelect}
+					bind:this={fileInput}
+					class="sr-only" aria-label="Import save file"
+				/>
+				<Button variant="secondary" size="sm" onclick={() => fileInput.click()}>
+					{#snippet children()}<Icon name="file" size={14} />Choose file…{/snippet}
+				</Button>
+			</div>
 
 			{#if importError}
-				<div class="error-message" transition:pop={{ duration: 200, y: 6 }}>
-					<Icon name="warning" size={16} />
+				<div class="error-message" role="alert" transition:pop={{ duration: 200, y: 6 }}>
 					{importError}
 				</div>
 			{/if}
@@ -239,28 +248,31 @@
 					</div>
 
 					<div class="import-mode">
-						<label class="mode-option">
-							<input type="radio" bind:group={importMode} value="replace" />
-							<span class="mode-label">Replace</span>
-							<span class="mode-description">Clear existing data and import</span>
-						</label>
-						<label class="mode-option">
-							<input type="radio" bind:group={importMode} value="merge" />
-							<span class="mode-label">Merge</span>
-							<span class="mode-description">Add to existing data (skip duplicates)</span>
-						</label>
+						<span class="field-label">Import mode</span>
+						<div class="mode-cards">
+							<label class="mode-option">
+								<input type="radio" bind:group={importMode} value="replace" />
+								<span class="mc-box"></span>
+								<span><b class="mode-label">Replace</b><small class="mode-description">Clear existing data and import</small></span>
+							</label>
+							<label class="mode-option">
+								<input type="radio" bind:group={importMode} value="merge" />
+								<span class="mc-box"></span>
+								<span><b class="mode-label">Merge</b><small class="mode-description">Add to existing data (skip duplicates)</small></span>
+							</label>
+						</div>
 					</div>
 
 					<div class="import-actions">
-						<Button variant="secondary" onclick={cancelImport}>
+						<Button variant="secondary" size="sm" onclick={cancelImport}>
 							{#snippet children()}Cancel{/snippet}
 						</Button>
-						<Button onclick={handleImport} disabled={isImporting}>
+						<Button size="sm" onclick={handleImport} disabled={isImporting}>
 							{#snippet children()}
 								{#if isImporting}
 									Importing...
 								{:else}
-									<Icon name="upload" size={16} />
+									<Icon name="upload" size={14} />
 									Import
 								{/if}
 							{/snippet}
@@ -269,192 +281,90 @@
 				</div>
 			{/if}
 		</SettingsSection>
+	</div>
 
-		<!-- Clear Data -->
-		<SettingsSection title="Clear All Data" description="Permanently delete everything Modora stores on this device: saves, memories, conversations, reminders, photos, custom models and animations, backgrounds, provider keys, MCP servers, and settings. This cannot be undone. An export only holds your save, memories, and conversations.">
+	<!-- Clear Data -->
+	<SettingsSection title="Clear All Data">
+		<p class="card-text clear-copy">Permanently delete everything Modora stores on this device: saves, memories, conversations, reminders, photos, custom models and animations, backgrounds, provider keys, MCP servers, and settings. <b>This cannot be undone.</b> An export only holds your save, memories, and conversations.</p>
 
-			{#if showClearConfirm}
-				<div class="confirm-message" transition:pop={{ duration: 200, y: 6 }}>
-					<Icon name="warning" size={16} />
-					Are you sure? Saves, memories, conversations, reminders, photos, custom models and animations, backgrounds, provider keys, MCP servers, and settings will all be deleted.
+		{#if showClearConfirm}
+			<div class="confirm-message" transition:pop={{ duration: 200, y: 6 }}>
+				<Icon name="warning" size={16} />
+				<div class="warn-body">
+					<div>Are you sure? Saves, memories, conversations, reminders, photos, custom models and animations, backgrounds, provider keys, MCP servers, and settings will all be deleted.</div>
+					<div class="confirm-actions">
+						<Button variant="secondary" size="sm" onclick={() => (showClearConfirm = false)}>
+							{#snippet children()}Cancel{/snippet}
+						</Button>
+						<Button variant="danger" size="sm" onclick={handleClear} disabled={isClearing}>
+							{#snippet children()}
+								{#if isClearing}
+									Clearing...
+								{:else}
+									<Icon name="trash" size={14} />
+									Yes, Delete Everything
+								{/if}
+							{/snippet}
+						</Button>
+					</div>
 				</div>
-				<div class="confirm-actions">
-					<Button variant="secondary" onclick={() => (showClearConfirm = false)}>
-						{#snippet children()}Cancel{/snippet}
-					</Button>
-					<Button variant="danger" onclick={handleClear} disabled={isClearing}>
-						{#snippet children()}
-							{#if isClearing}
-								Clearing...
-							{:else}
-								Yes, Delete Everything
-							{/if}
-						{/snippet}
-					</Button>
-				</div>
-			{:else}
+			</div>
+		{:else}
+			<div class="btn-row">
 				<Button variant="danger" onclick={handleClear}>
 					{#snippet children()}
 						<Icon name="trash" size={16} />
 						Clear All Data
 					{/snippet}
 				</Button>
-			{/if}
-		</SettingsSection>
-	</div>
+			</div>
+		{/if}
+	</SettingsSection>
 </div>
 
 <style>
-	.data-management { display: flex; flex-direction: column; gap: 28px; }
-
-	.actions { display: flex; flex-direction: column; gap: 24px; }
-
-	.error-message {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.875rem 1rem;
-		background: var(--color-error-bg);
-		border-radius: var(--radius-md);
-		color: var(--text-primary);
-		font-size: 0.875rem;
-		margin-bottom: 1rem;
-	}
-
-	.error-message :global(svg) {
-		color: var(--color-error);
-		flex-shrink: 0;
-	}
-
-	.success-message {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.875rem 1rem;
-		background: color-mix(in srgb, var(--color-success) 10%, transparent);
-		border-radius: var(--radius-md);
-		color: var(--text-primary);
-		font-size: 0.875rem;
-		margin-bottom: 1rem;
-	}
-
-	.success-message :global(svg) {
-		color: var(--color-success);
-		flex-shrink: 0;
-	}
-
-	.import-preview {
-		background: var(--bg-secondary);
-		border-radius: var(--radius-md);
-		padding: 1rem;
-		margin-bottom: 1rem;
-	}
-
-	.preview-header {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		font-weight: 600;
-		color: var(--accent-text);
-		margin-bottom: 0.75rem;
-	}
-
-	.preview-details {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		margin-bottom: 1rem;
-	}
-
-	.preview-row {
-		display: flex;
-		gap: 0.5rem;
-		font-size: 0.875rem;
-	}
-
-	.preview-row .label {
-		color: var(--text-tertiary);
-		min-width: 80px;
-	}
-
-	.preview-row .value {
-		color: var(--text-secondary);
-	}
-
-	.import-mode {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		margin-bottom: 1rem;
-	}
-
-	.mode-option {
-		display: grid;
-		grid-template-columns: auto 1fr;
-		grid-template-rows: auto auto;
-		gap: 0.25rem 0.75rem;
-		cursor: pointer;
-		padding: 0.75rem;
-		border: 1px solid var(--border-light);
-		background: var(--bg-primary);
-		border-radius: var(--radius-md);
-		transition: background 0.15s ease, border-color 0.15s ease;
-	}
-
-	.mode-option:hover {
-		background: color-mix(in srgb, var(--bg-primary), var(--text-primary) 4%);
-	}
-
-	.mode-option:has(input:checked) {
-		background: var(--control-selected);
-		border-color: transparent;
-	}
-
-	.mode-option input {
-		grid-row: span 2;
-		margin: 0;
-		margin-top: 0.25rem;
-		accent-color: var(--accent);
-	}
-
-	.mode-label {
-		font-weight: 500;
-		color: var(--text-primary);
-	}
-
-	.mode-description {
-		font-size: 0.8rem;
-		color: var(--text-tertiary);
-	}
-
-	.import-actions {
-		flex-wrap: wrap;
-		display: flex;
-		gap: 0.75rem;
-		justify-content: flex-end;
-	}
-
-	.confirm-message {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.875rem 1rem;
-		background: color-mix(in srgb, var(--color-warning) 12%, transparent);
-		border-radius: var(--radius-md);
-		color: var(--text-primary);
-		font-size: 0.875rem;
-		margin-bottom: 1rem;
-	}
-
-	.confirm-message :global(svg) {
-		color: var(--color-warning);
-		flex-shrink: 0;
-	}
-
-	.confirm-actions {
-		flex-wrap: wrap;
-		display: flex;
-		gap: 0.75rem;
-	}
-
+	.data-management { display: flex; flex-direction: column; gap: 30px; }
+	.cols { display: grid; gap: 30px; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 28px; }
+	.data-management :global(.settings-group) { display: flex; flex-direction: column; gap: 16px; }
+	:global(.settings-layout) .data-management .page-header p { margin: 8px 0 0; font-size: 13.5px; }
+	.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+	.card-text { margin: 0; color: var(--ink-2); font: 400 13px/1.55 var(--font-ui); }
+	.card-text b { color: var(--ink); }
+	.dialog-info { border: 1px solid var(--in-edge); background: var(--l3); padding: 11px 12px; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+	.dialog-info b { color: var(--ink); }
+	.btn-row, .import-actions, .confirm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 3px 3px 0; }
+	.error-message { color: var(--error-text); font-size: 12.5px; line-height: 1.45; }
+	.success-message { display: flex; align-items: center; gap: 10px; padding: 9px 12px 9px 14px; background: var(--l2); border: 1px solid var(--edge); box-shadow: var(--sh-btn); color: var(--ink-2); font-size: 12.5px; }
+	.success-message :global(svg) { color: var(--signal-text); flex-shrink: 0; }
+	.drop { border: 1px dashed var(--in-edge); padding: 16px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12.5px; color: var(--ink-3); font-family: var(--font-display); }
+	.import-preview { display: flex; flex-direction: column; gap: 12px; padding: 12px; background: var(--l3); border: 1px solid var(--in-edge); box-shadow: var(--sh-seg); }
+	.preview-header { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink); }
+	.preview-details { display: grid; grid-template-columns: auto 1fr; gap: 9px 18px; font-size: 13px; margin: 0; }
+	.preview-row { display: contents; }
+	.preview-row .label { color: var(--ink-3); font: 700 10px/1.4 var(--font-display); letter-spacing: .14em; text-transform: uppercase; padding-top: 2px; }
+	.preview-row .value { color: var(--ink); min-width: 0; }
+	.import-mode { display: flex; flex-direction: column; gap: 7px; }
+	.field-label { color: var(--ink-3); font: 700 10px/1.3 var(--font-display); letter-spacing: .15em; text-transform: uppercase; }
+	.mode-cards { display: flex; flex-direction: column; gap: 8px; }
+	.mode-option { position: relative; display: flex; align-items: flex-start; gap: 9px; padding: 9px 10px; background: var(--l2); border: 1px solid var(--in-edge); cursor: pointer; font-size: 12.5px; color: var(--ink-2); }
+	.mode-option:has(input:focus-visible) { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+	.mode-option input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+	.mc-box { width: 16px; height: 16px; border: 1px solid var(--in-edge); background: var(--l3); flex: none; margin-top: 1px; position: relative; }
+	.mode-option input:checked + .mc-box { background: var(--signal); border-color: var(--act-edge); }
+	.mode-option input:checked + .mc-box::after { content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px; border-right: 2px solid var(--on-signal); border-bottom: 2px solid var(--on-signal); transform: rotate(45deg); }
+	.mode-label { display: block; color: var(--ink); font-weight: 600; }
+	.mode-description { display: block; margin-top: 1px; font-size: 11.5px; color: var(--ink-3); line-height: 1.4; }
+	.confirm-message { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; background: var(--error-surface); border: 1px solid var(--danger); color: var(--error-text); font-size: 13px; line-height: 1.5; }
+	.confirm-message :global(svg) { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+	.warn-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+	.clear-copy { max-width: 760px; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.data-page .data-management .btn) { font-size: 12.5px; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.data-page .data-management .btn-sm) { height: 30px; min-height: 30px; padding: 0 10px; font-size: 11.5px; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.data-page .data-management .btn:not(.btn-sm)) { height: 36px; min-height: 36px; padding: 0 14px; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.data-page .data-management .btn-secondary) { background: var(--l3); color: var(--ink); font-weight: 600; }
+	:global(html:has(.app, .overlay-app) .settings-layout .z-settings-detail.data-page .data-management .btn-secondary:hover:not(:disabled)) { background: var(--l4); }
+	@media (max-width: 1039px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+	:global(.data-management .cols > .settings-section:nth-child(1) > header h3::before) { content: "01"; }
+	:global(.data-management .cols > .settings-section:nth-child(2) > header h3::before) { content: "02"; }
+	:global(.data-management > .settings-section > header h3::before) { content: "03"; }
 </style>

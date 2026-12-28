@@ -6,21 +6,18 @@ import {
 	setChatDisplayMode,
 	setSidebarPosition
 } from './display-store-logic.ts';
-import {
-	DEFAULT_CHAT_DISPLAY_MODE,
-	DEFAULT_SIDEBAR_POSITION
-} from './display-types.ts';
+import { DEFAULT_SIDEBAR_POSITION } from './display-types.ts';
 
 test('setChatDisplayMode updates mode and preserves sidebar position', () => {
 	const current = {
-		chatDisplayMode: DEFAULT_CHAT_DISPLAY_MODE,
+		chatDisplayMode: 'bubble' as const,
 		sidebarPosition: DEFAULT_SIDEBAR_POSITION
 	};
 	const next = setChatDisplayMode(current, 'sidebar');
 	assert.equal(next.chatDisplayMode, 'sidebar');
 	assert.equal(next.sidebarPosition, current.sidebarPosition);
 	// Original snapshot must not be mutated
-	assert.equal(current.chatDisplayMode, DEFAULT_CHAT_DISPLAY_MODE);
+	assert.equal(current.chatDisplayMode, 'bubble');
 });
 
 test('setSidebarPosition updates position and preserves chat display mode', () => {
@@ -34,8 +31,8 @@ test('setSidebarPosition updates position and preserves chat display mode', () =
 	assert.equal(current.sidebarPosition, 'right');
 });
 
-test('resetChatDisplay returns default mode and position', () => {
+test('legacy resetChatDisplay returns immersive mode and right dock', () => {
 	const next = resetChatDisplay();
-	assert.equal(next.chatDisplayMode, DEFAULT_CHAT_DISPLAY_MODE);
+	assert.equal(next.chatDisplayMode, 'bubble');
 	assert.equal(next.sidebarPosition, DEFAULT_SIDEBAR_POSITION);
 });

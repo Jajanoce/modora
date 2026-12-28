@@ -1,21 +1,25 @@
 use super::{
+    companion::{self, AppliedBaseline, AppliedSnapshot, CompanionPending, CompanionWarning, PendingApply, PendingCompanionChoice, RoleValue, SnapshotOwner, SnapshotSource},
     import::{self, Candidate},
-    manifest::{self, Manifest, ModKind, ProcessManifest, Setting},
+    manifest::{self, CompanionRole, Manifest, ModKind, ProcessManifest, Setting, UiSpec},
     process::runtime::ProcessView,
     records::{self, RecordsDocument},
     screen::{Action, Screen},
-    store::{RecordsLoad, Store},
+    store::{AppliedSnapshotState, RecordsLoad, Store},
     trust::{self, Approval, ApprovalKind, Pin, Provenance},
 };
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const ACTION_UNDECLARED: &str = "E_ACTION_UNDECLARED";
+const CAPABILITY: &str = "E_CAPABILITY";
 const CONFLICT: &str = "E_CONFLICT";
 const DATA_INCOMPATIBLE: &str = "E_DATA_INCOMPATIBLE";
 const DIGEST: &str = "E_DIGEST";
@@ -23,9 +27,15 @@ const NOT_FOUND: &str = "E_NOT_FOUND";
 const NOT_ACTIVE: &str = "E_NOT_ACTIVE";
 const NOT_PROCESS: &str = "E_NOT_PROCESS";
 const NOT_SCREEN: &str = "E_NOT_SCREEN";
+const RECORD_FIELD: &str = "E_RECORD_FIELD";
+const RECORD_MISSING: &str = "E_RECORD_MISSING";
+const RECORD_REQUIRED: &str = "E_RECORD_REQUIRED";
+const RECORD_SELECTION: &str = "E_RECORD_SELECTION";
+const RECORD_VALUE: &str = "E_RECORD_VALUE";
 const REVISION: &str = "E_REVISION";
 const SCHEMA: &str = "E_SCHEMA";
 const STORAGE: &str = "E_STORAGE";
+const UNCERTAIN: &str = "E_UNCERTAIN";
 const UNAUTHORIZED: &str = "E_UNAUTHORIZED";
 const SAFE_MODE: &str = "E_SAFE_MODE";
 const TRUST: &str = "E_TRUST";
@@ -36,6 +46,10 @@ const DEFAULT_MODE: &str = "observe";
 pub(super) const LOCAL_SOURCE: &str = "local-import";
 const CURATED_SOURCE: &str = "curated";
 const SAFE_MODE_AFTER_UNCLEAN_STARTS: u32 = 2;
+/// Per-window outstanding handshake attempts; live attempts are never displaced.
+const DOCUMENT_CHALLENGE_LIMIT: usize = 4;
+/// A challenge is live while `now < expires_at`; at the boundary it is expired.
+const DOCUMENT_CHALLENGE_TTL: Duration = Duration::from_secs(10);
 
 /// Read-only host projection. `revision` moves only on committed transitions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,11 +83,16 @@ pub(crate) struct ModView {
     /// Runtime-only projection; absent for v1 mods.
     #[serde(skip_serializing_if = "Option::is_none", skip_deserializing)]
     pub(crate) process: Option<ProcessView>,
+    /// Declared v5 `ui/` entry; omitted for v1-v4 and for mods without a ui
+    /// bundle, matching the existing optional projection fields. A v5 package
+    /// always carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ui_entry: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct State {
+pub(super) struct State {
     #[serde(default)]
     revision: u64,
     #[serde(default)]
@@ -83,6 +102,16 @@ struct State {
     /// Revoked exact-byte digests per mod; revoking again must never forget one.
     #[serde(default)]
     revocations: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl State {
+    /// Exact id+version digest of a committed active screens package, for the
+    /// store-level read API; runtime-only gates are applied by `Host`.
+    pub(super) fn active_screens_digest(&self, id: &str, version: &str) -> Option<&str> {
+        let installed = self.mods.get(id)?;
+        (installed.active && installed.kind == ModKind::Screens && installed.version == version)
+            .then_some(installed.digest.as_str())
+    }
 }
 
 fn is_contribution_kind(kind: &ModKind) -> bool {
@@ -106,6 +135,14 @@ struct Installed {
     schema: BTreeMap<String, Setting>,
     settings: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_entry: Option<String>,
+    /// Validated v5 `ui/` declaration carried with the committed record so the
+    /// read-only protocol can resolve the active bundle without hashing or
+    /// touching the filesystem under the host lock. Startup, import and
+    /// rollback re-verify the full stored bundle against this declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_spec: Option<UiSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<Prior>,
 }
 
@@ -122,6 +159,10 @@ struct Prior {
     bubble: Option<Bubble>,
     schema: BTreeMap<String, Setting>,
     settings: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_spec: Option<UiSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -142,6 +183,8 @@ impl Prior {
             bubble: installed.bubble.clone(),
             schema: installed.schema.clone(),
             settings: installed.settings.clone(),
+            ui_entry: installed.ui_entry.clone(),
+            ui_spec: installed.ui_spec.clone(),
         }
     }
 }
@@ -208,6 +251,309 @@ pub(crate) struct RecordWrite {
     pub(super) revision: u64,
 }
 
+/// Outcome of revalidating the persisted applied snapshot at startup.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RestoreOutcome {
+    Base,
+    BaseWithWarning(&'static str),
+    Restored(AppliedSnapshot),
+}
+
+/// Effective companion read sampled under the caller's serialized host lock.
+pub(super) struct CompanionRead {
+    pub(super) revision: u64,
+    pub(super) applied: Option<AppliedSnapshot>,
+    pub(super) warning: Option<CompanionWarning>,
+    pub(super) pending: Option<CompanionPending>,
+}
+
+/// Distinct logical turn windows; T7-3b derives this from authenticated callers,
+/// never from serialized user input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnWindow {
+    Main,
+    Overlay,
+}
+
+/// Host-issued per-Host non-reusable turn token; T7-3b binds lifetime to the
+/// trusted webview lifecycle (tokens alone do not fence reload or late start).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TurnToken(u64);
+
+impl TurnToken {
+    pub(super) fn encode(self) -> String {
+        self.0.to_string()
+    }
+
+    pub(super) fn decode(encoded: &str) -> Option<Self> {
+        if encoded.is_empty()
+            || encoded.len() > 20
+            || encoded.starts_with('0')
+            || !encoded.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        encoded.parse::<u64>().ok().map(Self)
+    }
+}
+
+/// Per-window document generation; refreshed on every page lifecycle transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DocumentGeneration(u64);
+
+/// Fresh per-document credential issued for trusted local window completion.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DocumentReady {
+    pub(super) generation: DocumentGeneration,
+    pub(super) credential: String,
+}
+
+impl std::fmt::Debug for DocumentReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentReady")
+            .field("generation", &self.generation)
+            .field("credential", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Host-issued handshake challenge; sequence is decimal string metadata only.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DocumentChallenge {
+    pub(super) sequence: String,
+    pub(super) proof: String,
+}
+
+impl std::fmt::Debug for DocumentChallenge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentChallenge")
+            .field("sequence", &self.sequence)
+            .field("proof", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Result of ending a turn token; A2 consumes last-active boundary readiness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TurnEndOutcome {
+    NoOp,
+    StillActive,
+    LastActiveEnded,
+}
+
+impl TurnEndOutcome {
+    #[allow(dead_code)] // T7-3a2 consumes boundary readiness.
+    pub(super) fn last_active_ended(self) -> bool {
+        matches!(self, Self::LastActiveEnded)
+    }
+}
+
+impl TurnWindow {
+    fn slot(self) -> usize {
+        match self {
+            Self::Main => 0,
+            Self::Overlay => 1,
+        }
+    }
+}
+
+struct PendingDocumentChallenge {
+    sequence: u64,
+    proof: String,
+    expires_at: Instant,
+}
+
+#[derive(Default)]
+struct WindowTurnState {
+    generation: u64,
+    pending_finish: Option<u64>,
+    credential: Option<String>,
+    turn: Option<TurnToken>,
+    next_challenge_sequence: u64,
+    confirmed_sequence: u64,
+    challenges: Vec<PendingDocumentChallenge>,
+}
+
+#[derive(Default)]
+struct TurnRegistry {
+    next_token: u64,
+    next_generation: u64,
+    documents_closed: bool,
+    windows: [WindowTurnState; 2],
+}
+
+impl TurnRegistry {
+    fn is_active(&self) -> bool {
+        self.windows.iter().any(|window| window.turn.is_some())
+    }
+
+    fn start(&mut self, window: TurnWindow) -> Result<TurnToken, &'static str> {
+        let next = self.next_token.checked_add(1).ok_or(STORAGE)?;
+        let token = TurnToken(next);
+        self.next_token = next;
+        self.windows[window.slot()].turn = Some(token);
+        Ok(token)
+    }
+
+    fn end(&mut self, window: TurnWindow, token: TurnToken) -> TurnEndOutcome {
+        let state = &mut self.windows[window.slot()];
+        if state.turn != Some(token) {
+            return TurnEndOutcome::NoOp;
+        }
+        state.turn = None;
+        if self.is_active() {
+            TurnEndOutcome::StillActive
+        } else {
+            TurnEndOutcome::LastActiveEnded
+        }
+    }
+
+    fn start_document(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
+        let next = self.next_generation.checked_add(1).ok_or(STORAGE)?;
+        self.next_generation = next;
+        let state = &mut self.windows[window.slot()];
+        state.generation = next;
+        state.pending_finish = Some(next);
+        state.credential = None;
+        state.turn = None;
+        state.challenges.clear();
+        Ok(DocumentGeneration(next))
+    }
+
+    fn is_outstanding(&self, window: TurnWindow, ticket: DocumentGeneration) -> bool {
+        let state = &self.windows[window.slot()];
+        state.generation == ticket.0 && state.pending_finish == Some(ticket.0)
+    }
+
+    fn take_finish(&mut self, window: TurnWindow, ticket: DocumentGeneration) -> Result<(), &'static str> {
+        if !self.is_outstanding(window, ticket) { return Err(UNAUTHORIZED); }
+        self.windows[window.slot()].pending_finish = None;
+        Ok(())
+    }
+
+    fn invalidate_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
+        let next = self.next_generation.checked_add(1);
+        let state = &mut self.windows[window.slot()];
+        state.pending_finish = None;
+        state.credential = None;
+        state.turn = None;
+        state.challenges.clear();
+        match next {
+            Some(next) => { self.next_generation = next; state.generation = next; Ok(()) }
+            None => Err(STORAGE),
+        }
+    }
+
+    fn issue_challenge(&mut self, window: TurnWindow, now: Instant) -> Result<DocumentChallenge, &'static str> {
+        if self.documents_closed { return Err(UNAUTHORIZED); }
+        let state = &mut self.windows[window.slot()];
+        state.challenges.retain(|challenge| now < challenge.expires_at);
+        if state.challenges.len() >= DOCUMENT_CHALLENGE_LIMIT { return Err(UNAUTHORIZED); }
+        let sequence = state.next_challenge_sequence.checked_add(1).ok_or(STORAGE)?;
+        let proof = fresh_document_proof()?;
+        let expires_at = now.checked_add(DOCUMENT_CHALLENGE_TTL).ok_or(STORAGE)?;
+        state.next_challenge_sequence = sequence;
+        state.challenges.push(PendingDocumentChallenge { sequence, proof: proof.clone(), expires_at });
+        Ok(DocumentChallenge { sequence: sequence.to_string(), proof })
+    }
+
+    fn confirm_challenge(&mut self, window: TurnWindow, proof: &str, now: Instant) -> Result<DocumentReady, &'static str> {
+        if self.documents_closed || proof.len() != 32 { return Err(UNAUTHORIZED); }
+        let slot = window.slot();
+        let sequence = {
+            let state = &self.windows[slot];
+            let challenge = state.challenges.iter().find(|challenge| challenge.proof == proof).ok_or(UNAUTHORIZED)?;
+            if now >= challenge.expires_at || challenge.sequence <= state.confirmed_sequence { return Err(UNAUTHORIZED); }
+            challenge.sequence
+        };
+        let next = self.next_generation.checked_add(1).ok_or(STORAGE)?;
+        let credential = fresh_document_credential()?;
+        self.next_generation = next;
+        let state = &mut self.windows[slot];
+        state.generation = next;
+        state.pending_finish = None;
+        state.credential = Some(credential.clone());
+        state.turn = None;
+        state.confirmed_sequence = sequence;
+        state.challenges.retain(|challenge| challenge.sequence > sequence);
+        Ok(DocumentReady { generation: DocumentGeneration(next), credential })
+    }
+
+    fn set_credential(&mut self, window: TurnWindow, credential: String) {
+        self.windows[window.slot()].credential = Some(credential);
+    }
+
+    fn credential(&self, window: TurnWindow) -> Option<&str> {
+        self.windows[window.slot()].credential.as_deref()
+    }
+
+    fn generation(&self, window: TurnWindow) -> DocumentGeneration {
+        DocumentGeneration(self.windows[window.slot()].generation)
+    }
+
+    fn clear_all(&mut self) {
+        for window in &mut self.windows {
+            window.pending_finish = None;
+            window.credential = None;
+            window.turn = None;
+            window.challenges.clear();
+        }
+        self.documents_closed = true;
+    }
+}
+
+fn read_credential_bytes(mut source: impl std::io::Read, bytes: &mut [u8]) -> Result<(), &'static str> {
+    source.read_exact(bytes).map_err(|_| STORAGE)
+}
+
+fn random_hex_16() -> Result<String, &'static str> {
+    let mut bytes = [0u8; 16];
+    #[cfg(unix)]
+    {
+        let mut source = std::fs::File::open("/dev/urandom").map_err(|_| STORAGE)?;
+        read_credential_bytes(&mut source, &mut bytes)?;
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: `bytes` is a valid writable buffer for `bytes.len()` bytes; null algorithm with
+        // BCRYPT_USE_SYSTEM_PREFERRED_RNG asks Windows for the system CSPRNG.
+        let status = unsafe {
+            bcrypt::BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                bcrypt::BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(STORAGE);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        return Err(STORAGE);
+    }
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn fresh_document_credential() -> Result<String, &'static str> {
+    random_hex_16()
+}
+
+fn fresh_document_proof() -> Result<String, &'static str> {
+    random_hex_16()
+}
+
+#[cfg(windows)]
+mod bcrypt {
+    use std::ffi::c_void;
+    pub(super) const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    #[link(name = "bcrypt")]
+    extern "system" {
+        pub(super) fn BCryptGenRandom(algorithm: *mut c_void, buffer: *mut u8, length: u32, flags: u32) -> i32;
+    }
+}
+
 /// Single-writer lifecycle owner over committed host storage.
 pub(super) struct Host {
     store: Store,
@@ -216,6 +562,11 @@ pub(super) struct Host {
     safe_mode: bool,
     writable: bool,
     disabled: BTreeMap<String, &'static str>,
+    pending_choice: Option<PendingCompanionChoice>,
+    /// Non-persisted stale restore notice anchored to the effective revision
+    /// observed when the rejected snapshot was cleared.
+    stale_snapshot_revision: Cell<Option<u64>>,
+    turns: TurnRegistry,
     #[cfg(test)]
     clean_on_drop: bool,
 }
@@ -249,15 +600,208 @@ impl Host {
             safe_mode,
             writable: true,
             disabled: BTreeMap::new(),
+            pending_choice: None,
+            stale_snapshot_revision: Cell::new(None),
+            turns: TurnRegistry::default(),
             #[cfg(test)]
             clean_on_drop: true,
         };
+        // Safe mode must not resurrect a stale projection: clear it before any
+        // claim reconciliation or run marker; a removal failure fails closed,
+        // while an auxiliary counter bump failure must not block safe mode.
+        if safe_mode {
+            host.store.clear_applied_snapshot_best_effort()?;
+        }
         host.disabled = host.verify_installed();
         host.reconcile_exclusive_claims()?;
         // Only a fully opened host records a run in progress. Open failures stay
         // nonfatal to Core and do not manufacture an unclean-start count.
         host.store.begin_run(unclean_starts)?;
         Ok(host)
+    }
+
+    /// Temporary internal turn API for T7-3a1; T7-3b maps authenticated
+    /// caller windows and trusted webview lifecycle onto it. No boundary
+    /// commit, discard or drain happens here.
+    #[allow(dead_code)] // T7-3b wires the trusted-window turn signal.
+    pub(super) fn start_turn(&mut self, window: TurnWindow) -> Result<TurnToken, &'static str> {
+        self.turns.start(window)
+    }
+
+    #[allow(dead_code)] // T7-3b wires the trusted-window turn signal.
+    pub(super) fn end_turn(&mut self, window: TurnWindow, token: TurnToken) -> Result<TurnEndOutcome, &'static str> {
+        let outcome = self.turns.end(window, token);
+        if outcome == TurnEndOutcome::LastActiveEnded {
+            self.commit_pending_at_boundary()?;
+        }
+        Ok(outcome)
+    }
+
+    pub(super) fn turn_active(&self) -> bool {
+        self.turns.is_active()
+    }
+
+    fn cancel_pending_if_turns_idle(&mut self) {
+        if !self.turns.is_active() {
+            self.pending_choice = None;
+        }
+    }
+
+    pub(super) fn start_document(&mut self, window: TurnWindow) -> Result<DocumentGeneration, &'static str> {
+        let ticket = self.turns.start_document(window)?;
+        self.cancel_pending_if_turns_idle();
+        Ok(ticket)
+    }
+
+    pub(super) fn finish_document(&mut self, window: TurnWindow, ticket: DocumentGeneration, trusted: bool) -> Result<DocumentReady, &'static str> {
+        if !self.turns.is_outstanding(window, ticket) { return Err(UNAUTHORIZED); }
+        if !trusted { self.invalidate_document(window)?; return Err(UNAUTHORIZED); }
+        self.turns.take_finish(window, ticket)?;
+        let credential = fresh_document_credential()?;
+        self.turns.set_credential(window, credential.clone());
+        Ok(DocumentReady { generation: ticket, credential })
+    }
+
+    fn invalidate_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
+        self.turns.invalidate_document(window)?;
+        self.cancel_pending_if_turns_idle();
+        Ok(())
+    }
+
+    pub(super) fn fail_document(&mut self, window: TurnWindow, generation: DocumentGeneration) -> Result<bool, &'static str> {
+        if self.turns.generation(window) != generation { return Ok(false); }
+        self.invalidate_document(window)?;
+        Ok(true)
+    }
+
+    pub(super) fn destroy_document(&mut self, window: TurnWindow) -> Result<(), &'static str> {
+        self.invalidate_document(window)
+    }
+
+    pub(super) fn challenge_document(&mut self, window: TurnWindow, now: Instant) -> Result<DocumentChallenge, &'static str> {
+        self.turns.issue_challenge(window, now)
+    }
+
+    pub(super) fn confirm_document(&mut self, window: TurnWindow, proof: &str, now: Instant) -> Result<DocumentReady, &'static str> {
+        let ready = self.turns.confirm_challenge(window, proof, now)?;
+        self.cancel_pending_if_turns_idle();
+        Ok(ready)
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_challenge_sequence(&mut self, window: TurnWindow, sequence: u64) {
+        self.turns.windows[window.slot()].next_challenge_sequence = sequence;
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_next_generation(&mut self, generation: u64) {
+        self.turns.next_generation = generation;
+    }
+
+    pub(super) fn start_turn_authenticated(&mut self, window: TurnWindow, credential: &str) -> Result<TurnToken, &'static str> {
+        if self.turns.credential(window) != Some(credential) {
+            return Err(UNAUTHORIZED);
+        }
+        self.turns.start(window)
+    }
+
+    pub(super) fn end_turn_authenticated(&mut self, window: TurnWindow, credential: &str, token: &str) -> Result<(), &'static str> {
+        if self.turns.credential(window) != Some(credential) {
+            return Err(UNAUTHORIZED);
+        }
+        let token = TurnToken::decode(token).ok_or(UNAUTHORIZED)?;
+        self.end_turn(window, token)?;
+        Ok(())
+    }
+
+    pub(super) fn abandon_all_documents(&mut self) {
+        self.turns.clear_all();
+        self.pending_choice = None;
+    }
+
+    /// Internal pending-choice read seam; pending lives in host memory only.
+    pub(super) fn pending_companion_choice(&self) -> Option<&PendingCompanionChoice> {
+        self.pending_choice.as_ref()
+    }
+
+    /// Explicit internal cancel: drops the pending choice, never the snapshot.
+    #[allow(dead_code)] // T7-3a2/UI wiring consumes cancel.
+    pub(super) fn cancel_pending_companion_choice(&mut self) -> bool {
+        self.pending_choice.take().is_some()
+    }
+
+    /// Drains the newest pending choice once on the last active turn end.
+    fn commit_pending_at_boundary(&mut self) -> Result<(), &'static str> {
+        match self.pending_choice.take() {
+            None => Ok(()),
+            Some(PendingCompanionChoice::Apply(pending)) => self.commit_pending_apply(pending),
+            Some(PendingCompanionChoice::Clear) => {
+                if self.safe_mode { return Ok(()); }
+                self.clear_companion_snapshot()
+            }
+        }
+    }
+
+    /// Revalidates the queued Apply against the exact queued baseline, submitted
+    /// takeover fence and current grant/document/package state; any mismatch is
+    /// silently discarded and only the exact queued snapshot may be written.
+    fn commit_pending_apply(&mut self, pending: PendingApply) -> Result<(), &'static str> {
+        if self.safe_mode { return Ok(()); }
+        let previous = self.store.load_applied_snapshot();
+        let baseline_matches = match (&pending.baseline, &previous) {
+            (AppliedBaseline::Absent, AppliedSnapshotState::Absent) => true,
+            (AppliedBaseline::Valid { owner, applied_revision }, AppliedSnapshotState::Valid(current)) =>
+                &current.owner.id == owner && current.applied_revision == *applied_revision,
+            _ => false,
+        };
+        if !baseline_matches { return Ok(()); }
+        let id = pending.snapshot.owner.id.as_str();
+        if self.companion_owner_gate(&previous, id, pending.takeover).is_err() { return Ok(()); }
+        if !pending.takeover && (pending.expected_owner.is_some() || pending.expected_applied_revision.is_some()) { return Ok(()); }
+        if pending.takeover && !companion_takeover_matches(&previous, pending.expected_owner.as_deref(), pending.expected_applied_revision) { return Ok(()); }
+        let screens = match self.installed_companion_manifest(id, &pending.snapshot.source.screen) { Ok(screens) => screens, Err(_) => return Ok(()) };
+        let Some(installed) = self.state.mods.get(id) else { return Ok(()); };
+        if pending.snapshot.owner.digest != installed.digest
+            || !same_capabilities(&pending.snapshot.owner.capabilities, &installed.capabilities)
+            || pending.snapshot.owner.provenance != installed.provenance.approval
+        {
+            return Ok(());
+        }
+        let document = match self.record_document(id, &screens.screen) { Ok(document) => document, Err(_) => return Ok(()) };
+        if document.revision != pending.snapshot.source.revision { return Ok(()); }
+        let Some(record) = document.records.iter().find(|record| record.id == pending.snapshot.source.record) else { return Ok(()); };
+        if document.selection.as_deref() != Some(pending.snapshot.source.record.as_str()) { return Ok(()); }
+        if validate_record(&screens.screen, &record.values).is_err() { return Ok(()); }
+        let rebuilt = match build_companion_snapshot(id, installed, &screens, &pending.snapshot.source.record, document.revision, &record.values) { Ok(snapshot) => snapshot, Err(_) => return Ok(()) };
+        if rebuilt != pending.snapshot { return Ok(()); }
+        match self.store.write_applied_snapshot(&pending.snapshot) {
+            Ok(()) => { self.stale_snapshot_revision.set(None); Ok(()) }
+            Err(error) => {
+                let after = self.store.load_applied_snapshot();
+                Err(companion_apply_error(&previous, error, after))
+            }
+        }
+    }
+
+    /// Owner-scoped pending invalidation for `id`; `include_clear` also drops an
+    /// owner-agnostic pending Clear.
+    fn invalidate_pending_companion_choice(&mut self, id: &str, include_clear: bool) {
+        let clear = match &self.pending_choice {
+            Some(PendingCompanionChoice::Apply(pending)) => pending.snapshot.owner.id == id,
+            Some(PendingCompanionChoice::Clear) => include_clear,
+            None => false,
+        };
+        if clear { self.pending_choice = None; }
+    }
+
+    fn invalidate_pending_companion_choice_if_changed(&mut self, id: &str, digest: &str, capabilities: &[String]) {
+        if self.state.mods.get(id).is_none_or(|after| after.digest != digest || !same_capabilities(&after.capabilities, capabilities)) {
+            self.invalidate_pending_companion_choice(id, true);
+        }
+    }
+
+    fn invalidate_pending_if_visible(&mut self, id: &str, previous_revision: u64, include_clear: bool, visible: impl FnOnce(&State) -> bool) {
+        if self.state.revision == previous_revision + 1 && visible(&self.state) { self.invalidate_pending_companion_choice(id, include_clear); }
     }
 
     /// A persisted activation on an unusable mod is not an effective claim, but
@@ -306,11 +850,29 @@ impl Host {
                         Err(error) => Some(error),
                         // A tampered record kind must not change what can run.
                         Ok(parsed) if parsed.kind() != installed.kind => Some(SCHEMA),
-                        Ok(parsed) => parsed.process().and_then(|process| {
-                            self.store
-                                .verify_process_entry(id, &installed.version, process)
+                        Ok(parsed)
+                            if parsed.ui() != installed.ui_spec.as_ref()
+                                || parsed.ui().map(|ui| ui.entry.as_str())
+                                    != installed.ui_entry.as_deref() =>
+                        {
+                            Some(SCHEMA)
+                        }
+                        Ok(parsed) => {
+                            if let Some(ui) = parsed.ui() {
+                                import::verify_ui_bundle(
+                                    &self.store.package_dir(id, &installed.version),
+                                    ui,
+                                )
+                                .map(|_| ())
                                 .err()
-                        }),
+                            } else {
+                                parsed.process().and_then(|process| {
+                                    self.store
+                                        .verify_process_entry(id, &installed.version, process)
+                                        .err()
+                                })
+                            }
+                        }
                     },
                     Err(_) => Some(STORAGE),
                 }
@@ -330,6 +892,38 @@ impl Host {
             .get(id)
             .map(|installed| installed.kind)
             .ok_or(NOT_FOUND)
+    }
+
+    /// Resolves one installed active v5 screens version to its validated ui
+    /// declaration and package `ui/` root without touching the filesystem.
+    /// "Active" is the same claimed activation the screen and process gates
+    /// use: `Installed.active` and not in the disabled map, and safe mode
+    /// suspends it. Full-bundle verification belongs to import, startup
+    /// (`verify_installed`) and rollback; the protocol verifies each requested
+    /// file's length and sha256 at serve time outside the host lock, and opens
+    /// the root with O_NOFOLLOW plus every path component with
+    /// `openat(O_NOFOLLOW)`.
+    pub(super) fn active_ui_bundle(
+        &self,
+        id: &str,
+        version: &str,
+    ) -> Result<Option<(PathBuf, manifest::UiSpec)>, &'static str> {
+        if self.safe_mode {
+            return Ok(None);
+        }
+        let Some(installed) = self.state.mods.get(id) else {
+            return Ok(None);
+        };
+        if installed.kind != ModKind::Screens
+            || installed.version != version
+            || !self.claimed_active(id, installed)
+        {
+            return Ok(None);
+        }
+        let Some(spec) = installed.ui_spec.clone() else {
+            return Ok(None);
+        };
+        Ok(Some((self.store.package_dir(id, version).join("ui"), spec)))
     }
 
     pub(super) fn get_snapshot(&self) -> Snapshot {
@@ -445,6 +1039,10 @@ impl Host {
     /// kind — while an unknown id, an inactive or disabled mod and an undeclared
     /// screen id are the same non-disclosing answer.
     fn installed_screen(&self, id: &str, screen_id: Option<&str>) -> Result<Screen, &'static str> {
+        self.installed_screens(id, screen_id).map(|screens| screens.screen)
+    }
+
+    fn installed_screens(&self, id: &str, screen_id: Option<&str>) -> Result<manifest::ScreensManifest, &'static str> {
         // Safe mode is inspecting, not serving mod data: every record accessor,
         // read or write, refuses before a byte is read. It is host-wide state
         // and already public in the projection, so answering it before the id
@@ -474,10 +1072,22 @@ impl Host {
             manifest::ParsedManifest::Screens(screens)
                 if screen_id.is_none_or(|declared| screens.screen.id() == declared) =>
             {
-                Ok(screens.screen)
+                Ok(screens)
             }
             _ => Err(NOT_FOUND),
         }
+    }
+
+    /// Same order/errors as `installed_screen`, plus the exact v4 capability pair and grant.
+    fn installed_companion_manifest(&self, id: &str, screen_id: &str) -> Result<manifest::ScreensManifest, &'static str> {
+        let screens = self.installed_screens(id, Some(screen_id))?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        let both = screens.capabilities.len() == 2
+            && screens.capabilities.iter().any(|cap| cap == "ui.screens")
+            && screens.capabilities.iter().any(|cap| cap == "companion.profile");
+        if !both || screens.capabilities != installed.capabilities { return Err(CAPABILITY); }
+        self.check_grant(id, &installed.digest, installed.provenance.approval)?;
+        Ok(screens)
     }
 
     /// One `installed_screen` validation for both the declaration and its stored
@@ -676,6 +1286,189 @@ impl Host {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn apply_companion_snapshot(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str) -> Result<(), &'static str> {
+        self.apply_companion_snapshot_with_takeover(id, screen_id, expected_revision, record_id, false, None, None)
+    }
+
+    /// Persists one applied snapshot from the selected record of a validated v4
+    /// package; refusals leave snapshot, records, revisions and settings untouched.
+    pub(super) fn apply_companion_snapshot_with_takeover(&mut self, id: &str, screen_id: &str, expected_revision: u64, record_id: &str, takeover: bool, expected_owner: Option<&str>, expected_applied_revision: Option<u64>) -> Result<(), &'static str> {
+        let screens = self.installed_companion_manifest(id, screen_id)?;
+        let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?.clone();
+        let document = self.record_document(id, &screens.screen)?;
+        if document.revision != expected_revision { return Err(REVISION); }
+        let record = document.records.iter().find(|record| record.id == record_id).ok_or(RECORD_MISSING)?;
+        if document.selection.as_deref() != Some(record_id) { return Err(RECORD_SELECTION); }
+        validate_record(&screens.screen, &record.values)?;
+        let snapshot = build_companion_snapshot(id, &installed, &screens, record_id, document.revision, &record.values)?;
+        let previous = self.store.load_applied_snapshot();
+        self.companion_owner_gate(&previous, id, takeover)?;
+        if !takeover && (expected_owner.is_some() || expected_applied_revision.is_some()) {
+            return Err(CONFLICT);
+        }
+        if takeover && !companion_takeover_matches(&previous, expected_owner, expected_applied_revision) {
+            return Err(CONFLICT);
+        }
+        if self.turn_active() {
+            let baseline = match &previous {
+                AppliedSnapshotState::Absent => AppliedBaseline::Absent,
+                AppliedSnapshotState::Valid(snapshot) => AppliedBaseline::Valid { owner: snapshot.owner.id.clone(), applied_revision: snapshot.applied_revision },
+                _ => return Err(STORAGE),
+            };
+            self.pending_choice = Some(PendingCompanionChoice::Apply(PendingApply {
+                snapshot,
+                baseline,
+                takeover,
+                expected_owner: expected_owner.map(str::to_owned),
+                expected_applied_revision,
+            }));
+            return Ok(());
+        }
+        match self.store.write_applied_snapshot(&snapshot) {
+            Ok(()) => { self.pending_choice = None; self.stale_snapshot_revision.set(None); Ok(()) }
+            // R3-001: compare the re-read with the captured previous state.
+            Err(error) => {
+                let after = self.store.load_applied_snapshot();
+                Err(companion_apply_error(&previous, error, after))
+            }
+        }
+    }
+
+    /// One owner: Absent/same-owner writable; a different owner needs deliberate
+    /// `takeover` (after every gate) and invalid stored state is always STORAGE.
+    fn companion_owner_gate(&self, state: &AppliedSnapshotState, id: &str, takeover: bool) -> Result<(), &'static str> {
+        match state {
+            AppliedSnapshotState::Absent => Ok(()),
+            AppliedSnapshotState::Valid(current) if current.owner.id == id || takeover => Ok(()),
+            AppliedSnapshotState::Valid(_) => Err(CONFLICT),
+            _ => Err(STORAGE),
+        }
+    }
+
+    /// Explicit owner-agnostic Clear; refuses in safe mode and never touches records/settings/registry.
+    pub(super) fn clear_companion_snapshot(&mut self) -> Result<(), &'static str> {
+        if self.safe_mode { return Err(SAFE_MODE); }
+        if self.turn_active() {
+            self.pending_choice = Some(PendingCompanionChoice::Clear);
+            return Ok(());
+        }
+        let previous = self.store.load_applied_snapshot();
+        match self.store.clear_applied_snapshot() {
+            Ok(()) => { self.pending_choice = None; self.stale_snapshot_revision.set(None); Ok(()) }
+            Err(error) => {
+                let after = self.store.load_applied_snapshot();
+                Err(companion_clear_error(&previous, error, after))
+            }
+        }
+    }
+
+    /// Eagerly clears only a valid snapshot owned by `id`; absent and other-owner
+    /// state are untouched, while every non-attributable state is `E_UNCERTAIN`.
+    fn invalidate_companion_snapshot_owned(&self, id: &str) -> Result<(), &'static str> {
+        let result = match self.store.load_applied_snapshot() {
+            AppliedSnapshotState::Absent => Ok(()),
+            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id != id => return Ok(()),
+            AppliedSnapshotState::Valid(_) => self.store.clear_applied_snapshot(),
+            _ => Err(UNCERTAIN),
+        };
+        if result.is_ok() {
+            self.stale_snapshot_revision.set(None);
+        }
+        result
+    }
+
+    /// Purge invalidation: non-attributable snapshots still abort, while a
+    /// counter bump failure must not block the snapshot removal.
+    fn invalidate_companion_snapshot_owned_best_effort(&self, id: &str) -> Result<(), &'static str> {
+        let result = match self.store.load_applied_snapshot() {
+            AppliedSnapshotState::Absent => Ok(()),
+            AppliedSnapshotState::Valid(snapshot) if snapshot.owner.id != id => return Ok(()),
+            AppliedSnapshotState::Valid(_) => self.store.clear_applied_snapshot_best_effort(),
+            _ => Err(UNCERTAIN),
+        };
+        if result.is_ok() {
+            self.stale_snapshot_revision.set(None);
+        }
+        result
+    }
+
+    /// Clears only an owner snapshot when the post-commit identity differs from
+    /// the `digest`/`capabilities` captured before the commit.
+    fn invalidate_companion_snapshot_if_changed(&self, id: &str, digest: &str, capabilities: &[String]) -> Result<(), &'static str> {
+        if self.state.mods.get(id).is_none_or(|after| after.digest != digest || !same_capabilities(&after.capabilities, capabilities)) {
+            self.invalidate_companion_snapshot_owned(id)?;
+        }
+        Ok(())
+    }
+
+    /// Startup restore: safe mode, absence and unreadable state never read
+    /// records or touch the registry; only a revalidated owner snapshot restores.
+    /// `E_SNAPSHOT_STALE` covers every revalidation rejection of a readable
+    /// snapshot: owner, manifest/trust/grant, digest, provenance, capabilities.
+    pub(super) fn restore_companion_snapshot(&self) -> RestoreOutcome {
+        if self.safe_mode { return RestoreOutcome::Base; }
+        let snapshot = match self.store.load_applied_snapshot() {
+            AppliedSnapshotState::Absent => return RestoreOutcome::Base,
+            AppliedSnapshotState::Valid(snapshot) => snapshot,
+            AppliedSnapshotState::Empty => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_EMPTY"),
+            AppliedSnapshotState::Corrupt => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_JSON"),
+            AppliedSnapshotState::Unreadable => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_UNREADABLE"),
+            AppliedSnapshotState::Oversized => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_LIMIT"),
+            AppliedSnapshotState::UnknownKey => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_UNKNOWN_KEY"),
+            AppliedSnapshotState::InvalidSchema => return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_SCHEMA"),
+        };
+        let valid = self.state.mods.get(&snapshot.owner.id).is_some_and(|installed| {
+            self.installed_companion_manifest(&snapshot.owner.id, &snapshot.source.screen).is_ok()
+                && snapshot.owner.digest == installed.digest
+                && snapshot.owner.provenance == installed.provenance.approval
+                && same_capabilities(&snapshot.owner.capabilities, &installed.capabilities)
+        });
+        if !valid {
+            let _ = self.store.clear_applied_snapshot();
+            self.stale_snapshot_revision.set(self.store.effective_companion_revision().ok());
+            return RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE");
+        }
+        self.stale_snapshot_revision.set(None);
+        RestoreOutcome::Restored(snapshot)
+    }
+
+    /// Monotonic effective companion revision: the max of the persisted counter
+    /// and a valid snapshot's applied revision; reading never writes.
+    pub(super) fn effective_companion_revision(&self) -> Result<u64, &'static str> {
+        self.store.effective_companion_revision()
+    }
+
+    /// Effective read for the trusted windows: one restore validation, the
+    /// current revision and the pending choice under the caller's lock. It
+    /// exposes only typed roles; source identity, digest and raw records stay
+    /// host-private.
+    pub(super) fn companion_read(&self) -> Result<CompanionRead, &'static str> {
+        let outcome = self.restore_companion_snapshot();
+        let revision = self.effective_companion_revision()?;
+        let mut warning = match &outcome {
+            RestoreOutcome::BaseWithWarning(code) => Some(companion_warning(code)?),
+            _ => None,
+        };
+        if let Some(stale_revision) = self.stale_snapshot_revision.get() {
+            if self.safe_mode || stale_revision != revision {
+                self.stale_snapshot_revision.set(None);
+            } else if warning.is_none() {
+                warning = Some(CompanionWarning::SnapshotStale);
+            }
+        }
+        let applied = match outcome {
+            RestoreOutcome::Restored(snapshot) => Some(snapshot),
+            _ => None,
+        };
+        let pending = match self.pending_companion_choice() {
+            Some(PendingCompanionChoice::Apply(_)) => Some(CompanionPending::Apply),
+            Some(PendingCompanionChoice::Clear) => Some(CompanionPending::Clear),
+            None => None,
+        };
+        Ok(CompanionRead { revision, applied, warning, pending })
+    }
+
     /// Current committed capabilities for re-consent comparison before an update.
     pub(super) fn current_capabilities(&self, id: &str) -> Option<Vec<String>> {
         self.state
@@ -709,6 +1502,12 @@ impl Host {
     }
 
     #[cfg(test)]
+    pub(super) fn fail_companion_snapshot_after_rename(&self) { self.store.fail_snapshot_after_rename(); }
+
+    #[cfg(test)]
+    pub(super) fn fail_companion_snapshot_clear_sync(&self) { self.store.fail_snapshot_clear_sync(); }
+
+    #[cfg(test)]
     pub(super) fn leave_run_marker(&mut self) {
         self.clean_on_drop = false;
     }
@@ -729,6 +1528,7 @@ impl Host {
                 disabled: self.disabled.get(id).map(|reason| (*reason).to_owned()),
                 provenance: installed.provenance.clone(),
                 process: None,
+                ui_entry: installed.ui_entry.clone(),
             })
             .collect();
         Snapshot {
@@ -860,7 +1660,12 @@ impl Host {
             // A screens package is its manifest only; there is no entry to verify
             // and the registry keeps it as its own kind, never a contribution.
             ModKind::Contribution | ModKind::Screens => {
-                self.store.place_package(id, &version, &candidate.bytes)
+                if let Some(ui) = candidate.ui.as_ref() {
+                    self.store
+                        .place_ui_package(id, &version, &candidate.bytes, ui)
+                } else {
+                    self.store.place_package(id, &version, &candidate.bytes)
+                }
             }
         }
     }
@@ -956,11 +1761,16 @@ impl Host {
                 bubble: contribution.and_then(bubble),
                 schema: candidate.manifest.settings().clone(),
                 settings: settings.clone(),
+                ui_entry: candidate.manifest.ui().map(|ui| ui.entry.clone()),
+                ui_spec: candidate.manifest.ui().cloned(),
                 previous: None,
             },
         );
-        self.commit_with_settings(next, &id, &settings)?;
+        let committed = self.commit_with_settings(next, &id, &settings);
+        self.invalidate_pending_if_visible(&id, expected_revision, false, |state| state.mods.get(id.as_str()).is_some_and(|record| !record.active && record.digest == candidate.digest));
+        committed?;
         self.disabled.remove(&id);
+        self.invalidate_companion_snapshot_owned(&id).map_err(|_| UNCERTAIN)?;
         Ok(self.snapshot())
     }
 
@@ -1056,12 +1866,24 @@ impl Host {
                 bubble: contribution.and_then(bubble),
                 schema: candidate.manifest.settings().clone(),
                 settings: settings.clone(),
+                ui_entry: candidate.manifest.ui().map(|ui| ui.entry.clone()),
+                ui_spec: candidate.manifest.ui().cloned(),
                 previous: Some(previous),
             },
         );
-        self.commit_with_settings(next, &id, &settings)?;
-        self.disabled.remove(&id);
-        Ok(self.snapshot())
+        let before = self.state.mods.get(&id).ok_or(NOT_FOUND)?;
+        let (before_digest, before_capabilities) = (before.digest.clone(), before.capabilities.clone());
+        let committed = self.commit_with_settings(next, &id, &settings);
+        let invalidated = self.invalidate_companion_snapshot_if_changed(&id, &before_digest, &before_capabilities);
+        self.invalidate_pending_companion_choice_if_changed(&id, &before_digest, &before_capabilities);
+        match committed {
+            Ok(_) => {
+                self.disabled.remove(&id);
+                invalidated.map_err(|_| UNCERTAIN)?;
+                Ok(self.snapshot())
+            }
+            Err(error) => match invalidated { Ok(()) => Err(error), Err(_) => Err(UNCERTAIN) },
+        }
     }
 
     pub(super) fn set_settings(
@@ -1123,7 +1945,11 @@ impl Host {
         if let Some(record) = next.mods.get_mut(id) {
             record.active = true;
         }
-        self.commit(next)
+        let committed = self.commit(next);
+        self.invalidate_pending_if_visible(id, expected_revision, false, |state| state.mods.get(id).is_some_and(|record| record.active));
+        let snapshot = committed?;
+        self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
+        Ok(snapshot)
     }
 
     pub(super) fn deactivate(
@@ -1146,6 +1972,8 @@ impl Host {
         self.guard(expected_revision)?;
         let installed = self.state.mods.get(id).ok_or(NOT_FOUND)?;
         if !installed.active {
+            self.invalidate_pending_companion_choice(id, true);
+            self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
             return Ok(self.snapshot());
         }
         // I6b: stop and reap the running process and release its leases here,
@@ -1155,7 +1983,11 @@ impl Host {
         if let Some(record) = next.mods.get_mut(id) {
             record.active = false;
         }
-        self.commit(next)
+        let committed = self.commit(next);
+        self.invalidate_pending_if_visible(id, expected_revision, true, |state| state.mods.get(id).is_some_and(|record| !record.active));
+        let snapshot = committed?;
+        self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
+        Ok(snapshot)
     }
 
     #[cfg(test)]
@@ -1190,10 +2022,16 @@ impl Host {
         if prior_manifest.kind() != installed.kind || prior_manifest.kind() != prior.kind {
             return Err(SCHEMA);
         }
+        // A tampered registry must not restore capabilities the prior package never declared.
+        if !same_capabilities(prior_manifest.capabilities(), &prior.capabilities) {
+            return Err(STORAGE);
+        }
         let prior_contribution = prior_manifest.contribution();
         if prior_manifest.settings() != &prior.schema
             || prior_contribution.is_some_and(exclusive) != prior.exclusive
             || prior_contribution.and_then(bubble) != prior.bubble
+            || prior_manifest.ui().map(|ui| ui.entry.as_str()) != prior.ui_entry.as_deref()
+            || prior_manifest.ui() != prior.ui_spec.as_ref()
         {
             return Err(STORAGE);
         }
@@ -1201,6 +2039,13 @@ impl Host {
         if let Some(process) = prior_manifest.process() {
             self.store
                 .verify_process_entry(id, &prior.version, process)?;
+        }
+        // A v5 prior restores only when its stored ui bundle still verifies.
+        if let Some(ui) = prior_manifest.ui() {
+            import::verify_ui_bundle(
+                &self.store.package_dir(id, &prior.version),
+                ui,
+            )?;
         }
         if prior.schema != installed.schema {
             return Err(ROLLBACK);
@@ -1231,12 +2076,24 @@ impl Host {
                 bubble: prior.bubble,
                 schema: prior.schema,
                 settings: settings.clone(),
+                ui_entry: prior.ui_entry,
+                ui_spec: prior.ui_spec,
                 previous: Some(replaced),
             },
         );
-        self.commit_with_settings(next, id, &settings)?;
-        self.disabled.remove(id);
-        Ok(self.snapshot())
+        let before = self.state.mods.get(id).ok_or(NOT_FOUND)?;
+        let (before_digest, before_capabilities) = (before.digest.clone(), before.capabilities.clone());
+        let committed = self.commit_with_settings(next, id, &settings);
+        let invalidated = self.invalidate_companion_snapshot_if_changed(id, &before_digest, &before_capabilities);
+        self.invalidate_pending_companion_choice_if_changed(id, &before_digest, &before_capabilities);
+        match committed {
+            Ok(_) => {
+                self.disabled.remove(id);
+                invalidated.map_err(|_| UNCERTAIN)?;
+                Ok(self.snapshot())
+            }
+            Err(error) => match invalidated { Ok(()) => Err(error), Err(_) => Err(UNCERTAIN) },
+        }
     }
 
     /// Removes installed package files but retains per-mod data.
@@ -1275,12 +2132,15 @@ impl Host {
                 if let Some(path) = detached {
                     let _ = self.store.discard(&path);
                 }
+                self.invalidate_pending_companion_choice(id, true);
+                self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
                 Ok(snapshot)
             }
             Err(error) => {
                 if let Some(path) = detached {
                     let _ = self.store.reattach_packages(id, &path);
                 }
+                self.invalidate_pending_if_visible(id, expected_revision, true, |state| !state.mods.contains_key(id));
                 Err(error)
             }
         }
@@ -1304,7 +2164,9 @@ impl Host {
         if !manifest::valid_id(id) {
             return Err(STORAGE);
         }
+        self.invalidate_companion_snapshot_owned_best_effort(id)?;
         self.store.remove_data(id)?;
+        self.invalidate_pending_companion_choice(id, true);
         Ok(self.snapshot())
     }
 
@@ -1347,14 +2209,100 @@ impl Host {
             }
         }
         let digests = next.revocations.entry(id.to_owned()).or_default();
-        if digests.insert(digest) {
+        if digests.insert(digest.clone()) {
             changed = true;
         }
         if !changed {
+            self.invalidate_pending_companion_choice(id, true);
+            self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
             return Ok(self.snapshot());
         }
-        self.commit(next)
+        let committed = self.commit(next);
+        self.invalidate_pending_if_visible(id, expected_revision, true, |state| {
+            state.approvals.get(id).is_none()
+                && state.mods.get(id).is_none_or(|record| !record.active)
+                && state.revocations.get(id).is_some_and(|digests| digests.contains(&digest))
+        });
+        let snapshot = committed?;
+        self.invalidate_companion_snapshot_owned(id).map_err(|_| UNCERTAIN)?;
+        Ok(snapshot)
     }
+}
+
+fn same_capabilities(left: &[String], right: &[String]) -> bool {
+    let mut left = left.to_vec();
+    let mut right = right.to_vec();
+    left.sort();
+    right.sort();
+    left == right
+}
+
+fn companion_takeover_matches(state: &AppliedSnapshotState, expected_owner: Option<&str>, expected_applied_revision: Option<u64>) -> bool {
+    match state {
+        AppliedSnapshotState::Absent => expected_owner.is_none() && expected_applied_revision.is_none(),
+        AppliedSnapshotState::Valid(current) => {
+            expected_owner == Some(current.owner.id.as_str())
+                && expected_applied_revision == Some(current.applied_revision)
+        }
+        _ => false,
+    }
+}
+
+fn companion_warning(code: &'static str) -> Result<CompanionWarning, &'static str> {
+    match code {
+        "E_SNAPSHOT_EMPTY" => Ok(CompanionWarning::SnapshotEmpty),
+        "E_SNAPSHOT_JSON" => Ok(CompanionWarning::SnapshotJson),
+        "E_SNAPSHOT_UNREADABLE" => Ok(CompanionWarning::SnapshotUnreadable),
+        "E_SNAPSHOT_STALE" => Ok(CompanionWarning::SnapshotStale),
+        "E_SNAPSHOT_LIMIT" => Ok(CompanionWarning::SnapshotLimit),
+        "E_SNAPSHOT_UNKNOWN_KEY" => Ok(CompanionWarning::SnapshotUnknownKey),
+        "E_SNAPSHOT_SCHEMA" => Ok(CompanionWarning::SnapshotSchema),
+        _ => Err(STORAGE),
+    }
+}
+
+fn companion_apply_error(previous: &AppliedSnapshotState, error: &'static str, after: AppliedSnapshotState) -> &'static str {
+    if after == *previous { error } else { UNCERTAIN }
+}
+
+fn companion_clear_error(previous: &AppliedSnapshotState, error: &'static str, after: AppliedSnapshotState) -> &'static str {
+    if after == AppliedSnapshotState::Absent || after != *previous { UNCERTAIN } else { error }
+}
+
+fn validate_record(screen: &Screen, values: &BTreeMap<String, Value>) -> Result<(), &'static str> {
+    for (key, value) in values {
+        if !screen.field(key).ok_or(RECORD_FIELD)?.accepts(value) { return Err(RECORD_VALUE); }
+    }
+    if screen.missing_required(values) { return Err(RECORD_REQUIRED); }
+    Ok(())
+}
+
+fn build_companion_snapshot(id: &str, installed: &Installed, screens: &manifest::ScreensManifest, record_id: &str, revision: u64, values: &BTreeMap<String, Value>) -> Result<AppliedSnapshot, &'static str> {
+    let mut roles = BTreeMap::new();
+    if let Some(companion) = &screens.companion {
+        for (role, field) in &companion.roles {
+            let value = match values.get(field) { None => None, Some(value) => role_value(*role, value)? };
+            roles.insert(*role, value);
+        }
+    }
+    let snapshot = AppliedSnapshot {
+        schema: companion::SCHEMA_VERSION,
+        owner: SnapshotOwner { id: id.to_owned(), digest: installed.digest.clone(), capabilities: installed.capabilities.clone(), provenance: installed.provenance.approval },
+        source: SnapshotSource { screen: screens.screen.id().to_owned(), record: record_id.to_owned(), revision },
+        applied_revision: 0,
+        roles,
+    };
+    companion::serialize(&snapshot)?; // Validate before the ownership gate or any write.
+    Ok(snapshot)
+}
+
+fn role_value(role: CompanionRole, value: &Value) -> Result<Option<RoleValue>, &'static str> {
+    if matches!(role, CompanionRole::AnimationsIdle | CompanionRole::AnimationsGesture | CompanionRole::Poses) {
+        let ids = value.as_array().ok_or(RECORD_VALUE)?.iter().map(|item| item.as_str().map(str::to_owned).ok_or(RECORD_VALUE)).collect::<Result<Vec<_>, _>>()?;
+        return Ok(Some(RoleValue::IdSet(ids)));
+    }
+    let text = value.as_str().ok_or(RECORD_VALUE)?;
+    if text.trim().is_empty() { Ok(None) } else { Ok(Some(RoleValue::Scalar(text.to_owned()))) }
 }
 
 #[cfg(test)]
@@ -4609,5 +5557,2366 @@ mod tests {
             host.select_record("fixture.data", "list", 0, "r1"),
             Err("E_NOT_SCREEN")
         );
+    }
+}
+
+#[cfg(test)]
+mod t5a_tests {
+    use super::*;
+    use crate::mod_host::{companion::AppliedSnapshot, import, store::AppliedSnapshotState};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse("1.0.0").unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str, roles: Option<Value>) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"voice","label":"Voice","type":"enum","values":["voice-a","voice-b"],"default":"voice-a"},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"thinking","label":"Thinking","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"gesture","label":"Gesture","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"poses","label":"Poses","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false},{"id":"secret","label":"Secret","type":"string","maxLength":64,"default":""}]"#;
+        let mut doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        if let Some(roles) = roles { doc["companion"] = roles; }
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn all_roles() -> Value { json!({"name":"name","personality":"personality","voice":"voice","avatar":"avatar","animations.thinking":"thinking","animations.idle":"idle","animations.gesture":"gesture","poses":"poses"}) }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision;
+        let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn values(overrides: Value) -> BTreeMap<String, Value> {
+        let mut map = json!({"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","thinking":"think_01","idle":["idle-1"],"gesture":[],"poses":["pose-1"],"ready":true,"secret":"hidden-value"}).as_object().unwrap().clone();
+        for (key, value) in overrides.as_object().unwrap() { if value.is_null() { map.remove(key); } else { map.insert(key.clone(), value.clone()); } }
+        map.into_iter().collect()
+    }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>, select: bool) -> (String, u64) {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        (made.id.clone(), if select { host.select_record(id, "list", made.revision, &made.id).unwrap().revision } else { made.revision })
+    }
+    fn applied(host: &Host) -> AppliedSnapshot { match host.store.load_applied_snapshot() { AppliedSnapshotState::Valid(s) => s, other => panic!("expected valid snapshot: {other:?}") } }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+    fn seed_snapshot(root: &Path, bytes: &[u8]) {
+        let dir = root.join("companion");
+        if !dir.exists() { let mut b = fs::DirBuilder::new(); #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); } b.create(&dir).unwrap(); }
+        fs::write(dir.join("snapshot.json"), bytes).unwrap();
+    }
+    #[test]
+    fn apply_refuses_gates_without_writing() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let input = dir.path().join("input.json"); fs::write(&input, &bytes).unwrap();
+        let installed = host.install(&input, 1, 0).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", 0, "r1"), Err(NOT_FOUND));
+        host.activate(ID, installed.revision).unwrap();
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "other", revision, "r1"), Err(NOT_FOUND));
+        assert_eq!(host.apply_companion_snapshot("ghost.mod", "list", revision, "r1"), Err(NOT_FOUND));
+        host.safe_mode = true; assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(SAFE_MODE)); host.safe_mode = false;
+        let package = root.join("packages").join(ID).join("1.0.0/mod.json"); let original = fs::read(&package).unwrap();
+        fs::remove_file(&package).unwrap(); assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
+        fs::write(&package, b"tampered").unwrap(); assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(DIGEST));
+        fs::write(&package, b"not json").unwrap(); host.state.mods.get_mut(ID).unwrap().digest = import::sha256(b"not json");
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(SCHEMA));
+        fs::write(&package, &original).unwrap();
+        let m = host.state.mods.get_mut(ID).unwrap(); m.digest = import::sha256(&original); m.capabilities = vec!["ui.screens".into()];
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(CAPABILITY));
+        let m = host.state.mods.get_mut(ID).unwrap(); m.capabilities = vec!["ui.screens".into(), "companion.profile".into()]; let digest = m.digest.clone();
+        host.state.revocations.entry(ID.into()).or_default().insert(digest);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(TRUST));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let other = tempfile::tempdir().unwrap();
+        let data = serde_json::to_vec(&json!({"schemaVersion":1,"id":"fixture.data","version":"1.0.0","hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":[],"exclusive":[],"settings":{}})).unwrap();
+        let mut other_host = Host::open(&other.path().join("host"), vec![pin("fixture.data", &data)]).unwrap();
+        install_active(&mut other_host, other.path(), "fixture.data", &data);
+        assert_eq!(other_host.apply_companion_snapshot("fixture.data", "list", 0, "r1"), Err(NOT_SCREEN));
+    }
+    #[test]
+    fn apply_refuses_stale_selection_and_invalid_records() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision - 1, "r1"), Err(REVISION));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "ghost"), Err(RECORD_MISSING));
+        let (second, revision) = add_record(&mut host, ID, values(json!({})), false);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, &second), Err(RECORD_SELECTION));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        for (record_values, code) in [(json!({"ready":true,"ghost":true}), RECORD_FIELD), (json!({"name":5,"ready":true}), RECORD_VALUE), (json!({"name":"Aki"}), RECORD_REQUIRED)] {
+            let document = json!({"schema":2,"revision":3,"nextId":2,"records":[{"id":"r1","values":record_values}],"selection":"r1"});
+            let stored = root.join("data").join(ID).join("screens/list.json");
+            fs::write(&stored, serde_json::to_vec(&document).unwrap()).unwrap(); let before = fs::read(&stored).unwrap();
+            assert_eq!(host.apply_companion_snapshot(ID, "list", 3, "r1"), Err(code));
+            assert_eq!(fs::read(&stored).unwrap(), before);
+            assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        }
+    }
+    #[test]
+    fn apply_derives_roles_keeps_unset_and_unmapped_distinct_and_omits_raw_fields() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let other_bytes = v4_manifest(OTHER, Some(json!({"name":"name"})));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Ok(()));
+        let document = serde_json::to_value(applied(&host)).unwrap();
+        assert_eq!(document, json!({"schema":1,"owner":{"id":ID,"digest":import::sha256(&bytes),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":revision},"appliedRevision":1,"roles":{"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","animations.thinking":"think_01","animations.idle":["idle-1"],"animations.gesture":[],"poses":["pose-1"]}}));
+        assert!(!document.to_string().contains("hidden-value"));
+        let blank = values(json!({"name":"  ","personality":"","voice":null,"avatar":"","thinking":"","idle":[],"gesture":null,"poses":null}));
+        let edited = host.edit_record(ID, "list", revision, "r1", blank).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", edited.revision, "r1"), Ok(()));
+        assert_eq!(serde_json::to_value(applied(&host)).unwrap()["roles"], json!({"name":null,"personality":null,"voice":null,"avatar":null,"animations.thinking":null,"animations.idle":[],"animations.gesture":null,"poses":null}));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        let bad = host.edit_record(ID, "list", edited.revision, "r1", values(json!({"avatar":"a/b"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", bad.revision, "r1"), Err("E_SNAPSHOT_VALUE")); assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, revision) = add_record(&mut host, OTHER, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", revision, "r1"), Ok(()));
+        let document = serde_json::to_value(applied(&host)).unwrap();
+        assert_eq!((&document["roles"], &document["owner"]["id"]), (&json!({"name":"Aki"}), &json!(OTHER)));
+    }
+    #[test]
+    fn apply_same_owner_updates_atomically_and_other_owner_conflicts_until_clear() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles())); let other_bytes = v4_manifest(OTHER, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        let records_path = root.join("data").join(ID).join("screens/list.json");
+        let records_before = fs::read(&records_path).unwrap(); let registry_before = host.get_snapshot(); let settings_path = root.join("data").join(ID).join("settings.json"); let settings_before = fs::read(&settings_path).ok();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Ok(()));
+        assert_eq!(host.get_snapshot(), registry_before);
+        assert_eq!(fs::read(&records_path).unwrap(), records_before);
+        assert_eq!(fs::read(&settings_path).ok(), settings_before);
+        let first_bytes = snapshot_bytes(&root);
+        let edited = host.edit_record(ID, "list", revision, "r1", values(json!({"name":"Yuki"}))).unwrap(); let records_after_edit = fs::read(&records_path).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", edited.revision, "r1"), Ok(()));
+        let updated = applied(&host);
+        assert_eq!(updated.source.revision, edited.revision);
+        assert_eq!(updated.roles.get(&manifest::CompanionRole::Name), Some(&Some(companion::RoleValue::Scalar("Yuki".into()))));
+        assert_ne!(snapshot_bytes(&root), first_bytes);
+        host.safe_mode = true; assert_eq!(host.clear_companion_snapshot(), Err(SAFE_MODE)); assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_))); host.safe_mode = false;
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 2);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_revision) = add_record(&mut host, OTHER, values(json!({})), true);
+        let before_conflict = snapshot_bytes(&root);
+        let other_records = root.join("data").join(OTHER).join("screens/list.json"); let other_before = fs::read(&other_records).unwrap();
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), before_conflict);
+        assert_eq!(fs::read(&other_records).unwrap(), other_before);
+        assert_eq!(applied(&host).owner.id, ID);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(fs::read(&records_path).unwrap(), records_after_edit);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Ok(()));
+        assert_eq!(applied(&host).owner.id, OTHER);
+    }
+    #[test]
+    fn apply_refuses_invalid_snapshot_and_reads_disk_after_write_or_clear_errors() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles())); let other_bytes = v4_manifest(OTHER, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        for bad in [b"".as_slice(), b"{not json", b"{\"schema\":2}"] {
+            seed_snapshot(&root, bad);
+            assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
+            assert_eq!(fs::read(root.join("companion/snapshot.json")).unwrap(), bad);
+        }
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        host.store.fail_snapshot_before_rename();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err(STORAGE));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        host.store.fail_snapshot_after_rename();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Err("E_UNCERTAIN"));
+        assert_eq!(serde_json::to_value(applied(&host)).unwrap()["source"]["revision"], revision);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_revision) = add_record(&mut host, OTHER, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Err(CONFLICT));
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.clear_companion_snapshot(), Err("E_UNCERTAIN"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_revision, "r1"), Ok(()));
+        let before = snapshot_bytes(&root);
+        host.store.fail_snapshot_before_rename();
+        let edited = host.edit_record(OTHER, "list", other_revision, "r1", values(json!({"name":"Next"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", edited.revision, "r1"), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), before);
+    }
+    #[test]
+    fn screen_commands_never_auto_apply_and_preserve_v3_v4_behavior() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v3 = serde_json::to_vec(&json!({"schemaVersion":3,"kind":"screens","id":ID,"version":"1.0.0","hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":["ui.screens"],"settings":{},"screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}],"actions":["create","edit","delete","select"]}})).unwrap();
+        let mut host = Host::open(&root, vec![pin(ID, &v3)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &v3);
+        let vals = BTreeMap::from([("name".to_string(), json!("one")), ("ready".to_string(), json!(true))]);
+        let made = host.create_record(ID, "list", 0, vals.clone()).unwrap();
+        assert_eq!((made.id.as_str(), made.revision), ("r1", 1));
+        let vals2 = BTreeMap::from([("name".to_string(), json!("two")), ("ready".to_string(), json!(true))]);
+        assert_eq!(host.edit_record(ID, "list", 1, "r1", vals2).unwrap().revision, 2);
+        let selected = host.select_record(ID, "list", 2, "r1").unwrap();
+        assert!(matches!(host.load_records_with_screen(ID, Some("list")).unwrap().1, RecordsLoad::Loaded(ref d) if d.revision == 3));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", selected.revision, "r1"), Err(CAPABILITY));
+        assert_eq!(host.delete_record(ID, "list", 3, "r1").unwrap().revision, 4);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        drop(host);
+        let v4_dir = tempfile::tempdir().unwrap(); let v4_root = v4_dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles()));
+        let mut host = Host::open(&v4_root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, v4_dir.path(), ID, &bytes);
+        let (_, revision) = add_record(&mut host, ID, values(json!({})), true);
+        assert!(matches!(host.load_records_with_screen(ID, Some("list")).unwrap().1, RecordsLoad::Loaded(ref d) if d.revision == revision));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", revision, "r1"), Ok(()));
+        let before = snapshot_bytes(&v4_root);
+        let edited = host.edit_record(ID, "list", revision, "r1", values(json!({"name":"New"}))).unwrap();
+        let created = host.create_record(ID, "list", edited.revision, values(json!({"name":"Two"}))).unwrap();
+        host.select_record(ID, "list", created.revision, &created.id).unwrap();
+        assert_eq!(snapshot_bytes(&v4_root), before);
+        assert_eq!(applied(&host).source.record, "r1");
+    }
+
+    #[test]
+    fn takeover_binding_matches_legacy_snapshot_at_revision_zero() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID, Some(all_roles())); let other_bytes = v4_manifest(OTHER, Some(all_roles()));
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let legacy = json!({"schema":1,"owner":{"id":ID,"digest":import::sha256(&bytes),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":1},"roles":{}});
+        seed_snapshot(&root, &serde_json::to_vec(&legacy).unwrap());
+        let before = snapshot_bytes(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(1)), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), before);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(0)), Ok(()));
+        assert_eq!((applied(&host).owner.id.as_str(), applied(&host).applied_revision), (OTHER, 1));
+    }
+}
+
+#[cfg(test)]
+mod t5b_tests {
+    use super::*;
+    use crate::mod_host::{import, store::AppliedSnapshotState};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse("1.0.0").unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"voice","label":"Voice","type":"enum","values":["voice-a","voice-b"],"default":"voice-a"},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"thinking","label":"Thinking","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"gesture","label":"Gesture","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"poses","label":"Poses","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        let doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"companion":{{"name":"name","personality":"personality","voice":"voice","avatar":"avatar","animations.thinking":"thinking","animations.idle":"idle","animations.gesture":"gesture","poses":"poses"}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision;
+        let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn values(overrides: Value) -> BTreeMap<String, Value> {
+        let mut map = json!({"name":"Aki","personality":"Calm","voice":"voice-a","avatar":"default-vita","thinking":"think_01","idle":["idle-1"],"gesture":[],"poses":["pose-1"],"ready":true}).as_object().unwrap().clone();
+        for (key, value) in overrides.as_object().unwrap() { if value.is_null() { map.remove(key); } else { map.insert(key.clone(), value.clone()); } }
+        map.into_iter().collect()
+    }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>, select: bool) -> (String, u64) {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        (made.id.clone(), if select { host.select_record(id, "list", made.revision, &made.id).unwrap().revision } else { made.revision })
+    }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+    fn snapshot_revision(root: &Path) -> u64 { serde_json::from_slice::<Value>(&snapshot_bytes(root)).unwrap()["appliedRevision"].as_u64().unwrap() }
+
+    #[test]
+    fn takeover_requires_all_gates_and_atomically_replaces_the_owner() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, id_rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, None, None), Ok(()));
+        let owner_bytes = snapshot_bytes(&root); let owner_revision = snapshot_revision(&root);
+        let (_, mut other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, None, None), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        host.safe_mode = true; assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(SAFE_MODE)); host.safe_mode = false;
+        let package = root.join("packages").join(OTHER).join("1.0.0/mod.json"); let original = fs::read(&package).unwrap();
+        fs::write(&package, b"tampered").unwrap(); assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(DIGEST)); fs::write(&package, &original).unwrap();
+        let m = host.state.mods.get_mut(OTHER).unwrap(); m.capabilities = vec!["ui.screens".into()];
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(CAPABILITY));
+        let m = host.state.mods.get_mut(OTHER).unwrap(); m.capabilities = vec!["ui.screens".into(), "companion.profile".into()]; let digest = m.digest.clone();
+        host.state.revocations.entry(OTHER.into()).or_default().insert(digest);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(TRUST)); host.state.revocations.remove(OTHER);
+        fs::write(&package, b"not json").unwrap(); host.state.mods.get_mut(OTHER).unwrap().digest = import::sha256(b"not json");
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(SCHEMA));
+        fs::write(&package, &original).unwrap(); host.state.mods.get_mut(OTHER).unwrap().digest = import::sha256(&original);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev - 1, "r1", true, None, None), Err(REVISION));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "ghost", true, None, None), Err(RECORD_MISSING));
+        let (second, rev) = add_record(&mut host, OTHER, values(json!({})), false);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", rev, &second, true, None, None), Err(RECORD_SELECTION));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        let bad = json!({"schema":2,"revision":4,"nextId":3,"records":[{"id":"r1","values":{"name":"Aki"}},{"id":"r2","values":{"name":"B","ready":true}}],"selection":"r1"});
+        fs::write(root.join("data").join(OTHER).join("screens/list.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", 4, "r1", true, None, None), Err(RECORD_REQUIRED));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        let restored = host.edit_record(OTHER, "list", 4, "r1", values(json!({}))).unwrap();
+        let bad_value = host.edit_record(OTHER, "list", restored.revision, "r1", values(json!({"avatar":"a/b"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", bad_value.revision, "r1", true, None, None), Err("E_SNAPSHOT_VALUE"));
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        other_rev = host.edit_record(OTHER, "list", bad_value.revision, "r1", values(json!({}))).unwrap().revision;
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(owner_revision)), Ok(()));
+        let taken = serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap();
+        assert_eq!(taken["owner"]["id"], OTHER);
+        assert_eq!(taken["source"]["record"], "r1");
+        assert_eq!(taken["source"]["revision"], other_rev);
+        assert_eq!(taken["roles"]["name"], "Aki");
+        assert!(!String::from_utf8(snapshot_bytes(&root)).unwrap().contains(ID));
+        assert_eq!(fs::read_dir(root.join("companion")).unwrap().count(), 2);
+        let edited = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Yuki"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false, None, None), Ok(()));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, None, None), Err(CONFLICT)); let takeover_revision = snapshot_revision(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(takeover_revision)), Ok(()));
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], ID);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", true, None, None), Ok(()));
+        let before = snapshot_bytes(&root); let before_revision = snapshot_revision(&root);
+        host.store.fail_snapshot_before_rename();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(before_revision)), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), before);
+        host.store.fail_snapshot_after_rename();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(before_revision)), Err("E_UNCERTAIN"));
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], ID);
+    }
+    #[test]
+    fn reapply_after_clear_gets_new_revision_and_stale_takeover_conflicts() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, id_rev) = add_record(&mut host, ID, values(json!({})), true);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let other_doc = root.join("data").join(OTHER).join("screens/list.json"); let other_before = fs::read(&other_doc).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, None, None), Ok(()));
+        let first_bytes = snapshot_bytes(&root); let first_revision = snapshot_revision(&root);
+        let first = serde_json::from_slice::<Value>(&first_bytes).unwrap();
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        for (owner, revision) in [(Some(ID), Some(first_revision)), (Some(ID), None), (None, Some(first_revision))] {
+            assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, owner, revision), Err(CONFLICT));
+            assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        }
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, None, None), Ok(()));
+        let second_bytes = snapshot_bytes(&root); let second_revision = snapshot_revision(&root);
+        assert!(second_revision > first_revision);
+        let mut second = serde_json::from_slice::<Value>(&second_bytes).unwrap();
+        second["appliedRevision"] = first["appliedRevision"].clone();
+        assert_eq!(second, first);
+        let registry_before = host.get_snapshot(); let counter_before = fs::read(root.join("companion/revision")).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(first_revision)), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), second_bytes);
+        assert_eq!(fs::read(&other_doc).unwrap(), other_before);
+        assert_eq!(host.get_snapshot(), registry_before);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter_before);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(second_revision)), Ok(()));
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], OTHER);
+    }
+
+    #[test]
+    fn takeover_binding_requires_matching_owner_and_applied_revision() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, id_rev) = add_record(&mut host, ID, values(json!({})), true);
+        let (_, mut other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        for (owner, revision) in [(Some(OTHER), Some(0)), (Some(OTHER), None), (None, Some(0))] {
+            assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, owner, revision), Err(CONFLICT));
+            assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        }
+        let doc_id = root.join("data").join(ID).join("screens/list.json"); let doc_id_before = fs::read(&doc_id).unwrap();
+        for (owner, revision) in [(Some(ID), None), (None, Some(0)), (Some(ID), Some(0))] {
+            assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", false, owner, revision), Err(CONFLICT));
+            assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+            assert_eq!(fs::read(&doc_id).unwrap(), doc_id_before);
+        }
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, None, None), Ok(()));
+        let old_bytes = snapshot_bytes(&root); let old_revision = snapshot_revision(&root);
+        for (owner, revision) in [(None, None), (Some(OTHER), Some(old_revision)), (Some(ID), Some(0)), (Some(ID), None), (None, Some(old_revision))] {
+            assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, owner, revision), Err(CONFLICT));
+            assert_eq!(snapshot_bytes(&root), old_bytes);
+        }
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, Some(ID), Some(old_revision)), Err(CONFLICT));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(old_revision)), Ok(()));
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot_bytes(&root)).unwrap()["owner"]["id"], OTHER);
+        let other_revision = snapshot_revision(&root);
+        other_rev = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Yuki"}))).unwrap().revision;
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, None, None), Ok(()));
+        let updated_bytes = snapshot_bytes(&root); let updated_revision = snapshot_revision(&root);
+        assert!(updated_revision > other_revision);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(other_revision)), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), updated_bytes);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(ID), Some(updated_revision)), Err(CONFLICT));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), updated_bytes);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(OTHER), Some(updated_revision)), Ok(()));
+        let edited = host.edit_record(OTHER, "list", other_rev, "r1", values(json!({"name":"Next"}))).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false, None, None), Ok(()));
+        let current = snapshot_bytes(&root); let current_revision = snapshot_revision(&root);
+        let doc = root.join("data").join(OTHER).join("screens/list.json"); let doc_before = fs::read(&doc).unwrap();
+        let registry_before = host.get_snapshot();
+        for (owner, revision) in [(Some(OTHER), None), (None, Some(current_revision)), (Some(OTHER), Some(current_revision)), (Some(ID), Some(0))] {
+            assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", edited.revision, "r1", false, owner, revision), Err(CONFLICT));
+            assert_eq!(snapshot_bytes(&root), current); assert_eq!(fs::read(&doc).unwrap(), doc_before);
+        }
+        assert_eq!(host.get_snapshot(), registry_before);
+        let before = snapshot_bytes(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev - 1, "r1", true, None, None), Err(REVISION));
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "ghost", true, None, None), Err(RECORD_MISSING));
+        assert_eq!(snapshot_bytes(&root), before);
+        fs::write(root.join("companion/snapshot.json"), b"{not json").unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(ID, "list", id_rev, "r1", true, Some(OTHER), Some(current_revision)), Err(STORAGE));
+    }
+}
+
+#[cfg(test)]
+mod t5b2_tests {
+    use super::*;
+    use crate::mod_host::{companion::{AppliedSnapshot, SnapshotOwner, SnapshotSource}, store::AppliedSnapshotState};
+    fn valid(owner: &str) -> AppliedSnapshotState {
+        AppliedSnapshotState::Valid(AppliedSnapshot {
+            schema: companion::SCHEMA_VERSION,
+            owner: SnapshotOwner { id: owner.into(), digest: "a".repeat(64), capabilities: vec!["ui.screens".into(), "companion.profile".into()], provenance: ApprovalKind::CuratedPin },
+            source: SnapshotSource { screen: "list".into(), record: "r1".into(), revision: 2 },
+            applied_revision: 0,
+            roles: BTreeMap::new(),
+        })
+    }
+    #[test]
+    fn uncertain_outcome_is_plain_only_when_disk_matches_previous() {
+        let old = valid("profile.screens"); let new = valid("other.screens"); let absent = AppliedSnapshotState::Absent;
+        for unknown in [AppliedSnapshotState::Empty, AppliedSnapshotState::Corrupt, AppliedSnapshotState::Unreadable, AppliedSnapshotState::Oversized, AppliedSnapshotState::UnknownKey, AppliedSnapshotState::InvalidSchema] {
+            assert_eq!(companion_apply_error(&absent, STORAGE, unknown.clone()), "E_UNCERTAIN");
+            assert_eq!(companion_apply_error(&old, STORAGE, unknown.clone()), "E_UNCERTAIN");
+            assert_eq!(companion_clear_error(&old, STORAGE, unknown), "E_UNCERTAIN");
+        }
+        assert_eq!(companion_apply_error(&absent, STORAGE, absent.clone()), STORAGE);
+        assert_eq!(companion_apply_error(&old, "E_SNAPSHOT_VALUE", old.clone()), "E_SNAPSHOT_VALUE");
+        assert_eq!(companion_apply_error(&old, STORAGE, absent.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_apply_error(&old, STORAGE, new.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_apply_error(&absent, STORAGE, new.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_clear_error(&old, STORAGE, old.clone()), STORAGE);
+        assert_eq!(companion_clear_error(&old, STORAGE, new.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_clear_error(&absent, STORAGE, absent.clone()), "E_UNCERTAIN");
+        assert_eq!(companion_clear_error(&AppliedSnapshotState::Corrupt, STORAGE, AppliedSnapshotState::Corrupt), STORAGE);
+    }
+}
+
+#[cfg(test)]
+mod t6a_tests {
+    use super::*;
+    use crate::mod_host::{companion::AppliedSnapshot, import, store::{retry_reopen_while_busy, AppliedSnapshotState, REOPEN_BUSY_DEADLINE}};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse("1.0.0").unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        let doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"1.0.0","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"companion":{{"name":"name","personality":"personality","avatar":"avatar","animations.idle":"idle"}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision; let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn values(overrides: Value) -> BTreeMap<String, Value> {
+        let mut map = json!({"name":"Aki","personality":"Calm","avatar":"default-vita","idle":["idle-1"],"ready":true}).as_object().unwrap().clone();
+        for (key, value) in overrides.as_object().unwrap() { if value.is_null() { map.remove(key); } else { map.insert(key.clone(), value.clone()); } }
+        map.into_iter().collect()
+    }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>, select: bool) -> (String, u64) {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        (made.id.clone(), if select { host.select_record(id, "list", made.revision, &made.id).unwrap().revision } else { made.revision })
+    }
+    fn applied(host: &Host) -> AppliedSnapshot { match host.store.load_applied_snapshot() { AppliedSnapshotState::Valid(s) => s, other => panic!("expected valid snapshot: {other:?}") } }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+    fn seed_snapshot(root: &Path, bytes: &[u8]) { let dir = root.join("companion"); if !dir.exists() { let mut b = std::fs::DirBuilder::new(); #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); } b.create(&dir).unwrap(); } fs::write(dir.join("snapshot.json"), bytes).unwrap(); }
+    fn reopen(root: &Path, pins: Vec<Pin>) -> Host { retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open(root, pins.clone())) }
+    fn reopen_safe(root: &Path, pins: Vec<Pin>) -> Host { retry_reopen_while_busy(root, REOPEN_BUSY_DEADLINE, || Host::open_in_safe_mode(root, pins.clone())) }
+    fn active_fixture(dir: &Path, root: &Path, bytes: &[u8]) -> Host { let mut host = Host::open(root, vec![pin(ID, bytes)]).unwrap(); install_active(&mut host, dir, ID, bytes); host }
+    fn owner_applied(dir: &Path, root: &Path, bytes: &[u8], pins: Vec<Pin>) -> (Host, Vec<u8>, u64) { let mut host = Host::open(root, pins).unwrap(); install_active(&mut host, dir, ID, bytes); let (_, rev) = add_record(&mut host, ID, values(json!({})), true); assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(())); (host, snapshot_bytes(root), rev) }
+    fn bad_states() -> Vec<(&'static str, Vec<u8>)> { vec![("empty", vec![]), ("corrupt", b"{not json".to_vec()), ("unknown-key", b"{\"schema\":1,\"unknown\":true}".to_vec()), ("invalid-schema", b"{\"schema\":2}".to_vec()), ("oversized", vec![b'a'; companion::MAX_BYTES + 1]), ("unreadable", vec![])] }
+    fn seed_bad(root: &Path, state: &str, bytes: &[u8]) { seed_snapshot(root, b""); if state == "unreadable" { fs::remove_file(root.join("companion/snapshot.json")).unwrap(); fs::create_dir(root.join("companion/snapshot.json")).unwrap(); } else { seed_snapshot(root, bytes); } }
+    fn untouched_bad(root: &Path, state: &str, bytes: &[u8]) { if state == "unreadable" { assert!(root.join("companion/snapshot.json").is_dir()); } else { assert_eq!(snapshot_bytes(root), bytes); } }
+    #[test]
+    fn safe_mode_startup_clears_snapshot_and_restore_stays_base() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root); let counter = fs::read(root.join("companion/revision")).unwrap();
+        assert_eq!(counter, b"1");
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let settings_path = root.join("data").join(ID).join("settings.json"); let settings = fs::read(&settings_path).ok();
+        let registry_rev = host.get_snapshot().revision; drop(host);
+        let package = root.join("packages").join(ID).join("1.0.0/mod.json");
+        fs::write(&package, b"tampered").unwrap();
+        let mut host = reopen_safe(&root, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"2");
+        assert_eq!(host.effective_companion_revision(), Ok(2));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Err(SAFE_MODE));
+        assert_eq!(host.clear_companion_snapshot(), Err(SAFE_MODE));
+        assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&settings_path).ok(), settings);
+        assert_eq!(host.get_snapshot().revision, registry_rev);
+        drop(host);
+        fs::write(&package, &bytes).unwrap();
+        let host = reopen(&root, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        drop(host);
+        fs::write(&package, b"tampered").unwrap();
+        let host = reopen_safe(&root, pins);
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(snapshot_bytes(&root), valid);
+    }
+    #[test]
+    fn automatic_unclean_start_safe_mode_clears_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let applied_revision = applied(&host).applied_revision;
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        host.leave_run_marker(); drop(host);
+        let mut host = reopen(&root, pins.clone());
+        let snapshot = applied(&host);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(snapshot.clone()));
+        assert_eq!(snapshot.applied_revision, applied_revision);
+        host.leave_run_marker(); drop(host);
+        let mut host = reopen(&root, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"2");
+        assert_eq!(host.effective_companion_revision(), Ok(2));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Err(SAFE_MODE));
+        assert_eq!(host.clear_companion_snapshot(), Err(SAFE_MODE));
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(host.get_snapshot().revision, 2);
+        host.mark_clean().unwrap(); drop(host);
+        let host = reopen(&root, pins.clone());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        drop(host);
+        fs::create_dir(root.join("companion/snapshot.json")).unwrap();
+        assert_eq!(Host::open_in_safe_mode(&root, pins).err(), Some(STORAGE));
+    }
+    #[test]
+    fn lifecycle_deactivate_clears_owner_snapshot_only() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let first_revision = applied(&host).applied_revision; let valid = snapshot_bytes(&root);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let deactivated = host.deactivate(ID, active).unwrap();
+        assert_eq!(deactivated.revision, active + 1);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        seed_snapshot(&root, &valid);
+        let activated = host.activate(ID, deactivated.revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        match host.load_records(ID, "list").unwrap() { RecordsLoad::Loaded(doc) => assert_eq!(doc.revision, rev), _ => panic!("records missing") }
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(applied(&host).applied_revision > first_revision);
+        let owner_bytes = snapshot_bytes(&root);
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.deactivate(OTHER, other_revision).unwrap();
+        assert_eq!(activated.revision, deactivated.revision + 1);
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+    }
+    #[test]
+    fn lifecycle_revoke_clears_owner_snapshot_only() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let registry = host.get_snapshot().revision;
+        let revoked = host.revoke(ID, registry).unwrap();
+        assert_eq!(revoked.revision, registry + 1);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        let path = dir.path().join(format!("{ID}.json"));
+        let approved = host.approve_import(&path, 9, revoked.revision).unwrap();
+        host.activate(ID, approved.revision).unwrap();
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let owner_bytes = snapshot_bytes(&root);
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.revoke(OTHER, other_revision).unwrap();
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        assert_eq!(applied(&host).owner.id, ID);
+    }
+    #[test]
+    fn lifecycle_uninstall_clears_owner_snapshot_only() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let owner_bytes = snapshot_bytes(&root);
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.uninstall(OTHER, other_revision).unwrap();
+        assert_eq!(snapshot_bytes(&root), owner_bytes);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+        drop(host);
+        let host = reopen(&root, pins);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+    }
+    #[test]
+    fn purge_clears_only_the_owner_snapshot_and_preserves_gates() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        let after_id = host.get_snapshot().revision;
+        let other_revision = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.uninstall(OTHER, other_revision).unwrap();
+        let revision = host.get_snapshot().revision;
+        let data_id = root.join("data").join(ID); let data_other = root.join("data").join(OTHER);
+        assert!(data_id.exists() && data_other.exists() && after_id < revision);
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.purge(ID, revision, false), Err(UNAUTHORIZED));
+        assert!(data_id.exists()); assert_eq!(snapshot_bytes(&root), valid);
+        host.purge(OTHER, revision, true).unwrap();
+        assert!(!data_other.exists()); assert_eq!(snapshot_bytes(&root), valid);
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.purge(ID, revision, true), Err(STORAGE));
+        assert!(data_id.exists()); assert_eq!(host.get_snapshot().revision, revision);
+        seed_snapshot(&root, &valid);
+        host.purge(ID, revision, true).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!data_id.exists());
+        seed_snapshot(&root, b"{not json");
+        assert_eq!(host.purge(ID, revision, true), Err(UNCERTAIN));
+        assert_eq!(snapshot_bytes(&root), b"{not json".to_vec());
+    }
+    #[test]
+    fn restore_revalidates_owner_state_and_warns_without_clearing_unreadable() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let snapshot = applied(&host); let valid = snapshot_bytes(&root);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let registry_path = root.join("registry.json"); let registry = fs::read(&registry_path).unwrap();
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(snapshot.clone()));
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&registry_path).unwrap(), registry);
+        let mut reversed: Value = serde_json::from_slice(&valid).unwrap();
+        reversed["owner"]["capabilities"] = json!(["companion.profile", "ui.screens"]);
+        let reversed_bytes = serde_json::to_vec(&reversed).unwrap(); seed_snapshot(&root, &reversed_bytes);
+        match host.restore_companion_snapshot() { RestoreOutcome::Restored(s) => assert_eq!(s.owner.capabilities, vec!["companion.profile".to_string(), "ui.screens".to_string()]), other => panic!("expected restored: {other:?}") }
+        assert_eq!(snapshot_bytes(&root), reversed_bytes);
+        let mut wrong_digest: Value = serde_json::from_slice(&valid).unwrap();
+        wrong_digest["owner"]["digest"] = json!("b".repeat(64));
+        seed_snapshot(&root, &serde_json::to_vec(&wrong_digest).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, &valid);
+        host.state.mods.get_mut(ID).unwrap().capabilities = vec!["ui.screens".into()];
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        host.state.mods.get_mut(ID).unwrap().capabilities = vec!["ui.screens".into(), "companion.profile".into()];
+        let revision = host.get_snapshot().revision;
+        host.deactivate(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let revision = host.get_snapshot().revision;
+        host.activate(ID, revision).unwrap();
+        let revision = host.get_snapshot().revision;
+        host.revoke(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, b"{not json");
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_JSON"));
+        assert_eq!(snapshot_bytes(&root), b"{not json".to_vec());
+        let oversized = vec![b'a'; companion::MAX_BYTES + 1];
+        seed_snapshot(&root, &oversized);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_LIMIT"));
+        assert_eq!(snapshot_bytes(&root), oversized);
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let mut fresh = Host::open(&root2, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut fresh, dir2.path(), ID, &bytes);
+        add_record(&mut fresh, ID, values(json!({})), true);
+        assert_eq!(fresh.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fresh.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert!(!root2.join("companion/snapshot.json").exists());
+    }
+    #[test]
+    fn restore_warns_stale_without_disclosing_for_revalidation_failures() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        let mut provenance: Value = serde_json::from_slice(&valid).unwrap();
+        provenance["owner"]["provenance"] = json!("local");
+        seed_snapshot(&root, &serde_json::to_vec(&provenance).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!root.join("companion/snapshot.json").exists());
+        let mut digest: Value = serde_json::from_slice(&valid).unwrap();
+        digest["owner"]["digest"] = json!("b".repeat(64));
+        seed_snapshot(&root, &serde_json::to_vec(&digest).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let uninstalled = Host::open(&root2, Vec::new()).unwrap();
+        seed_snapshot(&root2, &valid);
+        assert_eq!(uninstalled.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(uninstalled.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let dir3 = tempfile::tempdir().unwrap(); let root3 = dir3.path().join("host");
+        let safe = Host::open_in_safe_mode(&root3, Vec::new()).unwrap();
+        seed_snapshot(&root3, &valid);
+        assert_eq!(safe.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(snapshot_bytes(&root3), valid);
+    }
+    #[test]
+    fn post_commit_clear_failure_returns_uncertain_and_keeps_commit() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.deactivate(ID, active), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert!(!host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+        seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.uninstall(ID, revision), Err(UNCERTAIN));
+        assert!(host.get_snapshot().mods.is_empty());
+        assert_eq!(host.get_snapshot().revision, revision + 1);
+        assert!(root.join("data").join(ID).join("screens/list.json").exists());
+    }
+    #[test]
+    fn refused_lifecycle_operations_leave_the_snapshot_intact() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        assert_eq!(host.deactivate("ghost.mod", active), Err(NOT_FOUND));
+        assert_eq!(host.deactivate(ID, active - 1), Err(CONFLICT));
+        assert_eq!(host.deactivate_checked(ID, active, || Err(STORAGE)), Err(STORAGE));
+        assert_eq!(host.revoke("ghost.mod", active), Err(NOT_FOUND));
+        assert_eq!(host.revoke(ID, active - 1), Err(CONFLICT));
+        assert_eq!(host.revoke_checked(ID, active, || Err(STORAGE)), Err(STORAGE));
+        assert_eq!(host.uninstall(ID, active - 1), Err(CONFLICT));
+        assert_eq!(host.uninstall_checked(ID, active, || Err(STORAGE)), Err(STORAGE));
+        assert_eq!(host.purge(ID, active, false), Err(UNAUTHORIZED));
+        assert_eq!(host.purge(ID, active, true), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.get_snapshot().revision, active);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+    }
+    #[test]
+    fn other_mod_lifecycle_never_clears_the_owner_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        host.install(&dir.path().join(format!("{ID}.json")), 7, revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+    #[test]
+    fn non_attributable_snapshot_makes_deactivate_revoke_uninstall_uncertain() {
+        let bytes = v4_manifest(ID);
+        for (state, bad) in bad_states() {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.deactivate(ID, revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, revision + 1);
+            assert!(!host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.revoke(ID, revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, revision + 1);
+            assert!(!host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.uninstall(ID, revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, revision + 1);
+            assert!(host.get_snapshot().mods.is_empty());
+            assert_eq!(fs::read(&records).unwrap(), records_before);
+            untouched_bad(&root, state, &bad);
+        }
+    }
+    #[test]
+    fn non_attributable_snapshot_makes_install_activate_purge_uncertain() {
+        let bytes = v4_manifest(ID);
+        for (state, bad) in bad_states() {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+            let input = dir.path().join(format!("{ID}.json")); fs::write(&input, &bytes).unwrap();
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.install(&input, 1, 0), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, 1);
+            assert!(host.get_snapshot().mods.iter().any(|m| m.id == ID && !m.active));
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+            let input = dir.path().join(format!("{ID}.json")); fs::write(&input, &bytes).unwrap();
+            let installed = host.install(&input, 1, 0).unwrap();
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.activate(ID, installed.revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, installed.revision + 1);
+            assert!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let mut host = active_fixture(dir.path(), &root, &bytes);
+            add_record(&mut host, ID, values(json!({})), true);
+            let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+            let data = root.join("data").join(ID);
+            let revision = host.get_snapshot().revision;
+            host.uninstall(ID, revision).unwrap();
+            let revision = host.get_snapshot().revision;
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.purge(ID, revision, true), Err(UNCERTAIN));
+            assert!(data.exists()); assert_eq!(fs::read(&records).unwrap(), records_before);
+            assert_eq!(host.get_snapshot().revision, revision);
+            untouched_bad(&root, state, &bad);
+        }
+    }
+    #[test]
+    fn restore_warns_for_every_non_attributable_state_without_clearing() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let host = Host::open(&root, Vec::new()).unwrap();
+        let codes = [("empty", "E_SNAPSHOT_EMPTY"), ("corrupt", "E_SNAPSHOT_JSON"), ("unknown-key", "E_SNAPSHOT_UNKNOWN_KEY"), ("invalid-schema", "E_SNAPSHOT_SCHEMA"), ("oversized", "E_SNAPSHOT_LIMIT"), ("unreadable", "E_SNAPSHOT_UNREADABLE")];
+        for (state, bad) in bad_states() {
+            seed_bad(&root, state, &bad);
+            let code = codes.iter().find(|(name, _)| *name == state).unwrap().1;
+            assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning(code), "{state}");
+            untouched_bad(&root, state, &bad);
+        }
+    }
+    #[test]
+    fn restore_clears_valid_snapshot_for_uninstalled_owner_and_wrong_screen() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root);
+        let mut wrong: Value = serde_json::from_slice(&valid).unwrap();
+        wrong["source"]["screen"] = json!("other");
+        seed_snapshot(&root, &serde_json::to_vec(&wrong).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let empty = Host::open(&root2, Vec::new()).unwrap();
+        seed_snapshot(&root2, &valid);
+        assert_eq!(empty.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(empty.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+    #[test]
+    fn restore_after_clean_restart_restores_valid_and_clears_invalid() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let snapshot = applied(&host); let valid = snapshot_bytes(&root);
+        drop(host);
+        let host = reopen(&root, pins.clone());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(snapshot));
+        assert_eq!(snapshot_bytes(&root), valid);
+        let mut wrong: Value = serde_json::from_slice(&valid).unwrap();
+        wrong["owner"]["digest"] = json!("b".repeat(64));
+        seed_snapshot(&root, &serde_json::to_vec(&wrong).unwrap());
+        drop(host);
+        let host = reopen(&root, pins);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+    #[test]
+    fn effective_revision_is_monotonic_across_apply_clear_invalidate_and_reopen() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let first = applied(&host).applied_revision;
+        assert_eq!(host.effective_companion_revision(), Ok(first));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let cleared = host.effective_companion_revision().unwrap();
+        assert!(cleared > first);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.effective_companion_revision(), Ok(cleared));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let reapplied = host.effective_companion_revision().unwrap();
+        assert!(reapplied > cleared && reapplied == applied(&host).applied_revision);
+        let revision = host.get_snapshot().revision;
+        host.deactivate(ID, revision).unwrap();
+        let invalidated = host.effective_companion_revision().unwrap();
+        assert!(invalidated > reapplied);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        drop(host);
+        let host = reopen(&root, pins);
+        assert_eq!(host.effective_companion_revision(), Ok(invalidated));
+    }
+    #[test]
+    fn no_op_clears_and_other_or_non_attributable_invalidations_leave_counter_unchanged() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let mut host = Host::open(&root, pins).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root); let counter = fs::read(root.join("companion/revision")).unwrap();
+        let other_rev = install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        host.deactivate(OTHER, other_rev).unwrap();
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter);
+        seed_snapshot(&root, b"{not json");
+        let revision = host.get_snapshot().revision;
+        assert_eq!(host.deactivate(ID, revision), Err(UNCERTAIN));
+        assert_eq!(snapshot_bytes(&root), b"{not json".to_vec());
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter);
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let mut absent = Host::open(&root2, Vec::new()).unwrap();
+        assert_eq!(absent.clear_companion_snapshot(), Ok(()));
+        assert!(!root2.join("companion").exists());
+        assert_eq!(absent.effective_companion_revision(), Ok(0));
+    }
+    #[test]
+    fn restore_never_writes_the_revision_counter() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let snapshot = applied(&host); let counter = fs::read(root.join("companion/revision")).unwrap();
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(snapshot.clone()));
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter);
+        drop(host);
+        let host = reopen(&root, pins);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(snapshot));
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter);
+        seed_snapshot(&root, b"{not json");
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_JSON"));
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), counter);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Corrupt);
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let host2 = Host::open(&root2, Vec::new()).unwrap();
+        assert_eq!(host2.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert!(!root2.join("companion").exists());
+    }
+    #[test]
+    fn restore_clear_of_unauthorized_snapshot_bumps_the_counter() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root); let cleared = applied(&host).applied_revision;
+        let mut wrong: Value = serde_json::from_slice(&valid).unwrap();
+        wrong["source"]["screen"] = json!("other");
+        seed_snapshot(&root, &serde_json::to_vec(&wrong).unwrap());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::BaseWithWarning("E_SNAPSHOT_STALE"));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        let bumped = host.effective_companion_revision().unwrap();
+        assert!(bumped > cleared);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), bumped.to_string().into_bytes());
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(host.effective_companion_revision(), Ok(bumped));
+    }
+    #[test]
+    fn best_effort_paths_remove_snapshot_when_counter_cannot_be_bumped() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let (host, valid, rev) = owner_applied(dir.path(), &root, &bytes, pins.clone());
+        drop(host);
+        fs::write(root.join("companion/revision"), b"abc").unwrap();
+        let host = reopen_safe(&root, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(host.effective_companion_revision(), Err(STORAGE));
+        drop(host);
+        let mut host = reopen(&root, pins.clone());
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Err(STORAGE));
+        assert_eq!(host.effective_companion_revision(), Err(STORAGE));
+        let dir_a = tempfile::tempdir().unwrap(); let root_a = dir_a.path().join("host");
+        let (mut auto_host, _, _) = owner_applied(dir_a.path(), &root_a, &bytes, pins.clone());
+        auto_host.leave_run_marker(); drop(auto_host);
+        let mut auto_host = reopen(&root_a, pins.clone());
+        assert!(matches!(auto_host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
+        auto_host.leave_run_marker(); drop(auto_host);
+        fs::write(root_a.join("companion/revision"), b"abc").unwrap();
+        let host = reopen(&root_a, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root_a.join("companion/revision")).unwrap(), b"abc");
+        let dir_c = tempfile::tempdir().unwrap(); let root_c = dir_c.path().join("host");
+        let (clear_host, _, _) = owner_applied(dir_c.path(), &root_c, &bytes, pins.clone());
+        drop(clear_host);
+        fs::write(root_c.join("companion/revision"), b"abc").unwrap();
+        let mut clear_host = reopen(&root_c, pins.clone());
+        assert_eq!(clear_host.clear_companion_snapshot(), Err(UNCERTAIN));
+        assert_eq!(clear_host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!root_c.join("companion/snapshot.json").exists());
+        assert_eq!(fs::read(root_c.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(clear_host.effective_companion_revision(), Err(STORAGE));
+        let dir_d = tempfile::tempdir().unwrap(); let root_d = dir_d.path().join("host");
+        let (deactivate_host, _, _) = owner_applied(dir_d.path(), &root_d, &bytes, pins.clone());
+        drop(deactivate_host);
+        fs::write(root_d.join("companion/revision"), b"abc").unwrap();
+        let mut deactivate_host = reopen(&root_d, pins.clone());
+        let revision = deactivate_host.get_snapshot().revision;
+        assert_eq!(deactivate_host.deactivate(ID, revision), Err(UNCERTAIN));
+        assert_eq!(deactivate_host.get_snapshot().revision, revision + 1);
+        assert!(!deactivate_host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active);
+        assert_eq!(deactivate_host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(!root_d.join("companion/snapshot.json").exists());
+        assert_eq!(fs::read(root_d.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(deactivate_host.effective_companion_revision(), Err(STORAGE));
+        let dir_p = tempfile::tempdir().unwrap(); let root_p = dir_p.path().join("host");
+        let (mut purge_host, valid_p, _) = owner_applied(dir_p.path(), &root_p, &bytes, pins.clone());
+        let revision = purge_host.get_snapshot().revision;
+        purge_host.uninstall(ID, revision).unwrap();
+        seed_snapshot(&root_p, &valid_p);
+        fs::write(root_p.join("companion/revision"), b"abc").unwrap();
+        let revision = purge_host.get_snapshot().revision;
+        purge_host.purge(ID, revision, true).unwrap();
+        assert!(!root_p.join("data").join(ID).exists());
+        assert_eq!(purge_host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root_p.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(purge_host.get_snapshot().revision, revision);
+        let dir_u = tempfile::tempdir().unwrap(); let root_u = dir_u.path().join("host");
+        let (host, valid_u, _) = owner_applied(dir_u.path(), &root_u, &bytes, pins.clone());
+        drop(host);
+        let counter_u = root_u.join("companion/revision");
+        fs::remove_file(&counter_u).unwrap(); fs::create_dir(&counter_u).unwrap();
+        let host = reopen_safe(&root_u, pins.clone());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(counter_u.is_dir());
+        drop(host);
+        let mut host = reopen(&root_u, pins.clone());
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        seed_snapshot(&root_u, &valid_u);
+        let revision = host.get_snapshot().revision;
+        host.purge(ID, revision, true).unwrap();
+        assert!(!root_u.join("data").join(ID).exists());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert!(counter_u.is_dir());
+        let dir_h = tempfile::tempdir().unwrap(); let root_h = dir_h.path().join("host");
+        let (mut healthy, valid_h, _) = owner_applied(dir_h.path(), &root_h, &bytes, pins);
+        let revision = healthy.get_snapshot().revision;
+        healthy.uninstall(ID, revision).unwrap();
+        seed_snapshot(&root_h, &valid_h);
+        let before = fs::read(root_h.join("companion/revision")).unwrap();
+        let expected = (std::str::from_utf8(&before).unwrap().parse::<u64>().unwrap() + 1).to_string().into_bytes();
+        let revision = healthy.get_snapshot().revision;
+        healthy.purge(ID, revision, true).unwrap();
+        assert_eq!(fs::read(root_h.join("companion/revision")).unwrap(), expected);
+    }
+    fn dual_active() -> (tempfile::TempDir, PathBuf, Host, u64, u64) {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        (dir, root, host, rev, other_rev)
+    }
+    #[test]
+    fn active_turn_choices_are_pending_without_writing_snapshot_or_registry() {
+        let (_dir, root, mut host, rev, other_rev) = dual_active();
+        let registry = host.get_snapshot().revision;
+        let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID && pending.snapshot.source.record == "r1"));
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+        assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == OTHER));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.get_snapshot().revision, registry);
+        assert_eq!(fs::read(&records).unwrap(), records_before);
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+    }
+    #[test]
+    fn invalid_active_turn_candidates_preserve_actual_snapshot_and_pending() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let (mut host, valid, rev) = owner_applied(dir.path(), &root, &bytes, vec![pin(ID, &bytes), pin(OTHER, &other_bytes)]);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let effective = host.effective_companion_revision().unwrap();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let pending = host.pending_companion_choice().cloned();
+        assert!(matches!(pending, Some(PendingCompanionChoice::Apply(_))));
+        for (result, code) in [
+            (host.apply_companion_snapshot(ID, "list", rev - 1, "r1"), REVISION),
+            (host.apply_companion_snapshot(ID, "list", rev, "ghost"), RECORD_MISSING),
+            (host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", false, None, None), CONFLICT),
+            (host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective + 1)), CONFLICT),
+            (host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev - 1, "r1", true, Some(ID), Some(effective)), REVISION),
+        ] {
+            assert_eq!(result.err(), Some(code));
+            assert_eq!(host.pending_companion_choice().cloned(), pending);
+            assert_eq!(snapshot_bytes(&root), valid);
+            assert_eq!(host.effective_companion_revision(), Ok(effective));
+        }
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == OTHER));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.effective_companion_revision(), Ok(effective));
+    }
+    #[test]
+    fn active_turn_cancel_and_boundary_drain_reset_across_restart() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(host.cancel_pending_companion_choice(), true);
+        assert_eq!(host.pending_companion_choice(), None);
+        assert_eq!(host.cancel_pending_companion_choice(), false);
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        drop(host);
+        let mut host = reopen(&root, pins);
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+    }
+    #[test]
+    fn idle_apply_and_clear_commit_immediately_and_supersede_pending() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None);
+        assert_eq!(host.effective_companion_revision(), Ok(0));
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(matches!(host.store.load_applied_snapshot(), AppliedSnapshotState::Valid(_)));
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.effective_companion_revision(), Ok(2));
+    }
+    #[test]
+    fn lifecycle_invalidation_clears_applicable_pending_even_without_persisted_snapshot() {
+        let (_dir, root, mut host, rev, _) = dual_active();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let pending = host.pending_companion_choice().cloned();
+        let revision = host.get_snapshot().revision;
+        host.deactivate(OTHER, revision).unwrap();
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        let revision = host.get_snapshot().revision;
+        host.deactivate(ID, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        let (_dir, root, mut host, rev, _) = dual_active();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let revision = host.get_snapshot().revision;
+        host.revoke(OTHER, revision).unwrap();
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
+        let revision = host.get_snapshot().revision;
+        host.revoke(ID, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        let (_dir, root, mut host, rev, _) = dual_active();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        let (_dir, root, mut host, _, _) = dual_active();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        let revision = host.get_snapshot().revision;
+        host.deactivate(OTHER, revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+    }
+    fn pending_lifecycle_fixture(clear: bool) -> (tempfile::TempDir, PathBuf, Host, u64) {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let bytes = v4_manifest(ID);
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap(); install_active(&mut host, dir.path(), ID, &bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true); let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        if clear { assert_eq!(host.clear_companion_snapshot(), Ok(())); } else { assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(())); }
+        let revision = host.get_snapshot().revision;
+        (dir, root, host, revision)
+    }
+    #[test]
+    fn adopted_post_rename_lifecycle_effects_invalidate_pending_and_pre_rename_failures_preserve_it() {
+        #[derive(Clone, Copy)] enum Op { Deactivate, Revoke, Uninstall }
+        for op in [Op::Deactivate, Op::Revoke, Op::Uninstall] {
+            for clear in [false, true] {
+                for post_rename in [false, true] {
+                    let (_dir, root, mut host, revision) = pending_lifecycle_fixture(clear); let state_before = host.get_snapshot(); let pending_before = host.pending_companion_choice().cloned();
+                    if post_rename { host.fail_after_rename(); } else { fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap(); }
+                    let result = match op { Op::Deactivate => host.deactivate(ID, revision), Op::Revoke => host.revoke(ID, revision), Op::Uninstall => host.uninstall(ID, revision) };
+                    if post_rename {
+                        assert_eq!(result, Err("E_SAFE_MODE")); let visible = host.get_snapshot(); assert_eq!(visible.revision, revision + 1);
+                        match op {
+                            Op::Deactivate => assert!(!visible.mods.iter().find(|m| m.id == ID).unwrap().active),
+                            Op::Revoke => { assert!(!visible.mods.iter().find(|m| m.id == ID).unwrap().active); assert!(host.state.revocations.get(ID).is_some_and(|digests| !digests.is_empty())); }
+                            Op::Uninstall => assert!(visible.mods.is_empty()),
+                        }
+                        assert_eq!(host.pending_companion_choice(), None);
+                    } else {
+                        assert_eq!(result, Err(STORAGE)); assert_eq!(host.get_snapshot(), state_before); assert_eq!(host.pending_companion_choice().cloned(), pending_before);
+                    }
+                    assert!(!root.join("companion").exists()); assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+                }
+            }
+        }
+    }
+    #[test]
+    fn install_and_activate_post_rename_effects_keep_their_pending_rules() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let bytes = v4_manifest(ID); let path = dir.path().join("input.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap(); let installed = host.install(&path, 1, 0).unwrap();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
+        assert_eq!(host.activate(ID, installed.revision), Err("E_SAFE_MODE")); assert_eq!(host.get_snapshot().revision, installed.revision + 1);
+        assert!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().active); assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert!(!root.join("companion").exists());
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let path = dir.path().join("input.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, vec![pin(ID, &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap(); let state = host.get_snapshot();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(host.activate(ID, installed.revision), Err(STORAGE));
+        assert_eq!(host.get_snapshot(), state);
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host"); let path = dir.path().join("new.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, Vec::new()).unwrap(); let approved = host.approve_import(&path, 1, 0).unwrap();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(())); host.fail_after_rename();
+        assert_eq!(host.install(&path, 2, approved.revision), Err("E_SAFE_MODE")); assert_eq!(host.get_snapshot().revision, approved.revision + 1);
+        assert!(host.get_snapshot().mods.iter().any(|m| m.id == ID && !m.active)); assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+        assert!(!root.join("companion").exists());
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let path = dir.path().join("new.json"); fs::write(&path, &bytes).unwrap();
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        let approved = host.approve_import(&path, 1, 0).unwrap(); let state = host.get_snapshot();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap(); assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(host.install(&path, 2, approved.revision), Err(STORAGE));
+        assert_eq!(host.get_snapshot(), state);
+        assert_eq!(host.pending_companion_choice().cloned(), Some(PendingCompanionChoice::Clear));
+    }
+    #[test]
+    fn turn_registry_tokens_scope_supersede_end_once_and_no_wrap() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let mut host = Host::open(&root, Vec::new()).unwrap();
+        assert!(!host.turn_active());
+        let main1 = host.start_turn(TurnWindow::Main).unwrap();
+        let overlay1 = host.start_turn(TurnWindow::Overlay).unwrap();
+        assert!(host.turn_active()); assert_ne!(main1, overlay1);
+        assert_eq!(host.end_turn(TurnWindow::Main, overlay1), Ok(TurnEndOutcome::NoOp));
+        assert_eq!(host.end_turn(TurnWindow::Overlay, main1), Ok(TurnEndOutcome::NoOp));
+        let main2 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_ne!(main2, main1); assert!(host.turn_active());
+        assert_eq!(host.end_turn(TurnWindow::Main, main1), Ok(TurnEndOutcome::NoOp));
+        assert_eq!(host.end_turn(TurnWindow::Main, main2), Ok(TurnEndOutcome::StillActive));
+        let last = host.end_turn(TurnWindow::Overlay, overlay1).unwrap();
+        assert_eq!(last, TurnEndOutcome::LastActiveEnded); assert!(last.last_active_ended()); assert!(!host.turn_active());
+        assert_eq!(host.end_turn(TurnWindow::Overlay, overlay1), Ok(TurnEndOutcome::NoOp));
+        assert!(!host.end_turn(TurnWindow::Main, overlay1).unwrap().last_active_ended());
+        let main3 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_ne!(main3, main1); assert_ne!(main3, main2);
+        assert_eq!(host.end_turn(TurnWindow::Main, main3), Ok(TurnEndOutcome::LastActiveEnded));
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let mut fresh = Host::open(&fresh_dir.path().join("host"), Vec::new()).unwrap();
+        assert_eq!(fresh.end_turn(TurnWindow::Main, main3), Ok(TurnEndOutcome::NoOp));
+        let kept = fresh.start_turn(TurnWindow::Main).unwrap();
+        fresh.turns.next_token = u64::MAX;
+        assert_eq!(fresh.start_turn(TurnWindow::Overlay), Err(STORAGE));
+        assert!(fresh.turn_active());
+        assert_eq!(fresh.end_turn(TurnWindow::Main, kept), Ok(TurnEndOutcome::LastActiveEnded));
+    }
+    #[test]
+    fn pending_apply_retains_baseline_and_repeated_turns_drain_once_on_last_end() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        install_active(&mut host, dir.path(), ID, &bytes); install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, rev) = add_record(&mut host, ID, values(json!({})), true);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let registry = host.get_snapshot().revision;
+        let records = root.join("data").join(ID).join("screens/list.json"); let records_before = fs::read(&records).unwrap();
+        let main1 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        match host.pending_companion_choice() {
+            Some(PendingCompanionChoice::Apply(pending)) => {
+                assert_eq!(pending.snapshot.owner.id, ID);
+                assert_eq!(pending.snapshot.source.screen, "list");
+                assert_eq!(pending.snapshot.source.record, "r1");
+                assert_eq!(pending.snapshot.source.revision, rev);
+                assert_eq!(pending.baseline, AppliedBaseline::Absent);
+                assert!(!pending.takeover);
+                assert_eq!(pending.expected_owner, None);
+                assert_eq!(pending.expected_applied_revision, None);
+            }
+            other => panic!("expected pending apply: {other:?}"),
+        }
+        let pending = host.pending_companion_choice().cloned();
+        let main2 = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.end_turn(TurnWindow::Main, main1), Ok(TurnEndOutcome::NoOp));
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        let overlay = host.start_turn(TurnWindow::Overlay).unwrap();
+        assert_eq!(host.end_turn(TurnWindow::Main, main2), Ok(TurnEndOutcome::StillActive));
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, None, None), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(p)) if p.snapshot.owner.id == OTHER && p.baseline == AppliedBaseline::Absent && p.takeover && p.expected_owner.is_none() && p.expected_applied_revision.is_none()));
+        assert!(!root.join("companion").exists()); assert_eq!(host.effective_companion_revision(), Ok(0));
+        assert_eq!(host.end_turn(TurnWindow::Overlay, overlay), Ok(TurnEndOutcome::LastActiveEnded));
+        assert!(!host.turn_active()); assert_eq!(host.pending_companion_choice(), None);
+        assert_eq!(applied(&host).owner.id, OTHER); assert_eq!(applied(&host).applied_revision, 1);
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+        assert_eq!(host.get_snapshot().revision, registry); assert_eq!(fs::read(&records).unwrap(), records_before);
+        let written = snapshot_bytes(&root);
+        assert_eq!(host.end_turn(TurnWindow::Overlay, overlay), Ok(TurnEndOutcome::NoOp));
+        assert_eq!(snapshot_bytes(&root), written); assert_eq!(host.effective_companion_revision(), Ok(1));
+        drop(host);
+        let host = reopen(&root, pins);
+        assert_eq!(host.pending_companion_choice(), None);
+        assert_eq!(applied(&host).owner.id, OTHER); assert_eq!(host.effective_companion_revision(), Ok(1));
+    }
+    #[test]
+    fn pending_takeover_metadata_uses_valid_baseline_and_rejects_corrupt_baseline() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let (mut host, valid, _) = owner_applied(dir.path(), &root, &bytes, pins);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let effective = host.effective_companion_revision().unwrap();
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Ok(()));
+        match host.pending_companion_choice() {
+            Some(PendingCompanionChoice::Apply(pending)) => {
+                assert_eq!(pending.baseline, AppliedBaseline::Valid { owner: ID.to_owned(), applied_revision: effective });
+                assert!(pending.takeover);
+                assert_eq!(pending.expected_owner.as_deref(), Some(ID));
+                assert_eq!(pending.expected_applied_revision, Some(effective));
+                assert_eq!(pending.snapshot.owner.id, OTHER);
+                assert_eq!(pending.snapshot.source.screen, "list");
+                assert_eq!(pending.snapshot.source.record, "r1");
+                assert_eq!(pending.snapshot.source.revision, other_rev);
+            }
+            other => panic!("expected pending takeover: {other:?}"),
+        }
+        let pending = host.pending_companion_choice().cloned();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective + 1)), Err(CONFLICT));
+        assert_eq!(host.pending_companion_choice().cloned(), pending);
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.effective_companion_revision(), Ok(effective));
+        seed_snapshot(&root, b"{not json"); let corrupt = snapshot_bytes(&root);
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), corrupt); assert_eq!(host.pending_companion_choice().cloned(), pending);
+    }
+    fn seeded_valid_snapshot(owner: &str, revision: u64) -> Vec<u8> {
+        serde_json::to_vec(&json!({"schema":1,"owner":{"id":owner,"digest":"a".repeat(64),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":revision},"appliedRevision":revision,"roles":{}})).unwrap()
+    }
+    #[test]
+    fn boundary_drains_newest_pending_apply_once_on_last_end_in_both_window_orders() {
+        for first_overlay in [false, true] {
+            let (_dir, root, mut host, rev, other_rev) = dual_active();
+            let main = host.start_turn(TurnWindow::Main).unwrap();
+            let overlay = host.start_turn(TurnWindow::Overlay).unwrap();
+            assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+            assert_eq!(host.apply_companion_snapshot(OTHER, "list", other_rev, "r1"), Ok(()));
+            assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(p)) if p.snapshot.owner.id == OTHER));
+            assert!(!root.join("companion").exists()); assert_eq!(host.effective_companion_revision(), Ok(0));
+            let (first_window, first_token, last_window, last_token) = if first_overlay { (TurnWindow::Overlay, overlay, TurnWindow::Main, main) } else { (TurnWindow::Main, main, TurnWindow::Overlay, overlay) };
+            assert_eq!(host.end_turn(first_window, first_token), Ok(TurnEndOutcome::StillActive));
+            assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(p)) if p.snapshot.owner.id == OTHER));
+            assert!(!root.join("companion").exists()); assert_eq!(host.effective_companion_revision(), Ok(0));
+            assert_eq!(host.end_turn(last_window, last_token), Ok(TurnEndOutcome::LastActiveEnded));
+            assert_eq!(host.pending_companion_choice(), None); assert!(!host.turn_active());
+            assert_eq!(applied(&host).owner.id, OTHER); assert_eq!(applied(&host).applied_revision, 1);
+            assert_eq!(host.effective_companion_revision(), Ok(1));
+            let written = snapshot_bytes(&root);
+            assert_eq!(host.end_turn(last_window, last_token), Ok(TurnEndOutcome::NoOp));
+            assert_eq!(host.end_turn(first_window, first_token), Ok(TurnEndOutcome::NoOp));
+            assert_eq!(snapshot_bytes(&root), written); assert_eq!(host.effective_companion_revision(), Ok(1));
+        }
+        let (_dir, root, mut host, rev, _) = dual_active();
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(host.cancel_pending_companion_choice(), true);
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None); assert!(!host.turn_active());
+        assert!(!root.join("companion").exists()); assert_eq!(host.effective_companion_revision(), Ok(0));
+    }
+    #[test]
+    fn boundary_clear_commits_once_and_absent_clear_does_not_bump() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let pins = vec![pin(ID, &bytes)];
+        let (mut host, valid, rev) = owner_applied(dir.path(), &root, &bytes, pins);
+        let main = host.start_turn(TurnWindow::Main).unwrap(); let overlay = host.start_turn(TurnWindow::Overlay).unwrap();
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.end_turn(TurnWindow::Overlay, overlay), Ok(TurnEndOutcome::StillActive));
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.effective_companion_revision(), Ok(1));
+        assert_eq!(host.end_turn(TurnWindow::Main, main), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None); assert!(!host.turn_active());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"2");
+        assert_eq!(host.effective_companion_revision(), Ok(2));
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(host.clear_companion_snapshot(), Ok(()));
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"2");
+        assert_eq!(host.effective_companion_revision(), Ok(2));
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let mut absent = Host::open(&root2, Vec::new()).unwrap();
+        let turn = absent.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(absent.clear_companion_snapshot(), Ok(()));
+        assert_eq!(absent.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(absent.pending_companion_choice(), None);
+        assert!(!root2.join("companion").exists()); assert_eq!(absent.effective_companion_revision(), Ok(0));
+    }
+    #[test]
+    fn boundary_discards_stale_baseline_fence_record_and_projection_changes() {
+        let (_dir, root, mut host, rev, _) = dual_active();
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let seeded = seeded_valid_snapshot(ID, 1); seed_snapshot(&root, &seeded);
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None); assert!(!host.turn_active());
+        assert_eq!(snapshot_bytes(&root), seeded); assert_eq!(host.effective_companion_revision(), Ok(1));
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID); let other_bytes = v4_manifest(OTHER);
+        let pins = vec![pin(ID, &bytes), pin(OTHER, &other_bytes)];
+        let (mut host, valid, _) = owner_applied(dir.path(), &root, &bytes, pins);
+        install_active(&mut host, dir.path(), OTHER, &other_bytes);
+        let (_, other_rev) = add_record(&mut host, OTHER, values(json!({})), true);
+        let effective = host.effective_companion_revision().unwrap();
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot_with_takeover(OTHER, "list", other_rev, "r1", true, Some(ID), Some(effective)), Ok(()));
+        if let Some(PendingCompanionChoice::Apply(pending)) = host.pending_choice.as_mut() { pending.expected_applied_revision = Some(effective + 1); }
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None); assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.effective_companion_revision(), Ok(effective));
+        for tamper in 0..3 {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (mut host, valid, rev) = owner_applied(dir.path(), &root, &bytes, vec![pin(ID, &bytes)]);
+            let turn = host.start_turn(TurnWindow::Main).unwrap();
+            assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+            if let Some(PendingCompanionChoice::Apply(pending)) = host.pending_choice.as_mut() {
+                match tamper {
+                    0 => pending.snapshot.source.screen = "other".into(),
+                    1 => pending.snapshot.source.record = "r2".into(),
+                    _ => { pending.snapshot.roles.insert(manifest::CompanionRole::Name, Some(companion::RoleValue::Scalar("Tampered".into()))); }
+                }
+            }
+            assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+            assert_eq!(host.pending_companion_choice(), None); assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.effective_companion_revision(), Ok(1));
+        }
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, valid, rev) = owner_applied(dir.path(), &root, &bytes, vec![pin(ID, &bytes)]);
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert_eq!(host.edit_record(ID, "list", rev, "r1", values(json!({"name":"New"}))).unwrap().revision, rev + 1);
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(host.pending_companion_choice(), None); assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(applied(&host).roles.get(&manifest::CompanionRole::Name), Some(&Some(companion::RoleValue::Scalar("Aki".into()))));
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+    }
+    #[test]
+    fn boundary_discards_pending_when_identity_grant_package_or_state_changes() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let bytes = v4_manifest(ID);
+        for tamper in 0..5 {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (mut host, valid, rev) = owner_applied(dir.path(), &root, &bytes, vec![pin(ID, &bytes)]);
+            let turn = host.start_turn(TurnWindow::Main).unwrap();
+            assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+            match tamper {
+                0 => fs::write(root.join("packages").join(ID).join("1.0.0/mod.json"), b"tampered").unwrap(),
+                1 => { let digest = host.state.mods.get(ID).unwrap().digest.clone(); host.state.revocations.entry(ID.to_owned()).or_default().insert(digest); }
+                2 => host.state.mods.get_mut(ID).unwrap().active = false,
+                3 => host.state.mods.get_mut(ID).unwrap().capabilities = vec!["ui.screens".into()],
+                _ => host.state.mods.get_mut(ID).unwrap().provenance.approval = ApprovalKind::LocalApproval,
+            }
+            assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+            assert_eq!(host.pending_companion_choice(), None); assert!(!host.turn_active());
+            assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.effective_companion_revision(), Ok(1));
+        }
+        let dir2 = tempfile::tempdir().unwrap(); let root2 = dir2.path().join("host");
+        let (mut safe, _, rev) = owner_applied(dir2.path(), &root2, &bytes, vec![pin(ID, &bytes)]);
+        let turn = safe.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(safe.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        safe.safe_mode = true;
+        assert_eq!(safe.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(safe.pending_companion_choice(), None); assert!(!safe.turn_active());
+        assert_eq!(safe.store.load_applied_snapshot(), AppliedSnapshotState::Valid(applied(&safe)));
+        assert_eq!(safe.effective_companion_revision(), Ok(1));
+        let (_dir3, root3, mut corrupt_host, rev3, _) = dual_active();
+        let turn = corrupt_host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(corrupt_host.apply_companion_snapshot(ID, "list", rev3, "r1"), Ok(()));
+        seed_snapshot(&root3, b"{not json");
+        assert_eq!(corrupt_host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::LastActiveEnded));
+        assert_eq!(corrupt_host.pending_companion_choice(), None); assert_eq!(snapshot_bytes(&root3), b"{not json".to_vec());
+        assert_eq!(corrupt_host.effective_companion_revision(), Ok(0));
+        let _ = (dir, root);
+    }
+    #[test]
+    fn boundary_persistence_errors_keep_classification_and_never_retry() {
+        let (_dir, root, mut host, rev, _) = dual_active();
+        let turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        host.store.fail_snapshot_before_rename();
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Err(STORAGE));
+        assert_eq!(host.pending_companion_choice(), None); assert!(!host.turn_active());
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"1");
+        assert_eq!(host.effective_companion_revision(), Ok(1));
+        assert_eq!(host.end_turn(TurnWindow::Main, turn), Ok(TurnEndOutcome::NoOp));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent); assert_eq!(host.effective_companion_revision(), Ok(1));
+        let (_dir2, _root2, mut host2, rev2, _) = dual_active();
+        let turn2 = host2.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host2.apply_companion_snapshot(ID, "list", rev2, "r1"), Ok(()));
+        host2.store.fail_snapshot_after_rename();
+        assert_eq!(host2.end_turn(TurnWindow::Main, turn2), Err(UNCERTAIN));
+        assert_eq!(host2.pending_companion_choice(), None); assert!(!host2.turn_active());
+        assert_eq!(applied(&host2).owner.id, ID); assert_eq!(applied(&host2).applied_revision, 1);
+        assert_eq!(host2.effective_companion_revision(), Ok(1));
+        let written = snapshot_bytes(&_root2);
+        assert_eq!(host2.end_turn(TurnWindow::Main, turn2), Ok(TurnEndOutcome::NoOp));
+        assert_eq!(snapshot_bytes(&_root2), written); assert_eq!(host2.effective_companion_revision(), Ok(1));
+        let dir3 = tempfile::tempdir().unwrap(); let root3 = dir3.path().join("host");
+        let bytes = v4_manifest(ID);
+        let (mut host3, _, _) = owner_applied(dir3.path(), &root3, &bytes, vec![pin(ID, &bytes)]);
+        let turn3 = host3.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host3.clear_companion_snapshot(), Ok(()));
+        host3.store.fail_snapshot_clear_sync();
+        assert_eq!(host3.end_turn(TurnWindow::Main, turn3), Err(UNCERTAIN));
+        assert_eq!(host3.pending_companion_choice(), None); assert!(!host3.turn_active());
+        assert_eq!(host3.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host3.effective_companion_revision(), Ok(2));
+        assert_eq!(host3.end_turn(TurnWindow::Main, turn3), Ok(TurnEndOutcome::NoOp));
+        assert_eq!(host3.effective_companion_revision(), Ok(2));
+    }
+    #[test]
+    fn turn_token_encoding_is_canonical_and_lossless() {
+        assert_eq!(TurnToken(u64::MAX).encode(), u64::MAX.to_string());
+        assert_eq!(TurnToken::decode(&u64::MAX.to_string()), Some(TurnToken(u64::MAX)));
+        let large = (1u64 << 53) + 7;
+        assert_eq!(TurnToken::decode(&TurnToken(large).encode()), Some(TurnToken(large)));
+        for bad in ["", "0", "01", "+1", "-1", " 1", "1 ", "18446744073709551616", "abc"] {
+            assert_eq!(TurnToken::decode(bad), None, "{bad:?}");
+        }
+        assert_eq!(TurnToken::decode("1"), Some(TurnToken(1)));
+    }
+    #[test]
+    fn credential_entropy_failure_preserves_storage_error() {
+        struct Failing;
+        impl std::io::Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::Other, "entropy unavailable"))
+            }
+        }
+        let mut bytes = [0u8; 16];
+        assert_eq!(read_credential_bytes(std::io::Cursor::new(b"short".as_slice()), &mut bytes), Err(STORAGE));
+        assert_eq!(read_credential_bytes(Failing, &mut bytes), Err(STORAGE));
+        assert_eq!(read_credential_bytes(std::io::Cursor::new([7u8; 16]), &mut bytes), Ok(()));
+        assert_eq!(bytes, [7u8; 16]);
+    }
+}
+
+#[cfg(test)]
+mod t6b_tests {
+    use super::*;
+    use crate::mod_host::{companion::AppliedSnapshot, import, store::AppliedSnapshotState};
+    use serde_json::{json, Value};
+    use std::{fs, path::Path};
+    const ID: &str = "profile.screens";
+    const OTHER: &str = "other.screens";
+    fn pin(id: &str, version: &str, bytes: &[u8]) -> Pin { Pin { id: id.into(), version: Version::parse(version).unwrap(), digest: import::sha256(bytes) } }
+    fn v4_manifest(id: &str, version: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"personality","label":"Personality","type":"text","maxLength":8192,"default":""},{"id":"avatar","label":"Avatar","type":"string","maxLength":64,"default":""},{"id":"idle","label":"Idle","type":"id-set","maxItems":4,"maxItemLength":16,"default":[]},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        let doc: Value = serde_json::from_str(&format!(r#"{{"schemaVersion":4,"kind":"screens","id":"{id}","version":"{version}","hostApi":{{"min":"1.0.0","max":"1.0.0"}},"capabilities":["ui.screens","companion.profile"],"settings":{{}},"companion":{{"name":"name","personality":"personality","avatar":"avatar","animations.idle":"idle"}},"screen":{{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":{fields},"actions":["create","edit","delete","select"]}}}}"#)).unwrap();
+        serde_json::to_vec(&doc).unwrap()
+    }
+    fn v3_manifest(id: &str, version: &str) -> Vec<u8> {
+        let fields = r#"[{"id":"name","label":"Name","type":"string","maxLength":32,"default":""},{"id":"ready","label":"Ready","required":true,"type":"boolean","default":false}]"#;
+        serde_json::to_vec(&json!({"schemaVersion":3,"kind":"screens","id":id,"version":version,"hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":["ui.screens"],"settings":{},"screen":{"id":"list","title":"Fixture","titleField":"name","maxRecords":8,"fields":serde_json::from_str::<Value>(fields).unwrap(),"actions":["create","edit","delete","select"]}})).unwrap()
+    }
+    fn data_manifest(id: &str, version: &str, capabilities: &[&str]) -> Vec<u8> { serde_json::to_vec(&json!({"schemaVersion":1,"id":id,"version":version,"hostApi":{"min":"1.0.0","max":"1.0.0"},"capabilities":capabilities,"exclusive":[],"settings":{}})).unwrap() }
+    fn install_active(host: &mut Host, dir: &Path, id: &str, bytes: &[u8]) -> u64 {
+        let path = dir.join(format!("{id}.json")); fs::write(&path, bytes).unwrap();
+        let revision = host.get_snapshot().revision; let installed = host.install(&path, revision + 1, revision).unwrap();
+        host.activate(id, installed.revision).unwrap().revision
+    }
+    fn write_input(dir: &Path, name: &str, bytes: &[u8]) -> std::path::PathBuf { let path = dir.join(name); fs::write(&path, bytes).unwrap(); path }
+    fn values() -> BTreeMap<String, Value> { json!({"name":"Aki","personality":"Calm","avatar":"default-vita","idle":["idle-1"],"ready":true}).as_object().unwrap().clone().into_iter().collect() }
+    fn add_record(host: &mut Host, id: &str, vals: BTreeMap<String, Value>) -> u64 {
+        let revision = match host.load_records(id, "list").unwrap() { RecordsLoad::Missing => 0, RecordsLoad::Loaded(doc) => doc.revision, RecordsLoad::Incompatible(_) => panic!("incompatible") };
+        let made = host.create_record(id, "list", revision, vals).unwrap();
+        host.select_record(id, "list", made.revision, &made.id).unwrap().revision
+    }
+    fn snapshot_bytes(root: &Path) -> Vec<u8> { fs::read(root.join("companion/snapshot.json")).unwrap() }
+    fn applied(host: &Host) -> AppliedSnapshot { match host.store.load_applied_snapshot() { AppliedSnapshotState::Valid(s) => s, other => panic!("expected valid snapshot: {other:?}") } }
+    fn seed_snapshot(root: &Path, bytes: &[u8]) { let dir = root.join("companion"); if !dir.exists() { let mut b = std::fs::DirBuilder::new(); #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; b.mode(0o700); } b.create(&dir).unwrap(); } fs::write(dir.join("snapshot.json"), bytes).unwrap(); }
+    fn seed_bad(root: &Path, state: &str, bytes: &[u8]) { seed_snapshot(root, b""); if state == "unreadable" { fs::remove_file(root.join("companion/snapshot.json")).unwrap(); fs::create_dir(root.join("companion/snapshot.json")).unwrap(); } else { seed_snapshot(root, bytes); } }
+    fn untouched_bad(root: &Path, state: &str, bytes: &[u8]) { if state == "unreadable" { assert!(root.join("companion/snapshot.json").is_dir()); } else { assert_eq!(snapshot_bytes(root), bytes); } }
+    fn owner_host(dir: &Path, root: &Path, bytes: &[u8], pins: Vec<Pin>) -> (Host, u64, u64) {
+        let mut host = Host::open(root, pins).unwrap();
+        let active = install_active(&mut host, dir, ID, bytes);
+        let rev = add_record(&mut host, ID, values());
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        (host, active, rev)
+    }
+    #[test]
+    fn update_and_rollback_of_owner_clear_snapshot_and_preserve_data() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let (mut host, active, rev) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)]);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let settings_path = root.join("data").join(ID).join("settings.json"); let settings = fs::read(&settings_path).ok();
+        let input = write_input(dir.path(), "v11.json", &v2);
+        let updated = host.update(&input, 3, active, false).unwrap();
+        assert_eq!(updated.revision, active + 1); assert_eq!(updated.mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&settings_path).ok(), settings);
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let rolled = host.rollback(ID, updated.revision).unwrap();
+        assert_eq!(rolled.revision, updated.revision + 1); assert_eq!(rolled.mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records); assert_eq!(fs::read(&settings_path).ok(), settings);
+    }
+    #[test]
+    fn update_changing_capabilities_clears_owner_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v3 = v3_manifest(ID, "1.0.0"); let v4 = v4_manifest(ID, "1.1.0");
+        let mut host = Host::open(&root, vec![pin(ID, "1.0.0", &v3), pin(ID, "1.1.0", &v4)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &v3);
+        let vals = BTreeMap::from([("name".to_string(), json!("Aki")), ("ready".to_string(), json!(true))]);
+        let made = host.create_record(ID, "list", 0, vals).unwrap(); host.select_record(ID, "list", made.revision, &made.id).unwrap();
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let legacy = json!({"schema":1,"owner":{"id":ID,"digest":import::sha256(&v3),"capabilities":["ui.screens","companion.profile"],"provenance":"curated"},"source":{"screen":"list","record":"r1","revision":1},"roles":{}});
+        seed_snapshot(&root, &serde_json::to_vec(&legacy).unwrap());
+        let input = write_input(dir.path(), "v11.json", &v4);
+        let updated = host.update(&input, 3, active, true).unwrap();
+        assert_eq!(updated.mods.iter().find(|m| m.id == ID).unwrap().capabilities, vec!["ui.screens".to_string(), "companion.profile".to_string()]);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+    }
+    #[test]
+    fn update_and_rollback_of_other_mod_leave_owner_snapshot_untouched() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let ov1 = v4_manifest(OTHER, "1.0.0"); let ov2 = v4_manifest(OTHER, "1.1.0");
+        let pins = vec![pin(ID, "1.0.0", &v1), pin(OTHER, "1.0.0", &ov1), pin(OTHER, "1.1.0", &ov2)];
+        let (mut host, _, _) = owner_host(dir.path(), &root, &v1, pins);
+        let valid = snapshot_bytes(&root);
+        let other_active = install_active(&mut host, dir.path(), OTHER, &ov1);
+        assert_eq!(snapshot_bytes(&root), valid);
+        let input = write_input(dir.path(), "other11.json", &ov2);
+        let updated = host.update(&input, 4, other_active, false).unwrap();
+        assert_eq!(snapshot_bytes(&root), valid);
+        host.rollback(OTHER, updated.revision).unwrap();
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Restored(applied(&host)));
+    }
+    #[test]
+    fn refused_update_and_rollback_leave_snapshot_untouched() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0"); let older = v4_manifest(ID, "0.9.0"); let unpinned = v4_manifest(ID, "1.2.0");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)]);
+        let valid = snapshot_bytes(&root);
+        let input = write_input(dir.path(), "v11.json", &v2); let older_input = write_input(dir.path(), "v09.json", &older); let unpinned_input = write_input(dir.path(), "v12.json", &unpinned);
+        assert_eq!(host.rollback(ID, active), Err(ROLLBACK));
+        assert_eq!(host.update(&input, 3, active - 1, false), Err(CONFLICT));
+        assert_eq!(host.update_checked(&input, 3, active, Some(&"0".repeat(64)), false, |_| Ok(())), Err("E_DIGEST"));
+        assert_eq!(host.update(&older_input, 3, active, false), Err(CONFLICT));
+        assert_eq!(host.update(&unpinned_input, 3, active, false), Err(TRUST));
+        assert_eq!(host.rollback(ID, active - 1), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.get_snapshot().revision, active);
+        let updated = host.update(&input, 3, active, false).unwrap();
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.rollback(ID, updated.revision - 1), Err(CONFLICT));
+        assert_eq!(snapshot_bytes(&root), valid);
+        fs::write(root.join("packages").join(ID).join("1.0.0/mod.json"), b"bad").unwrap();
+        assert_eq!(host.rollback(ID, updated.revision), Err("E_DIGEST"));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.get_snapshot().revision, updated.revision);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+    }
+    #[test]
+    fn non_attributable_snapshot_makes_update_and_rollback_uncertain() {
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let pins = || vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        for (state, bad) in [("corrupt", b"{not json".to_vec()), ("unreadable", Vec::new())] {
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+            seed_bad(&root, state, &bad);
+            let input = write_input(dir.path(), "v11.json", &v2);
+            assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, active + 1);
+            assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+            untouched_bad(&root, state, &bad);
+            drop(host);
+            let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+            let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+            let input = write_input(dir.path(), "v11.json", &v2);
+            let updated = host.update(&input, 3, active, false).unwrap();
+            seed_bad(&root, state, &bad);
+            assert_eq!(host.rollback(ID, updated.revision), Err(UNCERTAIN));
+            assert_eq!(host.get_snapshot().revision, updated.revision + 1);
+            assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+            untouched_bad(&root, state, &bad);
+        }
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        host.store.fail_snapshot_clear_sync();
+        let input = write_input(dir.path(), "v11.json", &v2);
+        assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+    }
+    #[test]
+    fn commit_failure_with_visible_change_clears_and_keeps_original_error() {
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0"); let pins = || vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let valid = snapshot_bytes(&root); let input = write_input(dir.path(), "v11.json", &v2);
+        fs::write(root.join("registry.pending"), b"{\"revision\":99").unwrap();
+        assert_eq!(host.update(&input, 3, active, false), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), valid); assert_eq!(host.get_snapshot().revision, active);
+        drop(host);
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let input = write_input(dir.path(), "v11.json", &v2);
+        host.fail_after_rename();
+        assert_eq!(host.update(&input, 3, active, false), Err("E_SAFE_MODE"));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        drop(host);
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let input = write_input(dir.path(), "v11.json", &v2);
+        host.fail_after_rename(); host.store.fail_snapshot_clear_sync();
+        assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        drop(host);
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins());
+        let valid = snapshot_bytes(&root); let input = write_input(dir.path(), "v11.json", &v2);
+        let updated = host.update(&input, 3, active, false).unwrap();
+        seed_snapshot(&root, &valid);
+        host.fail_after_rename();
+        assert_eq!(host.rollback(ID, updated.revision), Err("E_SAFE_MODE"));
+        assert_eq!(host.get_snapshot().revision, updated.revision + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+    #[test]
+    fn reinstall_clear_and_other_reinstall_preserve() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let ov1 = v4_manifest(OTHER, "1.0.0");
+        let (mut host, _, _) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1), pin(OTHER, "1.0.0", &ov1)]);
+        let valid = snapshot_bytes(&root);
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let other_active = install_active(&mut host, dir.path(), OTHER, &ov1);
+        host.uninstall(OTHER, other_active).unwrap(); assert_eq!(snapshot_bytes(&root), valid);
+        let revision = host.get_snapshot().revision;
+        host.install(&dir.path().join(format!("{OTHER}.json")), 8, revision).unwrap(); assert_eq!(snapshot_bytes(&root), valid);
+        let revision = host.get_snapshot().revision;
+        host.uninstall(ID, revision).unwrap(); seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        host.install(&dir.path().join(format!("{ID}.json")), 9, revision).unwrap();
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+    }
+    #[test]
+    fn identity_helper_keeps_unchanged_and_clears_changed() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0");
+        let (host, _, _) = owner_host(dir.path(), &root, &v1, vec![pin(ID, "1.0.0", &v1)]);
+        let valid = snapshot_bytes(&root);
+        let installed = host.state.mods.get(ID).unwrap(); let (digest, caps) = (installed.digest.clone(), installed.capabilities.clone());
+        assert_eq!(host.invalidate_companion_snapshot_if_changed(ID, &digest, &caps), Ok(()));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.invalidate_companion_snapshot_if_changed(ID, &"0".repeat(64), &caps), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, &valid);
+        assert_eq!(host.invalidate_companion_snapshot_if_changed(ID, &digest, &["ui.screens".to_string()]), Ok(()));
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+    }
+    #[test]
+    fn rollback_to_v3_destination_clears_snapshot_and_restores_base() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v3 = v3_manifest(ID, "1.0.0"); let v4 = v4_manifest(ID, "1.1.0");
+        let mut host = Host::open(&root, vec![pin(ID, "1.0.0", &v3), pin(ID, "1.1.0", &v4)]).unwrap();
+        let active = install_active(&mut host, dir.path(), ID, &v3);
+        let vals = BTreeMap::from([("name".to_string(), json!("Aki")), ("ready".to_string(), json!(true))]);
+        let made = host.create_record(ID, "list", 0, vals).unwrap();
+        let rev = host.select_record(ID, "list", made.revision, &made.id).unwrap().revision;
+        let records_path = root.join("data").join(ID).join("screens/list.json"); let records = fs::read(&records_path).unwrap();
+        let input = write_input(dir.path(), "v11.json", &v4);
+        let updated = host.update(&input, 3, active, true).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let rolled = host.rollback(ID, updated.revision).unwrap();
+        assert_eq!(rolled.revision, updated.revision + 1);
+        assert_eq!(rolled.mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+        assert_eq!(rolled.mods.iter().find(|m| m.id == ID).unwrap().capabilities, vec!["ui.screens".to_string()]);
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(host.restore_companion_snapshot(), RestoreOutcome::Base);
+        assert_eq!(fs::read(&records_path).unwrap(), records);
+    }
+    #[test]
+    fn rollback_between_capability_sets_and_after_lifecycle_ops_succeeds() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let first = data_manifest("fixture.data", "1.0.0", &[]); let second = data_manifest("fixture.data", "1.1.0", &["bubble.visibility"]);
+        let first_path = write_input(dir.path(), "first.json", &first); let second_path = write_input(dir.path(), "second.json", &second);
+        let mut host = Host::open(&root, vec![pin("fixture.data", "1.0.0", &first), pin("fixture.data", "1.1.0", &second)]).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate("fixture.data", installed.revision).unwrap();
+        let updated = host.update(&second_path, 2, active.revision, true).unwrap();
+        assert_eq!(updated.mods[0].capabilities, vec!["bubble.visibility".to_string()]);
+        let deactivated = host.deactivate("fixture.data", updated.revision).unwrap();
+        let activated = host.activate("fixture.data", deactivated.revision).unwrap();
+        let rolled = host.rollback("fixture.data", activated.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        assert!(rolled.mods[0].capabilities.is_empty());
+    }
+    #[test]
+    fn rollback_rejects_tampered_prior_capabilities_without_side_effects() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let pins = vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        let (mut host, active, rev) = owner_host(dir.path(), &root, &v1, pins.clone());
+        let input = write_input(dir.path(), "v11.json", &v2);
+        let updated = host.update(&input, 3, active, false).unwrap();
+        drop(host);
+        let registry_path = root.join("registry.json");
+        let mut registry: Value = serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+        registry["mods"][ID]["previous"]["capabilities"] = json!(["bubble.visibility"]);
+        fs::write(&registry_path, serde_json::to_vec(&registry).unwrap()).unwrap();
+        let mut host = Host::open(&root, pins).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        let valid = snapshot_bytes(&root); let revision = host.get_snapshot().revision;
+        assert_eq!(revision, updated.revision);
+        assert_eq!(host.rollback(ID, revision), Err(STORAGE));
+        assert_eq!(snapshot_bytes(&root), valid);
+        assert_eq!(host.get_snapshot().revision, revision);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+    }
+    #[test]
+    fn update_and_rollback_hooks_report_uncertain_removing_snapshot_when_counter_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let pins = vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        let (mut host, active, _) = owner_host(dir.path(), &root, &v1, pins);
+        let valid = snapshot_bytes(&root);
+        fs::write(root.join("companion/revision"), b"abc").unwrap();
+        let input = write_input(dir.path(), "v11.json", &v2);
+        assert_eq!(host.update(&input, 3, active, false), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, active + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        seed_snapshot(&root, &valid);
+        let revision = host.get_snapshot().revision;
+        assert_eq!(host.rollback(ID, revision), Err(UNCERTAIN));
+        assert_eq!(host.get_snapshot().revision, revision + 1);
+        assert_eq!(host.get_snapshot().mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+        assert_eq!(host.store.load_applied_snapshot(), AppliedSnapshotState::Absent);
+        assert_eq!(fs::read(root.join("companion/revision")).unwrap(), b"abc");
+        assert_eq!(host.effective_companion_revision(), Err(STORAGE));
+    }
+    #[test]
+    fn update_and_rollback_clear_owner_pending_without_persisted_snapshot() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("host");
+        let v1 = v4_manifest(ID, "1.0.0"); let v2 = v4_manifest(ID, "1.1.0");
+        let pins = vec![pin(ID, "1.0.0", &v1), pin(ID, "1.1.0", &v2)];
+        let mut host = Host::open(&root, pins).unwrap();
+        install_active(&mut host, dir.path(), ID, &v1);
+        let rev = add_record(&mut host, ID, values());
+        let _turn = host.start_turn(TurnWindow::Main).unwrap();
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
+        let input = write_input(dir.path(), "v11.json", &v2);
+        let updated = host.update(&input, 3, host.get_snapshot().revision, false).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(updated.mods.iter().find(|m| m.id == ID).unwrap().version, "1.1.0");
+        assert_eq!(host.apply_companion_snapshot(ID, "list", rev, "r1"), Ok(()));
+        assert!(matches!(host.pending_companion_choice(), Some(PendingCompanionChoice::Apply(pending)) if pending.snapshot.owner.id == ID));
+        let rolled = host.rollback(ID, updated.revision).unwrap();
+        assert_eq!(host.pending_companion_choice(), None);
+        assert!(!root.join("companion").exists());
+        assert_eq!(rolled.mods.iter().find(|m| m.id == ID).unwrap().version, "1.0.0");
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use crate::mod_host::store::{retry_reopen_while_busy, REOPEN_BUSY_DEADLINE};
+    use crate::mod_host::trust::Pin;
+    use semver::Version;
+    use serde_json::json;
+    use std::fs;
+
+    fn pin(id: &str, version: &str, bytes: &[u8]) -> Pin {
+        Pin {
+            id: id.to_owned(),
+            version: Version::parse(version).unwrap(),
+            digest: import::sha256(bytes),
+        }
+    }
+
+    fn v5_manifest_ui(id: &str, version: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+        let entry = files
+            .iter()
+            .find(|(path, _)| path.ends_with(".html"))
+            .unwrap()
+            .0;
+        serde_json::to_vec(&json!({
+            "schemaVersion": 5,
+            "kind": "screens",
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens", "companion.profile"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": 8,
+                "fields": [{"id": "name", "label": "Name", "type": "string", "maxLength": 80, "default": ""}],
+                "actions": ["create", "edit", "delete", "select"]
+            },
+            "ui": {
+                "entry": entry,
+                "files": files.iter().map(|(path, bytes)| json!({
+                    "path": path,
+                    "sha256": import::sha256(bytes),
+                    "bytes": bytes.len(),
+                })).collect::<Vec<_>>()
+            }
+        }))
+        .unwrap()
+    }
+
+    fn write_v5_package(
+        directory: &Path,
+        name: &str,
+        id: &str,
+        version: &str,
+        files: &[(&str, &[u8])],
+    ) -> (PathBuf, Vec<u8>) {
+        let package = directory.join(name);
+        fs::create_dir_all(&package).unwrap();
+        for (path, bytes) in files {
+            let destination = package.join(path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            fs::write(destination, bytes).unwrap();
+        }
+        let bytes = v5_manifest_ui(id, version, files);
+        let path = package.join("mod.json");
+        fs::write(&path, &bytes).unwrap();
+        (path, bytes)
+    }
+
+    fn v4_ui_manifest(id: &str, version: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "kind": "screens",
+            "id": id,
+            "version": version,
+            "hostApi": {"min": "1.0.0", "max": "1.0.0"},
+            "capabilities": ["ui.screens", "companion.profile"],
+            "settings": {},
+            "screen": {
+                "id": "list",
+                "title": "Fixture",
+                "titleField": "name",
+                "maxRecords": 8,
+                "fields": [{"id": "name", "label": "Name", "type": "string", "maxLength": 80, "default": ""}],
+                "actions": ["create", "edit", "delete", "select"]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn modifier_files() -> Vec<(&'static str, &'static [u8])> {
+        vec![
+            ("ui/index.html", b"<!doctype html><html><body>v1</body></html>".as_slice()),
+            ("ui/app.js", b"console.log('v1');".as_slice()),
+            ("ui/assets/style.css", b"body { color: blue; }".as_slice()),
+        ]
+    }
+
+    #[test]
+    fn v5_import_copies_ui_bundle_and_exposes_ui_entry_in_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.ui";
+        let files = modifier_files();
+        let (path, bytes) = write_v5_package(directory.path(), "v1", id, "1.0.0", &files);
+        let pins = vec![pin(id, "1.0.0", &bytes)];
+        let mut host = Host::open(&root, pins.clone()).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+
+        let package = root.join("packages").join(id).join("1.0.0");
+        assert_eq!(fs::read(package.join("mod.json")).unwrap(), bytes);
+        for (relative, content) in &files {
+            let stored = package.join(relative);
+            assert_eq!(fs::read(&stored).unwrap(), *content, "{relative}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(&stored).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+        assert_eq!(fs::read_dir(root.join("staging")).unwrap().count(), 0);
+
+        let view_json = serde_json::to_value(&installed).unwrap();
+        assert_eq!(view_json["mods"][0]["uiEntry"], json!("ui/index.html"));
+        let view = installed.mods.iter().find(|view| view.id == id).unwrap();
+        assert_eq!(view.version, "1.0.0");
+
+        // Not active yet: neither the host nor the store resolves the bundle.
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+
+        let active = host.activate(id, installed.revision).unwrap();
+        let (ui_root, spec) = host.active_ui_bundle(id, "1.0.0").unwrap().unwrap();
+        assert_eq!(ui_root, package.join("ui"));
+        assert_eq!(spec.entry, "ui/index.html");
+        assert_eq!(spec.files.len(), files.len());
+        assert_eq!(
+            host.store
+                .active_ui_bundle(id, "1.0.0")
+                .unwrap()
+                .unwrap()
+                .0,
+            fs::canonicalize(package.join("ui")).unwrap()
+        );
+        assert_eq!(host.active_ui_bundle(id, "1.1.0").unwrap(), None);
+        assert_eq!(host.active_ui_bundle("fixture.other", "1.0.0").unwrap(), None);
+
+        let deactivated = host.deactivate(id, active.revision).unwrap();
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        let _reactivated = host.activate(id, deactivated.revision).unwrap();
+
+        // Host resolution uses only the committed validated declaration (no
+        // bundle hashing or filesystem I/O); the standalone store accessor and
+        // startup/rollback still re-verify the complete bundle.
+        let stored = package.join("ui/app.js");
+        let original = fs::read(&stored).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&stored, &changed).unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").err(), Some("E_DIGEST"));
+        fs::write(&stored, &original).unwrap();
+
+        fs::write(package.join("ui/extra.js"), b"extra").unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").err(), Some("E_SCHEMA"));
+        fs::remove_file(package.join("ui/extra.js")).unwrap();
+
+        fs::remove_file(&stored).unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").err(), Some("E_SCHEMA"));
+        fs::write(&stored, &original).unwrap();
+        assert!(host.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+
+        // Safe mode suspends the effective claim in the host view; the store
+        // still answers from the persisted active registry plus verification.
+        drop(host);
+        let safe = retry_reopen_while_busy(&root, REOPEN_BUSY_DEADLINE, || {
+            Host::open_in_safe_mode(&root, pins.clone())
+        });
+        assert_eq!(safe.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert!(safe.store.active_ui_bundle(id, "1.0.0").unwrap().is_some());
+    }
+
+    #[test]
+    fn v4_package_with_stray_ui_directory_stays_compatible_and_has_no_ui_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.ui";
+        let source = directory.path().join("v4");
+        fs::create_dir_all(source.join("ui/nested")).unwrap();
+        fs::write(source.join("ui/index.html"), b"stray").unwrap();
+        fs::write(source.join("ui/nested/extra.js"), b"stray").unwrap();
+        let bytes = v4_ui_manifest(id, "1.0.0");
+        let path = source.join("mod.json");
+        fs::write(&path, &bytes).unwrap();
+
+        let mut host = Host::open(&root, vec![pin(id, "1.0.0", &bytes)]).unwrap();
+        let installed = host.install(&path, 1, 0).unwrap();
+        let package = root.join("packages").join(id).join("1.0.0");
+        let names: Vec<_> = fs::read_dir(&package)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["mod.json"]);
+        assert!(!package.join("ui").exists());
+        let view = installed.mods.iter().find(|view| view.id == id).unwrap();
+        assert_eq!(view.version, "1.0.0");
+        let json = serde_json::to_value(&installed).unwrap();
+        assert!(json["mods"][0].get("uiEntry").is_none());
+
+        let active = host.activate(id, installed.revision).unwrap();
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        let active_json = serde_json::to_value(&active).unwrap();
+        assert!(active_json["mods"][0].get("uiEntry").is_none());
+    }
+
+    #[test]
+    fn invalid_v5_ui_packages_leave_no_installed_version_or_staging_residue() {
+        use std::os::unix::fs::symlink;
+        for (case, expected) in [
+            ("digest", "E_DIGEST"),
+            ("length", "E_DIGEST"),
+            ("missing", "E_SCHEMA"),
+            ("non-regular", "E_SCHEMA"),
+            ("extra", "E_SCHEMA"),
+            ("symlink", "E_SCHEMA"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("host");
+            let id = "fixture.ui";
+            let files = modifier_files();
+            let (path, _bytes) = write_v5_package(directory.path(), "v1", id, "1.0.0", &files);
+            let package = path.parent().unwrap().to_path_buf();
+            match case {
+                "digest" => {
+                    let mut changed = files[1].1.to_vec();
+                    changed[0] ^= 1;
+                    fs::write(package.join("ui/app.js"), changed).unwrap();
+                }
+                "length" => {
+                    let mut extended = files[1].1.to_vec();
+                    extended.push(b'!');
+                    fs::write(package.join("ui/app.js"), extended).unwrap();
+                }
+                "missing" => {
+                    fs::remove_file(package.join("ui/app.js")).unwrap();
+                }
+                "non-regular" => {
+                    fs::remove_file(package.join("ui/app.js")).unwrap();
+                    fs::create_dir(package.join("ui/app.js")).unwrap();
+                }
+                "extra" => {
+                    fs::write(package.join("ui/extra.js"), b"extra").unwrap();
+                }
+                "symlink" => {
+                    let outside = directory.path().join("outside.js");
+                    fs::write(&outside, files[1].1).unwrap();
+                    fs::remove_file(package.join("ui/app.js")).unwrap();
+                    symlink(&outside, package.join("ui/app.js")).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let mut host = Host::open(&root, Vec::new()).unwrap();
+            assert_eq!(host.install(&path, 1, 0).err(), Some(expected), "{case}");
+            assert_eq!(host.approve_import(&path, 1, 0).err(), Some(expected), "{case}");
+            assert!(!root.join("packages").join(id).exists(), "{case}");
+            assert!(!root.join("registry.json").exists(), "{case}");
+            let staging = root.join("staging");
+            if staging.exists() {
+                assert_eq!(fs::read_dir(&staging).unwrap().count(), 0, "{case}");
+            }
+            assert!(host.get_snapshot().mods.is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn v5_rollback_uninstall_and_purge_clean_up_ui_bundles() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("host");
+        let id = "fixture.ui";
+        let first = modifier_files();
+        let second = vec![
+            ("ui/index.html", b"<!doctype html><html><body>v2</body></html>".as_slice()),
+            ("ui/other.js", b"console.log('v2');".as_slice()),
+        ];
+        let (first_path, first_bytes) =
+            write_v5_package(directory.path(), "v1", id, "1.0.0", &first);
+        let (second_path, second_bytes) =
+            write_v5_package(directory.path(), "v2", id, "1.1.0", &second);
+        let pins = vec![
+            pin(id, "1.0.0", &first_bytes),
+            pin(id, "1.1.0", &second_bytes),
+        ];
+        let mut host = Host::open(&root, pins).unwrap();
+        let installed = host.install(&first_path, 1, 0).unwrap();
+        let active = host.activate(id, installed.revision).unwrap();
+        let updated = host
+            .update(&second_path, 2, active.revision, false)
+            .unwrap();
+        assert_eq!(updated.mods[0].version, "1.1.0");
+        let updated_json = serde_json::to_value(&updated).unwrap();
+        assert_eq!(updated_json["mods"][0]["uiEntry"], json!("ui/index.html"));
+        assert_eq!(
+            fs::read(root.join("packages/fixture.ui/1.1.0/ui/other.js")).unwrap(),
+            second[1].1
+        );
+        assert!(root.join("packages/fixture.ui/1.0.0/ui/index.html").exists());
+
+        // Rollback swaps the active bundle atomically; the prior version's ui
+        // files remain intact and its entry is projected again.
+        let rolled = host.rollback(id, updated.revision).unwrap();
+        assert_eq!(rolled.mods[0].version, "1.0.0");
+        let rolled_json = serde_json::to_value(&rolled).unwrap();
+        assert_eq!(rolled_json["mods"][0]["uiEntry"], json!("ui/index.html"));
+        let (root_path, spec) = host.active_ui_bundle(id, "1.0.0").unwrap().unwrap();
+        assert_eq!(
+            root_path,
+            root.join("packages/fixture.ui/1.0.0/ui")
+        );
+        assert_eq!(spec.files.len(), first.len());
+        assert_eq!(
+            fs::read(root_path.join("app.js")).unwrap(),
+            first[1].1
+        );
+
+        // A tampered prior ui bundle refuses rollback without touching state.
+        let prior_js = root.join("packages/fixture.ui/1.1.0/ui/other.js");
+        let prior_original = fs::read(&prior_js).unwrap();
+        fs::write(&prior_js, b"bad!").unwrap();
+        let before_revision = rolled.revision;
+        assert_eq!(host.rollback(id, rolled.revision), Err("E_DIGEST"));
+        assert_eq!(host.get_snapshot().revision, before_revision);
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap().unwrap().1.files.len(), first.len());
+        fs::write(&prior_js, &prior_original).unwrap();
+
+        // Uninstall detaches and discards every version directory with its ui/.
+        let removed = host.uninstall(id, before_revision).unwrap();
+        assert!(removed.mods.is_empty());
+        assert!(!root.join("packages/fixture.ui").exists());
+        assert!(!root.join("packages/fixture.ui/1.0.0/ui").exists());
+        assert!(!root.join("packages/fixture.ui/1.1.0/ui").exists());
+        assert_eq!(host.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        assert_eq!(host.store.active_ui_bundle(id, "1.0.0").unwrap(), None);
+        let data = root.join("data/fixture.ui");
+        assert!(data.exists());
+        assert_eq!(host.purge(id, removed.revision, false), Err("E_UNAUTHORIZED"));
+        let purged = host.purge(id, removed.revision, true).unwrap();
+        assert_eq!(purged.revision, removed.revision);
+        assert!(!data.exists());
+        assert!(!root.join("packages/fixture.ui").exists());
+        let staging = root.join("staging");
+        if staging.exists() {
+            assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+        }
     }
 }

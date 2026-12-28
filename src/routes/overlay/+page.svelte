@@ -3,12 +3,12 @@
 	import WakeLockIndicator from '$lib/components/display/WakeLockIndicator.svelte';
 	import VrmScene from '$lib/components/vrm/VrmScene.svelte';
 	import { pop } from '$lib/utils/motion';
-	import BottomChatBar from '$lib/components/chat/BottomChatBar.svelte';
 	import McpConfirmDialog from '$lib/components/mcp/McpConfirmDialog.svelte';
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
 	import { shouldSuppress } from '$lib/stores/mod-host-logic';
 	import { modHostStore } from '$lib/stores/mod-host.svelte';
 	import FloatingChatIcon from '$lib/components/overlay/FloatingChatIcon.svelte';
+	import QuickChatPopover from '$lib/components/overlay/QuickChatPopover.svelte';
 	import FloatingMicButton from '$lib/components/overlay/FloatingMicButton.svelte';
 	import HotkeyHandler from '$lib/components/overlay/HotkeyHandler.svelte';
 	import CompanionStats from '$lib/components/ui/CompanionStats.svelte';
@@ -21,10 +21,18 @@
 	import Toasts from '$lib/components/ui/Toasts.svelte';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
 	import { chatStore } from '$lib/stores/chat.svelte';
+	import { chatHintStore } from '$lib/stores/chat-hint.svelte';
+	import { ttsStore } from '$lib/stores/tts.svelte';
 	import { settingsStore } from '$lib/stores/settings.svelte';
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { personaStore } from '$lib/stores/persona.svelte';
+	import { companionEventName } from '$lib/services/chat/companion-turn-snapshot';
 	import { overlayStore } from '$lib/stores/overlay.svelte';
+	import { displayStore } from '$lib/stores/display.svelte';
+	import { setOverlayNoBlur } from '$lib/services/overlay-blur';
+	import { createOverlayBorderApplier, setOverlayNoBorder } from '$lib/services/overlay-border';
+	import { setOverlayOpaque } from '$lib/services/overlay-opacity';
+	import { createOverlayAutoHide, type AutoHideState, type OverlayAutoHide } from './overlay-autohide';
 	import { isTauri, startDragging } from '$lib/services/platform';
 	import { createTwoStepConfirm } from '$lib/services/platform/quit-app';
 	import { DEFAULT_SETTINGS_PATH, OPEN_SETTINGS_EVENT } from '$lib/services/platform/settings-nav';
@@ -53,8 +61,20 @@
 	let showCamera = $state(false);
 	let windowError = $state('');
 	let positionLocked = $state(false);
+	let railCollapsed = $state(false);
+	let autohide = $state<AutoHideState>({ enabled: false, focused: true, phase: 'idle', stage: 0 });
+	let autohideController: OverlayAutoHide | undefined;
 
 	const chatExpanded = $derived(overlayStore.chatExpanded);
+	const eventCompanionName = $derived(
+		events.activeEvent ? companionEventName(events.activeEvent, personaStore.activeCard.name) : undefined
+	);
+
+	// Surface TTS playback failures through the same hint BottomChatBar raises
+	// in the main window, so the overlay keeps the existing error feedback.
+	$effect(() => {
+		if (ttsStore.lastError) chatHintStore.showHint(ttsStore.lastError);
+	});
 
 	// --- Overlay window sizing & lock ---
 	const SIZE_KEY = STORAGE_INVENTORY.localStorage.overlaySize;
@@ -158,6 +178,126 @@
 
 	// Read-only projection (ADR-001): the overlay never mutates or lists mod state.
 	onMount(() => modHostStore.start());
+
+	const OVERLAY_RETRY_MS = 400;
+
+	// Apply the saved blur on mount (retry once if not mapped yet) and on focus,
+	// since hide/show can remap the overlay window under a new Hyprland address.
+	onMount(() => {
+		let disposed = false;
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
+		let unlisten: (() => void) | undefined;
+		const apply = async (retry: boolean) => {
+			if (disposed) return;
+			const applied = await setOverlayNoBlur(displayStore.disableBackgroundBlur);
+			if (!applied && retry && isTauri() && !disposed)
+				retryTimer = setTimeout(() => void apply(false), OVERLAY_RETRY_MS);
+		};
+		void apply(true);
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const stop = await getCurrentWindow().onFocusChanged(({ payload }) => { if (payload) void apply(false); });
+			if (disposed) stop(); else unlisten = stop;
+		}).catch((error) => console.warn('[overlay-blur] focus listener unavailable', error));
+		return () => { disposed = true; if (retryTimer) clearTimeout(retryTimer); void unlisten?.(); };
+	});
+
+	// Hyprland's global 0.95/0.85 window opacities otherwise make the avatar
+	// translucent. Apply 100% opacity on mount (retry once if not mapped yet)
+	// and on both focus states; outside Hyprland the command is a no-op.
+	onMount(() => {
+		let disposed = false;
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
+		let unlisten: (() => void) | undefined;
+		const apply = async (retry: boolean) => {
+			if (disposed) return;
+			const applied = await setOverlayOpaque();
+			if (!applied && retry && isTauri() && !disposed)
+				retryTimer = setTimeout(() => void apply(false), OVERLAY_RETRY_MS);
+		};
+		const onFocusChange = () => { void apply(false); };
+		void apply(true);
+		window.addEventListener('focus', onFocusChange);
+		window.addEventListener('blur', onFocusChange);
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const stop = await getCurrentWindow().onFocusChanged(onFocusChange);
+			if (disposed) stop(); else unlisten = stop;
+		}).catch((error) => console.warn('[overlay-opacity] focus listener unavailable', error));
+		return () => {
+			disposed = true;
+			if (retryTimer) clearTimeout(retryTimer);
+			window.removeEventListener('focus', onFocusChange);
+			window.removeEventListener('blur', onFocusChange);
+			void unlisten?.();
+		};
+	});
+
+	// Apply the saved overlay border on mount (retry once if not mapped yet) and
+	// when focus returns after hide/show remaps; retries read the current setting
+	// and teardown clears pending timers and listeners.
+	onMount(() => {
+		const applier = createOverlayBorderApplier({
+			isTauri,
+			readDisabled: () => displayStore.disableWindowBorder,
+			apply: setOverlayNoBorder,
+			retryMs: OVERLAY_RETRY_MS
+		});
+		const onFocusChange = () => applier.reapply();
+		applier.start();
+		window.addEventListener('focus', onFocusChange);
+		let disposed = false;
+		let unlisten: (() => void) | undefined;
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const stop = await getCurrentWindow().onFocusChanged(({ payload }) => {
+				if (payload) onFocusChange();
+			});
+			if (disposed) stop(); else unlisten = stop;
+		}).catch((error) => console.warn('[overlay-border] focus listener unavailable', error));
+		return () => {
+			disposed = true;
+			applier.dispose();
+			window.removeEventListener('focus', onFocusChange);
+			void unlisten?.();
+		};
+	});
+
+	// Auto-hide chrome follows real window focus (Tauri event plus browser fallback).
+	onMount(() => {
+		const controller = createOverlayAutoHide({
+			enabled: displayStore.autoHideControls,
+			focused: document.hasFocus(),
+			reducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+			onChange: (state) => (autohide = state)
+		});
+		autohideController = controller;
+		autohide = controller.getState();
+		const onFocus = () => controller.setFocused(true), onBlur = () => controller.setFocused(false);
+		window.addEventListener('focus', onFocus);
+		window.addEventListener('blur', onBlur);
+		let disposed = false;
+		let unlisten: (() => void) | undefined;
+		if (isTauri()) void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+			const win = getCurrentWindow();
+			const stop = await win.onFocusChanged(({ payload }) => controller.setFocused(payload));
+			if (disposed) stop(); else unlisten = stop;
+			try {
+				const focusProbe = controller.beginFocusProbe();
+				const focused = await win.isFocused();
+				if (!disposed && typeof focused === 'boolean') controller.applyFocusProbe(focusProbe, focused);
+			} catch { /* focus events remain authoritative */ }
+		}).catch((error) => console.warn('[overlay-autohide] focus listener unavailable', error));
+		return () => {
+			disposed = true;
+			window.removeEventListener('focus', onFocus);
+			window.removeEventListener('blur', onBlur);
+			void unlisten?.();
+			controller.dispose();
+			autohideController = undefined;
+		};
+	});
+	$effect(() => {
+		const enabled = displayStore.autoHideControls;
+		autohideController?.setEnabled(enabled);
+	});
 
 	// The host routes Wake Word intents to the active chat window; this window
 	// also reports its own TTS/confirmation flags for the host suppression guard.
@@ -265,6 +405,8 @@
 	function handleCharacterClick() {
 		overlayStore.activate();
 	}
+
+	async function closeQuickChat() { overlayStore.setChatExpanded(false); await tick(); document.querySelector<HTMLButtonElement>('button[aria-label="Open chat"]')?.focus(); }
 </script>
 
 <svelte:window onkeydown={async event => {
@@ -275,17 +417,17 @@
 }} />
 <ScreenWakeLock />
 <McpConfirmDialog />
-<div class="overlay-wake-status"><WakeLockIndicator /></div>
-<div class="overlay-container">
+<div class="overlay-wake-status"><WakeLockIndicator companion /></div>
+<div class="overlay-container" data-autohide={autohide.enabled ? 'on' : 'off'} data-focus={autohide.focused ? 'focused' : 'blurred'} data-phase={autohide.phase === 'idle' ? undefined : autohide.phase} data-stage={autohide.stage ? String(autohide.stage) : undefined}>
 	<!-- VRM Scene (fills the overlay) - locked to prevent rotation when dragging -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="scene-container" onmousedown={handleDragStart}>
 		<VrmScene overlay={true} locked={true} />
 	</div>
 
-	<!-- Hover chrome: soft frame + corner resize tab -->
-	<div class="overlay-frame"></div>
+	<!-- Hover chrome: corner resize tab -->
 	{#if isTauri()}
+		<div class="resize-slot">
 		<div
 			class="resize-tab"
 			onpointerdown={onResizeStart}
@@ -296,52 +438,77 @@
 			aria-label="Resize overlay"
 			title="Drag to resize"
 		></div>
+		</div>
 	{/if}
 
 	<!-- Control rail (revealed on hover) -->
-	<div class="overlay-rail">
-		<button class="rail-btn" onclick={() => exitToMain()} aria-label="Exit to main app" title="Back to app">
-			<Icon name="chevron-left" size={15} />
-		</button>
+	<div class="overlay-rail" class:overlay-rail-collapsed={railCollapsed}>
+		<div class="rail-slot">
 		<button
-			class="rail-btn"
-			onclick={() => openSettingsKeepOverlay()}
-			aria-label="Open Settings, keep avatar visible"
-			title="Settings (avatar stays)"
+			class="z-btn rail-btn rail-toggle"
+			onclick={() => (railCollapsed = !railCollapsed)}
+			aria-controls="overlay-rail-group"
+			aria-expanded={!railCollapsed}
+			aria-label={railCollapsed ? 'Expand bar' : 'Collapse bar'}
+			title={railCollapsed ? 'Expand bar' : 'Collapse bar'}
 		>
-			<Icon name="settings" size={15} />
+			<Icon name={railCollapsed ? 'chevron-right' : 'chevron-left'} size={16} />
 		</button>
-		<button
-			class="rail-btn"
-			class:rail-btn-active={showCamera}
-			onclick={() => (showCamera = !showCamera)}
-			aria-label="Camera settings" aria-expanded={showCamera}
-			title="Camera"
-		>
-			<Icon name="video" size={15} />
-		</button>
-		<button
-			class="rail-btn"
-			class:rail-btn-active={positionLocked}
-			onclick={toggleLock}
-			aria-pressed={positionLocked}
-			aria-label={positionLocked ? 'Unlock position' : 'Lock position'}
-			title={positionLocked ? 'Position locked' : 'Lock position'}
-		>
-			<Icon name={positionLocked ? 'lock' : 'lock-open'} size={15} />
-		</button>
-		{#if isTauri()}
-			<button
-				class="rail-btn"
-				class:rail-btn-danger={quitArmed}
-				onclick={() => quitConfirm.request()}
-				onblur={() => quitConfirm.cancel()}
-				aria-label={quitArmed ? 'Click again to quit Modora' : 'Quit Modora'}
-				title={quitArmed ? 'Click again to quit' : 'Quit Modora'}
-			>
-				<Icon name="power" size={15} />
+		</div>
+		<div class="overlay-rail-group" id="overlay-rail-group">
+			<div class="rail-slot">
+			<button class="z-btn rail-btn" onclick={() => exitToMain()} aria-label="Exit to main app" title="Back to app">
+				<Icon name="external-link" size={16} />
 			</button>
-		{/if}
+			</div>
+			<div class="rail-slot">
+			<button
+				class="z-btn rail-btn"
+				onclick={() => openSettingsKeepOverlay()}
+				aria-label="Open Settings, keep avatar visible"
+				title="Settings (avatar stays)"
+			>
+				<Icon name="settings" size={16} />
+			</button>
+			</div>
+			<div class="rail-slot">
+			<button
+				class="z-btn rail-btn"
+				class:rail-btn-active={showCamera}
+				onclick={() => (showCamera = !showCamera)}
+				aria-label="Camera settings" aria-expanded={showCamera}
+				title="Camera"
+			>
+				<Icon name="video" size={16} />
+			</button>
+			</div>
+			<div class="rail-slot">
+			<button
+				class="z-btn rail-btn"
+				class:rail-btn-active={positionLocked}
+				onclick={toggleLock}
+				aria-pressed={positionLocked}
+				aria-label={positionLocked ? 'Unlock position' : 'Lock position'}
+				title={positionLocked ? 'Position locked' : 'Lock position'}
+			>
+				<Icon name={positionLocked ? 'lock' : 'lock-open'} size={16} />
+			</button>
+			</div>
+			{#if isTauri()}
+				<div class="rail-slot">
+				<button
+					class="z-btn rail-btn"
+					class:rail-btn-danger={quitArmed}
+					onclick={() => quitConfirm.request()}
+					onblur={() => quitConfirm.cancel()}
+					aria-label={quitArmed ? 'Click again to quit Modora' : 'Quit Modora'}
+					title={quitArmed ? 'Click again to quit' : 'Quit Modora'}
+				>
+					<Icon name="power" size={16} />
+				</button>
+				</div>
+			{/if}
+		</div>
 	</div>
 
 	{#if showCamera}
@@ -364,23 +531,23 @@
 	<!-- Floating stat change indicators -->
 	<FloatingStatIndicators />
 
-	<!-- Bottom controls (status + mic + chat icon) -->
+	<!-- Bottom dock (model/character selector + mic + quick chat) -->
 	<div class="chat-controls">
+		<div class="chat-controls-face">
 		<CompanionStats onOpenSettings={() => openSettingsKeepOverlay('/app/settings/persona?view=state')} />
-		{#if !chatExpanded}
-			<FloatingMicButton onTranscript={handleSend} />
-		{/if}
+		<FloatingMicButton onTranscript={handleSend} />
 		<FloatingChatIcon />
+		</div>
 	</div>
 
-	<!-- Expandable Chat Bar -->
+	<!-- Quick chat popover above the dock -->
 	{#if chatExpanded}
 		<div class="chat-bar-container" out:pop={{ base: 'translateX(-50%)', y: 10, duration: 180 }}>
-			<BottomChatBar onSend={handleSend} disabled={chatStore.isLoading} overlay />
+			<QuickChatPopover onSend={handleSend} disabled={chatStore.isLoading} onClose={closeQuickChat} />
 		</div>
 	{/if}
 
-	{#if windowError}<div class="window-error" role="alert"><span>{windowError}</span><button class="btn btn-ghost btn-sm" aria-label="Dismiss window error" onclick={() => windowError = ''}><Icon name="x" size={14} /></button></div>{/if}
+	{#if windowError}<div class="window-error" role="alert"><span>{windowError}</span><button class="z-btn z-btn--small" aria-label="Dismiss window error" onclick={() => windowError = ''}><Icon name="x" size={14} /></button></div>{/if}
 	<Toasts placement="bottom" />
 
 	<!-- Event Scene Overlay -->
@@ -390,7 +557,7 @@
 			pending={events.pending}
 			eventName={events.activeEvent.name}
 			eventType={events.activeEvent.type}
-			companionName={personaStore.activeCard.name}
+			companionName={eventCompanionName}
 			overlay={true}
 			onComplete={events.complete}
 			onClose={events.close}
@@ -419,23 +586,6 @@
 		cursor: grabbing;
 	}
 
-	/* A faint fill reveals the draggable window on hover. */
-	.overlay-frame {
-		position: fixed;
-		inset: 5px;
-		border-radius: 22px;
-		pointer-events: none;
-		z-index: 45;
-		background: color-mix(in srgb, var(--bg-primary) 8%, transparent);
-		box-shadow: var(--shadow-md);
-		opacity: 0;
-		transition: opacity 0.2s ease;
-	}
-
-	.overlay-container:hover .overlay-frame {
-		opacity: 1;
-	}
-
 	/* Corner grab tab for resizing (top-left; the rail owns the top-right) */
 	.resize-tab {
 		position: fixed;
@@ -446,9 +596,9 @@
 		z-index: 55;
 		cursor: nwse-resize;
 		touch-action: none;
-		border-radius: 16px 4px 8px 4px;
-		background: color-mix(in srgb, var(--bg-tertiary) 65%, transparent);
-		box-shadow: var(--shadow-sm);
+		border: 1px solid var(--z-ink);
+		background: var(--z-paper);
+		box-shadow: var(--z-shadow-raised);
 		opacity: 0;
 		transition: opacity 0.2s ease, background 0.15s ease;
 	}
@@ -462,60 +612,70 @@
 		height: 10px;
 		border-left: 2px solid var(--text-secondary);
 		border-top: 2px solid var(--text-secondary);
-		border-radius: 3px 0 0 0;
 	}
 
 	.overlay-container:hover .resize-tab {
-		opacity: 0.75;
+		opacity: 1;
 	}
 
 	.resize-tab:hover {
 		opacity: 1;
-		background: var(--bg-tertiary);
+		background: var(--z-hi);
 	}
 
-	/* Control rail: exit / camera / lock, revealed on hover */
+	/* Night overlay buttons use the same --in-edge border as the dock controls. */
+	:global(html.dark) .resize-tab {
+		border-color: var(--in-edge);
+	}
+
+	/* Control rail: collapse + exit / settings / camera / lock / quit, revealed on hover */
 	.overlay-rail {
 		position: fixed;
-		top: 0.875rem;
-		right: 0.875rem;
+		top: 12px;
+		right: 14px;
 		z-index: 50;
 		display: flex;
 		flex-direction: column;
-		gap: 0.375rem;
+		align-items: flex-end;
+		gap: 8px;
+		padding: 0 3px 3px 0;
+	}
+
+	.overlay-rail-group {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 8px;
+	}
+
+	.overlay-rail-collapsed .overlay-rail-group {
+		display: none;
 	}
 
 	.rail-btn {
-		width: 32px;
-		height: 32px;
-		border: 1px solid transparent;
-		border-radius: 8px;
-		background: var(--control-bg);
-		color: var(--text-secondary);
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		box-shadow: var(--shadow-sm);
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		border-width: 1px;
 		opacity: 0;
 		pointer-events: none;
-		transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease,
-			box-shadow 0.15s ease, transform 0.15s ease;
+		transition: opacity 0.15s ease, transform 80ms ease-out, box-shadow 80ms ease-out;
 	}
 
-	.overlay-container:hover .rail-btn,
-	.overlay-rail:focus-within .rail-btn,
+	/* Night overlay buttons use the same --in-edge border as the dock controls. */
+	:global(html.dark) .rail-btn:not(.rail-btn-danger):not(:hover) {
+		border-color: var(--in-edge);
+	}
+
+	.rail-btn :global(svg) {
+		width: 16px;
+		height: 16px;
+	}
+
+	.overlay-container:hover .rail-btn, .overlay-rail:focus-within .rail-btn,
 	.rail-btn:focus-visible {
 		opacity: 1;
 		pointer-events: auto;
-	}
-
-	.rail-btn:hover {
-		opacity: 1;
-		color: var(--text-primary);
-		background: color-mix(in srgb, var(--bg-tertiary), var(--text-primary) 8%);
-		box-shadow: var(--shadow-md);
-		transform: none;
 	}
 
 	/* Armed quit confirmation stays visible until it expires or is confirmed */
@@ -523,7 +683,8 @@
 	.overlay-container:hover .rail-btn-danger {
 		opacity: 1;
 		pointer-events: auto;
-		color: var(--danger, #e5484d);
+		background: var(--color-error-bg);
+		color: var(--color-error-text);
 		border-color: currentColor;
 	}
 
@@ -532,44 +693,82 @@
 	.overlay-container:hover .rail-btn-active {
 		opacity: 1;
 		pointer-events: auto;
-		color: var(--accent);
+		background: var(--z-hi);
+		color: var(--color-signal-text);
 	}
 
-	.overlay-camera-anchor {
-		position: fixed;
-		top: 0.875rem;
-		right: 3.5rem;
-		z-index: 60;
+	.rail-btn:hover:not(.rail-btn-danger) {
+		background: var(--color-signal);
+		border-color: var(--color-signal);
+		color: var(--color-on-signal);
 	}
+
+	.overlay-camera-anchor { position: fixed; top: 14px; right: 56px; z-index: 62; width: min(296px, calc(100vw - 80px)); max-height: calc(100vh - 28px); overflow: auto; }
 
 	.chat-controls {
-		position: absolute;
-		bottom: 1.5rem;
+		position: fixed;
+		bottom: 18px;
 		left: 50%;
 		transform: translateX(-50%);
 		z-index: 40;
 		display: flex;
-		gap: 8px;
+		gap: 6px;
 		align-items: center;
 		max-width: calc(100% - 24px);
-		padding: 6px;
-		border: 1px solid var(--border-light);
-		border-radius: 12px;
-		background: var(--control-bg);
-		box-shadow: var(--shadow-md);
+	}
+
+	.chat-controls :global(.companion-stats-trigger) {
+		height: 30px;
+		min-height: 30px;
+		padding: 0 10px;
+		gap: 8px;
+		background: var(--l3);
+		border: 1px solid var(--in-edge);
+		color: var(--ink);
+		box-shadow: none;
+		font: 700 10.5px/1 var(--font-display);
+		letter-spacing: 0.04em;
+	}
+
+	.chat-controls :global(.companion-stats-trigger:hover) {
+		background: var(--l4);
+		color: var(--ink);
+	}
+
+	.chat-controls :global(.companion-stats-trigger[data-state='open']) {
+		background: var(--color-action);
+		color: var(--color-on-action);
+	}
+
+	.chat-controls :global(.companion-stats-trigger .z-chip__indicator) {
+		width: 8px;
+		height: 8px;
+		border: 1px solid var(--ink-2);
+	}
+
+	.chat-controls :global(.companion-stats-trigger > svg) {
+		width: 11px;
+		height: 11px;
 	}
 
 	.chat-bar-container {
 		position: fixed;
-		bottom: 5rem;
+		bottom: 82px;
 		left: 50%;
 		transform: translateX(-50%);
-		width: 100%;
-		max-width: 400px;
-		padding: 0 1rem;
+		width: min(380px, calc(100% - 40px));
 		z-index: 35;
 		animation: slideUp 0.2s ease-out;
 	}
+
+	/* V3.2 paper card inside the overlay anchor; shared component keeps its markup. */
+	:global(html:has(.overlay-app) .overlay-container .overlay-camera-anchor .camera-panel) { width: 100%; max-height: none; overflow: visible; border: 1px solid var(--edge); border-radius: 0; background: var(--l2); box-shadow: var(--sh-card); backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+	/* V3.2 docked speech bubble: centered above the dock with a square tail. */
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked) { bottom: 112px; max-width: min(340px, 86vw); }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble) { padding: 10px 14px; background: var(--l2); border: 1px solid var(--edge); border-radius: 0; box-shadow: var(--sh-card); font-size: 13px; line-height: 1.5; color: var(--ink); text-align: center; }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble-content) { padding: 0; max-height: 150px; }
+	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .bubble-tail-down) { left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border: 0; border-right: 1px solid var(--edge); border-bottom: 1px solid var(--edge); transform: translateX(-50%) rotate(45deg); }
 
 	@keyframes slideUp {
 		from {
@@ -582,8 +781,63 @@
 		}
 	}
 
-	.overlay-wake-status { position: fixed; top: 48px; right: 12px; z-index: 70; }
-	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--control-bg); border: 1px solid var(--color-error); color: var(--text-primary); border-radius: 8px; font-size: 13px; z-index: 100; }
+	.overlay-wake-status { position: fixed; top: 46px; left: 16px; z-index: 5; }
+	.window-error { position: fixed; top: 12px; left: 12px; right: 64px; padding: 10px; display: flex; align-items: center; gap: 8px; background: var(--color-error-bg); border: 1px solid var(--color-error-text); color: var(--color-error-text); box-shadow: var(--z-shadow-raised); font-size: 13px; z-index: 100; }
+	/* Auto-hide "shadow decoupling" layers: wireframe (::before), plate (::after), solid face. */
+	.resize-slot { position: fixed; left: 8px; top: 8px; width: 26px; height: 26px; z-index: 55; pointer-events: none; }
+	.rail-slot { position: relative; display: flex; flex: none; isolation: isolate; pointer-events: none; --ah-delay: 0ms; --ah-plate: 3px; }
+	.overlay-rail-group > .rail-slot:nth-child(2) { --ah-delay: 8ms; }
+	.overlay-rail-group > .rail-slot:nth-child(3) { --ah-delay: 16ms; }
+	.overlay-rail-group > .rail-slot:nth-child(4) { --ah-delay: 24ms; }
+	.overlay-rail-group > .rail-slot:nth-child(5) { --ah-delay: 32ms; }
+	.overlay-rail-group > .rail-slot:nth-child(6) { --ah-delay: 40ms; }
+	.resize-slot::before, .resize-slot::after, .rail-slot::before, .rail-slot::after,
+	.chat-controls::before { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; z-index: 0; }
+	.chat-controls::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; background: var(--plate); box-shadow: 1px 1px 0 0 var(--z-shadow); transform: translate(5px, 5px); --ah-plate: 5px; }
+	.resize-slot::before, .rail-slot::before, .chat-controls::before { border: 1px solid var(--z-ink); z-index: 2; }
+	.chat-controls::before { border-color: var(--edge); }
+	:global(html.dark) .resize-slot::before, :global(html.dark) .rail-slot::before { border-color: var(--in-edge); }
+	.resize-slot::after, .rail-slot::after { background: var(--plate); box-shadow: 1px 1px 0 0 var(--z-shadow); transform: translate(var(--ah-plate), var(--ah-plate)); }
+	.chat-controls-face { position: relative; z-index: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px; border: 1px solid var(--edge); background: var(--l2); }
+	.overlay-container[data-autohide='on'] .rail-slot > .rail-btn { position: relative; z-index: 1; }
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .chat-controls { opacity: 1; }
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-focus='focused']:not([data-phase]) .chat-controls { pointer-events: auto; }
+	.overlay-container[data-autohide='on'][data-focus='blurred'] .resize-tab, .overlay-container[data-autohide='on'][data-focus='blurred'] .rail-slot, .overlay-container[data-autohide='on'][data-focus='blurred'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-focus='blurred'] .chat-controls { pointer-events: none; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls,
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls::after { opacity: 0; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .resize-tab, .overlay-container[data-autohide='on'][data-phase='leaving'] .resize-tab,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .resize-tab { transform: translate(-14px, -14px); opacity: 0; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .rail-slot > .rail-btn, .overlay-container[data-autohide='on'][data-phase='leaving'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .rail-slot > .rail-btn { transform: translate(16px, 0); opacity: 0; }
+	.overlay-container[data-autohide='on'][data-focus='blurred']:not([data-phase]) .chat-controls-face, .overlay-container[data-autohide='on'][data-phase='leaving'] .chat-controls-face,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .chat-controls-face { transform: translateY(16px); opacity: 0; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .resize-tab { transition: transform 160ms ease-out, opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .rail-slot > .rail-btn { transition: transform 120ms ease-out var(--ah-delay), opacity 120ms ease-out var(--ah-delay); }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] .chat-controls-face { transition: transform 160ms ease-out, opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; transition: none; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::before { opacity: 0; transition: opacity 200ms ease-in; }
+	.overlay-container[data-autohide='on'][data-phase='leaving'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transform: translate(0, 0); opacity: 0; transition: transform 200ms ease-in, opacity 200ms ease-in; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; transition: opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transform: translate(var(--ah-plate), var(--ah-plate)); transition: transform 160ms ease-out, opacity 160ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .resize-tab { transform: none; opacity: 1; transition: transform 200ms ease-out, opacity 200ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .rail-slot > .rail-btn { transform: none; opacity: 1; transition: transform 160ms ease-out var(--ah-delay), opacity 160ms ease-out var(--ah-delay); }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .chat-controls-face { transform: none; opacity: 1; transition: transform 200ms ease-out, opacity 200ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::before { opacity: 0; transition: opacity 200ms ease-out; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] :is(.resize-slot, .rail-slot, .chat-controls)::after { opacity: 1; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .resize-tab, .overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='1'] .chat-controls { pointer-events: none; }
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .resize-tab, .overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .rail-slot > .rail-btn,
+	.overlay-container[data-autohide='on'][data-phase='entering'][data-stage='2'] .chat-controls { pointer-events: auto; }
 	@media (hover: none), (pointer: coarse) { .rail-btn { opacity: 1; pointer-events: auto; width: 44px; height: 44px; } .overlay-camera-anchor { right: 68px; } }
-	@media (prefers-reduced-motion: reduce) { .rail-btn, .overlay-frame, .resize-tab { transition: none; } .chat-bar-container { animation: none; } }
+	@media (prefers-reduced-motion: reduce) {
+		.rail-btn, .resize-tab { transition: none; }
+		.overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .resize-tab, .rail-btn, .chat-controls, .chat-controls-face), .overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls)::before,
+		.overlay-container[data-autohide='on'] :is(.resize-slot, .rail-slot, .chat-controls)::after { transition: none !important; }
+		.chat-bar-container, .overlay-container .overlay-camera-anchor :global(.camera-panel) { animation: none; }
+	}
 </style>

@@ -4,6 +4,7 @@ import localforage from 'localforage';
 import { isTauri } from '$lib/services/platform/platform';
 import { createTempVrmStoreIntegration } from '$lib/utils/temp-vrm-store';
 import { isQuotaError, STORAGE_FULL_MESSAGE } from '$lib/services/storage/quota';
+import { profileStandby } from './profile-standby';
 
 export interface VrmModel {
 	id: string;
@@ -104,7 +105,8 @@ function createVrmGalleryStore() {
 	};
 
 	// Guard against saveToStorage running before init completes
-	let storageReady = false;
+	let storageReady = $state(false);
+	let catalogFailed = $state(false);
 	let saveBlockedDuringInit = false;
 	// Lets consumers wait for init so they don't act on pre-restore state
 	let readyResolve: (() => void) | null = null;
@@ -113,6 +115,7 @@ function createVrmGalleryStore() {
 	});
 	// Prevents re-emitting sync events when handling incoming ones
 	let isSyncing = false;
+	const previewListeners = new Set<() => void>();
 	// Held so the handler can be released (HMR re-runs this module in dev;
 	// without it each run would stack another duplicate listener)
 	let modelChangedUnlisten: Promise<(() => void) | undefined> | null = null;
@@ -146,6 +149,7 @@ function createVrmGalleryStore() {
 	}
 
 	async function initFromStorage() {
+		catalogFailed = false;
 		const previousUrls = models.map((m) => m.url);
 		try {
 			// Load saved models list
@@ -206,6 +210,7 @@ function createVrmGalleryStore() {
 			}
 		} catch (e) {
 			console.error('Failed to load VRM storage:', e);
+			catalogFailed = true;
 			activeModelId = DEFAULT_MODELS[0].id;
 			modelUrl = DEFAULT_MODELS[0].url;
 		}
@@ -234,8 +239,10 @@ function createVrmGalleryStore() {
 	async function setActiveModel(id: string) {
 		const model = models.find((m) => m.id === id);
 		if (model) {
+			const changed = activeModelId !== id;
 			activeModelId = id;
 			modelUrl = model.url;
+			if (changed) profileStandby.recordManualEdit('avatar');
 			await saveToStorage();
 			broadcastModelChange();
 		}
@@ -324,16 +331,38 @@ function createVrmGalleryStore() {
 		return models.find((m) => m.id === activeModelId) || null;
 	}
 
+	function notifyPreviewListeners() {
+		for (const listener of [...previewListeners]) {
+			try {
+				listener();
+			} catch {
+				// A subscriber failure must not drop the thumbnail already in memory.
+			}
+		}
+	}
+
+	function subscribePreviews(listener: () => void): () => void {
+		previewListeners.add(listener);
+		return () => {
+			previewListeners.delete(listener);
+		};
+	}
+
 	async function setModelPreview(modelId: string | null, previewDataUrl: string): Promise<void> {
 		if (!modelId) return;
 
 		// Update in models array
 		const modelIndex = models.findIndex((m) => m.id === modelId);
+		let changed = false;
 		if (modelIndex !== -1) {
+			changed = models[modelIndex].previewUrl !== previewDataUrl;
 			models[modelIndex] = { ...models[modelIndex], previewUrl: previewDataUrl };
 			// Trigger reactivity
 			models = [...models];
 		}
+		// Character already shows this URL. Notify before the storage write so a
+		// failed persist still refreshes settings.catalog consumers.
+		if (changed) notifyPreviewListeners();
 
 		// Save to storage for all models (including defaults) so thumbnails persist
 		await vrmStorage?.setItem(`${PREVIEW_KEY_PREFIX}${modelId}`, previewDataUrl);
@@ -349,6 +378,16 @@ function createVrmGalleryStore() {
 		get activeModelId() {
 			return activeModelId;
 		},
+		get isReady() {
+			return storageReady;
+		},
+		get catalogFailed() {
+			return catalogFailed;
+		},
+		/** Read-only stable-id lookup; never matches by URL/path or mutates the gallery. */
+		lookupModel(id: string): VrmModel | null {
+			return models.find((model) => model.id === id) ?? null;
+		},
 		get tempModelActive() {
 			return tempModelActive;
 		},
@@ -363,13 +402,15 @@ function createVrmGalleryStore() {
 		removeModel,
 		getActiveModel,
 		setModelPreview,
+		subscribePreviews,
 		// Use vrmStore.loadTempModel / restoreOriginalModel; they also reset runtime state
 		loadTempModel: (file: File) => tempVrm.load(tempState, file),
 		restoreOriginalModel: () => tempVrm.restore(tempState, models, DEFAULT_MODELS),
 		// The runtime store reports load outcomes so a temp preview can settle
 		onLoadingFinished: () => tempVrm.onLoadingFinished(tempState),
 		onLoadError: () => tempVrm.onError(tempState),
-		whenReady: () => ready
+		// Outside the browser, storage init never runs; don't leave catalog waiting.
+		whenReady: () => (browser ? ready : Promise.resolve())
 	};
 }
 

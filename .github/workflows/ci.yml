@@ -102,10 +102,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            build-essential \
+            pkg-config \
             libwebkit2gtk-4.1-dev \
             librsvg2-dev \
             libayatana-appindicator3-dev \
-            patchelf
+            patchelf \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-good
+
+      - name: A2DP tracer self-test
+        run: tools/linux-a2dp/run-selftest.sh
 
       # generate_context! embeds frontendDist at compile time, so the
       # directory has to exist even though cargo check never bundles it.

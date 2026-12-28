@@ -21,6 +21,7 @@ import { resolveTimeDecayOnLoad } from '$lib/engine/state-updates';
 import { reconcileLegacyMarkers } from '$lib/engine/event-completion';
 import { calculateStage, STAGE_ORDER } from '$lib/engine/stages';
 import { computeStreakUpdate } from '$lib/engine/streak';
+import { profileStandby } from './profile-standby';
 
 // Single character state
 let state = $state<CharacterState>(createDefaultCharacterState() as CharacterState);
@@ -173,6 +174,9 @@ function createCharacterStore() {
 		customSystemPrompt?: string;
 		extensions?: PersonaExtensions;
 	}): void {
+		const previousName = state.name;
+		const previousSystemPrompt = state.systemPrompt;
+		const previousCustomSystemPrompt = state.customSystemPrompt ?? '';
 		state = {
 			...state,
 			...(updates.name !== undefined && { name: updates.name }),
@@ -181,6 +185,11 @@ function createCharacterStore() {
 			...(updates.extensions !== undefined && { extensions: updates.extensions }),
 			updatedAt: new Date()
 		};
+		const controlledChanged =
+			(updates.name !== undefined && updates.name !== previousName)
+			|| (updates.systemPrompt !== undefined && updates.systemPrompt !== previousSystemPrompt)
+			|| (updates.customSystemPrompt !== undefined && updates.customSystemPrompt !== previousCustomSystemPrompt);
+		if (controlledChanged) profileStandby.recordManualEdit('character');
 		// Not debounced: persona edits are rare, and the unload flush can lose a
 		// write that was still waiting when the window closed or reloaded.
 		void save(true);

@@ -1,7 +1,12 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, waitForHydration } from './helpers';
 
 import type { ProcessState, ProcessStatusEntry, ProcessView } from '../../src/lib/services/mod-host/types';
+
+async function uninstallMod(page: Page, worker: Locator) {
+	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await page.getByRole('dialog', { name: 'Uninstall mod?' }).getByRole('button', { name: 'Uninstall', exact: true }).click();
+}
 
 type ProcessStub = {
 	requests: [string, Record<string, unknown> | undefined][];
@@ -149,6 +154,17 @@ async function openMods(page: Page, options?: Parameters<typeof stubProcessHost>
 test('only a process mod gets controls, and a stopped process offers start alone', async ({ page }) => {
 	const worker = await openMods(page);
 	await expect(page.getByRole('region', { name: 'local.plain', exact: true }).getByText('Process', { exact: true })).toHaveCount(0);
+	const runtime = worker.getByRole('region', { name: 'Process', exact: true });
+	const processRow = runtime.locator('.z-runtime').filter({ hasText: 'R01' });
+	const micRow = runtime.locator('.z-runtime').filter({ hasText: 'R02' });
+	await expect(runtime.locator('.z-runtime')).toHaveCount(2);
+	await expect(processRow.getByText('Stopped', { exact: true })).toBeVisible();
+	await expect(processRow.getByText('Stopped', { exact: true })).toContainClass('z-runtime__status');
+	await expect(processRow.getByRole('button', { name: 'Start process', exact: true })).toBeEnabled();
+	await expect(micRow.getByText('Microphone: Off', { exact: true })).toBeVisible();
+	await expect(micRow.getByText('Microphone: Off', { exact: true })).toContainClass('z-runtime__status');
+	await expect(micRow.getByRole('button', { name: 'Pause microphone', exact: true })).toBeDisabled();
+	await expect(runtime.locator('.z-rule--dashed')).toBeVisible();
 	await expect(worker.getByText('Stopped', { exact: true })).toBeVisible();
 	await expect(worker.getByRole('button', { name: 'Start process', exact: true })).toBeEnabled();
 	await expect(worker.getByRole('button', { name: 'Stop process', exact: true })).toBeDisabled();
@@ -278,7 +294,7 @@ test('a reinstalled mod starts without the previous error or pending flag', asyn
 	await arm('hangNext', true);
 	await worker.getByRole('button', { name: 'Pause microphone', exact: true }).click();
 	await expect(worker.getByRole('button', { name: 'Stop process', exact: true })).toBeDisabled();
-	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await uninstallMod(page, worker);
 	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
 	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.removed = false; });
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -302,7 +318,7 @@ test('a stale status response and event for an uninstalled mod cannot overwrite 
 	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.holdNextStatus = true; });
 	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 	await expect.poll(async () => (await stubState(page)).held).toBe(true);
-	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await uninstallMod(page, worker);
 	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
 	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.releaseStatus());
 	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -320,7 +336,7 @@ test('a late action from a previous installation cannot touch the reinstall', as
 	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.deferNext = true; });
 	await worker.getByRole('button', { name: 'Start process', exact: true }).click();
 	await expect.poll(async () => (await stubState(page)).deferred).toBe(1);
-	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await uninstallMod(page, worker);
 	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
 	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.reinstall({ state: 'stopped' }));
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -367,7 +383,7 @@ test('a status read started before uninstall cannot overwrite the reinstall', as
 	await page.evaluate(() => { (window as unknown as { processStub: ProcessStub }).processStub.holdNextStatus = true; });
 	await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 	await expect.poll(async () => (await stubState(page)).held).toBe(true);
-	await worker.getByRole('button', { name: 'Uninstall', exact: true }).click();
+	await uninstallMod(page, worker);
 	await expect(page.getByRole('region', { name: 'local.worker', exact: true })).toHaveCount(0);
 	await page.evaluate(() => (window as unknown as { processStub: ProcessStub }).processStub.reinstall({ state: 'stopped' }));
 	await page.getByRole('button', { name: 'Refresh', exact: true }).click();

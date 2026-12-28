@@ -1,0 +1,118 @@
+/* Modora V3.2 shared modal grammar (docs/design/modora-v3.2.html). V32-18 extends these rules. */
+.modal-layer { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 22px; pointer-events: none; }
+.modal-scrim { position: absolute; inset: 0; pointer-events: auto; background: rgba(var(--scrim-ink), calc(var(--scrim-a) + .14)); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+.modal { position: relative; z-index: 1; width: min(560px, 100%); max-height: 90vh; display: flex; flex-direction: column; background: var(--l2); border: 1px solid var(--edge); border-radius: 0; box-shadow: var(--sh-card); animation: modal-in .16s ease both; }
+@keyframes modal-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.modal.sm { width: min(420px, 100%); }
+.modal.md { width: min(560px, 100%); }
+.modal.lg { width: min(720px, 100%); }
+.modal.xl { width: min(900px, 100%); }
+.modal.ob { width: min(780px, 100%); }
+.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 16px 18px 14px; border-bottom: 1px solid var(--hairline); flex: none; }
+.modal-kicker { font: 700 9.5px/1.3 var(--font-mono); letter-spacing: .16em; text-transform: uppercase; color: var(--signal-text); margin-bottom: 5px; display: flex; align-items: center; gap: 8px; }
+.modal-kicker .sq { width: 7px; height: 7px; background: var(--signal); display: inline-block; }
+.modal-title { margin: 0; font: 700 19px/1.2 var(--font-ui); letter-spacing: -.01em; color: var(--ink); }
+.modal-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--ink-2); line-height: 1.45; }
+.modal-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; flex: none; background: var(--l2); border: 1px solid var(--btn-edge); border-radius: 0; color: var(--ink-2); box-shadow: var(--sh-seg); cursor: pointer; transition: background .1s ease, color .1s ease, transform .08s ease; }
+.modal-close:hover { background: var(--l4); color: var(--ink); }
+.modal-close:active { transform: translate(var(--o-btn), var(--o-btn)); box-shadow: none; }
+.modal-body { padding: 18px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-height: 0; }
+.modal-text { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.modal-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 18px 16px; border-top: 1px solid var(--hairline); flex: none; flex-wrap: wrap; }
+.modal-foot .right { display: flex; gap: 10px; align-items: center; margin-left: auto; padding-right: var(--o-btn); padding-bottom: var(--o-btn); }
+.modal-foot .left { display: flex; gap: 10px; align-items: center; }
+.dialog-warn { border: 1px solid var(--danger); background: var(--error-surface); color: var(--error-text); padding: 11px 12px; font-size: var(--fs-body); line-height: 1.5; display: flex; gap: 10px; align-items: flex-start; }
+.dialog-info { border: 1px solid var(--in-edge); background: var(--l3); padding: 11px 12px; font-size: var(--fs-body); line-height: 1.5; color: var(--ink-2); }
+/* V32-18 Info modal (docs/design/modora-v3.2.html). */
+.modal.info-modal { width: min(444px, 100%); }
+.modal.info-modal .modal-head { align-items: center; border-bottom: 0; gap: 10px; padding: 14px 14px 0 18px; }
+.modal.info-modal .modal-kicker { margin-bottom: 0; }
+.modal.info-modal .modal-title, .modal.info-modal .modal-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.modal.info-modal .modal-body { align-items: center; text-align: center; padding: 8px 26px 26px; gap: 0; }
+.info-logo { display: flex; align-items: center; justify-content: center; margin: 2px 0 14px; max-width: 100%; }
+.info-logo img { display: block; width: 304px; max-width: 100%; height: auto; }
+.info-logo .logo-night { display: none; }
+html.dark .info-logo .logo-day { display: none; } html.dark .info-logo .logo-night { display: block; }
+.info-tagline { margin: 0 0 14px; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.45; }
+.info-version-row { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.info-version { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .04em; color: var(--ink-2); background: var(--l3); border: 1px solid var(--in-edge); padding: 4px 8px; line-height: 1.3; white-space: nowrap; }
+.info-update-btn { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px; background: transparent; border: 1px solid transparent; color: var(--ink-2); font-family: var(--font-sans); font-size: var(--fs-body); font-weight: 500; cursor: pointer; transition: background .1s ease, color .1s ease, border-color .1s ease; }
+.info-update-btn:hover { color: var(--ink); background: var(--l3); border-color: var(--hairline); } .info-update-btn:disabled { opacity: .55; cursor: default; }
+.info-status { min-height: 16px; margin: 0 0 18px; font-family: var(--font-mono); font-size: 10px; letter-spacing: .04em; color: var(--ink-3); }
+.info-links { width: 100%; display: flex; flex-direction: column; }
+.info-link { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 4px; border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); color: var(--ink); font-size: var(--fs-row); font-weight: 600; text-align: left; transition: background .1s ease, color .1s ease; }
+.info-link:hover { background: var(--l3); color: var(--signal-text); }
+.info-link .row-icon { flex: none; color: var(--ink-2); } .info-link:hover .row-icon { color: var(--signal-text); }
+.info-link .row-label { flex: 1; } .info-link .info-link-ext { flex: none; color: var(--ink-3); }
+.info-system { width: 100%; margin-top: 20px; text-align: left; }
+.info-system .field-label { display: block; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 700; letter-spacing: .14em; line-height: 1.3; text-transform: uppercase; color: var(--ink-3); }
+.info-system-label { margin-bottom: 4px; } .sys-list { display: flex; flex-direction: column; }
+.sys-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--hairline); font-size: var(--fs-row); color: var(--ink-2); }
+.sys-row:last-child { border-bottom: 0; } .info-system .sys-row { padding: 11px 0; } .info-system .sys-row:last-child { border-bottom: 0; }
+.info-system .status-inline { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .08em; color: var(--ok-text); }
+.info-system .led-square { width: 7px; height: 7px; background: var(--ok); box-shadow: 0 0 8px var(--ok); display: inline-block; flex: none; }
+.info-system .status-inline.off { color: var(--ink-3); } .info-system .status-inline.off .led-square { background: var(--ink-3); box-shadow: none; }
+.info-system .status-inline.err { color: var(--error-text); } .info-system .status-inline.err .led-square { background: var(--error-text); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .modal { animation: none; } .modal-close { transition: none; } .info-update-btn, .info-link { transition: none; } }
+/* V32-18 AR unsupported modal (docs/design/modora-v3.2.html). */
+.modal.ar-dialog { text-align: center; }
+.modal.ar-dialog .modal-head { border-bottom: 0; padding-bottom: 0; }
+.modal.ar-dialog .modal-head .modal-title, .modal.ar-dialog .modal-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.modal.ar-dialog .modal-body { align-items: center; padding-top: 4px; }
+.modal.ar-dialog .ar-title { font-size: 22px; }
+.modal.ar-dialog .ar-ico { width: 68px; height: 68px; display: inline-flex; align-items: center; justify-content: center; background: var(--l3); border: 1px solid var(--edge); box-shadow: var(--sh-btn); color: var(--signal-text); }
+.modal.ar-dialog .ob-lead { margin: 0; font-size: var(--fs-body); color: var(--ink-2); line-height: 1.55; }
+.modal.ar-dialog .ar-devices { width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.modal.ar-dialog .ar-device { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: var(--l3); border: 1px solid var(--in-edge); font-size: var(--fs-row); color: var(--ink); }
+.modal.ar-dialog .ar-device .tagchip { display: inline-block; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .1em; padding: 3px 7px; border: 1px solid var(--in-edge); color: var(--ink-2); background: var(--l3); text-transform: uppercase; white-space: nowrap; }
+.modal.ar-dialog .field-hint { margin: 0; font-size: var(--fs-desc); color: var(--ink-3); line-height: 1.45; }
+.modal.ar-dialog .btn-primary:not(:disabled) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; min-height: 36px; width: 100%; padding: 0 14px; font-size: 12.5px; font-weight: 700; line-height: 1.45; white-space: nowrap; border: 1px solid var(--act-edge); background: var(--signal); color: var(--on-signal); box-shadow: var(--sh-act); cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.modal.ar-dialog .btn-primary:not(:disabled):hover { background: var(--signal-hi, #FF6E38); }
+.modal.ar-dialog .btn-primary:not(:disabled):active { transform: translate(3px, 3px); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .modal.ar-dialog .btn-primary:not(:disabled) { transition: none; } }
+/* V32-19a Clone voice modal (docs/design/modora-v3.2.html). */
+.modal.clone-modal .field-group { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.modal.clone-modal .field-label { display: block; font: 700 10px/1.3 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+.modal.clone-modal .field-hint { margin: 0; font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
+.modal.clone-modal .input-row { display: flex; gap: 8px; align-items: center; }
+.modal.clone-modal .clone-file-input { display: none; }
+.modal.clone-modal .sq-input { width: 100%; height: 36px; background: var(--l3); border: 1px solid var(--in-edge); padding: 0 11px; font-size: 13px; color: var(--ink); outline: none; transition: background .1s ease, border-color .1s ease; }
+.modal.clone-modal .sq-textarea { width: 100%; background: var(--l3); border: 1px solid var(--in-edge); padding: 10px 11px; font-size: 13px; line-height: 1.5; color: var(--ink); outline: none; resize: vertical; min-height: 110px; display: block; transition: background .1s ease, border-color .1s ease; }
+.modal.clone-modal .sq-input::placeholder, .modal.clone-modal .sq-textarea::placeholder { color: var(--ink-3); }
+.modal.clone-modal .sq-input:hover, .modal.clone-modal .sq-textarea:hover { background: var(--l4); }
+.modal.clone-modal .sq-input:focus, .modal.clone-modal .sq-textarea:focus { border-color: var(--signal); outline: 3px solid var(--color-focus); outline-offset: 2px; }
+.modal.clone-modal .error-text { margin: 0; color: var(--error-text); font-size: 12px; }
+.modal.clone-modal .btn-primary, .modal.clone-modal .btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; font-family: var(--font-ui); font-size: 12.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--btn-edge); cursor: pointer; transition: transform .08s ease, background .1s ease, border-color .1s ease, color .1s ease; }
+.modal.clone-modal .btn-secondary { background: var(--l3); color: var(--ink); box-shadow: var(--sh-btn); }
+.modal.clone-modal .input-row .btn-secondary { padding: 0 11px; font-size: 11.5px; }
+.modal.clone-modal .btn-primary { background: var(--signal); border-color: var(--act-edge); color: var(--on-signal); font-weight: 700; box-shadow: var(--sh-act); }
+.modal.clone-modal .btn-primary:not(:disabled):hover { background: var(--signal-hi, #FF6E38); }
+.modal.clone-modal .btn-secondary:not(:disabled):hover { background: var(--l4); }
+.modal.clone-modal .btn-primary:not(:disabled):active, .modal.clone-modal .btn-secondary:not(:disabled):active { transform: translate(3px, 3px); box-shadow: none; }
+.modal.clone-modal .btn-primary:disabled { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .modal.clone-modal .sq-input, .modal.clone-modal .sq-textarea, .modal.clone-modal .btn-primary, .modal.clone-modal .btn-secondary { transition: none; } }
+/* V32-20a Photoboard (docs/design/modora-v3.2.html). */
+.modal-layer.board-layer { z-index: 1090; }
+.modal.board-modal .field-hint { margin: 0; font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
+.modal.board-modal .modal-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.modal.board-modal .tagchip { display: inline-block; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .1em; padding: 3px 7px; border: 1px solid var(--in-edge); color: var(--ink-2); background: var(--l3); text-transform: uppercase; white-space: nowrap; }
+.modal.board-modal .board-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding-right: var(--o-card); padding-bottom: var(--o-card); }
+.modal.board-modal .board-group-label { grid-column: 1 / -1; font-family: var(--font-mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); font-weight: 700; padding: 4px 0 0; }
+.modal.board-modal .board-card { position: relative; display: flex; flex-direction: column; gap: 7px; background: var(--l3); border: 1px solid var(--btn-edge); box-shadow: var(--sh-btn); padding: 7px; text-align: left; color: var(--ink); cursor: pointer; transition: transform .08s ease, background .1s ease; }
+.modal.board-modal .board-card:hover { background: var(--l4); }
+.modal.board-modal .board-card:active { transform: translate(var(--o-btn), var(--o-btn)); box-shadow: none; }
+.modal.board-modal .photo-btn { display: flex; flex-direction: column; gap: 7px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.modal.board-modal .bc-thumb { display: flex; aspect-ratio: 4 / 3; align-items: center; justify-content: center; overflow: hidden; background: var(--l1); border: 1px solid var(--hairline); }
+.modal.board-modal .bc-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.modal.board-modal .bc-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: .08em; color: var(--ink-3); text-transform: uppercase; }
+.modal.board-modal .bc-note { font-size: 12px; color: var(--ink-2); line-height: 1.4; min-height: 2.8em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.modal.board-modal .bc-forget { position: absolute; top: 5px; right: 5px; z-index: 3; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; background: var(--l2); border: 1px solid var(--in-edge); color: var(--ink-2); }
+.modal.board-modal .bc-forget:hover { background: var(--danger); border-color: var(--danger-edge); color: var(--on-danger); }
+.modal.board-modal .board-empty { grid-column: 1 / -1; }
+.modal.board-modal .board-empty.empty { border: 1px dashed var(--in-edge); padding: 22px 16px; text-align: center; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; }
+.modal.board-modal .board-empty b { color: var(--ink); }
+.modal.board-modal .board-loading { padding: 2rem; text-align: center; color: var(--ink-3); font-size: 12.5px; }
+.modal.board-modal .sentinel { height: 1px; grid-column: 1 / -1; }
+@media (max-width: 620px) { .modal.board-modal .board-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* V32-20b Lightbox layer: above board-layer (1090), below the default modal-layer (1200). */
+.modal-layer.lightbox-layer { z-index: 1100; }

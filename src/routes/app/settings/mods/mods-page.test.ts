@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'svelte/compiler';
 
 import { WAKE_BARGE_IN_MOD_ID } from '../../../../lib/services/platform/wake-barge-in.ts';
+import { modScreenHref } from './screen-entry.ts';
 
 const PAGE = fileURLToPath(new URL('./+page.svelte', import.meta.url));
 const STT = fileURLToPath(new URL('../../../../lib/components/settings/SttSettings.svelte', import.meta.url));
+const MOD_SETTINGS_FORM = fileURLToPath(new URL('../../../../lib/components/mod-host/ModSettingsForm.svelte', import.meta.url));
 
 interface AstNode {
 	type: string;
@@ -114,4 +116,73 @@ test('Wake Word card reuses the existing Mods alert for unsaved warnings', () =>
 	const source = readFileSync(PAGE, 'utf8');
 	assert.match(source, /<p role="alert">\{error\}<\/p>/, 'existing Mods error alert preserved');
 	assert.match(source, /\{#if wakeBargeIn\.warning\}<p role="alert">\{wakeBargeIn\.warning === 'remove' \? m\.wake_barge_in_off_unsaved\(\) : m\.wake_barge_in_enable_unsaved\(\)\}<\/p>\{\/if\}/);
+});
+
+test('Mods page header hosts the refresh action as a compact secondary button', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	const header = source.match(/<header class="page-header[^"]*">[\s\S]*?<\/header>/)?.[0] ?? '';
+	assert.match(header, /<div class="page-title-row">[\s\S]*?<h2>Mods<\/h2>[\s\S]*?<button type="button" class="z-btn z-btn--small"[^>]*disabled=\{!allowed \|\| busy\}[^>]*onclick=\{refresh\}>[\s\S]*?<Icon name="refresh"[^>]*\/>[\s\S]*?<span>Refresh<\/span>[\s\S]*?<\/button>/);
+});
+
+test('Mod card uses a distinct status stamp and a separated lifecycle action row', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="z-stamp" role="switch"/);
+	assert.match(source, /class="mod-lifecycle"/);
+	assert.match(source, /class="z-btn z-btn--small mod-uninstall"/);
+});
+
+test('Boolean mod settings render as a row with a switch-style toggle', () => {
+	const source = readFileSync(MOD_SETTINGS_FORM, 'utf8');
+	const row = source.match(/<label class="setting-row mod-setting-row">[\s\S]*?<\/label>/)?.[0] ?? '';
+	assert.match(row, /class="setting-info"/);
+	assert.match(row, /class="settings-toggle"/);
+	assert.match(row, /type="checkbox"/);
+});
+
+test('Mods uses flat numbered cards, with the host-owned activation separate from barge-in', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="mod-card"/);
+	assert.match(source, /class="mod-head"/);
+	assert.match(source, /class="mod-body"/);
+	assert.match(source, /class="mod-section"/);
+	assert.match(source, /class="z-stamp" role="switch" aria-checked=\{mod.active\}[^>]*disabled=\{busy \|\| !!mod.disabled\}[^>]*onclick=\{\(\) => toggle\(mod\)\}/);
+	assert.match(source, /class="pkg-card"/);
+	assert.doesNotMatch(source, /<ZQuarter\b/, 'flat cards carry no corner boxes');
+	assert.doesNotMatch(source, /<ZArc\b|type="range"/, 'no known percentage threshold on this route');
+});
+
+test('only rendered Mods cards consume an ordinal and assistive tech skips the number', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="page mods-page"/);
+	assert.match(source, /<span class="section-index" aria-hidden="true">\{String\(index \+ 1\)\.padStart\(2, '0'\)\}<\/span>/);
+	assert.equal([...source.matchAll(/class="section-index" aria-hidden="true"/g)].length, 1);
+	assert.doesNotMatch(source, /\.z-num::before/);
+});
+
+test('package-card import entries explicitly require the baseline main-window developer opt-in', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /const allowed = \$derived\(mainWindow && modsDeveloperMode\.enabled\);/);
+	assert.match(source, /\{#if allowed && showImport\}\s*<ImportDialog\b[^]*?\{:else if allowed\}\s*<div>\{@render importButton\(\)\}/);
+});
+
+test('the settings form masks decorative ink behind its fields and actions', () => {
+	const source = readFileSync(MOD_SETTINGS_FORM, 'utf8');
+	assert.match(source, /\.mod-settings-form\s*\{[^}]*background-color:\s*var\(--z-paper\)/);
+});
+
+test('only active v5 screens mods with a uiEntry open the dedicated screen route', () => {
+	const active = { id: 'local.custom-ui', kind: 'screens', active: true, uiEntry: 'ui/index.html' } as const;
+	assert.equal(modScreenHref(active), '/app/settings/mods/local.custom-ui');
+	assert.equal(modScreenHref({ ...active, id: 'local.other-mod' }), '/app/settings/mods/local.other-mod');
+	assert.equal(modScreenHref({ ...active, uiEntry: undefined }), null, 'v4 screens mods without uiEntry stay inline');
+	assert.equal(modScreenHref({ ...active, uiEntry: '' }), null, 'an empty uiEntry is not a screen');
+	assert.equal(modScreenHref({ ...active, active: false }), null, 'inactive mods keep the activation hint');
+	assert.equal(modScreenHref({ ...active, kind: 'contribution' }), null, 'non-screens mods never link a screen route');
+	assert.equal(modScreenHref({ ...active, kind: 'process' }), null, 'process mods never link a screen route');
+});
+
+test('Mods page offers Open Screen instead of the inline panel only for custom-screen mods', () => {
+	const source = readFileSync(PAGE, 'utf8');
+	assert.match(source, /class="z-btn z-btn--small mod-open-screen" href=\{screenHref\}>Open Screen →<\/a>/);
+	assert.match(source, /\{#if screenHref\}[\s\S]*?\{:else\}[\s\S]*?<ScreenPanel id=\{mod\.id\} \/>[\s\S]*?\{\/if\}/);
 });

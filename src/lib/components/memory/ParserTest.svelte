@@ -27,58 +27,48 @@
 	}
 </script>
 
-<p class="hint">
-	Try sample responses without changing your memories or character. Nothing here calls an AI
-	provider.
-</p>
-<div class="samples">
-	{#each samples as sample}<Button
-			variant="secondary"
-			size="sm"
-			onclick={() => {
-				response = sample.text;
-				result = '';
-			}}>{sample.label}</Button
-		>{/each}
+<div class="parser-test">
+	<p class="hint">
+		Try sample responses without changing your memories or character. Nothing here calls an AI
+		provider.
+	</p>
+	<div class="samples">
+		{#each samples as sample}<Button
+				variant="secondary"
+				size="sm"
+				onclick={() => {
+					response = sample.text;
+					result = '';
+				}}>{sample.label}</Button
+			>{/each}
+	</div>
+	<label
+		>User message<textarea class="settings-field" bind:value={message} maxlength={2000} rows={2}
+		></textarea></label
+	>
+	<label
+		>Raw model response<textarea
+			class="settings-field mono"
+			bind:value={response}
+			maxlength={20000}
+			rows={7}></textarea></label
+	>
+	<Button onclick={parse}>Parse sample</Button>
+	{#if result}<pre aria-label="Parser result">{result}</pre>{/if}
 </div>
-<label
-	>User message<textarea class="settings-field" bind:value={message} maxlength={2000} rows={2}
-	></textarea></label
->
-<label
-	>Raw model response<textarea
-		class="settings-field"
-		bind:value={response}
-		maxlength={20000}
-		rows={7}></textarea></label
->
-<Button onclick={parse}>Parse sample</Button>
-{#if result}<pre aria-label="Parser result">{result}</pre>{/if}
 
 <style>
-	.hint {
-		color: var(--text-secondary);
-		font-size: 0.875rem;
-	}
-	.samples {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.5rem;
-		margin: 1rem 0;
-	}
-	label {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		margin: 1rem 0;
-		font-size: 0.875rem;
-	}
-	pre {
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-		padding: 1rem;
-		border-radius: var(--radius-lg);
-		background: var(--bg-secondary);
-		font-size: 0.8125rem;
+	.parser-test { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+	.hint { margin: 0; color: var(--ink-3); font-size: 12px; line-height: 1.45; }
+	.samples { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 3px 3px 0; }
+	.parser-test label { display: flex; flex-direction: column; gap: 7px; margin: 0; color: var(--ink-3); font: 700 10px/1.3 var(--font-display); letter-spacing: 0.14em; text-transform: uppercase; }
+	.parser-test textarea.settings-field { width: 100%; min-height: 110px; padding: 10px 11px; border: 1px solid var(--in-edge); border-radius: 0; background: var(--l3); color: var(--ink); font: 400 13px/1.5 var(--font-ui); resize: vertical; }
+	.parser-test textarea.settings-field.mono { min-height: 160px; font: 400 12px/1.55 var(--font-display); }
+	.parser-test > :global(.btn) { align-self: flex-start; }
+	.parser-test > :global(.btn-primary) { height: 36px; min-height: 36px; padding: 0 14px; font-size: 12.5px; font-weight: 700; }
+	.parser-test pre {
+		margin: 0; padding: 11px 12px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 240px;
+		border: 1px solid var(--in-edge); border-radius: 0;
+		background: var(--l1); color: var(--ink-2); font: 400 11.5px/1.6 var(--font-display);
 	}
 </style>

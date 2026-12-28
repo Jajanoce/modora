@@ -92,7 +92,7 @@
 </script>
 
 <div
-	class="uploader"
+	class="uploader upload-drop"
 	class:dragging={isDragging}
 	ondragover={handleDragOver}
 	ondragleave={handleDragLeave}
@@ -110,80 +110,61 @@
 		style="display: none;"
 	/>
 
-	<div class="icon">
-		<Icon name="upload" size={32} strokeWidth={1.5} />
-	</div>
-	<span class="label">Upload VRM</span>
+	<Icon name="upload" size={22} strokeWidth={1.5} />
+	<span class="label ud-t">Upload VRM</span>
 	{#if uploadError}
-		<span class="hint error" role="alert">{uploadError}</span>
+		<span class="hint ud-hint err" role="alert">{uploadError}</span>
 	{:else}
-		<span class="hint">Drag & drop or click to browse</span>
+		<span class="hint ud-hint">Drag & drop or click to browse</span>
 	{/if}
 </div>
 
 <style>
+	/* V3.2 .upload-drop recipe. */
 	.uploader {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		gap: 0.75rem;
-		aspect-ratio: 1;
-		background: var(--bg-secondary);
-		border: 1px dashed var(--border-light);
-		border-radius: var(--radius-lg);
+		gap: 9px;
+		padding: 30px 16px;
+		/* Auto fills the host content box minus its outside-scope margin. */
+		width: auto;
+		border: 1px dashed var(--in-edge);
+		background: var(--l1);
+		color: var(--ink-2);
 		cursor: pointer;
-		transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+		transition: border-color 0.1s ease, background 0.1s ease, color 0.1s ease;
 	}
 
-	.uploader:hover {
-		border-color: var(--accent);
-		background: var(--accent-subtle);
-	}
-
+	.uploader:hover,
 	.uploader.dragging {
-		border-color: var(--accent);
-		background: var(--accent-subtle);
-		box-shadow: none;
+		border-color: var(--signal);
+		background: var(--hover-tint);
+		color: var(--ink);
 	}
 
-	.icon {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 56px;
-		height: 56px;
-		background: var(--bg-tertiary);
-		border-radius: var(--radius-full);
-		color: var(--text-tertiary);
-		transition: background 0.15s, color 0.15s;
+	.uploader:focus-visible {
+		outline: 3px solid var(--color-focus);
+		outline-offset: 3px;
 	}
 
-	.uploader:hover .icon,
-	.uploader.dragging .icon {
-		background: var(--accent);
-		color: var(--accent-contrast);
+	.ud-t {
+		font-size: 13px;
+		font-weight: 700;
+		color: var(--ink);
 	}
 
-	.label {
-		font-size: 0.9rem;
-		font-weight: 600;
-		color: var(--text-primary);
+	.ud-hint {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--ink-3);
+		letter-spacing: 0.04em;
 	}
 
-	.hint {
-		font-size: 0.75rem;
-		color: var(--text-tertiary);
-		transition: color 0.15s;
-	}
+	.ud-hint.err { color: var(--error-text); }
 
-	.hint.error {
-		color: var(--color-error);
-		text-align: center;
-	}
-
-	.uploader:hover .hint:not(.error),
-	.uploader.dragging .hint:not(.error) {
-		color: var(--accent-text);
+	@media (prefers-reduced-motion: reduce) {
+		.uploader { transition: none; }
 	}
 </style>

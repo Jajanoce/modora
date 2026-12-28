@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { OPEN_SETTINGS_EVENT, resolveSettingsTarget } from '$lib/services/platform/settings-nav';
+	import { page } from '$app/state';
 	import '@fontsource-variable/inter';
 	import '../app.css';
 	import { onMount } from 'svelte';
@@ -10,6 +11,7 @@
 	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { moduleRegistry } from '$lib/services/modules';
 	import { migrateLegacyElevenLabsVoice } from '$lib/services/tts/legacy-voice-migration';
+	import { scheduleAudioContextPrewarm, shouldPrewarmAudioContext } from '$lib/services/tts';
 
 	let { children } = $props();
 
@@ -19,6 +21,17 @@
 
 	$effect(() => {
 		if (browser) syncTheme();
+	});
+
+	// With speech enabled, build and resume the shared TTS AudioContext on the
+	// companion screen so the first resume() does not initialize
+	// GStreamer/PipeWire inside the first Send click. Settings (where the TTS
+	// switch lives) and the hidden overlay WebView never touch Web Audio:
+	// prewarming there froze the toggle for seconds on WebKitGTK/PipeWire.
+	$effect(() => {
+		if (!browser || !modulesStore.isModuleEnabled('speech')) return;
+		if (!shouldPrewarmAudioContext(page.url.pathname)) return;
+		return scheduleAudioContextPrewarm();
 	});
 
 	if (browser) {

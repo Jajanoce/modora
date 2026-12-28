@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Icon } from '$lib/components/ui';
 	import { sttStore } from '$lib/stores/stt.svelte';
+	import { modulesStore } from '$lib/stores/modules.svelte';
 	import { chatDraftStore } from '$lib/stores/chat-draft.svelte';
 	import { chatStore } from '$lib/stores/chat.svelte';
 	import { cancelActiveTurn } from '$lib/services/chat/companion-chat';
@@ -52,10 +53,13 @@
 	// Single send path: text plus any queued images
 	function doSend() {
 		if (disabled) return;
-		// Inside the gesture, before any await: iOS Safari refuses later
-		unlockAudioContext();
 		const { text, images } = chatDraftStore.takeAll();
 		if (!text && images.length === 0) return;
+		// Inside the gesture, before any await: iOS Safari refuses later. Only unlock
+		// when speech is enabled; the startup prewarm already paid the first
+		// WebKitGTK/PipeWire resume cost when speech is on, so this is a cheap
+		// check unless a browser's autoplay policy left the context suspended.
+		if (modulesStore.isModuleEnabled('speech')) unlockAudioContext();
 		// Keep focus through the pending reply, including a touch on Send.
 		textareaRef?.focus({ preventScroll: true });
 		onSend(text, images);
@@ -75,18 +79,20 @@
 	}
 
 	function handleMicClick() {
-		unlockAudioContext();
+		if (isTranscribing) return;
+		if (isListening) {
+			sttStore.stopListening();
+			return;
+		}
 		if (!sttStore.isSupported()) {
 			sttStore.showUnsupportedError();
 			return;
 		}
-		if (isListening) {
-			sttStore.stopListening();
-		} else {
-			sttStore.startListening((text) => {
-				onSend(text);
-			});
-		}
+		// STT creates its own AudioContext only once it actually starts listening;
+		// the shared TTS context is irrelevant here and must not be touched.
+		sttStore.startListening((text) => {
+			onSend(text);
+		});
 	}
 </script>
 
@@ -292,10 +298,10 @@
 		align-items: center;
 		gap: 0.5rem;
 		background: var(--bg-primary);
-		border: 1px solid var(--border-subtle);
+		border: var(--chat-frame-width, 1px) solid var(--chat-frame-color, var(--border-subtle));
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
-		border-radius: var(--radius-lg);
+		border-radius: var(--chat-frame-radius, var(--radius-lg));
 		padding: 0.5rem;
 		/* 44px buttons + 0.5rem padding either side: the pill's original stature */
 		height: 60px;
@@ -304,7 +310,8 @@
 	}
 
 	.input-wrapper:focus-within {
-		box-shadow: 0 0 0 3px var(--accent-muted);
+		outline: var(--z-focus-width) solid var(--color-focus);
+		outline-offset: var(--z-focus-offset);
 	}
 
 	.input-wrapper.recording {
@@ -317,15 +324,18 @@
 			var(--shadow-md);
 	}
 
+	/* ZInput (§4.13): field surface, hard shadow and a roomy inset so the draft,
+	   mood selector and tool icons stay clear of the square frame's inner edges. */
 	.stacked .input-wrapper {
-		border-radius: var(--radius-xl);
-		border: 1px solid var(--border-subtle);
-		box-shadow: none;
+		border-radius: var(--chat-frame-radius, var(--radius-xl));
+		border: var(--chat-frame-width, 1px) solid var(--chat-frame-color, var(--border-subtle));
+		background: var(--z-hi);
+		box-shadow: 3px 3px 0 var(--z-shadow);
 		height: auto;
 		min-height: 116px;
 		min-width: 0;
-		gap: 0.25rem;
-		padding: 0.5rem;
+		gap: 0.25rem 0.5rem;
+		padding: 14px;
 		backdrop-filter: none;
 		-webkit-backdrop-filter: none;
 	}
@@ -348,16 +358,179 @@
 	.stacked .send-btn {
 		grid-area: send;
 	}
-	.stacked .input-wrapper:focus-within,
+	/* Voice states own the frame: a dashed signal border reads in both themes,
+	   even where the idle frame is already signal. */
 	.stacked .input-wrapper.recording,
 	.stacked .input-wrapper.transcribing {
-		border-color: var(--accent);
-		box-shadow: 0 0 0 2px var(--accent-muted);
+		border-color: var(--color-signal);
+		border-style: dashed;
+	}
+	/* State = word + dot: the existing Listening/Transcribing words get the dot. */
+	.stacked .transcribing-label::before,
+	.stacked .input-wrapper.recording :global(.transcript)::before {
+		content: '';
+		display: inline-block;
+		width: 8px;
+		height: 8px;
+		margin-inline-end: 6px;
+		border-radius: 50%;
+		background: var(--color-signal-text);
 	}
 
 	.stacked .pending-row {
 		margin-bottom: 0.35rem;
 		padding: 0 0.25rem;
+	}
+
+	/* S15/T9m: floating V3 composer for Companion Immersive and Avatar completo only.
+	   Docked 50/50, 70/30 and the overlay keep their own composer recipes. */
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper,
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper {
+		border: 1px solid var(--color-signal);
+		border-radius: 0;
+		background: var(--l1);
+		box-shadow: var(--sh-card);
+		min-height: 0;
+		padding: 0 8px 8px 10px;
+		gap: 6px 8px;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper.recording,
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .input-wrapper.transcribing,
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper.recording,
+	:global(.layout-full) :global(.chat-window) .stacked .input-wrapper.transcribing,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper.recording,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper.transcribing {
+		border-color: var(--color-signal);
+		border-style: dashed;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked textarea,
+	:global(.layout-full) :global(.chat-window) .stacked textarea,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked textarea {
+		padding: 12px 6px 4px 4px;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn),
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn) {
+		width: 28px;
+		height: 28px;
+		border: 1px solid var(--in-edge);
+		background: transparent;
+		color: var(--ink-2);
+		box-shadow: none;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled),
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled) {
+		background: var(--l3);
+		color: var(--ink);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled),
+	:global(.layout-full) :global(.chat-window) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled) {
+		box-shadow: none;
+		transform: none;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .mic-btn.send-btn,
+	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn {
+		width: 34px;
+		height: 28px;
+		border: 1px solid var(--color-signal);
+		background: var(--color-signal);
+		color: var(--color-on-signal);
+		box-shadow: none;
+		isolation: auto;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .send-btn::before,
+	:global(.layout-full) :global(.chat-window) .stacked .send-btn::before,
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .send-btn::before {
+		display: none;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled),
+	:global(.layout-full) :global(.chat-window) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
+		background: var(--accent-hover);
+		color: var(--color-on-signal);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger) {
+		height: 26px;
+		min-height: 26px;
+		padding: 0 8px;
+		border: 1px solid var(--in-edge);
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
+		color: var(--ink-2);
+		font: 700 10.5px/1 var(--font-display);
+		letter-spacing: 0.04em;
+		gap: 8px;
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger:hover),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger:hover),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger:hover) {
+		background: var(--l3);
+		color: var(--ink);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger .z-chip__indicator),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger .z-chip__indicator),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger .z-chip__indicator) {
+		width: 8px;
+		height: 8px;
+		border: 1px solid var(--ink-2);
+	}
+	:global(.bottom-chat-bar:not(.overlay)) .stacked :global(.companion-stats-trigger > svg),
+	:global(.layout-full) :global(.chat-window) .stacked :global(.companion-stats-trigger > svg),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger > svg) {
+		width: 11px;
+		height: 11px;
+	}
+
+	/* V32-5: Docked 50/50 and 70/30 share the V3.2 composer recipe. Contrast
+	   substitutions are scoped here: prototype ink-3 placeholder fails 4.5:1 on
+	   L1, Day signal border fails 3:1 on L1, and Night in-edge borders fail 3:1
+	   on L1/L3. The enabled vision-off affordance stays at 1.0 opacity. */
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper {
+		width: calc(100% - 16px);
+		max-width: 752px;
+		margin: 0 auto 5px;
+	}
+	:global(html:not(.dark)) :global(.main-content.docked-chat:not(.layout-full)) .stacked .input-wrapper {
+		border-color: var(--color-key-signal-edge);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn {
+		border-color: var(--act-edge);
+		box-shadow: var(--sh-seg);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
+		background: var(--signal-hi);
+		color: var(--color-on-signal);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):active:not(:disabled),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .mic-btn.send-btn:active:not(:disabled) {
+		transform: translate(2px, 2px);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .send-btn:disabled {
+		cursor: not-allowed;
+	}
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn),
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger) {
+		border-color: var(--ink-3);
+	}
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :is(.attach-btn, .voice-btn):hover:not(:disabled),
+	:global(html.dark) :global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger:hover) {
+		border-color: var(--ink-2);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger[data-state='open']),
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked :global(.companion-stats-trigger[data-state='open']:hover) {
+		background: var(--color-action);
+		color: var(--color-on-action);
+	}
+	:global(.main-content.docked-chat:not(.layout-full)) .stacked .attach-btn.vision-off {
+		opacity: 1;
+		color: var(--ink-3);
 	}
 
 	.transcribing-label {
@@ -394,7 +567,7 @@
 	.stacked textarea {
 		grid-area: message;
 		width: 100%;
-		font-size: 1rem;
+		font: 400 16px/1.5 var(--font-ui);
 		padding: 0.375rem 0.5rem;
 		height: 64px;
 		white-space: pre-wrap;
@@ -435,6 +608,37 @@
 	.stacked .mic-btn {
 		width: 34px;
 		height: 34px;
+		border-radius: 0;
+	}
+	/* Attach and voice take the plain ZBtn tone; send is the signal key. */
+	.stacked :is(.attach-btn, .voice-btn) {
+		border: 2px solid var(--z-ink);
+		background: var(--z-paper);
+		color: var(--color-text);
+		box-shadow: 2px 2px 0 var(--z-shadow);
+	}
+	.stacked :is(.attach-btn, .voice-btn):active:not(:disabled) {
+		box-shadow: 1px 1px 0 var(--z-shadow);
+		transform: translate(1px, 1px);
+	}
+	.stacked .mic-btn.send-btn {
+		width: 54px;
+		background: transparent;
+		color: var(--color-on-signal);
+		isolation: isolate;
+	}
+	.stacked .send-btn::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		background: var(--send-paint, var(--color-signal));
+		/* Clip the paint, not the focusable button or its external outline. */
+		clip-path: polygon(0 0, 100% 0, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+	}
+	.stacked .mic-btn.send-btn:is(:hover, :active):not(:disabled) {
+		background: transparent;
+		--send-paint: var(--accent-hover);
 	}
 
 	.stacked .pending-chip {
@@ -506,6 +710,9 @@
 		.stacked .mic-btn {
 			width: 44px;
 			height: 44px;
+		}
+		.stacked .mic-btn.send-btn {
+			width: 54px;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

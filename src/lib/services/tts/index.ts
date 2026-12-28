@@ -106,15 +106,52 @@ export function getSharedAudioContext(): AudioContext {
 	return sharedAudioContext;
 }
 
+function resumeSharedAudioContext(ctx: AudioContext): void {
+	if (ctx.state === 'running') return;
+	try {
+		void ctx.resume().catch(() => {});
+	} catch {
+		// Best effort: a later gesture resume can still start the context.
+	}
+}
+
+// The first resume() of a WebKitGTK/PipeWire AudioContext initializes the
+// GStreamer audio pipeline synchronously (it blocks before returning its
+// promise). Pay that cost during startup when speech is enabled instead of
+// inside the first send click. Browsers with an autoplay policy may keep the
+// context suspended or reject outside a gesture; unlockAudioContext still
+// retries inside the click in that case.
+export function prewarmAudioContext(): void {
+	if (typeof AudioContext === 'undefined') return;
+	resumeSharedAudioContext(getSharedAudioContext());
+}
+
+// Only the companion screen sends messages, so only it prewarms the shared
+// AudioContext. Settings (where speech is toggled) and the hidden overlay
+// WebView must not initialize GStreamer/PipeWire: on WebKitGTK that resume()
+// blocks the main thread for seconds and froze the TTS switch.
+export function shouldPrewarmAudioContext(pathname: string): boolean {
+	return (pathname.replace(/\/+$/, '') || '/') === '/app';
+}
+
+// Defer the prewarm to a following task so the current render can commit
+// first (for example the loading screen before the pipeline initializes).
+// Returns a cancel function for effect cleanup when speech is switched off.
+export function scheduleAudioContextPrewarm(): () => void {
+	const timer = setTimeout(() => prewarmAudioContext(), 0);
+	return () => clearTimeout(timer);
+}
+
 // iOS Safari keeps an AudioContext suspended unless resume() runs inside a
 // user gesture; the providers' own resume calls happen after the TTS fetch,
-// which no longer counts. Call this synchronously from send and mic handlers.
+// which no longer counts. Call this synchronously from a gesture only when
+// speech will actually play: the first resume(), not construction, blocks
+// WebKitGTK/PipeWire while GStreamer initializes, even for text-only sends.
 // Checks !== 'running' rather than === 'suspended' because Safari also reports
 // a nonstandard 'interrupted' state after calls or backgrounding.
 export function unlockAudioContext(): void {
 	if (typeof AudioContext === 'undefined') return;
-	const ctx = getSharedAudioContext();
-	if (ctx.state !== 'running') ctx.resume().catch(() => {});
+	resumeSharedAudioContext(getSharedAudioContext());
 }
 
 // Import individual providers

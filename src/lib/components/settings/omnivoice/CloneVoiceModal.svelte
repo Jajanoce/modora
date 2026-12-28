@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { Dialog } from 'bits-ui';
+	import { Icon } from '$lib/components/ui';
+	import ModalFrame from '$lib/components/ui/ModalFrame.svelte';
 	import { cloneVoice, type OmniVoiceConnection } from '$lib/services/tts/omnivoice-client';
 
 	interface Props {
@@ -35,113 +36,35 @@
 	}
 </script>
 
-<Dialog.Root open={true} onOpenChange={(open) => { if (!open) onClose(); }}>
-<Dialog.Portal>
- <Dialog.Overlay class="ui-dialog-backdrop" />
- <Dialog.Content>
- {#snippet child({ props })}
- <div {...props} class="clone-modal ui-dialog">
-		<Dialog.Title level={3}>
-			{#snippet child({ props })}<h3 {...props} class="omnivoice-modal-title">Clone New Voice</h3>{/snippet}
-		</Dialog.Title>
-
-		<div class="omnivoice-modal-field">
-			<label class="omnivoice-modal-label" for="clone-audio">Reference Audio (3–10s)</label>
-			<div class="omnivoice-file-row">
-				<label class="btn btn-sm btn-secondary" for="clone-audio">{refAudio?.name || 'Choose file...'}</label>
-				<input type="file" accept="audio/*" id="clone-audio" class="omnivoice-hidden-input" onchange={(e) => (refAudio = e.currentTarget.files?.[0] ?? null)} />
-				{#if refAudio?.name}
-					<span class="omnivoice-file-name">{refAudio.name}</span>
-				{/if}
-			</div>
-		</div>
-
-		<div class="omnivoice-modal-field">
-			<label class="omnivoice-modal-label" for="clone-name">Voice Name</label>
-			<input type="text" id="clone-name" class="api-key-input" placeholder="e.g. my_voice" bind:value={name} />
-		</div>
-
-		<div class="omnivoice-modal-field">
-			<label class="omnivoice-modal-label" for="clone-text">Reference Text</label>
-			<textarea id="clone-text" class="api-key-input omnivoice-clone-textarea" placeholder="Write the sentence you have recorded in the audio file" rows="4" bind:value={refText}></textarea>
-		</div>
-
-		{#if error}
-			<p class="omnivoice-modal-error">{error}</p>
-		{/if}
-
-		<div class="omnivoice-modal-actions">
-			<button class="btn btn-sm btn-secondary" onclick={onClose}>Cancel</button>
-			<button class="btn btn-sm btn-primary" onclick={submit} disabled={loading}>
-				{loading ? 'Cloning...' : 'Clone Voice'}
-			</button>
+<ModalFrame open={true} size="md" kicker="OmniVoice" title="Clone New Voice" panelClass="clone-modal" onCancel={onClose}>
+	<div class="field-group">
+		<label class="field-label" for="clone-audio">Reference Audio (3–10s)</label>
+		<div class="input-row center">
+			<label class="btn-secondary" for="clone-audio">
+				<Icon name="upload" size={14} />
+				<span>{refAudio?.name || 'Choose file...'}</span>
+			</label>
+			<input type="file" accept="audio/*" id="clone-audio" class="clone-file-input" onchange={(e) => (refAudio = e.currentTarget.files?.[0] ?? null)} />
+			<span class="field-hint">{refAudio?.name || 'No file selected'}</span>
 		</div>
 	</div>
- {/snippet}</Dialog.Content>
-</Dialog.Portal>
-</Dialog.Root>
 
-<style>
-	.clone-modal {
-		--dialog-width: 480px;
-		padding: 1.25rem;
-	}
+	<div class="field-group">
+		<label class="field-label" for="clone-name">Voice Name</label>
+		<input type="text" id="clone-name" class="sq-input" placeholder="e.g. my_voice" bind:value={name} />
+	</div>
 
-	.omnivoice-modal-title {
-		margin: 0 0 1rem;
-		font-size: 1rem;
-		font-weight: 600;
-		color: var(--text-primary);
-	}
+	<div class="field-group">
+		<label class="field-label" for="clone-text">Reference Text</label>
+		<textarea id="clone-text" class="sq-textarea" placeholder="Write the sentence you have recorded in the audio file" rows="4" bind:value={refText}></textarea>
+	</div>
 
-	.omnivoice-modal-field {
-		margin-bottom: 0.75rem;
-	}
+	{#if error}
+		<p class="error-text" role="alert">{error}</p>
+	{/if}
 
-	.omnivoice-modal-label {
-		display: block;
-		font-size: 0.8125rem;
-		font-weight: 500;
-		color: var(--text-tertiary);
-		margin-bottom: 0.3rem;
-	}
-
-	.omnivoice-modal-error {
-		color: var(--color-error);
-		font-size: 0.8rem;
-		margin: 0.25rem 0;
-	}
-
-	.omnivoice-modal-actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 0.5rem;
-		margin-top: 1rem;
-	}
-
-	.omnivoice-clone-textarea {
-		resize: vertical;
-		min-height: 5em;
-		width: 100%;
-		font-family: inherit;
-	}
-
-	.omnivoice-file-row {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-	}
-
-	.omnivoice-file-name {
-		font-size: 0.8125rem;
-		color: var(--text-secondary);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.omnivoice-hidden-input {
-		display: none;
-	}
-</style>
+	{#snippet footer()}
+		<button class="btn-secondary" type="button" onclick={onClose}>Cancel</button>
+		<button class="btn-primary" type="button" onclick={submit} disabled={loading}>{loading ? 'Cloning...' : 'Clone Voice'}</button>
+	{/snippet}
+</ModalFrame>

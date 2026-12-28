@@ -55,11 +55,32 @@
 		align-items: flex-start;
 		max-width: 100%;
 	}
-	.copy-action :global(button) {
-		width: 28px;
-		height: 28px;
+	.copy-action :global(button.btn-ghost) {
+		width: 22px;
+		height: 20px;
+		min-width: 0;
+		min-height: 0;
 		padding: 0;
-		border-radius: var(--control-radius, var(--radius-md));
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		color: var(--ink-3);
+		box-shadow: none;
+		opacity: 0.8;
+	}
+	.copy-action :global(button.btn-ghost:hover:not(:disabled)),
+	.copy-action :global(button.btn-ghost:focus-visible) {
+		background: transparent;
+		color: var(--color-signal-text);
+		opacity: 1;
+	}
+	.copy-action :global(button.btn-ghost svg) {
+		width: 13px;
+		height: 13px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linecap: square;
 	}
 	.sr-only {
 		position: absolute;
@@ -76,7 +97,7 @@
 		max-width: 28ch;
 	}
 	@media (pointer: coarse) {
-		.copy-action :global(button) {
+		.copy-action :global(button.btn-ghost) {
 			min-height: 44px;
 			min-width: 44px;
 		}

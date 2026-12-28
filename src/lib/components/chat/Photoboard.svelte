@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { Icon } from '$lib/components/ui';
+	import '$lib/styles/modora-modal.css';
 	import { Dialog } from 'bits-ui';
 	import {
 		listKeepsakes,
@@ -27,9 +28,6 @@
 
 	let sentinel = $state<HTMLDivElement>();
 	let observer: IntersectionObserver | null = null;
-
-	// Stable, scattered tilt (no random, so it doesn't jiggle on rerender).
-	const ROTATIONS = [-3, 2.5, -1.5, 3, -2, 1.5, -2.5, 2];
 
 	onMount(async () => {
 		// The board is "things you've shown her"; photo-mode captures are
@@ -123,369 +121,133 @@
 
 <Dialog.Root open={true} onOpenChange={(open) => { if (!open) onClose(); }}>
 <Dialog.Portal>
- <Dialog.Overlay class="ui-dialog-backdrop" />
- <Dialog.Content>
- {#snippet child({ props })}
- <div {...props} class="board ui-dialog">
-  <Dialog.Title class="sr-only">Photoboard</Dialog.Title>
-  <Dialog.Description class="sr-only">Photos you've shared with your companion.</Dialog.Description>
-		<div class="board-header">
-			<h2>
-				Things you've shown her{#if items.length}<span class="ui-badge">{items.length}</span>{/if}
-			</h2>
-			<button class="btn btn-ghost btn-icon" onclick={onClose} aria-label="Close">
-				<Icon name="x" size={16} />
-			</button>
-		</div>
-
-		{#if loading}
-			<div class="board-empty"><span>Loading…</span></div>
-		{:else if items.length === 0}
-			<div class="board-empty">
-				<Icon name="camera" size={40} />
-				<p>Nothing on the board yet.</p>
-				<span>Show her a photo and she'll keep it here.</span>
-			</div>
-		{:else}
-			<div class="board-wall">
-				{#each sections as section (section.label)}
-					<div class="section-label">{section.label}</div>
-					<div class="section-photos">
-						{#each section.items as item, i (item.id)}
-							<div class="photo-card" style="--rot: {ROTATIONS[i % ROTATIONS.length]}deg">
-								<button class="photo-btn" onclick={(event) => { event.currentTarget.focus(); void openLightbox(item); }} aria-label="View photo">
-									<img src={item.url} alt="" loading="lazy" />
-								</button>
-								<div class="caption">{shortDate(item.createdAt)}</div>
-								<button class="forget-btn" aria-label="Forget this" onclick={() => forget(item.id)}>
-									<Icon name="x" size={12} />
-								</button>
-							</div>
-						{/each}
-					</div>
-				{/each}
-				{#if visibleCount < items.length}
-					<div class="sentinel" bind:this={sentinel}></div>
-				{/if}
-			</div>
-		{/if}
-	</div>
- {/snippet}</Dialog.Content>
+ <div class="modal-layer board-layer">
+  <Dialog.Overlay class="modal-scrim" />
+  <Dialog.Content>
+   {#snippet child({ props })}
+   <div {...props} class="modal lg board-modal">
+    <Dialog.Title class="sr-only">Photoboard</Dialog.Title>
+    <Dialog.Description class="sr-only">Photos you've shared with your companion.</Dialog.Description>
+    <div class="modal-head">
+     <div>
+      <div class="modal-kicker"><span class="sq"></span><span>Keepsakes</span></div>
+      <h2 class="modal-title">Things you've shown her{#if items.length}<span class="tagchip board-count">{items.length}</span>{/if}</h2>
+      <p class="modal-sub">Photos you've shared with your companion.</p>
+     </div>
+     <button type="button" class="modal-close" onclick={onClose} aria-label="Close"><Icon name="x" size={14} /></button>
+    </div>
+    <div class="modal-body">
+     {#if loading}
+      <div class="board-empty board-loading"><span>Loading…</span></div>
+     {:else if items.length === 0}
+      <div class="empty board-empty"><b>Nothing on the board yet.</b> Show her a photo and she'll keep it here.</div>
+     {:else}
+      <div class="board-grid">
+       {#each sections as section (section.label)}
+        <div class="board-group-label">{section.label}</div>
+        {#each section.items as item (item.id)}
+         <div class="board-card">
+          <button class="photo-btn" onclick={(event) => { event.currentTarget.focus(); void openLightbox(item); }} aria-label="View photo">
+           <span class="bc-thumb"><img src={item.url} alt="" loading="lazy" /></span>
+           <span class="bc-meta"><span>{shortDate(item.createdAt)}</span></span>
+           <span class="bc-note">{item.note || "She hasn't said much about this one… yet."}</span>
+          </button>
+          <button class="bc-forget" aria-label="Forget this" onclick={() => forget(item.id)}><Icon name="x" size={11} /></button>
+         </div>
+        {/each}
+       {/each}
+       {#if visibleCount < items.length}
+        <div class="sentinel" bind:this={sentinel}></div>
+       {/if}
+      </div>
+     {/if}
+    </div>
+    <div class="modal-foot">
+     <span class="field-hint">Click a photo to open it. Flip it over to read her note.</span>
+     <div class="right"><button type="button" class="btn btn-secondary" onclick={onClose}>Close</button></div>
+    </div>
+   </div>
+   {/snippet}
+  </Dialog.Content>
+ </div>
 </Dialog.Portal>
 
 {#if selected}
  {@const photo = selected}
  <Dialog.Root open={true} onOpenChange={(open) => { if (!open) closeLightbox(); }}>
- <Dialog.Portal><Dialog.Content>
- {#snippet child({ props })}
- <div {...props} class="lightbox">
-  <Dialog.Title class="sr-only">Photo</Dialog.Title>
-  <Dialog.Description class="sr-only">Flip the photo to see its note.</Dialog.Description>
-		<button class="lb-close btn btn-secondary btn-icon" onclick={closeLightbox} aria-label="Close">
-			<Icon name="x" size={18} />
-		</button>
-		<button class="flip-card" class:flipped onclick={() => (flipped = !flipped)} aria-label="Flip photo">
-			<div class="flip-inner">
-				<div class="flip-front">
-					{#if selectedFullUrl}<img src={selectedFullUrl} alt="" />{/if}
-				</div>
-				<div class="flip-back">
-					<div class="back-content">
-						<div class="back-date">{fullDate(photo.createdAt)}</div>
-						{#if photo.note}
-							<p class="back-note">“{photo.note}”</p>
-						{:else}
-							<p class="back-empty">She hasn't said much about this one… yet.</p>
-						{/if}
-					</div>
-				</div>
-			</div>
-		</button>
-		<div class="lb-hint">Click the photo to flip it over</div>
-	</div>
- {/snippet}</Dialog.Content></Dialog.Portal>
+ <Dialog.Portal>
+  <div class="modal-layer lightbox-layer">
+   <Dialog.Overlay class="modal-scrim" />
+   <Dialog.Content>
+    {#snippet child({ props })}
+    <div {...props} class="modal sm lightbox-modal">
+     <Dialog.Title class="sr-only">Photo</Dialog.Title>
+     <Dialog.Description class="sr-only">Flip the photo to see its note.</Dialog.Description>
+     <div class="modal-head">
+      <div>
+       <div class="modal-kicker"><span class="sq"></span><span>Photo</span></div>
+       <h2 class="modal-title">Keepsake · {shortDate(photo.createdAt)}</h2>
+      </div>
+      <button type="button" class="modal-close" onclick={closeLightbox} aria-label="Close"><Icon name="x" size={14} /></button>
+     </div>
+     <div class="modal-body">
+      <button class="lb-card" class:flipped onclick={() => (flipped = !flipped)} aria-label="Flip photo">
+       <div class="flip-inner">
+        <div class="flip-front">
+         <div class="lb-photo">{#if selectedFullUrl}<img src={selectedFullUrl} alt="" />{/if}</div>
+         <span class="lb-date">{fullDate(photo.createdAt)}</span>
+        </div>
+        <div class="flip-back">
+         <span class="lb-date">{fullDate(photo.createdAt)}</span>
+         {#if photo.note}
+          <span class="lb-note">“{photo.note}”</span>
+         {:else}
+          <span class="lb-empty">She hasn't said much about this one… yet.</span>
+         {/if}
+        </div>
+       </div>
+      </button>
+     </div>
+     <div class="modal-foot">
+      <span class="field-hint">Click the photo to flip it over</span>
+      <div class="right">
+       <button type="button" class="btn btn-secondary btn-sm" onclick={() => { void forget(photo.id); closeLightbox(); }}><Icon name="trash" size={13} /><span>Forget this</span></button>
+       <button type="button" class="btn btn-primary btn-sm" onclick={closeLightbox}>Done</button>
+      </div>
+     </div>
+    </div>
+    {/snippet}
+   </Dialog.Content>
+  </div>
+ </Dialog.Portal>
  </Dialog.Root>
 {/if}
 </Dialog.Root>
 
 <style>
-
-
-	.board {
-		--dialog-width: 820px;
-		display: flex;
-		flex-direction: column;
-		overflow: hidden;
+	/* Lightbox (V32-20b, docs/design/modora-v3.2.html) */
+	.lightbox-modal .field-hint { margin: 0; font: 400 12px/1.45 var(--font-ui); color: var(--ink-3); }
+	.lb-card {
+		width: 100%; aspect-ratio: 4 / 3; background: var(--l1); border: 1px solid var(--in-edge);
+		display: flex; align-items: center; justify-content: center; gap: 10px; padding: 18px;
+		text-align: center; cursor: pointer; color: var(--ink); box-shadow: var(--sh-seg);
+		perspective: 1400px; transition: transform .12s ease;
 	}
-
-
-	.board-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 1rem 1.25rem;
-		border-bottom: 1px solid var(--border-subtle);
+	.lb-card:hover { transform: translateY(-2px); }
+	.lb-card.flipped { background: var(--l2); border-color: var(--signal); }
+	.flip-inner { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform .55s cubic-bezier(.4, .15, .2, 1); }
+	.lb-card.flipped .flip-inner { transform: rotateY(180deg); }
+	.flip-front, .flip-back {
+		position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+		display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center;
 	}
-
-	.board-header h2 {
-		margin: 0;
-		font-size: 1.05rem;
-		font-weight: 600;
-		color: var(--text-primary);
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-	}
-
-
-
-
-	.board-wall {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		padding: 1.25rem 1.5rem 1.75rem;
-		overflow-y: auto;
-	}
-
-	.section-label { font-size: 12px; font-weight: 500; color: var(--text-secondary); margin: 12px 0 8px; }
-
-	.section-photos {
-		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-		gap: 1.25rem 1rem;
-	}
-
-	.photo-card {
-		position: relative;
-		display: flex;
-		flex-direction: column;
-		gap: 0.4rem;
-	}
-
-	.photo-btn {
-		display: block;
-		padding: 0;
-		border: none;
-		background: none;
-		cursor: pointer;
-		line-height: 0;
-		border-radius: var(--radius-md);
-	}
-
-	.photo-btn img {
-		display: block;
-		width: 100%;
-		aspect-ratio: 1 / 1;
-		object-fit: cover;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--border-light);
-		background: var(--bg-tertiary);
-		box-shadow: var(--shadow-sm);
-		transition:
-			border-color 0.2s ease,
-			box-shadow 0.2s ease;
-	}
-
-	.photo-card:hover .photo-btn img {
-		border-color: var(--accent);
-		box-shadow: none;
-	}
-
-	.caption {
-		text-align: center;
-		font-size: 0.72rem;
-		font-weight: 500;
-		color: var(--text-tertiary);
-		letter-spacing: 0.02em;
-	}
-
-	.forget-btn {
-		position: absolute;
-		top: -7px;
-		right: -7px;
-		width: 20px;
-		height: 20px;
-		border: 2px solid var(--bg-primary);
-		border-radius: var(--radius-control);
-		background: var(--color-error-fill);
-		color: var(--color-error-contrast);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		cursor: pointer;
-		padding: 0;
-		opacity: 0;
-		transform: scale(0.4);
-		box-shadow: var(--shadow-sm);
-		transition:
-			opacity 0.16s ease,
-			transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
-	}
-
-	.photo-card:hover .forget-btn,
-	.photo-card:focus-within .forget-btn {
-		opacity: 1;
-		transform: scale(1);
-	}
-
-	.forget-btn:hover {
-		transform: scale(1.18);
-	}
-
-	@media (hover: none) {
-		.forget-btn {
-			opacity: 1;
-			transform: scale(1);
-		}
-	}
-
-	.sentinel {
-		height: 1px;
-	}
-
-	.board-empty {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 0.5rem;
-		padding: 4rem 2rem;
-		color: var(--text-secondary);
-		text-align: center;
-	}
-
-	.board-empty p {
-		margin: 0.5rem 0 0;
-		font-weight: 600;
-		font-size: 1rem;
-		color: var(--text-primary);
-	}
-
-	.board-empty span {
-		font-size: 0.85rem;
-		color: var(--text-tertiary);
-	}
-
-	/* Lightbox */
-	.lightbox {
-		position: fixed;
-		inset: 0;
-		background: var(--dialog-backdrop);
-		backdrop-filter: blur(6px);
-		-webkit-backdrop-filter: blur(6px);
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 1rem;
-		z-index: 1100;
-		padding: 2rem;
-		animation: fadeIn 0.2s ease-out;
-	}
-
-	@keyframes fadeIn {
-		from { opacity: 0; }
-		to { opacity: 1; }
-	}
-
-	.lb-close {
-		position: absolute;
-		top: 1.25rem;
-		right: 1.25rem;
-	}
-
-	.flip-card {
-		width: min(82vw, 520px);
-		height: min(72vh, 520px);
-		perspective: 1400px;
-		background: none;
-		border: none;
-		padding: 0;
-		cursor: pointer;
-		animation: pop 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-	}
-
-	.flip-inner {
-		position: relative;
-		width: 100%;
-		height: 100%;
-		transform-style: preserve-3d;
-		transition: transform 0.55s cubic-bezier(0.4, 0.15, 0.2, 1);
-	}
-
-	.flip-card.flipped .flip-inner {
-		transform: rotateY(180deg);
-	}
-
-	.flip-front,
-	.flip-back {
-		position: absolute;
-		inset: 0;
-		backface-visibility: hidden;
-		-webkit-backface-visibility: hidden;
-		border-radius: var(--radius-lg);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		overflow: hidden;
-	}
-
-	.flip-front {
-		background: var(--bg-primary);
-		box-shadow: var(--shadow-xl);
-	}
-
-	.flip-front img {
-		max-width: 100%;
-		max-height: 100%;
-		object-fit: contain;
-	}
-
-	.flip-back {
-		transform: rotateY(180deg);
-		background: var(--bg-primary);
-		box-shadow: var(--shadow-xl);
-		padding: 2rem;
-	}
-
-	.back-content {
-		text-align: center;
-		max-width: 90%;
-	}
-
-	.back-date {
-		font-size: 0.85rem;
-		font-weight: 600;
-		color: var(--text-secondary);
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		margin-bottom: 1.25rem;
-	}
-
-	.back-note {
-		font-size: 1.15rem;
-		line-height: 1.6;
-		color: var(--text-primary);
-		font-style: italic;
-		margin: 0;
-	}
-
-	.back-empty {
-		font-size: 1rem;
-		color: var(--text-tertiary);
-		font-style: italic;
-		margin: 0;
-	}
-
-	.lb-hint {
-		color: var(--text-secondary);
-		font-size: 13px;
-	}
-
+	.flip-back { transform: rotateY(180deg); }
+	.lb-photo { flex: 1 1 auto; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; }
+	.lb-photo img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+	.lb-date { font-family: var(--font-mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+	.lb-note { font-size: 13.5px; line-height: 1.5; color: var(--ink); }
+	.lb-empty { font-size: 12.5px; color: var(--ink-3); font-style: italic; }
 	@media (prefers-reduced-motion: reduce) {
-		.flip-inner {
-			transition: none;
-		}
+		.lb-card, .flip-inner { transition: none; }
 	}
 </style>

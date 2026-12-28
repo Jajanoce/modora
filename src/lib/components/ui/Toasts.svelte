@@ -20,18 +20,18 @@
 		position: fixed;
 		left: 50%;
 		transform: translateX(-50%);
-		z-index: 50;
+		z-index: 130;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 8px;
 		width: max-content;
-		max-width: min(600px, calc(100vw - 1.5rem));
+		max-width: min(560px, 90vw);
 		pointer-events: none;
 	}
 
 	.top {
-		top: calc(4.5rem + env(safe-area-inset-top, 0px));
+		top: calc(24px + env(safe-area-inset-top, 0px));
 	}
 
 	.bottom {

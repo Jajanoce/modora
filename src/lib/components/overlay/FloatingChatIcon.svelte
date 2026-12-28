@@ -10,8 +10,8 @@
 </script>
 
 <button
-	class="floating-chat-icon"
-	class:expanded={isExpanded}
+	class="z-btn floating-chat-icon"
+	class:z-btn--ink={isExpanded}
 	onclick={handleClick}
 	aria-label={isExpanded ? 'Collapse chat' : 'Open chat'}
 	title={isExpanded ? 'Collapse chat' : 'Open chat'}
@@ -20,54 +20,36 @@
 		{#if isExpanded}
 			<Icon name="x" size={20} />
 		{:else}
-			<Icon name="message-circle" size={20} />
+			<Icon name="chat" size={20} />
 		{/if}
 	</span>
 </button>
 
 <style>
 	.floating-chat-icon {
-		width: 36px;
-		height: 36px;
-		border-radius: var(--control-radius);
-		background: var(--control-bg);
-		border: 1px solid transparent;
-		color: var(--text-secondary);
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		box-shadow: var(--shadow-sm);
-		transition: color 0.15s ease, background 0.15s ease,
-			box-shadow 0.15s ease, transform 0.15s ease;
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		border: 1px solid var(--in-edge);
+		background: var(--l3);
+		color: var(--ink-2);
+		box-shadow: none;
 	}
 
-	.floating-chat-icon:hover {
-		color: var(--text-primary);
-		background: color-mix(in srgb, var(--bg-tertiary), var(--text-primary) 8%);
-		box-shadow: var(--shadow-md);
-		transform: translateY(-1px);
+	.floating-chat-icon :global(svg) {
+		width: 16px;
+		height: 16px;
 	}
 
-	.floating-chat-icon:focus-visible {
-		outline: none;
-		color: var(--text-primary);
-		box-shadow: 0 0 0 3px var(--accent-muted);
+	.floating-chat-icon:hover:not(.z-btn--ink) {
+		background: var(--l4);
+		color: var(--ink);
 	}
 
-	.floating-chat-icon:active {
-		transform: translateY(0) scale(0.96);
-		box-shadow: var(--shadow-sm);
-	}
-
-	.floating-chat-icon.expanded {
-		background: var(--accent);
-		color: var(--accent-contrast);
-	}
-
-	.floating-chat-icon.expanded:hover {
-		background: var(--accent-hover);
-		color: var(--accent-contrast);
+	.floating-chat-icon.z-btn--ink {
+		background: var(--color-signal);
+		border-color: var(--color-signal);
+		color: var(--color-on-signal);
 	}
 
 	.icon-inner {

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { Icon } from '$lib/components/ui';
+
 	interface Props {
 		onNext: () => void;
 	}
@@ -6,46 +8,17 @@
 	let { onNext }: Props = $props();
 </script>
 
-<div class="ob-step ob-step--center welcome-step">
-	<div class="logo-container">
-		<img src="/brand-assets/logo.svg" alt="Modora" class="logo logo-day" />
-		<img src="/brand-assets/logo-dark.svg" alt="" aria-hidden="true" class="logo logo-night" />
+<div class="ob-step welcome-step">
+	<div class="ob-hero ob-welcome">
+		<img src="/brand-assets/logo.svg" alt="Modora" class="ob-banner logo-day" />
+		<img src="/brand-assets/logo-dark.svg" alt="Modora" class="ob-banner logo-night" />
+		<div class="ob-hero-copy">
+			<h3>A few gentle steps to bring your companion to life.</h3>
+		</div>
 	</div>
-
-	<p class="ob-subtitle">A few gentle steps to bring your companion to life.</p>
-
-	<button class="btn btn-primary btn-lg btn-block" onclick={onNext}>
-		Get started
-	</button>
+	<div class="ob-actions ob-welcome-actions">
+		<div class="right">
+			<button class="btn btn-primary" onclick={onNext}><span>Get started</span><Icon name="arrow-right" size={14} /></button>
+		</div>
 	</div>
-
-<style>
-	.welcome-step {
-		padding-top: 2rem;
-	}
-
-	.logo-container {
-		display: flex;
-		justify-content: center;
-	}
-
-	.logo {
-		height: 88px;
-		width: auto;
-		max-width: 100%;
-		object-fit: contain;
-	}
-
-	/* Day lockup on light backgrounds, night lockup on dark ones */
-	.logo-night {
-		display: none;
-	}
-
-	:global(html.dark) .logo-day {
-		display: none;
-	}
-
-	:global(html.dark) .logo-night {
-		display: block;
-	}
-</style>
+</div>

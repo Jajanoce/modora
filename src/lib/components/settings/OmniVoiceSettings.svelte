@@ -197,6 +197,13 @@
 		showCloneModal = false;
 		await fetchClonedVoices();
 	}
+
+	function relocateProxy(node: HTMLElement) {
+		const host = node.closest('.tts-sections')?.querySelector(':scope > .settings-section > .settings-group > .ai-fields');
+		if (!host) return;
+		host.appendChild(node);
+		return { destroy: () => node.remove() };
+	}
 </script>
 
 {#snippet voicePicker(alt: boolean)}
@@ -208,46 +215,44 @@
 
 {#snippet modeRadios(alt: boolean)}
 	{@const clone = alt ? altIsClone : isClone}
-	<span class="omnivoice-design-label">Mode</span>
-	<label class="omnivoice-radio">
-		<input type="radio" name={alt ? 'ov-alt-mode' : 'ov-mode'} value="synth" checked={!clone} onchange={() => resetVoice(alt)} />
-		Synthetic
-	</label>
-	<label class="omnivoice-radio">
-		<input type="radio" name={alt ? 'ov-alt-mode' : 'ov-mode'} value="clone" checked={clone} onchange={() => switchToClone(alt)} />
-		Cloned
-	</label>
+	<div class="ov-mode-field">
+		<span class="omnivoice-label">Mode</span>
+		<div class="ov-mode-radios" role="radiogroup" aria-label={alt ? 'Alternative voice mode' : 'Voice mode'}>
+			<label class="ov-mode-radio" class:on={!clone}>
+				<input type="radio" name={alt ? 'ov-alt-mode' : 'ov-mode'} value="synth" checked={!clone} onchange={() => resetVoice(alt)} />
+				<span>Synthetic</span>
+			</label>
+			<label class="ov-mode-radio" class:on={clone}>
+				<input type="radio" name={alt ? 'ov-alt-mode' : 'ov-mode'} value="clone" checked={clone} onchange={() => switchToClone(alt)} />
+				<span>Cloned</span>
+			</label>
+		</div>
+	</div>
 {/snippet}
 
 {#snippet slider(p: (typeof PARAMS)[number], alt: boolean, id: string)}
 	{@const key = alt ? p.altKey : p.key}
-	<input {id} type="range" use:rangeProgress={settings.speechSettings[key]} min={p.min} max={p.max} step={p.step} class="settings-range omnivoice-slider" value={settings.speechSettings[key]} oninput={(e) => settings.setSpeech(key, Number(e.currentTarget.value))} />
-	<span class="omnivoice-slider-val">{settings.speechSettings[key]}</span>
+	<div class="slider-item">
+		<div class="slider-top">
+			<label class="slider-name" for={id}>{alt ? `Alt ${p.label}` : p.label}</label>
+			<span class="slider-val">{settings.speechSettings[key]}</span>
+		</div>
+		<input {id} type="range" use:rangeProgress={settings.speechSettings[key]} min={p.min} max={p.max} step={p.step} class="sq-range" value={settings.speechSettings[key]} oninput={(e) => settings.setSpeech(key, Number(e.currentTarget.value))} />
+		<div class="slider-ticks" aria-hidden="true"><span>{p.min}</span><span>{(p.min + p.max) / 2}</span><span>{p.max}</span></div>
+	</div>
 {/snippet}
 
 {#snippet params(alt: boolean)}
-	<div class="omnivoice-design-grid-2">
-		{#each PARAMS.slice(0, 2) as p (p.key)}
+	<div class="sliders-grid" class:one={alt}>
+		{#each PARAMS as p (p.key)}
 			{@const id = `omnivoice-${alt ? 'alt-' : ''}${p.id}`}
-			<div class="omnivoice-design-row">
-				<label class="omnivoice-design-label" for={id}>{alt ? `Alt ${p.label}` : p.label}</label>
-				{@render slider(p, alt, id)}
-			</div>
-		{/each}
-	</div>
-	<div class="omnivoice-design-grid-2">
-		{#each PARAMS.slice(2) as p (p.key)}
-			{@const id = `omnivoice-${alt ? 'alt-' : ''}${p.id}`}
-			<div class="omnivoice-advanced-slider">
-				<label class="omnivoice-advanced-label" for={id}>{alt ? `Alt ${p.label}` : p.label}</label>
-				<div class="omnivoice-advanced-row">{@render slider(p, alt, id)}</div>
-			</div>
+			{@render slider(p, alt, id)}
 		{/each}
 	</div>
 {/snippet}
 
 {#snippet testButton(alt: boolean)}
-	<button class="btn btn-sm btn-primary" onclick={() => preview(alt)} disabled={previewLoading}>
+	<button class="z-btn z-btn--small z-btn--signal" onclick={() => preview(alt)} disabled={previewLoading}>
 		{#if previewLoading}
 			<span class="omnivoice-spinner"></span> Testing...
 		{:else}
@@ -256,25 +261,28 @@
 	</button>
 {/snippet}
 
-<div class="omnivoice-card">
-	<div class="omnivoice-field">
-		<label class="omnivoice-label" for="omnivoice-base-url">
-			<span>OmniVoice Proxy</span>
-			<span class="omnivoice-proxy-status"><span class="omnivoice-dot {PROXY_STATUS[proxyStatus][0]}"></span> {PROXY_STATUS[proxyStatus][1]}</span>
-		</label>
-		<input id="omnivoice-base-url" type="text" class="api-key-input" placeholder={provider.defaultBaseUrl || 'http://localhost:8881/v1/'} value={settingsStore.getProviderConfig(provider.id).baseUrl ?? ''}
-			onchange={(e) => settingsStore.setProviderConfig(provider.id, { baseUrl: e.currentTarget.value })} />
-	</div>
-</div>
-
-{#if profileError || previewError}
-	<div class="omnivoice-error" role="alert">
-		{profileError || previewError}
-		<button class="omnivoice-error-close btn btn-ghost btn-sm" onclick={() => { profileError = ''; previewError = ''; }} aria-label="Dismiss error"><Icon name="x" size={14} /></button>
-	</div>
-{/if}
-
 <SettingsSection title="Primary voice" outlined>
+	{#snippet actions()}
+		<span class="section-meta">{isClone ? 'CLONED' : 'SYNTHETIC'} · {isClone ? activeVoiceId.replace('clone:', '') : activeVoiceId || DEFAULT_PRESET_VOICE}</span>
+	{/snippet}
+	<div class="card-stack">
+	<div class="omnivoice-proxy-slot" use:relocateProxy>
+		<hr class="card-divider" />
+		<div class="omnivoice-field">
+			<label class="omnivoice-label" for="omnivoice-base-url">OmniVoice Proxy</label>
+			<div class="proxy-row">
+				<input id="omnivoice-base-url" type="text" class="z-field__input" placeholder={provider.defaultBaseUrl || 'http://localhost:8881/v1/'} value={settingsStore.getProviderConfig(provider.id).baseUrl ?? ''}
+					onchange={(e) => settingsStore.setProviderConfig(provider.id, { baseUrl: e.currentTarget.value })} />
+				<span class="omnivoice-proxy-status" title="Active endpoint"><span class="omnivoice-dot {PROXY_STATUS[proxyStatus][0]}"></span> {PROXY_STATUS[proxyStatus][1]}</span>
+			</div>
+		</div>
+	</div>
+	{#if profileError || previewError}
+		<div class="omnivoice-error" role="alert">
+			{profileError || previewError}
+			<button class="omnivoice-error-close btn btn-ghost btn-sm" onclick={() => { profileError = ''; previewError = ''; }} aria-label="Dismiss error"><Icon name="x" size={14} /></button>
+		</div>
+	{/if}
 	<div class="omnivoice-design-grid-2">
 		<div class="omnivoice-field">
 			<label class="omnivoice-label" for="omnivoice-language">Language</label>
@@ -283,29 +291,36 @@
 		{@render voicePicker(false)}
 	</div>
 
-	<div class="omnivoice-voice-row">
+	<div class="ov-mode-row">
 		{@render modeRadios(false)}
-		<span style="flex:1;"></span>
-		<button class="btn btn-sm btn-secondary" onclick={regenerateProfile} disabled={regenerating || isClone} title={isClone ? 'Profile regeneration is only available for synthetic voices' : ''}>
-			{#if regenerating}
-				<span class="omnivoice-spinner"></span> Regenerating...
-			{:else}
-				<Icon name="refresh-cw" size={14} /> Regenerate
-			{/if}
-		</button>
-		{@render testButton(false)}
+		<div class="ov-mode-actions">
+			<button class="z-btn z-btn--small" onclick={regenerateProfile} disabled={regenerating || isClone} title={isClone ? 'Profile regeneration is only available for synthetic voices' : ''}>
+				{#if regenerating}
+					<span class="omnivoice-spinner"></span> Regenerating...
+				{:else}
+					<Icon name="refresh-cw" size={14} /> Regenerate
+				{/if}
+			</button>
+			{@render testButton(false)}
+		</div>
 	</div>
 
-	{@render params(false)}
+	<hr class="card-divider" />
+	<div class="params-block">
+		<div class="params-header"><span class="omnivoice-label">Synthesis Parameters</span><span class="section-meta">4 CHANNELS</span></div>
+		{@render params(false)}
+	</div>
+	</div>
 </SettingsSection>
 
 <SettingsSection title="Alternative voice" outlined>
-	<div class="omnivoice-voice-row">
-		<label class="omnivoice-radio">
+	<div class="card-stack">
+	<div class="alt-top">
+		<label class="sq-check">
 			<input type="checkbox" checked={altEnabled} onchange={(e) => settings.setSpeech('enableAltLanguage', e.currentTarget.checked)} />
-			Speak foreign words with a second voice
+			<span class="box" aria-hidden="true"></span>
+			<span class="ck-t">Speak foreign words with a second voice</span>
 		</label>
-		<span style="flex:1;"></span>
 		{#if altEnabled}{@render testButton(true)}{/if}
 	</div>
 
@@ -318,18 +333,24 @@
 			{@render voicePicker(true)}
 		</div>
 
-		<div class="omnivoice-voice-row">
-			<label class="omnivoice-radio">
+		<div class="alt-top">
+			<label class="sq-check">
 				<input type="checkbox" checked={settings.speechSettings.enableToolCalling} onchange={(e) => settings.setSpeech('enableToolCalling', e.currentTarget.checked)} />
-				<span>Force language per segment</span>
+				<span class="box" aria-hidden="true"></span>
+				<span class="ck-t">Force language per segment</span>
 			</label>
 			<Tooltip content="More reliable; needs LLM tool support"><Icon name="info" size={16} /></Tooltip>
 		</div>
 
-		<div class="omnivoice-voice-row">{@render modeRadios(true)}</div>
+		<div class="ov-mode-row">{@render modeRadios(true)}</div>
 
-		{@render params(true)}
+		<hr class="card-divider" />
+		<div class="params-block">
+			<div class="params-header"><span class="omnivoice-label">Alternate Synthesis Parameters</span></div>
+			{@render params(true)}
+		</div>
 	{/if}
+	</div>
 </SettingsSection>
 
 {#if showCloneModal}
@@ -337,40 +358,72 @@
 {/if}
 
 <style>
-	.omnivoice-card { background: var(--bg-primary); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 1rem; margin-top: 0.25rem; }
-	.omnivoice-field { min-width: 0; display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem; }
-	.omnivoice-field:last-child { margin-bottom: 0; }
+	.omnivoice-field { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
 	.omnivoice-label {
 		display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.375rem;
-		font-size: 0.8125rem; font-weight: 500; color: var(--text-secondary);
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .15em; text-transform: uppercase; color: var(--ink-3);
 	}
+	.omnivoice-proxy-slot { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+	.proxy-row { display: flex; flex-direction: column; gap: 9px; align-items: flex-start; min-width: 0; }
+	.proxy-row input { flex: none; width: 100%; min-width: 0; }
 	.omnivoice-proxy-status {
-		display: flex; align-items: center; gap: 0.3rem; white-space: nowrap;
-		font-size: 0.8125rem; font-weight: 500; color: var(--text-tertiary);
+		display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap;
+		padding: 6px 11px; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink-2);
+		font: 700 10px/1.3 var(--font-display); letter-spacing: .12em; text-transform: uppercase;
 	}
-	.omnivoice-dot { width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--text-tertiary); flex-shrink: 0; }
-	.omnivoice-dot-ok { background: var(--color-success); }
+	.omnivoice-dot { width: 7px; height: 7px; background: var(--ink-3); flex-shrink: 0; }
+	.omnivoice-dot-ok { background: var(--ok); }
 	.omnivoice-dot-warn { background: var(--color-warning); }
 	.omnivoice-dot-err { background: var(--color-error); }
+	.ov-mode-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+	.ov-mode-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+	.ov-mode-radios { display: inline-flex; background: var(--l3); border: 1px solid var(--in-edge); padding: 3px; gap: 3px; }
+	.ov-mode-radio { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+	:global(html:has(.app, .overlay-app)) .ov-mode-radio input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+	.ov-mode-radio.on { background: var(--ink); color: var(--l2); font-weight: 700; box-shadow: var(--sh-seg); }
+	.ov-mode-radio:hover:not(.on) { background: var(--l4); color: var(--ink); }
+	.ov-mode-radio:has(input:focus-visible) { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: var(--z-focus-offset); }
+	.ov-mode-actions { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+	.ov-mode-row .z-btn, .alt-top .z-btn { white-space: nowrap; flex-shrink: 0; }
+	.alt-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
-	.omnivoice-voice-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-bottom: 0.5rem; }
-	.omnivoice-voice-row:last-child { margin-bottom: 0; }
-	.omnivoice-voice-row .btn { white-space: nowrap; flex-shrink: 0; }
-	.omnivoice-radio {
-		display: flex; align-items: center; gap: 0.5rem; min-height: 44px;
-		font-size: 0.875rem; color: var(--text-secondary); cursor: pointer; white-space: normal;
-	}
-	.omnivoice-radio input { accent-color: var(--accent); margin: 0; }
+	.sq-check { position: relative; display: inline-flex; align-items: center; gap: 9px; min-width: 0; cursor: pointer; font-size: 13px; line-height: 1.35; color: var(--ink-2); user-select: none; }
+	.sq-check input { position: absolute; left: 0; top: 50%; width: 18px; height: 18px; margin: 0; transform: translateY(-50%); opacity: 0; cursor: pointer; z-index: 2; }
+	.sq-check .box { width: 18px; height: 18px; flex-shrink: 0; position: relative; display: inline-block; background: var(--l3); border: 1px solid var(--check-edge); transition: background .1s ease; }
+	.sq-check:hover .box { background: var(--l4); }
+	.sq-check input:checked + .box { background: var(--signal); border-color: var(--act-edge); }
+	.sq-check input:checked + .box::after { content: ''; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px; border-right: 2px solid var(--on-signal); border-bottom: 2px solid var(--on-signal); transform: rotate(45deg); }
+	.sq-check input:focus-visible + .box { outline: var(--z-focus-width) solid var(--color-focus); outline-offset: 2px; }
+	.sq-check input:checked ~ .ck-t { color: var(--ink); }
 
 	.omnivoice-design-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 0.75rem; }
-	.omnivoice-design-grid-2 + .omnivoice-design-grid-2 { margin-top: 0.4rem; padding-top: 0.5rem; border-top: 1px solid var(--border-subtle); }
-	.omnivoice-design-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; min-width: 0; }
-	.omnivoice-design-label { font-size: 0.8125rem; font-weight: 500; color: var(--text-tertiary); flex-shrink: 0; text-align: left; }
-	.omnivoice-advanced-slider { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
-	.omnivoice-advanced-label { font-size: 0.8125rem; font-weight: 500; color: var(--text-tertiary); }
-	.omnivoice-advanced-row { display: flex; align-items: center; gap: 0.3rem; min-width: 0; }
-	.omnivoice-slider { flex: 1; min-width: 0; accent-color: var(--accent); cursor: pointer; }
-	.omnivoice-slider-val { font-size: 0.8125rem; color: var(--text-secondary); width: 2.2em; text-align: center; font-family: var(--font-mono); }
+	.sliders-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 26px; }
+	.sliders-grid.one { grid-template-columns: minmax(0, 1fr); gap: 16px 26px; }
+	.slider-item { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+	.slider-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+	.slider-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-row); color: var(--ink); font-weight: 600; line-height: 1.35; }
+	.slider-val { min-width: 42px; padding: 2px 9px; text-align: right; flex-shrink: 0; border: 1px solid var(--in-edge); background: var(--l3); color: var(--ink); font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+	.slider-ticks { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 9px; color: var(--ink-3); letter-spacing: .04em; }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range { width: 100%; height: 20px; margin: 0; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; outline: none; }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range::-webkit-slider-runnable-track { height: 4px; border-radius: 0; box-shadow: none; background: linear-gradient(to right, var(--signal) var(--settings-slider-progress), var(--l4) var(--settings-slider-progress)); }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range::-moz-range-track { height: 4px; border-radius: 0; background: var(--l4); }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range::-moz-range-progress { height: 4px; background: var(--signal); }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range::-webkit-slider-thumb,
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range:hover::-webkit-slider-thumb,
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range:active::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 12px; height: 20px; margin-top: -8px; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); transform: none; transition: none; }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range::-moz-range-thumb,
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range:hover::-moz-range-thumb,
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range:active::-moz-range-thumb { width: 11px; height: 19px; border: 1px solid var(--thumb-edge); border-radius: 0; background: var(--signal); box-shadow: 2px 2px 0 var(--thumb-sh); transform: none; transition: none; }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; box-shadow: 2px 2px 0 var(--thumb-sh); }
+	:global(html:has(.app, .overlay-app)) .sliders-grid .sq-range:focus-visible::-moz-range-thumb { outline: 2px solid var(--color-focus); outline-offset: 2px; box-shadow: 2px 2px 0 var(--thumb-sh); }
+	.card-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+	.card-divider { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--hairline); }
+	.params-block { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+	.params-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+	.section-meta {
+		font: 400 9.5px/1.3 var(--font-display); letter-spacing: .14em;
+		color: var(--ink-3); text-transform: uppercase; white-space: nowrap;
+	}
 
 	.omnivoice-spinner {
 		display: inline-block; width: 12px; height: 12px; vertical-align: middle; margin-right: 0.25rem;
@@ -388,8 +441,8 @@
 	.omnivoice-error-close { background: transparent; border: none; color: inherit; font-size: 1.2rem; line-height: 1; cursor: pointer; padding: 0 0.2rem; }
 
 	@media (max-width: 640px) {
-		.omnivoice-design-grid-2 { grid-template-columns: minmax(0, 1fr); }
-		.omnivoice-voice-row .btn { min-height: 44px; }
+		.omnivoice-design-grid-2, .sliders-grid { grid-template-columns: minmax(0, 1fr); }
+		.ov-mode-row .z-btn, .alt-top .z-btn { min-height: 44px; }
 	}
 	@media (prefers-reduced-motion: reduce) { .omnivoice-spinner { animation: none; } }
 </style>

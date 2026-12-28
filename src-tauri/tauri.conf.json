@@ -75,6 +75,9 @@
       "appimage": {
         "bundleMediaFramework": true
       }
+    },
+    "resources": {
+      "resources/libgstmodoraa2dp.so": "libgstmodoraa2dp.so"
     }
   }
 }
