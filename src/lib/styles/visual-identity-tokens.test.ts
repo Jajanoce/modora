@@ -225,13 +225,25 @@ test('fields, numbers, chips and numbered cards use softened edges instead of ha
 	recipe('.z-card__heading', { font: '800 12px/1.3 var(--font-display)', 'text-transform': 'uppercase' });
 });
 
-test('the status switch keeps focus outside both bevel layers and styles consumer-owned state', () => {
-	recipe('.z-stamp', { '--z-stamp-cut': '0.4em', font: '700 26px/1.1 var(--font-ui)', background: 'transparent' });
-	recipe('.z-stamp__frame', { padding: '1px', background: 'var(--btn-edge)', '--z-cut': 'var(--z-stamp-cut)' });
-	recipe('.z-stamp__face', { '--z-cut': 'calc(var(--z-stamp-cut) - 1px)', background: 'var(--z-hi)' });
-	recipe('.z-stamp__frame', { 'clip-path': 'polygon(0 0, calc(100% - var(--z-cut)) 0, 100% var(--z-cut), 100% 100%, 0 100%)' });
+test('the status switch uses the rectangular V3 button edge and --sh-btn relief', () => {
+	recipe('.z-stamp', {
+		border: '1px solid var(--btn-edge)',
+		'box-shadow': 'var(--sh-btn)',
+		'clip-path': 'none',
+		filter: 'none',
+		background: 'transparent',
+		font: '700 26px/1.1 var(--font-ui)'
+	});
+	recipe('.z-stamp__shadow', { filter: 'none' });
+	recipe('.z-stamp__frame', { padding: '0', background: 'transparent', 'clip-path': 'none' });
+	recipe('.z-stamp__face', { 'clip-path': 'none', background: 'var(--z-hi)' });
 	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__face', { background: 'var(--color-signal)', color: 'var(--color-on-signal)' });
 	recipe('.z-stamp[role="switch"][aria-checked="true"] .z-stamp__dot', { background: 'currentColor' });
+	assert.doesNotMatch(controls, /--sh-stamp|--z-stamp-cut/);
+	for (const { selector, declarations } of controlRules) {
+		if (!selector.includes('.z-stamp')) continue;
+		assert.doesNotMatch(declarations.get('clip-path') ?? '', /polygon/, selector);
+	}
 });
 
 test('native threshold range and new buttons use the shared keyboard ring', () => {
@@ -488,8 +500,9 @@ test('H5 settings and control frames drop hard z-ink borders', () => {
 test('Mods and stamp controls use a 1px settings edge and keep danger text distinct', () => {
 	const style = modsPage.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
 	assert.match(style, /\.mods-page :global\(\.z-btn\)\s*\{[^}]*border:\s*1px solid var\(--btn-edge\);/);
-	assert.match(style, /\.mod-lifecycle \.z-stamp__frame\s*\{[^}]*padding:\s*1px;[^}]*background:\s*var\(--btn-edge\);/);
-	assert.match(style, /\.mod-lifecycle \.z-stamp__face\s*\{[^}]*--z-cut:\s*calc\(var\(--z-stamp-cut\) - 1px\);/);
+	assert.doesNotMatch(style, /z-stamp-cut|--z-cut|clip-path:\s*polygon/);
+	assert.doesNotMatch(style, /\.mod-lifecycle \.z-stamp__frame\s*\{[^}]*padding:\s*1px/);
+	assert.match(style, /\.mod-lifecycle \.z-stamp__face\s*\{[^}]*padding:\s*5px 10px;[^}]*gap:\s*6px;/);
 	assert.match(style, /\.mod-lifecycle \.mod-uninstall\s*\{[^}]*color:\s*var\(--color-error-text\);[^}]*border-color:\s*var\(--color-error-text\);/);
 	assert.match(style, /\.mod-lifecycle \.mod-uninstall:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--color-error-bg\);[^}]*color:\s*var\(--color-error-text\);[^}]*border-color:\s*var\(--color-error-text\);/);
 });
@@ -546,9 +559,9 @@ test('H6 Day and Night edges, primary edge and switch tokens stay independent', 
 	assert.equal(nightTheme.get('--switch-on-track'), 'var(--signal)');
 	assert.equal(nightTheme.get('--switch-on-edge'), 'var(--act-edge)');
 	assert.equal(nightTheme.get('--switch-on-thumb'), 'var(--on-signal)');
-	assert.equal(compact(dayTheme.get('--sh-stamp') ?? ''), compact('drop-shadow(3px 3px 0 var(--plate)) drop-shadow(4px 4px 0 var(--seam))'));
-	assert.equal(compact(nightTheme.get('--sh-stamp') ?? ''), compact('drop-shadow(3px 3px 0 var(--plate))'));
-	assert.doesNotMatch(nightTheme.get('--sh-stamp') ?? '', /--seam/);
+	assert.equal(dayTheme.get('--sh-stamp'), undefined);
+	assert.equal(nightTheme.get('--sh-stamp'), undefined);
+	assert.doesNotMatch(theme, /--sh-stamp/);
 	assert.equal(dayTheme.get('--bubble-seam'), 'var(--seam)');
 	assert.equal(nightTheme.get('--bubble-seam'), 'transparent');
 	assert.equal(dayTheme.get('--check-edge'), '#161615');
@@ -570,7 +583,8 @@ test('H6 Settings controls drop the z-ink layer and consume the per-theme tokens
 	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle:checked \{[^}]*background:\s*var\(--switch-on-track\);[^}]*border-color:\s*var\(--switch-on-edge\);/);
 	assert.match(controls, /input\[type='checkbox'\]\.settings-toggle:checked::before \{[^}]*background:\s*var\(--switch-on-thumb\);/);
 	assert.match(controls, /html :is\(\.z-settings-services, \.z-settings-detail\) :is\(\.ui-select-trigger, \.dropdown-trigger, \.model-dropdown-trigger, \.settings-field, \.z-field__input\) \{\s*border: 1px solid var\(--in-edge\);/);
-	recipe('.z-stamp__shadow', { filter: 'var(--sh-stamp)' });
+	recipe('.z-stamp', { border: '1px solid var(--btn-edge)', 'box-shadow': 'var(--sh-btn)', filter: 'none', 'clip-path': 'none' });
+	recipe('.z-stamp__shadow', { filter: 'none' });
 	assert.match(controls, /\.z-chat-bubble--modora \.z-bubble-seam \{[^}]*background-color:\s*var\(--bubble-seam\);/);
 	const controlSelector = /\.z-field__input|\.z-btn|\.ui-select-content|\.dropdown-content|\.model-dropdown-content|settings-toggle|\[type=['"]checkbox['"]\]|\[type=['"]radio['"]\]|\.ui-switch|\.z-stamp/;
 	for (const [name, css] of [

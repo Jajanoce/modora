@@ -463,8 +463,7 @@
 	.mod-details code { display: block; margin-top: 8px; padding: 8px 10px; background: var(--control-bg); color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
 	.mod-lifecycle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
 	.mod-lifecycle .z-stamp { font: 700 10px/1.3 var(--font-display); letter-spacing: .1em; text-transform: uppercase; }
-	.mod-lifecycle .z-stamp__frame { padding: 1px; background: var(--btn-edge); }
-	.mod-lifecycle .z-stamp__face { padding: 5px 10px; gap: 6px; --z-cut: calc(var(--z-stamp-cut) - 1px); }
+	.mod-lifecycle .z-stamp__face { padding: 5px 10px; gap: 6px; }
 	.mod-lifecycle .z-stamp__dot { width: 6px; height: 6px; border-width: 1px; }
 	.mod-lifecycle .mod-uninstall { color: var(--color-error-text); border-color: var(--color-error-text); }
 	.mod-lifecycle .mod-uninstall:hover:not(:disabled) { background: var(--color-error-bg); color: var(--color-error-text); border-color: var(--color-error-text); }

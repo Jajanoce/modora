@@ -1,4 +1,4 @@
-import { mkdirSync, statSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { openApp, waitForHydration } from './helpers';
 
@@ -267,12 +267,53 @@ async function audit(page: Page, mode: Mode): Promise<AuditReport> {
 			if (off) counts.offSwitches += 1;
 			measureSwitch(el);
 		}
-		for (const el of document.querySelectorAll('.z-stamp__shadow')) {
-			if (!visible(el) || probed(el)) continue;
+		const radiusOf = (el: Element) => {
+			const style = getComputedStyle(el);
+			return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius].join('/');
+		};
+		const carrierOf = (stamp: Element) => {
+			const nodes = [stamp, ...stamp.querySelectorAll('*')];
+			return nodes.find((el) => realShadow(getComputedStyle(el).boxShadow))
+				?? nodes.find((el) => /drop-shadow\(/.test(getComputedStyle(el).filter))
+				?? stamp;
+		};
+		for (const stamp of document.querySelectorAll('.z-stamp')) {
+			if (!visible(stamp) || probed(stamp)) continue;
 			counts.stamps += 1;
-			const filter = getComputedStyle(el).filter;
-			if (mode === 'day' && !hasSeam(filter, daySeam)) failures.push(`${labelOf(el)} Day stamp filter missing --seam ${daySeam}: ${filter}`);
-			if (mode === 'night' && hasSeam(filter, nightSeam)) failures.push(`${labelOf(el)} Night stamp filter has --seam ${nightSeam}: ${filter}`);
+			const rollback = [...(stamp.parentElement?.querySelectorAll(':scope > .z-btn') ?? [])]
+				.find((el) => (el.textContent || '').replace(/\s+/g, ' ').trim() === 'Rollback');
+			if (!rollback) {
+				failures.push(`${labelOf(stamp)} has no neighbouring Rollback .z-btn`);
+				continue;
+			}
+			const carrier = carrierOf(stamp);
+			const stampShadow = getComputedStyle(carrier).boxShadow;
+			const buttonShadow = getComputedStyle(rollback).boxShadow;
+			if (stampShadow !== buttonShadow) {
+				failures.push(`${labelOf(stamp)} box-shadow ${stampShadow} != Rollback ${buttonShadow}`);
+			}
+			const stampSides = sides(getComputedStyle(carrier));
+			const buttonSides = sides(getComputedStyle(rollback));
+			for (let index = 0; index < stampSides.length; index += 1) {
+				const left = stampSides[index];
+				const right = buttonSides[index];
+				if (left.width !== right.width || left.style !== right.style || !same(left.color, right.color)) {
+					failures.push(`${labelOf(stamp)} border-${left.side} ${left.width} ${left.style} ${left.color} != Rollback ${right.width} ${right.style} ${right.color}`);
+				}
+			}
+			const stampRadius = radiusOf(carrier);
+			const buttonRadius = radiusOf(rollback);
+			const stampClip = getComputedStyle(carrier).clipPath;
+			const buttonClip = getComputedStyle(rollback).clipPath;
+			if (stampRadius !== buttonRadius || stampClip !== buttonClip || /polygon\(/.test(stampClip)) {
+				failures.push(`${labelOf(stamp)} shape radius ${stampRadius} clip ${stampClip} != Rollback radius ${buttonRadius} clip ${buttonClip}`);
+			}
+			for (const node of [stamp, ...stamp.querySelectorAll('*')]) {
+				const filter = getComputedStyle(node).filter;
+				if (/drop-shadow\(/.test(filter)) failures.push(`${labelOf(node)} has filter drop-shadow: ${filter}`);
+				const clip = getComputedStyle(node).clipPath;
+				if (/polygon\(/.test(clip)) failures.push(`${labelOf(node)} clip-path polygon: ${clip}`);
+			}
 		}
 		for (const el of document.querySelectorAll('.toolbar-icon, .mic-btn, .split-btn')) {
 			if (visible(el) && !probed(el)) counts.companionButtons += 1;
@@ -304,6 +345,35 @@ async function shoot(page: Page, name: string) {
 	const path = shotDir ? `${shotDir}/${name}.png` : test.info().outputPath(`${name}.png`);
 	await page.screenshot({ path, fullPage: true, animations: 'disabled' });
 	await page.setViewportSize(base);
+	expect(statSync(path).size, path).toBeGreaterThan(1000);
+}
+
+async function shootStampZoom(page: Page, mode: Mode) {
+	const row = page.locator('.mod-lifecycle').first();
+	await row.scrollIntoViewIfNeeded();
+	const shotDir = process.env.H6_AUDIT_SHOT_DIR;
+	if (shotDir) mkdirSync(shotDir, { recursive: true });
+	const path = shotDir ? `${shotDir}/mods-stamp-zoom-${mode}.png` : test.info().outputPath(`mods-stamp-zoom-${mode}.png`);
+	const box = await row.boundingBox();
+	if (!box) throw new Error(`mods stamp row has no box (${mode})`);
+	const pad = 20;
+	const client = await page.context().newCDPSession(page);
+	try {
+		const shot = await client.send('Page.captureScreenshot', {
+			format: 'png',
+			captureBeyondViewport: false,
+			clip: {
+				x: Math.max(0, box.x - pad),
+				y: Math.max(0, box.y - pad),
+				width: box.width + pad * 2,
+				height: box.height + pad * 2,
+				scale: 3
+			}
+		});
+		writeFileSync(path, Buffer.from(shot.data, 'base64'));
+	} finally {
+		await client.detach();
+	}
 	expect(statSync(path).size, path).toBeGreaterThan(1000);
 }
 
@@ -343,6 +413,7 @@ for (const mode of ['day', 'night'] as const) {
 			if (surface.shot) {
 				if (surface.id !== 'mods') await revealDetails(page, false);
 				await shoot(page, `${surface.shot}-${mode}`);
+				if (surface.id === 'mods') await shootStampZoom(page, mode);
 			}
 		}
 		expect(totals.buttons, 'visible themed buttons').toBeGreaterThan(0);

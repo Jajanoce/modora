@@ -113,7 +113,7 @@ for (const mode of ['light', 'dark'] as const) {
 		` });
 		await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', `
 			<div class="t9a-fixture z-character-dialog">
-				<span class="z-stamp__shadow"><span class="z-stamp__frame"><span class="z-stamp__face">Stamp</span></span></span>
+				<button type="button" class="z-stamp" role="switch" aria-checked="false"><span class="z-stamp__shadow"><span class="z-stamp__frame"><span class="z-stamp__face">Stamp</span></span></span></button>
 				<button class="z-btn" type="button">Edge</button>
 				<div class="z-card"></div>
 				<div class="clone-modal ui-dialog z-card"></div>
@@ -126,10 +126,6 @@ for (const mode of ['light', 'dark'] as const) {
 		const fixture = page.locator('.t9a-fixture');
 		const plate = mode === 'dark' ? 'rgb(58, 57, 51)' : 'rgb(184, 179, 164)';
 		const seam = mode === 'dark' ? 'rgb(10, 10, 9)' : 'rgb(22, 22, 21)';
-		await expect.soft(fixture.locator('.z-stamp__shadow')).toHaveCSS('filter',
-			mode === 'dark'
-				? `drop-shadow(${plate} 3px 3px 0px)`
-				: `drop-shadow(${plate} 3px 3px 0px) drop-shadow(${seam} 4px 4px 0px)`);
 		await expect.soft(fixture.locator('svg')).toHaveCSS('border-radius', '50%');
 		await expect.soft(fixture.locator('circle')).toHaveCSS('border-radius', '50%');
 		const corner = fixture.locator('.t9a-corner');
@@ -138,13 +134,26 @@ for (const mode of ['light', 'dark'] as const) {
 		const edge = mode === 'dark' ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
 		const cardShadow = mode === 'dark' ? `${plate} 5px 5px 0px 0px` : `${plate} 5px 5px 0px 0px, ${seam} 6px 6px 0px 0px`;
 		const btnEdge = mode === 'dark' ? 'rgb(60, 59, 54)' : 'rgb(22, 22, 21)';
-		const stampFrame = fixture.locator('.z-stamp__frame');
-		await expect.soft(stampFrame).toHaveCSS('background-color', btnEdge);
-		await expect.soft(stampFrame).toHaveCSS('padding-top', '1px');
-		await expect.soft(stampFrame).toHaveCSS('padding-right', '1px');
-		await expect.soft(stampFrame).toHaveCSS('padding-bottom', '1px');
-		await expect.soft(stampFrame).toHaveCSS('padding-left', '1px');
+		const btnShadow = mode === 'dark' ? `${plate} 3px 3px 0px 0px` : `${plate} 3px 3px 0px 0px, ${seam} 4px 4px 0px 0px`;
+		const stamp = fixture.locator('.z-stamp');
+		await expect.soft(stamp).toHaveCSS('box-shadow', btnShadow);
+		await expect.soft(stamp).toHaveCSS('filter', 'none');
+		await expect.soft(stamp).toHaveCSS('clip-path', 'none');
+		await expect.soft(stamp).toHaveCSS('border-radius', '0px');
+		await expect.soft(stamp).toHaveCSS('border-top-width', '1px');
+		await expect.soft(stamp).toHaveCSS('border-right-width', '1px');
+		await expect.soft(stamp).toHaveCSS('border-bottom-width', '1px');
+		await expect.soft(stamp).toHaveCSS('border-left-width', '1px');
+		await expect.soft(stamp).toHaveCSS('border-top-style', 'solid');
+		await expect.soft(stamp).toHaveCSS('border-top-color', btnEdge);
+		await expect.soft(stamp).toHaveCSS('border-right-color', btnEdge);
+		await expect.soft(stamp).toHaveCSS('border-bottom-color', btnEdge);
+		await expect.soft(stamp).toHaveCSS('border-left-color', btnEdge);
+		await expect.soft(fixture.locator('.z-stamp__shadow')).toHaveCSS('filter', 'none');
+		await expect.soft(fixture.locator('.z-stamp__frame')).toHaveCSS('clip-path', 'none');
+		await expect.soft(fixture.locator('.z-stamp__face')).toHaveCSS('clip-path', 'none');
 		const edgeButton = fixture.locator('.z-btn');
+		await expect.soft(edgeButton).toHaveCSS('box-shadow', btnShadow);
 		await expect.soft(edgeButton).toHaveCSS('border-top', `1px solid ${btnEdge}`);
 		await expect.soft(edgeButton).toHaveCSS('border-right-color', btnEdge);
 		await expect.soft(edgeButton).toHaveCSS('border-bottom-color', btnEdge);

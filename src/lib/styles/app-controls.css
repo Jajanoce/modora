@@ -686,36 +686,39 @@ html:has(.app, .overlay-app) .ui-dialog.z-card {
 .z-runtime__status[data-state='crashed'] { color: var(--color-error-text); }
 
 /* button.z-stamp[role=switch][aria-checked] > .z-stamp__shadow > .z-stamp__frame > .z-stamp__face.
-   The face contains a localized state word and an aria-hidden .z-stamp__dot. The button itself is never clipped. */
+   The face contains a localized state word and an aria-hidden .z-stamp__dot.
+   The button is the visible box: same rectangular edge and --sh-btn relief as .z-btn. */
 .z-stamp {
-	--z-stamp-cut: 0.4em;
-	border: 0;
+	border: 1px solid var(--btn-edge);
+	border-radius: var(--z-radius);
 	padding: 0;
 	background: transparent;
+	box-shadow: var(--sh-btn);
+	clip-path: none;
+	filter: none;
 	font: 700 26px/1.1 var(--font-ui);
 	letter-spacing: -0.03em;
 }
 .z-stamp__shadow {
 	display: block;
-	filter: var(--sh-stamp);
+	filter: none;
+	clip-path: none;
 }
 .z-stamp__frame {
-	--z-cut: var(--z-stamp-cut);
 	display: block;
-	padding: 1px;
-	background: var(--btn-edge);
+	padding: 0;
+	background: transparent;
+	clip-path: none;
 }
 .z-stamp__face {
-	--z-cut: calc(var(--z-stamp-cut) - 1px);
 	display: flex;
 	align-items: center;
 	gap: 8px;
 	padding: 6px 14px;
 	background: var(--z-hi);
 	color: var(--color-text);
+	clip-path: none;
 }
-.z-stamp__frame,
-.z-stamp__face { clip-path: polygon(0 0, calc(100% - var(--z-cut)) 0, 100% var(--z-cut), 100% 100%, 0 100%); }
 .z-stamp__dot { width: 0.36em; height: 0.36em; flex: none; border: 2px solid currentColor; border-radius: 50%; }
 .z-stamp[role="switch"][aria-checked="true"] .z-stamp__face { background: var(--color-signal); color: var(--color-on-signal); }
 .z-stamp[role="switch"][aria-checked="true"] .z-stamp__dot { background: currentColor; }
