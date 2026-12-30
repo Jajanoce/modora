@@ -8,6 +8,7 @@ MODULE="$ROOT/src-tauri/appimage/webkit-requirement-message.txt"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/modora-apprun-check-test.XXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
+export XDG_STATE_HOME="$TMP/state"
 
 fail() {
 	printf 'FAIL: %s\n' "$*" >&2
@@ -132,6 +133,46 @@ if grep -qi 'WebKitGTK 4\.1' "$TMP/zenity.log"; then
 	fail "undefined symbol must not be reported as missing WebKitGTK"
 fi
 
+# Undefined symbol referenced by WebKitGTK names the referrer as needing the
+# symbol and points at the likely provider, not at WebKit as the cause.
+mkdir -p "$TMP/wk-undef/wk" "$TMP/wk-undef/stub" "$TMP/wk-undef-app/usr/bin"
+cat > "$TMP/wk-undef/appstub.c" <<'C'
+int gst_app_other_symbol(void) { return 0; }
+C
+cc -shared -fPIC -Wl,-soname,libgstapp-1.0.so.0 \
+	-o "$TMP/wk-undef/stub/libgstapp-1.0.so.0" "$TMP/wk-undef/appstub.c"
+cat > "$TMP/wk-undef/webkit.c" <<'C'
+extern int gst_app_sink_try_pull_sample(void);
+int modora_webkit_use(void) { return gst_app_sink_try_pull_sample(); }
+C
+cc -shared -fPIC -Wl,-soname,libwebkit2gtk-4.1.so.0 \
+	-o "$TMP/wk-undef/wk/libwebkit2gtk-4.1.so.0" "$TMP/wk-undef/webkit.c" \
+	-L"$TMP/wk-undef/stub" -Wl,--no-as-needed -l:libgstapp-1.0.so.0 \
+	-Wl,--allow-shlib-undefined
+cc -o "$TMP/wk-undef-app/usr/bin/modora" "$TMP/main.c" \
+	-L"$TMP/wk-undef/wk" -Wl,--no-as-needed -l:libwebkit2gtk-4.1.so.0 \
+	-Wl,--allow-shlib-undefined -Wl,-rpath,"$TMP/wk-undef/wk"
+: > "$TMP/zenity.log"
+if this_dir="$TMP/wk-undef-app" \
+	ZENITY_LOG="$TMP/zenity.log" \
+	LD_LIBRARY_PATH="$TMP/wk-undef/wk:$TMP/wk-undef/stub" \
+	PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "undefined symbol referenced by WebKitGTK should fail the AppRun check"
+fi
+grep -q 'gst_app_sink_try_pull_sample' "$TMP/zenity.log" || fail "WebKit referrer dialog does not name the symbol"
+grep -Eq 'libwebkit2gtk-4\.1\.so\.0 needs .*gst_app_sink_try_pull_sample' "$TMP/zenity.log" || \
+	fail "dialog must say the WebKit referrer needs the symbol"
+grep -q 'libgstapp-1\.0\.so\.0' "$TMP/zenity.log" || \
+	fail "dialog does not name the likely provider library"
+if grep -qi 'WebKitGTK 4\.1' "$TMP/zenity.log"; then
+	fail "undefined symbol referenced by WebKitGTK must not blame WebKit as the cause"
+fi
+if grep -q 'libwebkit2gtk-4\.1\.so\.0 has an unresolved symbol' "$TMP/zenity.log"; then
+	fail "dialog still claims the referrer library has the unresolved symbol"
+fi
+
 # Symbol-version mismatch (binary linked against FOO_2.0, runtime FOO_1.0).
 mkdir -p "$TMP/ver-v2" "$TMP/ver-v1" "$TMP/ver-app/usr/bin"
 cat > "$TMP/foo.c" <<'C'
@@ -160,9 +201,46 @@ grep -q 'FOO_2\.0' "$TMP/zenity.log" || fail "version-mismatch dialog does not n
 grep -q 'FOO_2\.0' "$TMP/stderr" || fail "version-mismatch stderr does not name the missing version"
 grep -q 'libfoo\.so\.1' "$TMP/zenity.log" || fail "version-mismatch dialog does not name the library"
 grep -qi 'version\|incompatible' "$TMP/zenity.log" || fail "dialog does not explain the version failure"
+grep -Eq 'needs .*FOO_2\.0' "$TMP/zenity.log" || fail "version-mismatch dialog must say the referrer needs the version"
 if grep -qi 'WebKitGTK 4\.1' "$TMP/zenity.log"; then
 	fail "symbol-version mismatch must not be reported as missing WebKitGTK"
 fi
+
+# Many unresolved symbols: bound the dialog to at most five problems plus a
+# count, while stderr and the log file keep the full list.
+mkdir -p "$TMP/many-lib" "$TMP/many-app/usr/bin"
+{
+	for i in $(seq -w 0 19); do
+		printf 'extern int modora_missing_symbol_%s(void);\n' "$i"
+	done
+	printf 'int modora_call_all(void) {\nint sum = 0;\n'
+	for i in $(seq -w 0 19); do
+		printf 'sum += modora_missing_symbol_%s();\n' "$i"
+	done
+	printf 'return sum; }\n'
+} > "$TMP/many.c"
+cc -shared -fPIC -Wl,-soname,libmany.so.1 -o "$TMP/many-lib/libmany.so.1" "$TMP/many.c"
+cc -o "$TMP/many-app/usr/bin/modora" "$TMP/main.c" \
+	-L"$TMP/many-lib" -Wl,--no-as-needed -l:libmany.so.1 \
+	-Wl,--allow-shlib-undefined -Wl,-rpath,"$TMP/many-lib"
+: > "$TMP/zenity.log"
+if this_dir="$TMP/many-app" \
+	ZENITY_LOG="$TMP/zenity.log" \
+	PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE -u LD_LIBRARY_PATH \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "many undefined symbols should fail the AppRun check"
+fi
+dialog_symbols=$(grep -o 'modora_missing_symbol_[0-9][0-9]' "$TMP/zenity.log" | sort -u | wc -l)
+[ "$dialog_symbols" -le 5 ] || fail "dialog lists $dialog_symbols symbols instead of at most 5"
+grep -qi '15 more' "$TMP/zenity.log" || fail "dialog does not say there are 15 more problems"
+stderr_symbols=$(grep -o 'modora_missing_symbol_[0-9][0-9]' "$TMP/stderr" | sort -u | wc -l)
+[ "$stderr_symbols" -eq 20 ] || fail "stderr does not contain all 20 symbols (got $stderr_symbols)"
+log_file="$TMP/state/com.modora.app/apprun-check.log"
+[ -f "$log_file" ] || fail "full failure list was not written to $log_file"
+log_symbols=$(grep -o 'modora_missing_symbol_[0-9][0-9]' "$log_file" | sort -u | wc -l)
+[ "$log_symbols" -eq 20 ] || fail "log file does not contain all 20 symbols (got $log_symbols)"
+grep -q "$log_file" "$TMP/zenity.log" || fail "dialog does not mention the log file path"
 
 # Non-WebKit library missing must be reported distinctly and name the library, not WebKit.
 mkdir -p "$TMP/gone-lib" "$TMP/gone-app/usr/bin"

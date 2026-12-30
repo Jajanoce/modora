@@ -227,12 +227,26 @@ the real launch. It detects a missing library (`=> not found` or a loader
 (`undefined symbol: ...`). If WebKitGTK itself is missing or unloadable, the
 user gets the pre-window WebKitGTK 4.1 message. If another library is missing,
 a distinct message names that library and does not blame WebKit.
-Symbol-version and undefined-symbol failures name the actual library/version or
-symbol (and helper) in the dialog and in stderr. Dialogs use `zenity`, falling
-back to `kdialog`, `notify-send`, and stderr, then the hook aborts before exec,
-so a loader failure never lets the app die silently before a window. It does not
-present 2.52.0 as a threshold. `MODORA_WEBKIT_VERSION_OVERRIDE` (`missing` or
-`X.Y.Z`) remains the diagnostic override used by tests.
+Symbol-version and undefined-symbol failures say that a system library is
+incompatible or out of date and that the referring library needs the missing
+symbol or symbol version; they do not blame the referrer as the cause, and they
+never report WebKitGTK as missing or broken unless the missing or unloadable
+library is `libwebkit2gtk`/`libjavascriptcoregtk` itself. When cheaply
+determinable, the message names the likely provider instead of only the
+referrer: for a loader `version X not found (required by A)` line the provider is
+the library named before `version`, and for an undefined symbol the hook matches
+the resolved non-referrer dependencies' soname prefixes against the symbol
+prefix (for example `gst_app_*` to `libgstapp-1.0.so.0`), otherwise it says one
+of the system libraries the referrer links against is older than expected. The
+dialog shows at most five distinct problems plus `and N more` (with the log path
+when available); the full list goes to stderr and to
+`$XDG_STATE_HOME/com.modora.app/apprun-check.log` (or
+`~/.local/state/com.modora.app/apprun-check.log`), and the dialog mentions that
+path. Dialogs use `zenity`, falling back to `kdialog`, `notify-send`, and stderr,
+then the hook aborts before exec, so a loader failure never lets the app die
+silently before a window. It does not present 2.52.0 as a threshold.
+`MODORA_WEBKIT_VERSION_OVERRIDE` (`missing` or `X.Y.Z`) remains the diagnostic
+override used by tests.
 
 ### Version-mismatch notice
 
@@ -276,7 +290,11 @@ dialog helper is available.
   `scripts/test-webkit-apprun-check.sh` covers the pre-exec missing WebKit
   message, dialog fallbacks, non-WebKit missing library (distinct message),
   undefined-symbol and symbol-version failures on the main binary and on a host
-  WebKit helper. `scripts/appimage-host-webkit.test.mjs` covers AppDir
+  WebKit helper, an undefined symbol referenced by `libwebkit2gtk-4.1.so.0`
+  (reports that library as needing the symbol and names the likely
+  `libgstapp` provider instead of blaming WebKit), and 20 undefined symbols
+  (bounded dialog with `and 15 more`, full list on stderr and in the log file).
+  `scripts/appimage-host-webkit.test.mjs` covers AppDir
   host-stack/WebKit sanitization, A2DP plugin retention and clean AppRun wiring.
   `scripts/tauri-wrapper.test.mjs` covers `-bappimage`/`--bundles=appimage`,
   only-new AppImage processing/re-signing and stale AppImage skipping.

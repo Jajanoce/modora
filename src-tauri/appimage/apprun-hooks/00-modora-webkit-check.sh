@@ -8,14 +8,20 @@ modora_failure_kind=""
 modora_failure_library=""
 modora_failure_symbol=""
 modora_failure_version=""
+modora_failure_referrer=""
+modora_failure_provider=""
 modora_failure_detail=""
+modora_failure_problems=()
 
 modora_reset_failure() {
 	modora_failure_kind=""
 	modora_failure_library=""
 	modora_failure_symbol=""
 	modora_failure_version=""
+	modora_failure_referrer=""
+	modora_failure_provider=""
 	modora_failure_detail=""
+	modora_failure_problems=()
 }
 
 modora_failure_rank() {
@@ -29,19 +35,74 @@ modora_failure_rank() {
 	esac
 }
 
+modora_append_problem() {
+	local line="$1" existing
+	for existing in ${modora_failure_problems[@]+"${modora_failure_problems[@]}"}; do
+		if [ "$existing" = "$line" ]; then
+			return 0
+		fi
+	done
+	modora_failure_problems+=("$line")
+}
+
+modora_guess_provider() {
+	local symbol="$1"
+	local referrer="$2"
+	shift 2
+	local ref_base="${referrer##*/}"
+	local sym_lower="${symbol,,}"
+	local -a tokens=()
+	local IFS='_'
+	read -r -a tokens <<<"$sym_lower"
+	local key_one="${tokens[0]:-}"
+	local key_two=""
+	if [ "${#tokens[@]}" -ge 2 ]; then
+		key_two="${tokens[0]}${tokens[1]}"
+	fi
+	local candidate name norm
+	for candidate in "$@"; do
+		[ -n "$candidate" ] || continue
+		[ "$candidate" = "$ref_base" ] && continue
+		name="${candidate,,}"
+		name="${name##*/}"
+		name="${name#lib}"
+		name="${name%%.so*}"
+		norm="${name//[^a-z0-9]/}"
+		[ -n "$norm" ] || continue
+		if [ "${#key_two}" -ge 4 ] && [[ "$norm" == "$key_two"* ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+		if [ "${#key_one}" -ge 4 ] && [[ "$norm" == "$key_one"* ]]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
 modora_parse_target_output() {
 	local source_label="$1"
 	local output="$2"
 	local line trimmed kind library symbol version rank
 	local best_kind="" best_rank=99 best_library="" best_symbol="" best_version=""
+	local best_referrer="" best_provider=""
 	local details=""
+	local -a dep_names=() dep_paths=()
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
+		trimmed="${line#"${line%%[![:space:]]*}"}"
+		if [[ "$trimmed" == *"=>"* && "$trimmed" == *"(0x"* && "$trimmed" != *"=> not found"* ]]; then
+			if [[ "$trimmed" =~ ^([^[:space:]]+)[[:space:]]+=\>[[:space:]]+([^[:space:]]+)[[:space:]]+\(0x ]]; then
+				dep_names+=("${BASH_REMATCH[1]}")
+				dep_paths+=("${BASH_REMATCH[2]}")
+			fi
+		fi
 		kind=""
 		library=""
 		symbol=""
 		version=""
-		trimmed="${line#"${line%%[![:space:]]*}"}"
+		local referrer="" provider=""
 		if [[ "$line" == *"=> not found"* ]]; then
 			library="${trimmed%% => not found*}"
 			library="${library%"${library##*[![:space:]]}"}"
@@ -60,16 +121,21 @@ modora_parse_target_output() {
 			kind="symbol_version"
 			version="${line#*\`}"
 			version="${version%%\'*}"
-			library="${line%%: version *}"
-			library="${library##*: }"
+			provider="${line%%: version *}"
+			provider="${provider#"${provider%%[![:space:]]*}"}"
+			provider="${provider##*: }"
+			if [[ "$line" =~ \(required[[:space:]]+by[[:space:]]+([^\)]+)\) ]]; then
+				referrer="${BASH_REMATCH[1]}"
+			fi
+			library="$provider"
 		elif [[ "$line" == *"undefined symbol:"* ]]; then
 			kind="undefined_symbol"
 			symbol="${line#*undefined symbol: }"
 			symbol="${symbol%%[[:space:],]*}"
-			library=""
 			if [[ "$line" =~ \(([^\)]+)\)[[:space:]]*$ ]]; then
-				library="${BASH_REMATCH[1]}"
+				referrer="${BASH_REMATCH[1]}"
 			fi
+			library="$referrer"
 		elif [[ "$line" == *"error while loading shared libraries"* ||
 			"$line" == *"cannot open shared object file"* ||
 			"$line" == *"symbol lookup error"* ]]; then
@@ -77,7 +143,33 @@ modora_parse_target_output() {
 		else
 			continue
 		fi
-		details+="${source_label}: ${trimmed}"$'\n'
+		local detail_line="${source_label}: ${trimmed}"
+		details+="${detail_line}"$'\n'
+		local source_hint=""
+		if [[ "$source_label" =~ \(([^\)]+)\) ]]; then
+			source_hint="${BASH_REMATCH[1]##*/}"
+		fi
+		local compact="$trimmed"
+		local ref_short="${referrer##*/}"
+		local prov_short="${provider##*/}"
+		case "$kind" in
+			undefined_symbol)
+				[ -n "$ref_short" ] || ref_short="${source_hint:-a system library}"
+				compact="${ref_short} needs ${symbol:-unknown symbol}"
+				if [ -n "$source_hint" ] && [ "$source_hint" != "modora" ] && [ "$source_hint" != "$ref_short" ]; then
+					compact+=" (in ${source_hint})"
+				fi
+				;;
+			symbol_version)
+				[ -n "$ref_short" ] || ref_short="Modora"
+				[ -n "$prov_short" ] || prov_short="a system library"
+				compact="${ref_short} needs ${version:-unknown version} from ${prov_short}"
+				;;
+			missing_dependency|webkit_missing)
+				compact="${library} is missing or failed to load"
+				;;
+		esac
+		modora_append_problem "$compact"
 		rank=$(modora_failure_rank "$kind")
 		if [ -z "$best_kind" ] || [ "$rank" -lt "$best_rank" ]; then
 			best_kind="$kind"
@@ -85,13 +177,24 @@ modora_parse_target_output() {
 			best_library="$library"
 			best_symbol="$symbol"
 			best_version="$version"
+			best_referrer="$referrer"
+			best_provider="$provider"
 		fi
 	done <<< "$output"
 	if [ -n "$best_kind" ]; then
+		if [ "$best_kind" = "undefined_symbol" ] && [ -n "$best_symbol" ]; then
+			local guessed=""
+			guessed=$(modora_guess_provider "$best_symbol" "$best_referrer" ${dep_names[@]+"${dep_names[@]}"} || true)
+			if [ -n "$guessed" ]; then
+				best_provider="$guessed"
+			fi
+		fi
 		modora_failure_kind="$best_kind"
 		modora_failure_library="$best_library"
 		modora_failure_symbol="$best_symbol"
 		modora_failure_version="$best_version"
+		modora_failure_referrer="$best_referrer"
+		modora_failure_provider="$best_provider"
 		modora_failure_detail="${details%$'\n'}"
 		return 0
 	fi
@@ -112,7 +215,10 @@ modora_run_ldd_check() {
 		modora_failure_library=""
 		modora_failure_symbol=""
 		modora_failure_version=""
+		modora_failure_referrer=""
+		modora_failure_provider=""
 		modora_failure_detail="${source_label}: ${trimmed}"
+		modora_append_problem "$modora_failure_detail"
 		return 1
 	fi
 	return 0
@@ -262,6 +368,58 @@ modora_webkit_message_file() {
 	return 1
 }
 
+modora_write_failure_log() {
+	local content="$1"
+	local state_root dir file
+	if [ -n "${XDG_STATE_HOME:-}" ]; then
+		state_root="$XDG_STATE_HOME"
+	elif [ -n "${HOME:-}" ]; then
+		state_root="$HOME/.local/state"
+	else
+		state_root="${TMPDIR:-/tmp}"
+	fi
+	dir="$state_root/com.modora.app"
+	if ! mkdir -p "$dir" 2>/dev/null; then
+		if ! mkdir -p "${TMPDIR:-/tmp}/com.modora.app" 2>/dev/null; then
+			return 1
+		fi
+		dir="${TMPDIR:-/tmp}/com.modora.app"
+	fi
+	file="$dir/apprun-check.log"
+	if printf '%s\n' "$content" >"$file" 2>/dev/null; then
+		printf '%s\n' "$file"
+		return 0
+	fi
+	return 1
+}
+
+modora_bounded_details() {
+	local log_path="${1:-}"
+	local count=${#modora_failure_problems[@]}
+	local text="" shown=0 problem
+	if [ "$count" -gt 0 ]; then
+		text="Details:"
+		for problem in "${modora_failure_problems[@]}"; do
+			if [ "$shown" -ge 5 ]; then
+				break
+			fi
+			text+=$'\n'"- ${problem}"
+			shown=$((shown + 1))
+		done
+		if [ "$count" -gt "$shown" ]; then
+			text+=$'\n'"and $((count - shown)) more"
+			if [ -n "$log_path" ]; then
+				text+=" (full list: ${log_path})"
+			fi
+		elif [ -n "$log_path" ]; then
+			text+=$'\n'"Full list: ${log_path}"
+		fi
+	elif [ -n "$log_path" ]; then
+		text="Full details: ${log_path}"
+	fi
+	printf '%s\n' "$text"
+}
+
 modora_show_warning() {
 	local title="$1" intro="$2" body="$3"
 	local text
@@ -290,33 +448,46 @@ modora_show_warning() {
 }
 
 if ! modora_webkit_available; then
+	full_detail="${modora_failure_detail:-}"
+	log_path=""
+	if [ -n "$full_detail" ]; then
+		printf '%s\n' "$full_detail" >&2
+		log_path=$(modora_write_failure_log "$full_detail" || true)
+	fi
+	bounded_details=$(modora_bounded_details "$log_path")
 	case "$modora_failure_kind" in
 		missing_dependency)
 			library="${modora_failure_library:-unknown library}"
 			intro="Modora cannot start because the required library ${library} is missing or failed to load."
 			body="Install or repair the system package that provides ${library}, then start Modora again."
-			if [ -n "$modora_failure_detail" ]; then
-				body="$body"$'\n\n'"Details: ${modora_failure_detail}"
+			if [ -n "$bounded_details" ]; then
+				body="$body"$'\n\n'"$bounded_details"
 			fi
 			modora_show_warning "Modora: required library missing" "$intro" "$body"
 			;;
 		symbol_version)
-			library="${modora_failure_library:-unknown library}"
+			provider="${modora_failure_provider:-${modora_failure_library:-a system library}}"
+			referrer="${modora_failure_referrer:-Modora}"
 			version="${modora_failure_version:-unknown version}"
-			intro="Modora cannot start because ${library} requires an incompatible symbol version (${version} not found)."
-			body="Check that all system libraries come from the same distribution and version, or repair/update the affected package, then start Modora again."
-			if [ -n "$modora_failure_detail" ]; then
-				body="$body"$'\n\n'"Details: ${modora_failure_detail}"
+			intro="Modora cannot start because a system library is incompatible or out of date: ${referrer} needs symbol version ${version} from ${provider}."
+			body="Update or repair ${provider} (or the system package that provides it), then start Modora again. Check that all system libraries come from the same distribution and version."
+			if [ -n "$bounded_details" ]; then
+				body="$body"$'\n\n'"$bounded_details"
 			fi
 			modora_show_warning "Modora: incompatible system libraries" "$intro" "$body"
 			;;
 		undefined_symbol)
 			symbol="${modora_failure_symbol:-unknown symbol}"
-			library="${modora_failure_library:-a system library}"
-			intro="Modora cannot start because ${library} has an unresolved symbol: ${symbol}."
-			body="Check that all system libraries come from the same distribution and version, or repair/update the affected package, then start Modora again."
-			if [ -n "$modora_failure_detail" ]; then
-				body="$body"$'\n\n'"Details: ${modora_failure_detail}"
+			referrer="${modora_failure_referrer:-${modora_failure_library:-a system library}}"
+			provider="${modora_failure_provider:-}"
+			intro="Modora cannot start because a system library is incompatible or out of date: ${referrer} needs the undefined symbol ${symbol}."
+			if [ -n "$provider" ]; then
+				body="The likely provider is ${provider}. Update or repair that system library (or the package that provides it), then start Modora again."
+			else
+				body="One of the system libraries that ${referrer} links against is older than expected. Update or repair the affected system packages, then start Modora again."
+			fi
+			if [ -n "$bounded_details" ]; then
+				body="$body"$'\n\n'"$bounded_details"
 			fi
 			modora_show_warning "Modora: incompatible system libraries" "$intro" "$body"
 			;;
@@ -328,8 +499,8 @@ if ! modora_webkit_available; then
 			if [ -z "$body" ]; then
 				body="Modora uses the system WebKitGTK 4.1 package (libwebkit2gtk-4.1), but WebKitGTK 4.1 is missing or failed to load. Please install, update or repair libwebkit2gtk-4.1 and start Modora again."
 			fi
-			if [ -n "$modora_failure_detail" ]; then
-				body="$body"$'\n\n'"Details: ${modora_failure_detail}"
+			if [ -n "$bounded_details" ]; then
+				body="$body"$'\n\n'"$bounded_details"
 			fi
 			modora_show_warning "Modora: WebKitGTK update required" "Modora cannot start because WebKitGTK 4.1 (libwebkit2gtk-4.1) is missing or failed to load." "$body"
 			;;
