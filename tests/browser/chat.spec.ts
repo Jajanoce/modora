@@ -552,7 +552,7 @@ test('T9k shared bubble recipes: YOU, MODORA fold, labels and copy icon in both 
 	expect(botLabelDay.family).toContain('JetBrains Mono');
 	expect(botLabelDay).toMatchObject(dayLabel);
 	expect(await bubbleStyle(userBubble)).toEqual([
-		'rgb(255, 90, 31)', '1px solid rgb(236, 234, 228)', 'rgb(22, 22, 21)', '700',
+		'rgb(255, 90, 31)', '1px solid rgb(22, 22, 21)', 'rgb(22, 22, 21)', '700',
 		'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
 	]);
 	expect(await user.evaluate((el) => getComputedStyle(el).alignItems)).toBe('flex-end');

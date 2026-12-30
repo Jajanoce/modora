@@ -207,6 +207,10 @@ test('chat bubbles share a neutral paper frame; only the user modifier paints si
 		background: 'transparent', 'border-color': 'transparent', 'box-shadow': 'none' });
 });
 
+test('Day user bubbles take the ink edge while Night keeps the shared light rim', () => {
+	recipe('html:not(.dark):has(.app, .overlay-app) .z-chat-bubble--user', { 'border-color': 'var(--edge)' });
+});
+
 test('fields, numbers, chips and numbered cards use softened edges instead of hard ink', () => {
 	recipe('.z-btn', { border: '1px solid var(--btn-edge)', 'border-radius': 'var(--z-radius)' });
 	for (const selector of ['.z-field__input', '.z-num', '.z-chip']) {
