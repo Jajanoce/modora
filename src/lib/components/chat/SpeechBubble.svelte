@@ -18,6 +18,9 @@
 		/** Docked dialog mode: the window moves around in overlay mode, so the
 		 *  bubble anchors above the bottom controls instead of chasing the head */
 		docked?: boolean;
+		/** Full-avatar streaming: render incremental clean text without replaying
+		 *  the reveal/fade animation on every chunk. */
+		streaming?: boolean;
 	}
 
 	let {
@@ -26,6 +29,7 @@
 		phase = 'thinking',
 		onHide,
 		docked = false,
+		streaming = false,
 		suppressed = false
 	}: Props = $props();
 
@@ -89,20 +93,28 @@
 				<span class="z-bubble-plate" aria-hidden="true"></span>
 				<span class="z-flap" aria-hidden="true"></span>
 			{/if}
-			<!-- Keyed so consecutive replies fade in instead of hard-swapping text -->
-			{#key isTyping ? '::typing' : message}
-				<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
-					{#if isTyping}
-						<div class="thinking-row">
-							<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
-								<span></span><span></span><span></span>
-							</span>
-						</div>
-					{:else}
-						<p class="message"><StreamingText text={message} speedMs={revealSpeedMs} /></p>
-					{/if}
+			<!-- Streaming updates the same text node so partial text appears
+			     cleanly without restarting a reveal animation per chunk. -->
+			{#if streaming}
+				<div class="speech-bubble-content live">
+					<p class="message live">{message}</p>
 				</div>
-			{/key}
+			{:else}
+				<!-- Keyed so consecutive replies fade in instead of hard-swapping text -->
+				{#key isTyping ? '::typing' : message}
+					<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
+						{#if isTyping}
+							<div class="thinking-row">
+								<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
+									<span></span><span></span><span></span>
+								</span>
+							</div>
+						{:else}
+							<p class="message"><StreamingText text={message} speedMs={revealSpeedMs} /></p>
+						{/if}
+					</div>
+				{/key}
+			{/if}
 			<div class="bubble-tail" class:bubble-tail-down={docked}></div>
 		</div>
 	</div>
@@ -212,6 +224,8 @@
 		color: var(--text-primary);
 	}
 
+	.message.live { white-space: pre-wrap; }
+
 	.thinking-row {
 		display: flex;
 		align-items: center;
@@ -221,9 +235,9 @@
 	@media (max-width: 760px) {
 		/* Keep the tracked vertical position, but leave room to read the reply. */
 		.speech-bubble-container:not(.docked) {
-			left: auto !important;
-			right: var(--companion-gutter, 12px) !important;
-			max-width: 86vw;
+			left: var(--companion-gutter, 12px) !important;
+			right: auto !important;
+			max-width: min(440px, calc(100% - 48px));
 		}
 	}
 

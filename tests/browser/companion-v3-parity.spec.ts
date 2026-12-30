@@ -316,7 +316,7 @@ test('S19 removes the stage cat badge from every Companion mode', async ({ page 
 	}
 });
 
-test('S19 Immersive and full avatar show no messages and hide the clear button while keeping the composer', async ({ page }) => {
+test('S19 Immersive shows no messages and full avatar shows only the last one, both hide the clear button and keep the composer', async ({ page }) => {
 	const captureDir = process.env.MODORA_T9J_CAPTURES;
 	for (const [name, display, composer] of [
 		['immersive', { chatDisplayMode: 'bubble' }, '.bottom-chat-bar .input-wrapper'],
@@ -328,6 +328,13 @@ test('S19 Immersive and full avatar show no messages and hide the clear button w
 		expect(await labels(rightButtons(page))).toEqual(['Open reminders', 'Launch overlay', 'App info', 'Controls']);
 		await expect(rightButtons(page).getByRole('button', { name: 'Clear chat history' })).toHaveCount(0);
 		expect(await visibleMessages(page), name).toBe(0);
+		if (name === 'immersive') {
+			await expect(page.locator('.speech-bubble-container, .full-avatar-user-message')).toHaveCount(0);
+		} else {
+			// T6b: full avatar shows only the last stored message.
+			await expect(page.locator('.speech-bubble-container, .full-avatar-user-message')).toHaveCount(1);
+			await expect(page.locator('.speech-bubble-container .message')).toContainText('Message 3');
+		}
 		await expect(page.locator(composer)).toBeVisible();
 		await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible();
 		if (captureDir) {
@@ -431,7 +438,7 @@ async function recordTransition(
 			apply = () => displayStore.setChatDisplayMode(action.mode);
 		}
 		const count = () =>
-			[...document.querySelectorAll('.message, .speech-bubble-container')].filter((el) => {
+			[...document.querySelectorAll('.chat-window .message, .speech-bubble-container, .full-avatar-user-message')].filter((el) => {
 				const node = el as HTMLElement & { checkVisibility?: (options?: object) => boolean };
 				return node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? false;
 			}).length;
@@ -664,13 +671,16 @@ test('T9m floating composer keeps the stats selector, IME guard, voice state and
 });
 
 for (const side of ['left', 'right'] as const) {
-	test(`T9l split cycle keeps 0 messages in full avatar and restores full history in 50/50 and 70/30 (dock ${side})`, async ({ page }) => {
+	test(`T9l split cycle shows only the last message in full avatar and restores full history in 50/50 and 70/30 (dock ${side})`, async ({ page }) => {
 		const captureDir = process.env.MODORA_T9L_CAPTURES;
 		await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' });
 		await addMessages(page, 6);
 		const panel = page.getByRole('region', { name: 'Chat window' });
-		await expect(panel.locator('.message')).toHaveCount(6);
-	expect(await visibleMessages(page), 'full avatar').toBe(0);
+		expect(await panel.locator('.message')).toHaveCount(6);
+		expect(await visibleMessages(page), 'full avatar docked history hidden').toBe(0);
+		// T6b: full avatar shows only the last stored message, Modora on the left.
+		await expect(page.locator('.speech-bubble-container .message')).toContainText('Message 5');
+		await expect(page.locator('.full-avatar-user-message')).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible();
 		const history = await panel.locator('.message').allTextContents();
 		if (captureDir) await captureThemes(page, `${captureDir}/full-${side}`);
@@ -687,9 +697,11 @@ for (const side of ['left', 'right'] as const) {
 		expect(await panel.locator('.message').allTextContents()).toEqual(history);
 		if (captureDir) await captureThemes(page, `${captureDir}/docked-70-30-${side}`);
 
-		expect(await recordTransition(page, 'split')).toEqual([0, 0, 0, 0]);
+		expect(await recordTransition(page, 'split')).toEqual([1, 1, 1, 1]);
 		await expect(page.locator('.split-btn')).toHaveAttribute('data-state', 'full');
-		expect(await visibleMessages(page), 'full avatar again').toBe(0);
+		expect(await visibleMessages(page), 'full avatar again docked history hidden').toBe(0);
+		await expect(page.locator('.speech-bubble-container .message')).toContainText('Message 5');
+		await expect(page.locator('.full-avatar-user-message')).toHaveCount(0);
 		expect(await panel.locator('.message').allTextContents()).toEqual(history);
 	});
 
@@ -742,22 +754,29 @@ for (const side of ['left', 'right'] as const) {
 		await expect(panel.locator('.message.assistant').last()).toContainText(reply);
 	});
 
-	test(`T9l full avatar stays message-free while typing, sending and receiving and restores history at 50/50 (dock ${side})`, async ({ page }) => {
+	test(`T9l full avatar shows one responding box through typing and receiving and restores history at 50/50 (dock ${side})`, async ({ page }) => {
 		const reply = 'T9l full avatar reply';
 		await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' }, { tauri: false });
 		await prepareChat(page);
 		await addMessages(page, 2);
-		expect(await visibleMessages(page), 'full before send').toBe(0);
+		expect(await visibleMessages(page), 'full before send docked history hidden').toBe(0);
+		await expect(page.locator('.speech-bubble-container .message')).toContainText('Message 1');
 		const finish = await holdChatReply(page, reply);
 		const input = await sendFromComposer(page, 'T9l question from full');
 		await expect(page.locator('.chat-window .message.assistant.typing')).toHaveCount(1);
+		// T6b/L25: once Modora is responding, the single box flips to Modora left with typing dots.
 		await expect(page.locator('.speech-bubble-container .z-typing-dots')).toHaveCount(1);
 		await expect(page.locator('.speech-bubble-container')).toBeVisible();
+		await expect(page.locator('.full-avatar-user-message')).toHaveCount(0);
+		const typingBox = (await page.locator('.speech-bubble-container').boundingBox())!;
+		expect(typingBox.x).toBeLessThan(640);
 		expect(await visibleMessages(page), 'full while typing history').toBe(0);
 		finish();
 		await expect(input).not.toHaveAttribute('readonly', '');
 		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
 		await expect(page.locator('.speech-bubble-container .message')).toContainText(reply);
+		await expect(page.locator('.speech-bubble-container .z-typing-dots')).toHaveCount(0);
+		await expect(page.locator('.full-avatar-user-message')).toHaveCount(0);
 		expect(await visibleMessages(page), 'full after reply history').toBe(0);
 
 		expect(await recordTransition(page, 'split')).toEqual([4, 4, 4, 4]);
@@ -767,10 +786,12 @@ for (const side of ['left', 'right'] as const) {
 		await expect(panel.locator('.message.assistant').last()).toContainText(reply);
 	});
 
-	test(`T9l narrow fallback (≤760) keeps 0 messages in full avatar and Immersive with the composer reachable (dock ${side})`, async ({ page }) => {
+	test(`T9l narrow fallback (≤760) keeps the single last box in full avatar and composer reachable (dock ${side})`, async ({ page }) => {
 		await openCase(page, { chatDisplayMode: 'sidebar', sidebarPosition: side, chatWindowSplit: 'full' }, { viewport: { width: 700, height: 800 } });
 		await addMessages(page, 4);
-		expect(await visibleMessages(page), 'narrow full').toBe(0);
+		expect(await visibleMessages(page), 'narrow full docked history hidden').toBe(0);
+		await expect(page.locator('.speech-bubble-container .message')).toContainText('Message 3');
+		await expect(page.locator('.full-avatar-user-message')).toHaveCount(0);
 		await expect(page.locator('.split-btn')).toHaveCSS('display', 'none');
 		const input = page.getByRole('textbox', { name: 'Message', exact: true });
 		await expect(input).toBeVisible();
@@ -779,8 +800,9 @@ for (const side of ['left', 'right'] as const) {
 		expect(await visibleMessages(page), 'narrow immersive').toBe(0);
 		await expect(input).toBeVisible();
 
-		expect(await recordTransition(page, { mode: 'sidebar' })).toEqual([0, 0, 0, 0]);
-		expect(await visibleMessages(page), 'narrow full restored').toBe(0);
+		expect(await recordTransition(page, { mode: 'sidebar' })).toEqual([1, 1, 1, 1]);
+		expect(await visibleMessages(page), 'narrow full restored docked history hidden').toBe(0);
+		await expect(page.locator('.speech-bubble-container .message')).toContainText('Message 3');
 		await expect(input).toBeVisible();
 	});
 }
