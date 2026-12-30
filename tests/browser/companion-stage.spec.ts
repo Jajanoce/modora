@@ -40,11 +40,27 @@ for (const [theme, scheme] of [['day', 'light'], ['night', 'dark']] as const) {
 		}
 		const vignette = await grid.evaluate((el) => {
 			const css = getComputedStyle(el, '::after');
-			return { image: css.backgroundImage, opacity: css.opacity };
+			const self = getComputedStyle(el);
+			return {
+				content: css.content,
+				image: css.backgroundImage,
+				opacity: css.opacity,
+				mask: self.maskImage !== 'none' ? self.maskImage : self.webkitMaskImage
+			};
 		});
-		expect(vignette.opacity).toBe('0.7');
-		expect(vignette.image).toContain('radial-gradient(at 50% 55%');
-		expect(vignette.image).toContain(stageTone);
+		if (scheme === 'light') {
+			expect(vignette.opacity).toBe('0.7');
+			expect(vignette.image).toContain('radial-gradient(at 50% 55%');
+			expect(vignette.image).toContain(stageTone);
+			expect(vignette.mask).toBe('none');
+		} else {
+			// Night fades the grid with a mask; no stage-colored overlay to band in WebKitGTK.
+			expect(vignette.content).toBe('none');
+			expect(vignette.image).toBe('none');
+			expect(vignette.mask).toContain('radial-gradient(at 50% 55%');
+			expect(vignette.mask).toContain('rgba(0, 0, 0, 0.3)');
+			expect(vignette.mask).not.toContain(stageTone);
+		}
 		await expect(page.locator('.photo-bg-layer')).toHaveCount(0);
 		const tr = art.locator('.z-stage-arcs--tr');
 		await expect(tr).toHaveAttribute('width', '340');

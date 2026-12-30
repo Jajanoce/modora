@@ -549,6 +549,20 @@
 		opacity: 0.7;
 	}
 
+	/* Night: WebKitGTK composites a stage-colored radial overlay with 1-level
+	   rounding bands (faint dark rings across the background). Fade the grid
+	   lines with a mask on the grid itself so the solid stage background is
+	   never recomposited. Day keeps the original vignette. */
+	:global(html.dark) .companion-stage-grid::after {
+		content: none;
+		background: none;
+	}
+
+	:global(html.dark) .companion-stage-grid {
+		-webkit-mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
+		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
+	}
+
 	/* D1: the latest-response bubble follows the V3.2 centered card over the composer in Immersive/full. */
 	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: 50% !important; right: auto !important; bottom: 160px; transform: translateX(-50%); z-index: 10; width: max-content; max-width: min(440px, calc(100% - 48px)); pointer-events: auto; text-align: left; }
 	.app-container :global(.speech-bubble-container:not(.docked)::after) { content: ''; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
