@@ -32,6 +32,7 @@ type StubOptions = {
 type BubbleWindow = Window & { isTauri?: boolean; bubbleStub: BubbleStub };
 
 const CHAT_REPLY = 'Hello again!';
+const FULL_AVATAR = { chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: 'full' } as const;
 
 // A chat turn on CI's software renderer is slower than the 45 s default.
 test.describe.configure({ timeout: 90_000 });
@@ -144,6 +145,21 @@ async function stubBubbleHost(page: Page, options: StubOptions = {}) {
 
 const bubble = (page: Page) => page.locator('.speech-bubble-container');
 const composer = (page: Page) => page.getByRole('textbox', { name: 'Message', exact: true });
+
+async function setChatDisplayMode(page: Page, mode: 'bubble' | 'sidebar') {
+	await page.evaluate(async (next) => {
+		const path = '/src/lib/stores/display.svelte.ts';
+		const { displayStore } = await import(/* @vite-ignore */ path);
+		displayStore.setChatDisplayMode(next);
+	}, mode);
+}
+
+async function expectImmersiveHidesMessageBoxes(page: Page) {
+	await setChatDisplayMode(page, 'bubble');
+	await expect(bubble(page)).toHaveCount(0);
+	await expect(page.locator('.speech-bubble')).toHaveCount(0);
+	await expect(page.locator('.chat-window .message:visible')).toHaveCount(0);
+}
 
 const stubState = (page: Page) =>
 	page.evaluate(() => {
@@ -288,7 +304,7 @@ test('activating local.bubble-control hands the bubble policy to the mod and sup
 	page
 }) => {
 	await stubBubbleHost(page, { admin: true });
-	await openApp(page, { chatDisplayMode: 'bubble' });
+	await openApp(page, FULL_AVATAR);
 	await waitForProjection(page);
 	await answerChat(page, 'probe');
 	await configureTestProvider(page, true);
@@ -296,6 +312,9 @@ test('activating local.bubble-control hands the bubble policy to the mod and sup
 	await sendMessage(page);
 	// Control: hide-when-present with no owner leaves the identical reply visible.
 	await showReply(page);
+	await expect(bubble(page)).toContainText(CHAT_REPLY);
+	await expectImmersiveHidesMessageBoxes(page);
+	await setChatDisplayMode(page, 'sidebar');
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
 
 	await page.getByRole('button', { name: 'Controls', exact: true }).click();
@@ -329,7 +348,7 @@ test('the main window keeps observe and show-normal native and suppresses hide-w
 	page
 }) => {
 	await stubBubbleHost(page, { mode: 'hide-when-present', owner: null });
-	await openApp(page, { chatDisplayMode: 'bubble' });
+	await openApp(page, FULL_AVATAR);
 	await settleProjection(page);
 	await answerChat(page, 'probe');
 	await configureTestProvider(page, true);
@@ -340,6 +359,9 @@ test('the main window keeps observe and show-normal native and suppresses hide-w
 
 	await setBubble(page, { mode: 'observe', revision: 2 });
 	await emitRevision(page, 2);
+	await expect(bubble(page)).toContainText(CHAT_REPLY);
+	await expectImmersiveHidesMessageBoxes(page);
+	await setChatDisplayMode(page, 'sidebar');
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
 
 	await setBubble(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 3 });
@@ -393,7 +415,7 @@ test('a greater revision event re-reads the projection and flips the bubble live
 	page
 }) => {
 	await stubBubbleHost(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 5 });
-	await openApp(page, { chatDisplayMode: 'bubble' });
+	await openApp(page, FULL_AVATAR);
 	await settleProjection(page);
 	await answerChat(page, 'probe');
 	await configureTestProvider(page, true);
@@ -406,6 +428,9 @@ test('a greater revision event re-reads the projection and flips the bubble live
 	await emitRevision(page, 6);
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
 	await expect.poll(async () => projectionReads(page)).toBeGreaterThan(readsBefore);
+	await expectImmersiveHidesMessageBoxes(page);
+	await setChatDisplayMode(page, 'sidebar');
+	await expect(bubble(page)).toContainText(CHAT_REPLY);
 
 	// Equal and stale revisions cannot replace the accepted policy, so neither may
 	// start a projection read. The listener has provably run for each event before
@@ -483,20 +508,26 @@ test('no bubble content renders nothing in either window under any mode', async 
 
 test('without Tauri the web build keeps the native bubble', async ({ page }) => {
 	await answerChat(page, 'api');
-	await openApp(page, { chatDisplayMode: 'bubble' });
+	await openApp(page, FULL_AVATAR);
 	expect(await page.evaluate(() => '__TAURI_INTERNALS__' in window)).toBe(false);
 	await configureTestProvider(page, false);
 	await sendMessage(page, false);
 	await expect(bubble(page)).toContainText(CHAT_REPLY, { timeout: 30_000 });
+	await expectImmersiveHidesMessageBoxes(page);
+	await setChatDisplayMode(page, 'sidebar');
+	await expect(bubble(page)).toContainText(CHAT_REPLY);
 });
 
 test('a failed projection read keeps the native bubble', async ({ page }) => {
 	await stubBubbleHost(page, { error: 'E_STORAGE' });
-	await openApp(page, { chatDisplayMode: 'bubble' });
+	await openApp(page, FULL_AVATAR);
 	await settleProjection(page);
 	await answerChat(page, 'probe');
 	await configureTestProvider(page, true);
 	await sendMessage(page);
 	await showReply(page);
+	await expect(bubble(page)).toContainText(CHAT_REPLY);
+	await expectImmersiveHidesMessageBoxes(page);
+	await setChatDisplayMode(page, 'sidebar');
 	await expect(bubble(page)).toContainText(CHAT_REPLY);
 });

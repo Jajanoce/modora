@@ -721,15 +721,16 @@ for (const side of ['left', 'right'] as const) {
 		expect(await visibleMessages(page), 'immersive before send').toBe(0);
 		const finish = await holdChatReply(page, reply);
 		const input = await sendFromComposer(page, 'T9l question from immersive');
-		const latest = page.locator('.speech-bubble-container');
-		await expect(latest.locator('.z-typing-dots')).toHaveCount(1);
-		await expect(latest).toBeVisible();
+		// T6a: Immersive has no Modora typing card; the full-avatar test below keeps
+		// the typing-dots and reply-bubble coverage.
+		await expect(page.locator('.speech-bubble-container')).toHaveCount(0);
+		await expect(page.locator('.speech-bubble')).toHaveCount(0);
 		expect(await visibleMessages(page), 'immersive while typing history').toBe(0);
 		finish();
 		await expect(input).not.toHaveAttribute('readonly', '');
 		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
-		await expect(latest.locator('.message')).toContainText(reply);
-		await expect(latest).toBeVisible();
+		await expect(page.locator('.speech-bubble-container')).toHaveCount(0);
+		await expect(page.locator('.speech-bubble')).toHaveCount(0);
 		expect(await visibleMessages(page), 'immersive after reply history').toBe(0);
 		if (captureDir && side === 'right') await captureThemes(page, `${captureDir}/immersive`);
 

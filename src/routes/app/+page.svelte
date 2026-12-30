@@ -125,11 +125,10 @@
 		}
 	});
 
-	// D1: latest-response bubble is eligible in Immersive and full avatar only;
-	// docked layouts keep their history panel. The projection can only hide it.
+	// T6a/S4a: Immersive hides every message box (Modora and user); only full
+	// avatar keeps the latest-response bubble. The projection can only hide it.
 	const showBubble = $derived(
-		displayStore.chatDisplayMode === 'bubble' ||
-			(displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full')
+		displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full'
 	);
 	// A bubble with real content: non-empty text or a visible typing indicator, the
 	// same condition that renders it natively. The projection can only hide one.
@@ -372,8 +371,8 @@
 			<!-- Floating Stat Indicators -->
 			<FloatingStatIndicators />
 
-		<!-- Floating Speech Bubble. D1: shown as the latest response in Immersive and
-		     full avatar, never as message history; kept gated by the Mod Host projection. -->
+		<!-- Floating Speech Bubble. T6a/S4a: shown as the latest response in full
+		     avatar only, never in Immersive; kept gated by the Mod Host projection. -->
 		<!-- Speech Bubble (shows latest response, click to dismiss) -->
 			{#if showBubble && (latestResponse || (isTyping && typingDotsVisible))}
 			<SpeechBubble

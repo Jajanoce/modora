@@ -76,7 +76,7 @@ test('V32-10 Overlay quick chat, wake and camera match the V3.2 design in Day/Ni
 	}
 });
 
-test('V32-10 Companion Immersive and full show the latest-response bubble in Day/Night and keep history docked', async ({ page }) => {
+test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night, Immersive hides it and both keep history docked', async ({ page }) => {
 	test.setTimeout(180_000);
 	const layouts = [['immersive', { chatDisplayMode: 'bubble' }], ['full', { chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: 'full' }]] as const;
 	for (const [name, display] of layouts) {
@@ -85,23 +85,34 @@ test('V32-10 Companion Immersive and full show the latest-response bubble in Day
 		expect(await visibleHistory(page)).toBe(0); await expect(page.locator('.speech-bubble-container')).toHaveCount(0);
 		const reply = `Fresh ${name} reply`; await page.route('**/api/chat', (route) => route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify(reply)}\n` }));
 		const input = page.getByRole('textbox', { name: 'Message', exact: true }); await input.fill('Latest question'); await page.getByRole('button', { name: 'Send message', exact: true }).click();
-		const latest = page.locator('.speech-bubble-container'); await expect(latest).toBeVisible({ timeout: 30_000 }); await expect(latest.locator('.message')).toHaveText(reply, { timeout: 30_000 });
+		const latest = page.locator('.speech-bubble-container');
+		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply, { timeout: 30_000 });
+		await expect(input).not.toHaveAttribute('readonly', '', { timeout: 30_000 });
 		expect(await visibleHistory(page)).toBe(0); await expect(page.getByText('Older reply', { exact: true })).toBeHidden();
-		const box = (await latest.boundingBox())!; expect(Math.abs(box.x + box.width / 2 - 640)).toBeLessThanOrEqual(1); expect(Math.abs(box.y + box.height - (800 - 160))).toBeLessThanOrEqual(1);
-		const geo = await styles(page, { container: ['.speech-bubble-container', ['position', 'bottom', 'z-index', 'max-width']], bubble: ['.speech-bubble', ['padding', 'border-top', 'border-top-left-radius', 'box-shadow', 'font-size', 'line-height', 'text-align', 'cursor']], label: ['.speech-bubble-container > span:first-child', ['position', 'top', 'left', 'font-family', 'font-size', 'letter-spacing', 'text-transform']] });
-		expect(geo.container).toMatchObject({ position: 'absolute', bottom: '160px', 'z-index': '10', 'max-width': 'min(440px, 100% - 48px)' });
-		expect(geo.bubble).toMatchObject({ padding: '12px 16px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'left', cursor: 'pointer' });
-		expect(geo.label).toMatchObject({ position: 'absolute', top: '12px', left: '16px', 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((geo.label as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((geo.label as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
-		expect(await latest.evaluate((el) => ({ tail: getComputedStyle(el, '::after').content, tailWidth: getComputedStyle(el, '::after').width, tailHeight: getComputedStyle(el, '::after').height, label: el.querySelector(':scope > span')?.textContent }))).toEqual({ tail: '""', tailWidth: '12px', tailHeight: '12px', label: 'Modora' });
-		expect(await latest.locator('.z-bubble-seam, .z-bubble-plate, .z-flap').evaluateAll((els) => els.map((el) => getComputedStyle(el).display))).toEqual(['none', 'none', 'none']);
-		for (const [theme, spec] of Object.entries(themes)) {
-			await page.emulateMedia({ colorScheme: spec.scheme as 'light' | 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(theme === 'night' ? /dark/ : /^(?!.*dark)/);
-			await expect(latest.locator('.message')).toHaveCSS('color', spec.ink); await expect(page.locator('.speech-bubble-container > span:first-child')).toHaveCSS('color', spec.ink3);
-			const colors = await styles(page, { bubble: ['.speech-bubble', ['background-color', 'color', 'border-top', 'box-shadow']], label: ['.speech-bubble-container > span:first-child', ['color']], text: ['.speech-bubble-container .message', ['color', 'font-size', 'line-height', 'font-family']] });
-			expect(colors.bubble).toEqual({ 'background-color': spec.l2, color: spec.ink, 'border-top': `1px solid ${spec.ink2}`, 'box-shadow': spec.cardShadow }); expect(colors.label).toEqual({ color: spec.ink3 });
-			expect(colors.text).toMatchObject({ color: spec.ink, 'font-size': '13.5px', 'line-height': '20.25px' }); expect((colors.text as Record<string, string>)['font-family']).toContain('Rubik');
-			expect(await latest.evaluate((el) => { const css = getComputedStyle(el, '::after'); return { background: css.backgroundColor, right: css.borderRightColor, bottom: css.borderBottomColor }; })).toEqual({ background: spec.l2, right: spec.ink2, bottom: spec.ink2 });
-			if (captureDir) await page.screenshot({ path: `${captureDir}/v32-10-${name}-bubble-${theme}.png`, animations: 'disabled' });
+		if (name === 'immersive') {
+			// T6a: Immersive hides Modora and user message boxes but keeps the reply in history.
+			await expect(latest).toHaveCount(0); await expect(page.locator('.speech-bubble')).toHaveCount(0);
+			await expect(page.locator('.chat-window .message')).toHaveCount(4);
+			await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
+			await expect(input).toBeVisible();
+		} else {
+			await expect(latest).toBeVisible({ timeout: 30_000 }); await expect(latest.locator('.message')).toHaveText(reply, { timeout: 30_000 });
+			const box = (await latest.boundingBox())!; expect(Math.abs(box.x + box.width / 2 - 640)).toBeLessThanOrEqual(1); expect(Math.abs(box.y + box.height - (800 - 160))).toBeLessThanOrEqual(1);
+			const geo = await styles(page, { container: ['.speech-bubble-container', ['position', 'bottom', 'z-index', 'max-width']], bubble: ['.speech-bubble', ['padding', 'border-top', 'border-top-left-radius', 'box-shadow', 'font-size', 'line-height', 'text-align', 'cursor']], label: ['.speech-bubble-container > span:first-child', ['position', 'top', 'left', 'font-family', 'font-size', 'letter-spacing', 'text-transform']] });
+			expect(geo.container).toMatchObject({ position: 'absolute', bottom: '160px', 'z-index': '10', 'max-width': 'min(440px, 100% - 48px)' });
+			expect(geo.bubble).toMatchObject({ padding: '12px 16px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'left', cursor: 'pointer' });
+			expect(geo.label).toMatchObject({ position: 'absolute', top: '12px', left: '16px', 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((geo.label as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((geo.label as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
+			expect(await latest.evaluate((el) => ({ tail: getComputedStyle(el, '::after').content, tailWidth: getComputedStyle(el, '::after').width, tailHeight: getComputedStyle(el, '::after').height, label: el.querySelector(':scope > span')?.textContent }))).toEqual({ tail: '""', tailWidth: '12px', tailHeight: '12px', label: 'Modora' });
+			expect(await latest.locator('.z-bubble-seam, .z-bubble-plate, .z-flap').evaluateAll((els) => els.map((el) => getComputedStyle(el).display))).toEqual(['none', 'none', 'none']);
+			for (const [theme, spec] of Object.entries(themes)) {
+				await page.emulateMedia({ colorScheme: spec.scheme as 'light' | 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(theme === 'night' ? /dark/ : /^(?!.*dark)/);
+				await expect(latest.locator('.message')).toHaveCSS('color', spec.ink); await expect(page.locator('.speech-bubble-container > span:first-child')).toHaveCSS('color', spec.ink3);
+				const colors = await styles(page, { bubble: ['.speech-bubble', ['background-color', 'color', 'border-top', 'box-shadow']], label: ['.speech-bubble-container > span:first-child', ['color']], text: ['.speech-bubble-container .message', ['color', 'font-size', 'line-height', 'font-family']] });
+				expect(colors.bubble).toEqual({ 'background-color': spec.l2, color: spec.ink, 'border-top': `1px solid ${spec.ink2}`, 'box-shadow': spec.cardShadow }); expect(colors.label).toEqual({ color: spec.ink3 });
+				expect(colors.text).toMatchObject({ color: spec.ink, 'font-size': '13.5px', 'line-height': '20.25px' }); expect((colors.text as Record<string, string>)['font-family']).toContain('Rubik');
+				expect(await latest.evaluate((el) => { const css = getComputedStyle(el, '::after'); return { background: css.backgroundColor, right: css.borderRightColor, bottom: css.borderBottomColor }; })).toEqual({ background: spec.l2, right: spec.ink2, bottom: spec.ink2 });
+				if (captureDir) await page.screenshot({ path: `${captureDir}/v32-10-${name}-bubble-${theme}.png`, animations: 'disabled' });
+			}
 		}
 		await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 		await page.evaluate(async () => { const d = '/src/lib/stores/display.svelte.ts'; const { displayStore } = await import(/* @vite-ignore */ d); displayStore.setChatDisplayMode('sidebar'); displayStore.setChatWindowSplit('50-50'); });
@@ -125,11 +136,17 @@ test('V32-10 PRESERVE Mod Host projections, real Overlay roundtrip and docked hi
 	await page.evaluate(() => { (window as unknown as { isTauri: boolean }).isTauri = false; });
 	const input = page.getByRole('textbox', { name: 'Message', exact: true }); await input.fill('Preserve question'); await page.getByRole('button', { name: 'Send message', exact: true }).click();
 	await expect(input).toHaveAttribute('readonly', ''); await expect(input).not.toHaveAttribute('readonly', '', { timeout: 30_000 }); await page.evaluate(() => { (window as unknown as { isTauri: boolean }).isTauri = true; });
-	await expect(page.locator('.speech-bubble-container')).toHaveCount(0);
+	const latest = page.locator('.speech-bubble-container'); await expect(latest).toHaveCount(0);
+	// T6a: Immersive hides every message box, even under a Mod Host observe projection.
+	const immersiveSuppressed = await latest.count();
+	await expect(page.locator('.chat-window .message.assistant').last()).toContainText('Preserve reply');
 	await page.evaluate(() => { const host = (window as unknown as { preserveHost: { set: (m: string, o: string | null, r: number) => void; emit: (r: number) => void } }).preserveHost; host.set('observe', 'local.bubble-control', 2); host.emit(2); });
-	const latest = page.locator('.speech-bubble-container'); await expect(latest.locator('.message')).toHaveText('Preserve reply'); const immersiveObserved = await latest.locator('.message').count();
-	await page.evaluate(async () => { const host = (window as unknown as { preserveHost: { set: (m: string, o: string | null, r: number) => void; emit: (r: number) => void } }).preserveHost; host.set('hide-when-present', 'local.bubble-control', 3); host.emit(3); const d = '/src/lib/stores/display.svelte.ts'; const { displayStore } = await import(/* @vite-ignore */ d); displayStore.setChatDisplayMode('sidebar'); displayStore.setChatWindowSplit('full'); });
-	await expect(latest).toHaveCount(0);
+	await expect(latest).toHaveCount(0); const immersiveObserved = await latest.count();
+	// Full avatar keeps the preserve-host bubble projection behavior.
+	await page.evaluate(async () => { const d = '/src/lib/stores/display.svelte.ts'; const { displayStore } = await import(/* @vite-ignore */ d); displayStore.setChatDisplayMode('sidebar'); displayStore.setChatWindowSplit('full'); });
+	await expect(latest.locator('.message')).toHaveText('Preserve reply'); const fullObserved = await latest.locator('.message').count();
+	await page.evaluate(() => { const host = (window as unknown as { preserveHost: { set: (m: string, o: string | null, r: number) => void; emit: (r: number) => void } }).preserveHost; host.set('hide-when-present', 'local.bubble-control', 3); host.emit(3); });
+	await expect(latest).toHaveCount(0); const fullSuppressed = await latest.count();
 	await page.evaluate(async () => { const d = '/src/lib/stores/display.svelte.ts', c = '/src/lib/stores/chat.svelte.ts'; const { displayStore } = await import(/* @vite-ignore */ d), { chatStore } = await import(/* @vite-ignore */ c); displayStore.setChatWindowSplit('50-50'); displayStore.setChatDisplayMode('sidebar'); chatStore.addMessage('user', 'Docked one'); chatStore.addMessage('assistant', 'Docked two'); });
 	await expect(page.locator('.chat-window .message')).toHaveCount(4); const dock50 = await page.locator('.chat-window .message').allTextContents();
 	await page.evaluate(async () => { const d = '/src/lib/stores/display.svelte.ts'; const { displayStore } = await import(/* @vite-ignore */ d); displayStore.setChatWindowSplit('70-30'); }); const dock70 = await page.locator('.chat-window .message').allTextContents(); expect(dock70).toEqual(dock50);
@@ -140,7 +157,7 @@ test('V32-10 PRESERVE Mod Host projections, real Overlay roundtrip and docked hi
 	const quickInput = overlay.getByRole('textbox', { name: 'Message', exact: true }); await quickInput.fill('Overlay preserve'); await quickInput.press('Enter');
 	await expect(overlay.locator('.speech-bubble-container.docked .message')).toHaveText('Preserve reply'); await overlay.getByRole('button', { name: 'Open chat', exact: true }).click();
 	const pop = overlay.locator('.quick-chat-popover'); await expect(pop.getByText('Overlay preserve', { exact: true })).toBeVisible(); await expect(pop.getByText('Preserve reply', { exact: true })).toBeVisible();
-	const snapshot = { immersiveSuppressed: 0, immersiveObserved, fullSuppressed: 0, dockedVisible, dockedEqual: dock70.length === dock50.length, overlayTexts: { user: await pop.getByText('Overlay preserve', { exact: true }).textContent(), reply: await pop.getByText('Preserve reply', { exact: true }).textContent(), draft: await quickInput.inputValue() } };
-	expect(snapshot).toEqual({ immersiveSuppressed: 0, immersiveObserved: 1, fullSuppressed: 0, dockedVisible: 4, dockedEqual: true, overlayTexts: { user: 'Overlay preserve', reply: 'Preserve reply', draft: '' } });
+	const snapshot = { immersiveSuppressed, immersiveObserved, fullSuppressed, fullObserved, dockedVisible, dockedEqual: dock70.length === dock50.length, overlayTexts: { user: await pop.getByText('Overlay preserve', { exact: true }).textContent(), reply: await pop.getByText('Preserve reply', { exact: true }).textContent(), draft: await quickInput.inputValue() } };
+	expect(snapshot).toEqual({ immersiveSuppressed: 0, immersiveObserved: 0, fullSuppressed: 0, fullObserved: 1, dockedVisible: 4, dockedEqual: true, overlayTexts: { user: 'Overlay preserve', reply: 'Preserve reply', draft: '' } });
 	console.log(`V32-10 PRESERVE ${JSON.stringify(snapshot)}`);
 });
