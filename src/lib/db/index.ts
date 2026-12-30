@@ -1,5 +1,19 @@
 import Dexie, { type EntityTable } from 'dexie';
 import { STORAGE_INVENTORY } from './storage-inventory';
+import {
+	STORAGE_UNAVAILABLE_TIMEOUT_MS,
+	openStorageWithTimeout,
+	timeoutStorageOperation
+} from './storage-health';
+
+export {
+	STORAGE_LOAD_ERROR_MESSAGE,
+	STORAGE_SAVE_ERROR_MESSAGE,
+	STORAGE_UNAVAILABLE_ERROR_MESSAGE,
+	STORAGE_UNAVAILABLE_TIMEOUT_MS,
+	StorageUnavailableError,
+	isStorageUnavailableError
+} from './storage-health';
 import type { CharacterState } from '$lib/types/character';
 import type { Fact, SessionSummary, ConversationTurn, Reminder } from '$lib/types/memory';
 import type { CompletedEventRecord } from '$lib/types/events';
@@ -161,3 +175,48 @@ class ModoraDatabase extends Dexie {
 }
 
 export const db = new ModoraDatabase();
+
+// Dexie opens implicitly on first use. That implicit open can reject or hang
+// forever (for example WebKit rejecting a newer IndexedDB metadata version),
+// leaving views on "Loading...". The guard opens explicitly with a bounded
+// deadline and reports a typed error; it never deletes, recreates, clears or
+// converts stored data.
+let pendingOpen: Promise<void> | null = null;
+
+function openDatabaseOnce(): Promise<void> {
+	if (!pendingOpen) {
+		pendingOpen = db
+			.open()
+			.then(() => undefined)
+			.catch((e) => {
+				pendingOpen = null;
+				throw e;
+			});
+	}
+	return pendingOpen;
+}
+
+export async function ensureDatabaseOpen(
+	timeoutMs: number = STORAGE_UNAVAILABLE_TIMEOUT_MS
+): Promise<void> {
+	if (db.isOpen()) return;
+	const attempt = openDatabaseOnce();
+	try {
+		await openStorageWithTimeout(() => attempt, timeoutMs);
+	} catch (e) {
+		// Keep a still-pending open attempt so Retry joins it; clear it for the
+		// next attempt if it eventually rejects.
+		void attempt.catch(() => {}).finally(() => {
+			if (pendingOpen === attempt) pendingOpen = null;
+		});
+		throw e;
+	}
+}
+
+export async function runStorage<T>(
+	operation: () => Promise<T>,
+	timeoutMs: number = STORAGE_UNAVAILABLE_TIMEOUT_MS
+): Promise<T> {
+	await ensureDatabaseOpen(timeoutMs);
+	return timeoutStorageOperation(operation(), timeoutMs);
+}

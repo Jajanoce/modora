@@ -4,6 +4,7 @@ import type { ConversationTurn, WorkingMemory } from '$lib/types/memory';
 import { MAX_WORKING_MEMORY_TURNS } from '$lib/types/memory';
 import * as memoryStorage from '$lib/services/storage/memory';
 import { STORAGE_INVENTORY } from '$lib/db/storage-inventory';
+import { storageStatus } from '$lib/stores/storage-status.svelte';
 import { summarizeTurns } from './session-summary';
 
 // Working memory store (single instance for the session)
@@ -99,6 +100,7 @@ export async function ensureSession(): Promise<number | undefined> {
 		currentSessionTurnCount = 0;
 		return id;
 	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'save');
 		console.debug('[Memory] Failed to create session:', e);
 		return undefined;
 	}
@@ -126,6 +128,7 @@ export async function recordTurn(
 			});
 		}
 	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'save');
 		console.debug('[Memory] Failed to persist conversation turn:', e);
 	}
 }
@@ -139,9 +142,15 @@ export function getRecentTurns(limit: number = 10): ConversationTurn[] {
 export async function hydrateWorkingMemory(): Promise<void> {
 	if (workingMemory.turns.length > 0) return;
 
-	const recentTurns = await memoryStorage.getConversationTurns({ limit: 20 });
-	workingMemory.turns = recentTurns;
-	workingMemory.messageCount = recentTurns.length;
+	try {
+		const recentTurns = await memoryStorage.getConversationTurns({ limit: 20 });
+		workingMemory.turns = recentTurns;
+		workingMemory.messageCount = recentTurns.length;
+	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'load');
+		console.debug('[Memory] Failed to load conversation turns:', e);
+		return;
+	}
 
 	// Backfill summaries for past sessions that ended without one, so the
 	// "last time you talked" prompt context actually has something to read.
@@ -168,6 +177,7 @@ async function finalizeStaleSessions(): Promise<void> {
 			}
 		}
 	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'load');
 		console.debug('[Memory] Failed to finalize stale sessions:', e);
 	}
 }

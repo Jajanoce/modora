@@ -3,6 +3,7 @@
 	import Select from '$lib/components/ui/Select.svelte';
 	import { liveQuery } from 'dexie';
 	import { db } from '$lib/db';
+	import { storageStatus } from '$lib/stores/storage-status.svelte';
 	import { memoryApi } from '$lib/engine/memory';
 	import { getWorkingMemory } from '$lib/engine/memory-session';
 	import { deleteFact } from '$lib/services/storage/memory';
@@ -116,9 +117,10 @@
 				if (offset >= total && pageIndex > 0)
 					pageIndex = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
 			},
-			error: () => {
+			error: (error) => {
 				loadError = 'Could not load memories from this device.';
 				loading = false;
+				storageStatus.reportStorageFailure(error, 'load');
 			}
 		});
 		return () => subscription.unsubscribe();
