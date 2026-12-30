@@ -280,20 +280,46 @@ dialog helper is available.
   host-stack/WebKit sanitization, A2DP plugin retention and clean AppRun wiring.
   `scripts/tauri-wrapper.test.mjs` covers `-bappimage`/`--bundles=appimage`,
   only-new AppImage processing/re-signing and stale AppImage skipping.
-  `pnpm test` runs the node unit suite plus all three script test files.
+  `scripts/ci-container-backend.test.mjs` covers CI container backend selection
+  (rootless podman, docker, bwrap fallback and the no-backend error).
+  `pnpm test` runs the node unit suite plus all four script test files.
 
 ### Container build equivalent to release.yml
 
 `scripts/build-appimage-ci-container.sh` builds the AppImage in an `ubuntu:22.04`
 container equivalent to `.github/workflows/release.yml` without publishing,
-signing or pushing anything. It prefers rootless podman and falls back to
-docker; the script exits with an explicit error before creating caches if neither
-engine is available. It uses the workflow's apt package list (plus base tools),
-Node 22, pnpm 10.28.2 (from `packageManager`), Rust stable, runs
+signing or pushing anything. It prefers rootless podman, falls back to docker,
+and then falls back to a rootless `bwrap` backend backed by the official Ubuntu
+22.04 base rootfs; the script exits with an explicit error before creating
+caches if no backend is usable (`--print-backend` prints the selected backend).
+It uses the workflow's apt package list (plus base tools; `file` is included
+because appimagetool needs it and the GitHub runner image provides it), Node 22,
+pnpm 10.28.2 (from `packageManager`), Rust stable, runs
 `tools/linux-a2dp/run-selftest.sh`, `pnpm install --frozen-lockfile` and
 `pnpm tauri build --bundles appimage --no-sign` through the wrapper. Container
 caches and output live under `.build-cache/target/alpha4-ci-container/`
-(`target/`, `cargo-home/`, `rustup/`, `pnpm-store/`, `npm-cache/`, XDG dirs);
-the AppImage is emitted under
+(`target/`, `cargo-home/`, `rustup/`, `pnpm-store/`, `npm-cache/`, XDG dirs,
+disk-backed `tmp/`); the AppImage is emitted under
 `.build-cache/target/alpha4-ci-container/target/release/bundle/appimage/`.
 `release.yml` is unchanged.
+
+The rootless `bwrap` backend does not need a container engine or FUSE. It
+downloads the latest `ubuntu-base-22.04*-base-amd64.tar.gz` listed in the
+release `SHA256SUMS`, verifies the SHA256 and extracts it under
+`.build-cache/ci-rootfs/ubuntu-22.04-amd64/` (with the tarball and checksum
+file in `downloads/`). It runs the container with `unshare --user` mapping uid 0
+to the current user plus the `/etc/subuid`/`/etc/subgid` subordinate ranges, so
+apt and package post-install scripts can still chown to system users/gids, then
+runs `bwrap` with the rootfs as `/`, the cache as `/cache`, host
+`resolv.conf`/`hosts` read-only, and a disk-backed `/tmp` bound to the cache
+(`TMPDIR`/`XDG_*` all stay under `.build-cache/`, never the host `/tmp`).
+Inside the container script only, apt is configured with
+`APT::Sandbox::User "root"` for the rootless user namespace, and
+`APPIMAGE_EXTRACT_AND_RUN=1` lets linuxdeploy/appimagetool run without FUSE.
+The source is a `git archive` export of `MODORA_CI_BUILD_REF` (default `HEAD`)
+into `.build-cache/target/alpha4-ci-container/source`, so uncommitted changes
+and regenerated `src-tauri/gen/schemas/*` are not built and the script can be
+re-run from the same caches after new commits; plain
+`scripts/build-appimage-ci-container.sh` rebuilds the current commit, or
+`MODORA_CI_BUILD_REF=<commit> scripts/build-appimage-ci-container.sh` builds an
+explicit commit. The podman/docker path keeps mounting the worktree directly.
