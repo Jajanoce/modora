@@ -208,4 +208,37 @@ if grep -qi 'WebKitGTK 4\.1.*missing' "$TMP/zenity.log"; then
 	fail "helper symbol failure must not be reported as missing WebKitGTK"
 fi
 
+# Fedora-like layout: library in lib64 and helpers in a sibling libexec dir.
+mkdir -p "$TMP/fedora/lib64" "$TMP/fedora/libexec/webkit2gtk-4.1" "$TMP/fedora-app/usr/bin"
+cp /bin/true "$TMP/fedora-app/usr/bin/modora"
+cc -shared -fPIC -o "$TMP/fedora/lib64/libwebkit2gtk-4.1.so.0" "$TMP/empty.c"
+cp /bin/true "$TMP/fedora/libexec/webkit2gtk-4.1/WebKitWebProcess"
+cp /bin/true "$TMP/fedora/libexec/webkit2gtk-4.1/WebKitNetworkProcess"
+: > "$TMP/zenity.log"
+if ! this_dir="$TMP/fedora-app" ZENITY_LOG="$TMP/zenity.log" \
+	LD_LIBRARY_PATH="$TMP/fedora/lib64" PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "Fedora-like lib64/libexec WebKit layout should pass the AppRun check"
+fi
+[ ! -s "$TMP/zenity.log" ] || fail "Fedora-like layout should not show a warning dialog"
+[ ! -s "$TMP/stderr" ] || fail "Fedora-like layout should not write to stderr"
+
+# A found library with helpers nowhere passes with a stderr note and no dialog.
+mkdir -p "$TMP/nohelper/lib" "$TMP/nohelper-app/usr/bin"
+cp /bin/true "$TMP/nohelper-app/usr/bin/modora"
+cc -shared -fPIC -o "$TMP/nohelper/lib/libwebkit2gtk-4.1.so.0" "$TMP/empty.c"
+: > "$TMP/zenity.log"
+if ! this_dir="$TMP/nohelper-app" ZENITY_LOG="$TMP/zenity.log" \
+	LD_LIBRARY_PATH="$TMP/nohelper/lib" PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "missing helpers should not abort the AppRun check when the library exists"
+fi
+[ ! -s "$TMP/zenity.log" ] || fail "missing helpers should not show a warning dialog"
+grep -qi 'helper' "$TMP/stderr" || fail "missing helpers should leave a note on stderr"
+if grep -qi 'WebKitGTK.*missing' "$TMP/stderr" "$TMP/zenity.log"; then
+	fail "missing helpers must not be reported as missing WebKitGTK"
+fi
+
 printf 'PASS: AppRun WebKit check tests\n'

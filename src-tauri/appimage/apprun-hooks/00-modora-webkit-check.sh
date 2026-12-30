@@ -164,6 +164,29 @@ modora_check_main_binary() {
 	return 0
 }
 
+modora_webkit_helper_dirs() {
+	local libpath="$1"
+	local libdir="${libpath%/*}"
+	printf '%s\n' "$libdir/webkit2gtk-4.1"
+	case "$libdir" in
+		/usr/lib|/usr/lib64|/usr/lib/*|/usr/lib64/*|/lib|/lib64|/lib/*|/lib64/*)
+			printf '%s\n' \
+				/usr/libexec/webkit2gtk-4.1 \
+				/usr/lib64/webkit2gtk-4.1 \
+				/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1 \
+				/usr/lib/aarch64-linux-gnu/webkit2gtk-4.1 \
+				/usr/lib/arm-linux-gnueabihf/webkit2gtk-4.1
+			;;
+	esac
+	if [[ "$libdir" =~ ^(.*)/(lib|lib64)(/.*)?$ ]]; then
+		printf '%s\n' "${BASH_REMATCH[1]}/libexec/webkit2gtk-4.1"
+	fi
+	if [ -r "$libpath" ]; then
+		{ LC_ALL=C grep -a -o -E -m 4 '[[:alnum:]_./+-]*/webkit2gtk-4\.1' "$libpath" 2>/dev/null || true; } | head -n 4
+	fi
+	return 0
+}
+
 modora_check_launch_dependencies() {
 	modora_reset_failure
 	modora_check_main_binary || return 1
@@ -184,16 +207,22 @@ modora_check_launch_dependencies() {
 		return 0
 	fi
 
-	local helper_dir="${libpath%/*}/webkit2gtk-4.1"
-	local helper
+	local helper_dir="" candidate helper
+	while IFS= read -r candidate; do
+		if [ -n "$candidate" ] && [ -e "$candidate/WebKitWebProcess" ]; then
+			helper_dir="$candidate"
+			break
+		fi
+	done <<<"$(modora_webkit_helper_dirs "$libpath")"
+	if [ -z "$helper_dir" ]; then
+		printf 'Modora: WebKit helper processes were not found near %s; skipping helper dependency check\n' "$libpath" >&2
+		return 0
+	fi
 	for helper in WebKitWebProcess WebKitNetworkProcess WebKitGPUProcess; do
 		if [ -e "$helper_dir/$helper" ]; then
 			modora_run_ldd_check "$helper_dir/$helper" "WebKit helper ($helper_dir/$helper)" || return 1
-		elif [ "$helper" != "WebKitGPUProcess" ]; then
-			modora_failure_kind="webkit_missing"
-			modora_failure_library="libwebkit2gtk-4.1.so.0"
-			modora_failure_detail="WebKit helper $helper was not found under $helper_dir"
-			return 1
+		elif [ "$helper" = "WebKitNetworkProcess" ]; then
+			printf 'Modora: WebKit helper %s was not found under %s; skipping its dependency check\n' "$helper" "$helper_dir" >&2
 		fi
 	done
 	return 0
