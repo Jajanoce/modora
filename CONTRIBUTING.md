@@ -9,7 +9,9 @@ Thank you for your interest in contributing to Modora! Modora is a **Linux deskt
 - Linux, with **CachyOS** as the primary distribution (other Linux distributions are supported when it requires no extra effort)
 - Node.js 22 or higher
 - pnpm
-- [Rust toolchain](https://rustup.rs/) and Tauri's system dependencies for Linux (WebKitGTK and GTK)
+- [Rust toolchain](https://rustup.rs/) and Tauri's system dependencies for Linux: GTK 3, WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev` on Debian/Ubuntu) and GStreamer 1.0 development packages. Modora's AppImage uses the host `libwebkit2gtk-4.1` runtime (and its helper processes) instead of bundling WebKitGTK.
+
+**Memory-format note:** WebKitGTK 2.52.0 is the first stable release that reads and writes IndexedDB metadata format 2; older versions cannot open memory data written by a newer WebKit. This is documented context only, not the version-notice threshold.
 
 ### Development Setup
 
@@ -168,6 +170,16 @@ Modora is released for Linux only. Alpha releases are published on [GitHub Relea
 - **Linux**: `.AppImage`, `.deb`, and `.rpm`
 
 You can also build the app from source with `pnpm tauri build`.
+
+### AppImage host WebKit and reference version
+
+The Linux `.AppImage` is post-processed by `scripts/tauri.mjs` and `scripts/appimage-host-webkit.mjs` (invoked automatically through the `tauri` package script) to remove any bundled WebKitGTK/JavaScriptCore libraries and helper processes. At runtime its `AppRun` hook reports a missing or unloadable host WebKitGTK 4.1 before the binary starts, and Modora checks the installed WebKitGTK version against its explicit reference version before any webview opens.
+
+- `REFERENCE_WEBKIT_VERSION` in `src-tauri/src/webkit_env.rs` is the WebKitGTK 4.1 version the release was tested against (currently `2.54.4`). Update that constant explicitly for each release after testing against a PC with that version; **never derive it from the build or CI machine** (CI's older WebKitGTK would mislead users).
+- `WEBKIT_NOTICE_FREQUENCY` in the same file controls the informational mismatch notice: `EveryLaunch` (default) shows it on every launch while the reference and installed versions differ; `OncePerVersionPair` shows it once per version pair and stores the seen pair in `$XDG_STATE_HOME/com.modora.app/webkit-version-notice.last` (or `~/.local/state/com.modora.app/webkit-version-notice.last`).
+- The notice is informational in both directions and never blocks startup. It states both the reference and installed versions.
+
+See `docs/linux-environment-workarounds.md` for the full behavior and diagnostic override.
 
 ## Questions?
 

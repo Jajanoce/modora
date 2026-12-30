@@ -179,3 +179,66 @@ Settings and Overlay webviews.
 
 This never changes the global Hyprland configuration, overlay opacity (T12) or
 `no_blur` (T11).
+
+## Host WebKitGTK and version notice (T2a)
+
+Modora is Linux-only, and its AppImage now uses the host's WebKitGTK 4.1 instead
+of bundling WebKit 2.50.4. `scripts/tauri.mjs` runs the real Tauri CLI (also from
+`tauri-action` through `pnpm tauri build`) and, after a Linux AppImage build,
+runs `scripts/appimage-host-webkit.mjs`. That post-process extracts the AppImage,
+removes every bundled `libwebkit*`/`libjavascriptcoregtk*` library and
+`webkit2gtk-*` helper directory, installs the `AppRun` hook at
+`apprun-hooks/00-modora-webkit-check.sh` plus its warning text, and repacks the
+AppImage. Tauri's `LINUXDEPLOY_EXCLUDED_LIBRARIES` is also set for the build so
+linuxdeploy does not copy WebKit in the first place. The `AppRun` wrapper sources
+the hook before `AppRun.wrapped`; `LD_LIBRARY_PATH`, `WEBKIT_EXEC_PATH`, the GTK
+hook and GStreamer paths are not pointed at any bundled WebKit, so the main
+binary and `WebKitWebProcess`/`WebKitNetworkProcess`/`WebKitGPUProcess` all load
+`system` `/usr/lib/libwebkit2gtk-4.1.so.0` and `/usr/lib/webkit2gtk-4.1/` helpers.
+
+### Missing or unloadable WebKit
+
+The main binary dynamically links `libwebkit2gtk-4.1.so.0`, so the pre-exec
+`AppRun` hook checks whether the host library is available before the loader
+runs. If it is missing or fails to load, the hook shows a native message using
+`zenity`, falling back to `kdialog`, `notify-send`, and stderr, then stops because
+the binary cannot start. It does not present 2.52.0 as a threshold.
+
+### Version-mismatch notice
+
+At startup, before any webview is created, `src-tauri/src/webkit_env.rs` compares
+the installed host WebKitGTK 4.1 version (runtime
+`webkit_get_major_version`/`minor`/`micro`) with Modora's explicit reference
+version `REFERENCE_WEBKIT_VERSION` (currently **2.54.4** for this release). If
+they differ in either direction (host newer or host older), Modora shows a
+non-blocking informational notice stating both versions and which direction
+differs. Equal versions show no notice. The notice is spawned asynchronously
+(`zenity --info`, then `kdialog`, then `notify-send`, plus stderr) and startup
+continues even if no dialog helper is available.
+
+- **Reference version:** `REFERENCE_WEBKIT_VERSION` is a checked-in constant in
+  `src-tauri/src/webkit_env.rs`. Update it explicitly for each release only after
+  testing that release on a PC with the new WebKitGTK version, and update the
+  docs mentioning the current value. Never derive it from the build/CI machine:
+  CI builds on Ubuntu 22.04 with WebKitGTK 2.50.4, which would produce a
+  misleading notice for users.
+- **Frequency:** `WEBKIT_NOTICE_FREQUENCY` in the same file is a single switch:
+  `EveryLaunch` (default) shows the notice on every launch while the versions
+  differ; `OncePerVersionPair` shows it once per reference/host pair and stores
+  the seen pair in `$XDG_STATE_HOME/com.modora.app/webkit-version-notice.last`
+  (falling back to `~/.local/state/...`).
+- **Diagnostic override:** `MODORA_WEBKIT_VERSION_OVERRIDE` (`missing` or an
+  `X.Y.Z` version) simulates the detected host version in tests without changing
+  the system; the notice itself always compares against the explicit reference.
+- **Memory-format fact:** WebKitGTK 2.52.0 is the first stable release that reads
+  and writes IndexedDB metadata format 2 (`Version 2 - Store database name as
+  blob` in WebKit's `SQLiteIDBBackingStore.cpp`); 2.50.x only reads format 1.
+  This is documented context for memory compatibility, not a threshold for the
+  version-mismatch notice. The overlay-silhouette fix version is still pending:
+  2.50.4 retained the previous overlay frame and 2.54.4 did not, with
+  intermediate versions untested.
+- **Tests:** Rust unit tests in `src-tauri/src/webkit_env.rs` cover equal, host
+  newer, host older, missing message, and both frequency modes;
+  `scripts/test-webkit-apprun-check.sh` covers the pre-exec missing message and
+  dialog fallbacks; `scripts/appimage-host-webkit.test.mjs` covers AppDir
+  sanitization and the AppRun hook wiring.
