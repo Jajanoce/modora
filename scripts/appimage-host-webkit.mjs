@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Post-process the Tauri-built AppImage so it uses the host WebKitGTK 4.1
-// instead of bundling WebKit/JSC libraries and helper processes.
+// Post-process the Tauri-built AppImage so it uses the host WebKitGTK 4.1 and
+// the host's GTK/GLib/libsoup/GStreamer stack instead of bundling them.
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
@@ -11,7 +11,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -24,6 +23,11 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_APPDIR_SOURCE = join(ROOT, 'src-tauri', 'appimage');
 const HOOK_FILENAME = '00-modora-webkit-check.sh';
 const MESSAGE_RELATIVE = join('usr', 'share', 'modora', 'webkit-requirement-message.txt');
+const MODORA_COMPONENT_LIBRARIES = new Set(['libgstmodoraa2dp.so']);
+const HOST_STACK_HOOKS = new Set([
+  'linuxdeploy-plugin-gtk.sh',
+  'linuxdeploy-plugin-gstreamer.sh',
+]);
 
 function isRemovedFileName(name) {
   return (
@@ -35,6 +39,23 @@ function isRemovedFileName(name) {
     name === 'MiniBrowser' ||
     name === 'jsc'
   );
+}
+
+function isHostStackDirectoryName(name) {
+  return (
+    name.startsWith('webkit2gtk-') ||
+    name === 'gstreamer-1.0' ||
+    name === 'gstreamer1.0' ||
+    name === 'gtk-3.0' ||
+    name === 'gdk-pixbuf-2.0' ||
+    name === 'gio' ||
+    name === 'girepository-1.0' ||
+    name === 'glib-2.0'
+  );
+}
+
+function isSharedLibraryName(name) {
+  return name.endsWith('.so') || name.includes('.so.');
 }
 
 function removePath(path) {
@@ -57,7 +78,7 @@ function normalizePermissions(root) {
 function walk(path, visitor) {
   if (!existsSync(path)) return;
   const stat = lstatSync(path);
-  visitor(path, stat);
+  if (visitor(path, stat) === false) return;
   if (stat.isDirectory()) {
     for (const entry of readdirSync(path)) {
       walk(join(path, entry), visitor);
@@ -66,25 +87,39 @@ function walk(path, visitor) {
 }
 
 /**
- * Remove every bundled WebKitGTK/JavaScriptCore library and helper from an
- * extracted AppDir. Host WebKitGTK is loaded from the system instead.
+ * Remove every bundled WebKitGTK/JavaScriptCore artifact and the host stack
+ * (GTK, GLib, libsoup, GStreamer and their plugins/modules) that the host
+ * WebKitGTK and its helper processes must take from the system instead. Modora's
+ * own components, such as the A2DP GStreamer tracer plugin, are preserved.
  */
 export function sanitizeAppDir(appDir) {
   if (!existsSync(appDir)) throw new Error(`AppDir not found: ${appDir}`);
   const removals = [];
   walk(appDir, (path, stat) => {
     const name = basename(path);
-    if (stat.isDirectory() && name.startsWith('webkit2gtk-')) {
+    if (stat.isDirectory() && isHostStackDirectoryName(name)) {
       removals.push(path);
-    } else if (stat.isSymbolicLink() || stat.isFile()) {
-      if (isRemovedFileName(name)) removals.push(path);
+      return false;
     }
+    if (stat.isSymbolicLink() || stat.isFile()) {
+      if (HOST_STACK_HOOKS.has(name)) {
+        removals.push(path);
+      } else if (
+        (isRemovedFileName(name) || isSharedLibraryName(name)) &&
+        !MODORA_COMPONENT_LIBRARIES.has(name)
+      ) {
+        removals.push(path);
+      }
+    }
+    return undefined;
   });
   // Sort deepest/longest first so removing a directory does not leave paths
   // that were collected inside it.
   removals.sort((a, b) => b.length - a.length);
   for (const path of removals) {
-    if (existsSync(path)) removePath(path);
+    // Remove directly (with force) so dangling symlinks left after removing
+    // their target directory are removed too.
+    removePath(path);
   }
   return removals;
 }
@@ -94,8 +129,11 @@ function ensureExecutable(path, mode = 0o755) {
 }
 
 /**
- * Install the AppRun pre-exec WebKit check hook and warning body, and make
- * sure the AppRun wrapper sources the hook before executing AppRun.wrapped.
+ * Install the AppRun pre-exec WebKit check hook and warning body, then write a
+ * clean AppRun wrapper that sources the hook and executes Modora directly.
+ * The original linuxdeploy AppRun injected AppDir LD_LIBRARY_PATH and GStreamer
+ * paths that made host WebKit helpers load bundled libraries, so it is not
+ * used. The bundled GStreamer/GTK hooks are removed.
  */
 export function installHostWebKitLauncher(appDir, sourceDir = DEFAULT_APPDIR_SOURCE) {
   if (!existsSync(appDir)) throw new Error(`AppDir not found: ${appDir}`);
@@ -106,6 +144,9 @@ export function installHostWebKitLauncher(appDir, sourceDir = DEFAULT_APPDIR_SOU
 
   const hookDir = join(appDir, 'apprun-hooks');
   mkdirSync(hookDir, { recursive: true });
+  for (const hook of HOST_STACK_HOOKS) {
+    removePath(join(hookDir, hook));
+  }
   const installedHook = join(hookDir, HOOK_FILENAME);
   copyFileSync(sourceHook, installedHook);
   ensureExecutable(installedHook);
@@ -114,54 +155,22 @@ export function installHostWebKitLauncher(appDir, sourceDir = DEFAULT_APPDIR_SOU
   mkdirSync(dirname(installedMessage), { recursive: true });
   copyFileSync(sourceMessage, installedMessage);
 
+  const binary = join(appDir, 'usr', 'bin', 'modora');
+  if (!existsSync(binary)) throw new Error(`Missing Modora binary in AppDir: ${binary}`);
+
   const appRun = join(appDir, 'AppRun');
-  if (!existsSync(appRun)) throw new Error(`Missing AppRun in AppDir: ${appRun}`);
-
-  const appRunStat = lstatSync(appRun);
-  const appRunText = appRunStat.isFile() ? readFileSync(appRun, 'utf8') : '';
-  const isScript = appRunStat.isFile() && appRunText.startsWith('#!');
-  const wrapped = join(appDir, 'AppRun.wrapped');
-  const hookLine = 'source "$this_dir"/apprun-hooks/' + HOOK_FILENAME;
-
-  if (isScript && appRunText.includes('AppRun.wrapped') && existsSync(wrapped)) {
-    if (!appRunText.includes(HOOK_FILENAME)) {
-      let text = appRunText;
-      if (!/^\s*this_dir=/m.test(text)) {
-        const lines = text.split('\n');
-        const insertAt = lines[0]?.startsWith('#!') ? 1 : 0;
-        lines.splice(insertAt, 0, '', 'this_dir="$(readlink -f "$(dirname "$0")")"');
-        text = lines.join('\n');
-      }
-      const execIndex = text.search(/^exec\s+.*AppRun\.wrapped.*$/m);
-      if (execIndex === -1) {
-        text = `${text.trimEnd()}\n${hookLine}\n`;
-      } else {
-        text = `${text.slice(0, execIndex)}${hookLine}\n${text.slice(execIndex)}`;
-      }
-      writeFileSync(appRun, text);
-      ensureExecutable(appRun);
-    }
-    return;
-  }
-
-  // Fallback for a static AppRun: wrap it so hooks (including ours) run first.
-  if (!existsSync(wrapped)) {
-    if (!appRunStat.isSymbolicLink() && !appRunStat.isFile()) {
-      throw new Error(`Unexpected AppRun type: ${appRun}`);
-    }
-    renameSync(appRun, wrapped);
-  }
-  const hookEntries = readdirSync(hookDir).filter((entry) => entry.endsWith('.sh')).sort();
   const lines = [
     '#! /usr/bin/env bash',
     'set -e',
     'this_dir="$(readlink -f "$(dirname "$0")")"',
-    ...hookEntries.map((entry) => `source "$this_dir"/apprun-hooks/${entry}`),
-    'exec "$this_dir"/AppRun.wrapped "$@"',
+    'export APPDIR="$this_dir"',
+    `source "$this_dir"/apprun-hooks/${HOOK_FILENAME}`,
+    'exec "$this_dir"/usr/bin/modora "$@"',
     '',
   ];
   writeFileSync(appRun, lines.join('\n'));
   ensureExecutable(appRun);
+  removePath(join(appDir, 'AppRun.wrapped'));
 }
 
 function locateAppImagePlugin() {
@@ -255,7 +264,7 @@ function main() {
     const absolute = resolve(file);
     const result = processAppImage(absolute);
     console.log(
-      `[appimage-host-webkit] processed ${absolute} (removed ${result.removed.length} bundled WebKit paths)`,
+      `[appimage-host-webkit] processed ${absolute} (removed ${result.removed.length} bundled host-stack/WebKit paths)`,
     );
   }
 }

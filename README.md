@@ -297,7 +297,7 @@ modora/
 
 ```bash
 pnpm dev          # Start the frontend development server
-pnpm test         # Run the test suite (node --test)
+pnpm test         # Run the unit suite and AppImage script tests
 pnpm build        # Build the frontend for production
 pnpm preview      # Preview the production build
 pnpm lint         # Type-check the project (svelte-check)

@@ -1,27 +1,33 @@
 #!/usr/bin/env node
 // `pnpm tauri` wrapper. Runs the real Tauri CLI and, after a Linux build that
-// creates an AppImage, strips the bundled WebKitGTK/JSC libraries and helpers
-// so the AppImage uses the host WebKitGTK 4.1. The Tauri updater signature is
-// regenerated afterwards when signing is enabled.
+// creates an AppImage, strips the bundled WebKitGTK/JSC libraries, helpers and
+// host GTK/GLib/libsoup/GStreamer stack so the AppImage uses the host stack.
+// The Tauri updater signature is regenerated afterwards when signing is enabled.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processAppImage } from './appimage-host-webkit.mjs';
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const tauriBin = join(root, 'node_modules', '.bin', 'tauri');
-const args = process.argv.slice(2);
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const DEFAULT_TAURI_BIN = join(ROOT, 'node_modules', '.bin', 'tauri');
+const FLAGS_WITH_VALUE = new Set([
+  '--bundles',
+  '-b',
+  '--profile',
+  '--target',
+  '--config',
+  '--features',
+  '-f',
+]);
 
-const command = args.find((arg) => !arg.startsWith('-'));
-const isBuild = command === 'build' || command === 'bundle';
-
-function argumentValues(flag) {
+function argumentValues(args, flag) {
   const values = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === flag && index + 1 < args.length) {
       values.push(args[index + 1]);
+      index += 1;
     } else if (arg.startsWith(`${flag}=`)) {
       values.push(arg.slice(flag.length + 1));
     }
@@ -29,29 +35,62 @@ function argumentValues(flag) {
   return values;
 }
 
-function hasFlag(flag) {
+function hasFlag(args, flag) {
   return args.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
 }
 
-function bundlesAppImage() {
-  const bundles = argumentValues('--bundles').concat(argumentValues('-b'));
-  if (hasFlag('--no-bundle')) return false;
-  if (bundles.length === 0) return true;
-  return bundles
-    .flatMap((value) => value.split(','))
-    .map((value) => value.trim())
-    .some((value) => value === 'appimage');
+export function findCommand(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') break;
+    if (arg.startsWith('-')) {
+      if (FLAGS_WITH_VALUE.has(arg)) index += 1;
+      continue;
+    }
+    return arg;
+  }
+  return undefined;
 }
 
-function outputDirectories() {
-  const targetRoot = process.env.CARGO_TARGET_DIR
-    ? resolve(process.env.CARGO_TARGET_DIR)
-    : join(root, 'src-tauri', 'target');
+function bundleValues(args) {
+  const values = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--bundles' || arg === '-b') {
+      if (index + 1 < args.length) {
+        values.push(args[index + 1]);
+        index += 1;
+      }
+    } else if (arg.startsWith('--bundles=')) {
+      values.push(arg.slice('--bundles='.length));
+    } else if (arg.startsWith('-b=')) {
+      values.push(arg.slice(3));
+    } else if (arg.startsWith('-b') && !arg.startsWith('--') && arg.length > 2) {
+      values.push(arg.slice(2));
+    }
+  }
+  return values
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+export function bundlesAppImage(args) {
+  if (hasFlag(args, '--no-bundle')) return false;
+  const bundles = bundleValues(args);
+  if (bundles.length === 0) return true;
+  return bundles.some((value) => value === 'appimage');
+}
+
+export function outputDirectories(args, env = process.env) {
+  const targetRoot = env.CARGO_TARGET_DIR
+    ? resolve(env.CARGO_TARGET_DIR)
+    : join(ROOT, 'src-tauri', 'target');
   const profiles = [];
-  if (hasFlag('--debug')) profiles.push('debug');
-  profiles.push(...argumentValues('--profile'));
+  if (hasFlag(args, '--debug')) profiles.push('debug');
+  profiles.push(...argumentValues(args, '--profile'));
   if (profiles.length === 0) profiles.push('release');
-  const targets = argumentValues('--target');
+  const targets = argumentValues(args, '--target');
   const bases = targets.length
     ? targets.map((triple) => join(targetRoot, triple))
     : [targetRoot];
@@ -60,82 +99,136 @@ function outputDirectories() {
   );
 }
 
-function findAppImages() {
-  const found = [];
-  for (const dir of outputDirectories()) {
+function scanAppImages(directories) {
+  const found = new Map();
+  for (const dir of directories) {
     if (!existsSync(dir)) continue;
     for (const entry of readdirSync(dir)) {
       if (!entry.endsWith('.AppImage')) continue;
       const path = join(dir, entry);
-      if (statSync(path).isFile()) found.push(path);
+      const stat = statSync(path);
+      if (!stat.isFile()) continue;
+      found.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino });
     }
   }
-  return [...new Set(found)];
+  return found;
+}
+
+export function selectProducedAppImages(before, directories) {
+  const after = scanAppImages(directories);
+  const produced = [];
+  for (const [path, stat] of after) {
+    const previous = before.get(path);
+    if (
+      !previous ||
+      previous.mtimeMs !== stat.mtimeMs ||
+      previous.size !== stat.size ||
+      previous.ino !== stat.ino
+    ) {
+      produced.push(path);
+    }
+  }
+  return produced.sort();
 }
 
 function configVersion() {
   try {
-    const config = JSON.parse(readFileSync(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+    const config = JSON.parse(readFileSync(join(ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'));
     return typeof config.version === 'string' ? config.version : null;
   } catch {
     return null;
   }
 }
 
-function runCli(cliArgs, env) {
-  return spawnSync(tauriBin, cliArgs, {
-    cwd: process.cwd(),
-    env,
-    stdio: 'inherit',
-  });
-}
+export function runTauriWrapper(argv, runtime = {}) {
+  const {
+    tauriBin = DEFAULT_TAURI_BIN,
+    env: baseEnv = process.env,
+    cwd = process.cwd(),
+    runCli = (cliArgs, env) =>
+      spawnSync(tauriBin, cliArgs, {
+        cwd,
+        env,
+        stdio: 'inherit',
+      }),
+    processAppImage: processAppImageFn = processAppImage,
+    configVersionFn = configVersion,
+    platform = process.platform,
+    log = console.log,
+    errorLog = console.error,
+    onSignal = (signal) => process.kill(process.pid, signal),
+  } = runtime;
 
-const env = { ...process.env };
-if (process.platform === 'linux' && isBuild) {
-  const excluded = [
-    'libwebkit2gtk-*',
-    'libjavascriptcoregtk-*',
-    'libwebkit2gtkinjectedbundle.so',
-  ];
-  env.LINUXDEPLOY_EXCLUDED_LIBRARIES = [env.LINUXDEPLOY_EXCLUDED_LIBRARIES, ...excluded]
-    .filter(Boolean)
-    .join(';');
-}
+  const command = findCommand(argv);
+  const isBuild = command === 'build' || command === 'bundle';
+  const env = { ...baseEnv };
+  if (platform === 'linux' && isBuild) {
+    const excluded = [
+      'libwebkit2gtk-*',
+      'libjavascriptcoregtk-*',
+      'libwebkit2gtkinjectedbundle.so',
+    ];
+    env.LINUXDEPLOY_EXCLUDED_LIBRARIES = [
+      env.LINUXDEPLOY_EXCLUDED_LIBRARIES,
+      ...excluded,
+    ]
+      .filter(Boolean)
+      .join(';');
+  }
 
-const result = runCli(args, env);
-if (result.error) {
-  console.error(`[tauri-wrapper] failed to start Tauri CLI: ${result.error.message}`);
-  process.exit(1);
-}
-if (result.signal) {
-  process.kill(process.pid, result.signal);
-}
-if (result.status !== 0) process.exit(result.status ?? 1);
+  const shouldPostProcess = platform === 'linux' && isBuild && bundlesAppImage(argv);
+  const outputDirectoriesForBuild = shouldPostProcess
+    ? outputDirectories(argv, env)
+    : [];
+  const before = shouldPostProcess
+    ? scanAppImages(outputDirectoriesForBuild)
+    : new Map();
 
-if (process.platform === 'linux' && isBuild && bundlesAppImage()) {
-  const appImages = findAppImages();
-  for (const appImage of appImages) {
+  const result = runCli(argv, env);
+  if (result.error) {
+    errorLog(`[tauri-wrapper] failed to start Tauri CLI: ${result.error.message}`);
+    return 1;
+  }
+  if (result.signal) {
+    onSignal(result.signal);
+    return 1;
+  }
+  if (result.status !== 0) return result.status ?? 1;
+  if (!shouldPostProcess) return 0;
+
+  const produced = selectProducedAppImages(before, outputDirectoriesForBuild);
+  for (const appImage of produced) {
     try {
-      const postprocessed = processAppImage(appImage);
-      console.log(
-        `[tauri-wrapper] AppImage host WebKit postprocess: ${appImage} (removed ${postprocessed.removed.length} bundled WebKit paths)`,
+      const postprocessed = processAppImageFn(appImage);
+      log(
+        `[tauri-wrapper] AppImage host WebKit postprocess: ${appImage} (removed ${postprocessed.removed.length} bundled paths)`,
       );
     } catch (error) {
-      console.error(`[tauri-wrapper] AppImage postprocess failed: ${error.message}`);
-      process.exit(1);
+      errorLog(`[tauri-wrapper] AppImage postprocess failed: ${error.message}`);
+      return 1;
     }
     const signature = `${appImage}.sig`;
     if (existsSync(signature)) {
-      const version = configVersion();
+      const version = configVersionFn();
       const signArgs = ['signer', 'sign'];
       if (version) signArgs.push('--app-version', version);
       signArgs.push(appImage);
-      const signed = runCli(signArgs, process.env);
+      const signed = runCli(signArgs, baseEnv);
       if (signed.error || signed.status !== 0) {
         const reason = signed.error ? signed.error.message : `status ${signed.status}`;
-        console.error(`[tauri-wrapper] failed to re-sign ${appImage}: ${reason}`);
-        process.exit(1);
+        errorLog(`[tauri-wrapper] failed to re-sign ${appImage}: ${reason}`);
+        return 1;
       }
     }
   }
+  return 0;
+}
+
+function main() {
+  const code = runTauriWrapper(process.argv.slice(2));
+  if (code !== 0) process.exit(code);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
 }

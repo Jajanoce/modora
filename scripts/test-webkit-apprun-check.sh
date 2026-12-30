@@ -6,7 +6,7 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 HOOK="$ROOT/src-tauri/appimage/apprun-hooks/00-modora-webkit-check.sh"
 MODULE="$ROOT/src-tauri/appimage/webkit-requirement-message.txt"
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/modora-webkit-hook-test.XXXXXX")
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/modora-apprun-check-test.XXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
 
 fail() {
@@ -16,6 +16,7 @@ fail() {
 
 [ -f "$HOOK" ] || fail "missing AppRun hook: $HOOK"
 [ -f "$MODULE" ] || fail "missing warning body: $MODULE"
+command -v cc >/dev/null 2>&1 || fail "cc is required to build fake libraries for hook tests"
 
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/zenity" <<'SH'
@@ -96,5 +97,115 @@ if this_dir="$TMP/appdir" \
 	fail "unloadable WebKit should fail the AppRun check"
 fi
 grep -qi 'missing\|failed to load' "$TMP/zenity.log" || fail "load failure did not show the pre-window message"
+
+# Helpers: compile small fake libraries for real `ldd -r` failure classes.
+cat > "$TMP/empty.c" <<'C'
+int modora_fake_symbol(void) { return 1; }
+C
+cat > "$TMP/main.c" <<'C'
+int main(void) { return 0; }
+C
+
+# Undefined symbol in the main binary's dependency chain.
+mkdir -p "$TMP/undef-lib" "$TMP/undef-app/usr/bin"
+cat > "$TMP/undef.c" <<'C'
+extern int gst_debug_log_id(void);
+int call_missing(void) { return gst_debug_log_id(); }
+C
+cc -shared -fPIC -o "$TMP/undef-lib/libbadundefined.so.1" "$TMP/undef.c"
+cc -o "$TMP/undef-app/usr/bin/modora" "$TMP/main.c" \
+	-L"$TMP/undef-lib" -Wl,--no-as-needed -l:libbadundefined.so.1 \
+	-Wl,--allow-shlib-undefined -Wl,-rpath,"$TMP/undef-lib"
+: > "$TMP/zenity.log"
+if this_dir="$TMP/undef-app" \
+	ZENITY_LOG="$TMP/zenity.log" \
+	PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE -u LD_LIBRARY_PATH \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "undefined symbol in main binary should fail the AppRun check"
+fi
+grep -q 'gst_debug_log_id' "$TMP/zenity.log" || fail "undefined-symbol dialog does not name the symbol"
+grep -q 'gst_debug_log_id' "$TMP/stderr" || fail "undefined-symbol stderr does not name the symbol"
+grep -qi 'unresolved symbol\|undefined symbol' "$TMP/zenity.log" || fail "dialog does not identify the symbol failure"
+grep -qi 'libbadundefined\.so\.1' "$TMP/zenity.log" || fail "dialog does not name the library with the unresolved symbol"
+if grep -qi 'WebKitGTK 4\.1' "$TMP/zenity.log"; then
+	fail "undefined symbol must not be reported as missing WebKitGTK"
+fi
+
+# Symbol-version mismatch (binary linked against FOO_2.0, runtime FOO_1.0).
+mkdir -p "$TMP/ver-v2" "$TMP/ver-v1" "$TMP/ver-app/usr/bin"
+cat > "$TMP/foo.c" <<'C'
+int foo(void) { return 42; }
+C
+printf 'FOO_2.0 { global: foo; local: *; };\n' > "$TMP/v2.map"
+printf 'FOO_1.0 { global: foo; local: *; };\n' > "$TMP/v1.map"
+cc -shared -fPIC -Wl,--version-script="$TMP/v2.map" -Wl,-soname,libfoo.so.1 -o "$TMP/ver-v2/libfoo.so.1" "$TMP/foo.c"
+ln -s libfoo.so.1 "$TMP/ver-v2/libfoo.so"
+cc -shared -fPIC -Wl,--version-script="$TMP/v1.map" -Wl,-soname,libfoo.so.1 -o "$TMP/ver-v1/libfoo.so.1" "$TMP/foo.c"
+cat > "$TMP/ver-main.c" <<'C'
+extern int foo(void);
+int main(void) { return foo(); }
+C
+cc -o "$TMP/ver-app/usr/bin/modora" "$TMP/ver-main.c" \
+	-L"$TMP/ver-v2" -Wl,--no-as-needed -lfoo -Wl,-rpath,"$TMP/ver-v1"
+: > "$TMP/zenity.log"
+if this_dir="$TMP/ver-app" \
+	ZENITY_LOG="$TMP/zenity.log" \
+	PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE -u LD_LIBRARY_PATH \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "symbol-version mismatch should fail the AppRun check"
+fi
+grep -q 'FOO_2\.0' "$TMP/zenity.log" || fail "version-mismatch dialog does not name the missing version"
+grep -q 'FOO_2\.0' "$TMP/stderr" || fail "version-mismatch stderr does not name the missing version"
+grep -q 'libfoo\.so\.1' "$TMP/zenity.log" || fail "version-mismatch dialog does not name the library"
+grep -qi 'version\|incompatible' "$TMP/zenity.log" || fail "dialog does not explain the version failure"
+if grep -qi 'WebKitGTK 4\.1' "$TMP/zenity.log"; then
+	fail "symbol-version mismatch must not be reported as missing WebKitGTK"
+fi
+
+# Non-WebKit library missing must be reported distinctly and name the library, not WebKit.
+mkdir -p "$TMP/gone-lib" "$TMP/gone-app/usr/bin"
+cc -shared -fPIC -o "$TMP/gone-lib/libgone.so.1" "$TMP/empty.c"
+cc -o "$TMP/gone-app/usr/bin/modora" "$TMP/main.c" \
+	-L"$TMP/gone-lib" -Wl,--no-as-needed -l:libgone.so.1 -Wl,-rpath,"$TMP/gone-lib"
+mv "$TMP/gone-lib/libgone.so.1" "$TMP/gone-lib/libgone.so.1.hidden"
+: > "$TMP/zenity.log"
+if this_dir="$TMP/gone-app" \
+	ZENITY_LOG="$TMP/zenity.log" \
+	PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE -u LD_LIBRARY_PATH \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "missing non-WebKit library should fail the AppRun check"
+fi
+grep -q 'libgone\.so\.1' "$TMP/zenity.log" || fail "missing dependency dialog does not name the missing library"
+grep -q 'libgone\.so\.1' "$TMP/stderr" || fail "missing dependency stderr does not name the missing library"
+if grep -qi 'webkit' "$TMP/zenity.log" || grep -qi 'webkit' "$TMP/stderr"; then
+	fail "missing non-WebKit library must not blame WebKit"
+fi
+
+# The host WebKit helper processes are checked too (same environment as launch).
+mkdir -p "$TMP/helper-wk/webkit2gtk-4.1" "$TMP/helper-app/usr/bin"
+cp /bin/true "$TMP/helper-app/usr/bin/modora"
+cc -shared -fPIC -o "$TMP/helper-wk/libwebkit2gtk-4.1.so.0" "$TMP/empty.c"
+cc -o "$TMP/helper-wk/webkit2gtk-4.1/WebKitWebProcess" "$TMP/main.c" \
+	-L"$TMP/undef-lib" -Wl,--no-as-needed -l:libbadundefined.so.1 \
+	-Wl,--allow-shlib-undefined -Wl,-rpath,"$TMP/undef-lib"
+cp /bin/true "$TMP/helper-wk/webkit2gtk-4.1/WebKitNetworkProcess"
+: > "$TMP/zenity.log"
+if this_dir="$TMP/helper-app" \
+	ZENITY_LOG="$TMP/zenity.log" \
+	LD_LIBRARY_PATH="$TMP/helper-wk" \
+	PATH="$TMP/bin:$PATH" \
+	env -u MODORA_WEBKIT_VERSION_OVERRIDE \
+	bash -c 'source "$1"' _ "$HOOK" >"$TMP/stdout" 2>"$TMP/stderr"; then
+	fail "undefined symbol in host WebKit helper should fail the AppRun check"
+fi
+grep -q 'gst_debug_log_id' "$TMP/zenity.log" || fail "helper failure dialog does not name the symbol"
+grep -q 'gst_debug_log_id' "$TMP/stderr" || fail "helper failure stderr does not name the symbol"
+grep -q 'WebKitWebProcess' "$TMP/zenity.log" || fail "helper failure dialog does not name the helper"
+if grep -qi 'WebKitGTK 4\.1.*missing' "$TMP/zenity.log"; then
+	fail "helper symbol failure must not be reported as missing WebKitGTK"
+fi
 
 printf 'PASS: AppRun WebKit check tests\n'

@@ -213,21 +213,54 @@ fn write_last_notice_pair(pair: &str) -> std::io::Result<()> {
     std::fs::write(path, pair)
 }
 
+const DIALOG_EXIT_PROBE_BOUND: std::time::Duration = std::time::Duration::from_millis(200);
+const DIALOG_EXIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
 fn try_spawn_dialog(program: &str, args: &[&str]) -> bool {
-    match std::process::Command::new(program).args(args).spawn() {
-        Ok(mut child) => {
-            // Wait on a background thread so the dialog does not block startup
-            // and the child is reaped if the app keeps running.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            true
-        }
+    let mut child = match std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 eprintln!("[webkit_env] WARN dialogFailed program={program} error={error}");
             }
-            false
+            return false;
+        }
+    };
+    // Give the helper a short bounded probe so a non-zero exit (for example
+    // zenity failing on a headless/minimal session) falls through to the next
+    // helper, while a still-open dialog never blocks startup.
+    let deadline = std::time::Instant::now() + DIALOG_EXIT_PROBE_BOUND;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    eprintln!("[webkit_env] INFO dialogExit program={program} status={status:?}");
+                }
+                return status.success();
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    return true;
+                }
+                std::thread::sleep(DIALOG_EXIT_POLL_INTERVAL);
+            }
+            Err(error) => {
+                eprintln!("[webkit_env] WARN dialogWaitFailed program={program} error={error}");
+                let _ = child.kill();
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return true;
+            }
         }
     }
 }
@@ -502,5 +535,149 @@ mod tests {
         );
         assert_eq!(parse_webkit_version_override("missing"), None);
         assert_eq!(parse_webkit_version_override("bogus"), None);
+    }
+
+    #[cfg(unix)]
+    fn exact_test_filter(name: &str) -> String {
+        let module = module_path!();
+        let prefix = format!("{}::", env!("CARGO_CRATE_NAME"));
+        let module = module.strip_prefix(&prefix).unwrap_or(module);
+        format!("{module}::{name}")
+    }
+
+    #[cfg(unix)]
+    fn write_dialog_script(path: &std::path::Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::write(path, body).expect("write fake dialog program");
+        let mut permissions = std::fs::metadata(path)
+            .expect("stat fake dialog program")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).expect("chmod fake dialog program");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notice_falls_back_to_kdialog_when_zenity_exits_nonzero() {
+        const CHILD_MARKER: &str = "MODORA_WEBKIT_NOTICE_FALLBACK_CHILD";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            show_native_notice("test fallback notice");
+            return;
+        }
+
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("create fake bin dir");
+        write_dialog_script(&bin.join("zenity"), "#!/bin/sh\nexit 1\n");
+        write_dialog_script(
+            &bin.join("kdialog"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MODORA_DIALOG_MARKER\"\nexit 0\n",
+        );
+        write_dialog_script(
+            &bin.join("notify-send"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MODORA_NOTIFY_MARKER\"\nexit 0\n",
+        );
+        let dialog_marker = temp.path().join("dialog.log");
+        let notify_marker = temp.path().join("notify.log");
+        let output = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+            .arg("--exact")
+            .arg(exact_test_filter("notice_falls_back_to_kdialog_when_zenity_exits_nonzero"))
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env("PATH", &bin)
+            .env("MODORA_DIALOG_MARKER", &dialog_marker)
+            .env("MODORA_NOTIFY_MARKER", &notify_marker)
+            .output()
+            .expect("spawn child test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child did not run exactly one test:\nstdout={stdout}\nstderr={stderr}"
+        );
+        let dialog = std::fs::read_to_string(&dialog_marker)
+            .expect("kdialog fallback was not invoked after zenity exited non-zero");
+        assert!(
+            dialog.contains("test fallback notice"),
+            "kdialog did not receive the notice: {dialog}"
+        );
+        let notify = std::fs::read_to_string(&notify_marker).unwrap_or_default();
+        assert!(
+            notify.is_empty(),
+            "notify-send must not run when kdialog succeeds: {notify}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notice_probe_is_bounded_and_does_not_wait_for_a_hanging_dialog() {
+        const CHILD_MARKER: &str = "MODORA_WEBKIT_NOTICE_BOUNDED_CHILD";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let started = std::time::Instant::now();
+            show_native_notice("test bounded notice");
+            println!("NOTICE_ELAPSED_MS={}", started.elapsed().as_millis());
+            return;
+        }
+
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("create fake bin dir");
+        write_dialog_script(&bin.join("zenity"), "#!/bin/sh\n/bin/sleep 1\n");
+        write_dialog_script(
+            &bin.join("kdialog"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MODORA_DIALOG_MARKER\"\nexit 0\n",
+        );
+        let dialog_marker = temp.path().join("dialog.log");
+        let started = std::time::Instant::now();
+        let output = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+            .arg("--exact")
+            .arg(exact_test_filter(
+                "notice_probe_is_bounded_and_does_not_wait_for_a_hanging_dialog",
+            ))
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env("PATH", &bin)
+            .env("MODORA_DIALOG_MARKER", &dialog_marker)
+            .output()
+            .expect("spawn child test");
+        let elapsed = started.elapsed();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child did not run exactly one test:\nstdout={stdout}\nstderr={stderr}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(900),
+            "notice blocked startup for {elapsed:?}"
+        );
+        let probe_ms = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("NOTICE_ELAPSED_MS="))
+            .and_then(|value| value.trim().parse::<u128>().ok())
+            .expect("child did not report notice probe duration");
+        assert!(
+            probe_ms >= 100,
+            "notice probe did not wait for a quick non-zero exit (elapsed {probe_ms} ms)"
+        );
+        assert!(
+            probe_ms < 800,
+            "notice probe exceeded its short bound (elapsed {probe_ms} ms)"
+        );
+        assert!(
+            !dialog_marker.exists(),
+            "a still-open zenity dialog must be treated as shown without falling through"
+        );
     }
 }

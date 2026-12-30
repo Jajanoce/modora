@@ -25,7 +25,7 @@
 		"lint": "paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check": "paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "paraglide-js compile --project ./project.inlang --outdir ./src/lib/paraglide && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
-		"test": "node --test --experimental-strip-types \"src/**/*.test.ts\"",
+		"test": "node --test --experimental-strip-types \"src/**/*.test.ts\" && node --test scripts/appimage-host-webkit.test.mjs scripts/tauri-wrapper.test.mjs && bash scripts/test-webkit-apprun-check.sh",
 		"test:browser": "playwright test",
 		"smoke:linux": "bash tools/linux-smoke/run.sh",
 		"tauri": "node scripts/tauri.mjs"

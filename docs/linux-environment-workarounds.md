@@ -180,29 +180,59 @@ Settings and Overlay webviews.
 This never changes the global Hyprland configuration, overlay opacity (T12) or
 `no_blur` (T11).
 
-## Host WebKitGTK and version notice (T2a)
+## Host WebKitGTK, host dependency stack and version notice (T2a/S1f)
 
-Modora is Linux-only, and its AppImage now uses the host's WebKitGTK 4.1 instead
-of bundling WebKit 2.50.4. `scripts/tauri.mjs` runs the real Tauri CLI (also from
-`tauri-action` through `pnpm tauri build`) and, after a Linux AppImage build,
-runs `scripts/appimage-host-webkit.mjs`. That post-process extracts the AppImage,
-removes every bundled `libwebkit*`/`libjavascriptcoregtk*` library and
-`webkit2gtk-*` helper directory, installs the `AppRun` hook at
+Modora is Linux-only, and its AppImage uses the host's WebKitGTK 4.1 and the
+host's GTK 3, GLib, libsoup, GStreamer and every other dependency WebKit loads
+instead of bundling them. `bundle.linux.appimage.bundleMediaFramework` is
+`false`, so Tauri does not bundle the media framework. `scripts/tauri.mjs` runs
+the real Tauri CLI (also from `tauri-action` through `pnpm tauri build`) and,
+after a Linux AppImage build, runs `scripts/appimage-host-webkit.mjs`. That
+post-process extracts the AppImage, removes every bundled
+`libwebkit*`/`libjavascriptcoregtk*` library and `webkit2gtk-*` helper, removes
+every other bundled shared library and the host stack's GStreamer/GTK plugin
+and module directories, and removes the linuxdeploy GTK/GStreamer AppRun hooks.
+It keeps Modora's own components (notably
+`usr/lib/Modora/libgstmodoraa2dp.so`), installs the `AppRun` hook at
 `apprun-hooks/00-modora-webkit-check.sh` plus its warning text, and repacks the
-AppImage. Tauri's `LINUXDEPLOY_EXCLUDED_LIBRARIES` is also set for the build so
-linuxdeploy does not copy WebKit in the first place. The `AppRun` wrapper sources
-the hook before `AppRun.wrapped`; `LD_LIBRARY_PATH`, `WEBKIT_EXEC_PATH`, the GTK
-hook and GStreamer paths are not pointed at any bundled WebKit, so the main
-binary and `WebKitWebProcess`/`WebKitNetworkProcess`/`WebKitGPUProcess` all load
-`system` `/usr/lib/libwebkit2gtk-4.1.so.0` and `/usr/lib/webkit2gtk-4.1/` helpers.
+AppImage. Tauri's `LINUXDEPLOY_EXCLUDED_LIBRARIES` still excludes WebKit during
+linking/bundling. The generated `AppRun` sources the hook and executes
+`usr/bin/modora` directly; it does not inject AppDir `LD_LIBRARY_PATH`,
+`GST_PLUGIN_SYSTEM_PATH*`, GTK data paths or schema paths. The main binary and
+`WebKitWebProcess`/`WebKitNetworkProcess`/`WebKitGPUProcess` therefore load the
+system `/usr/lib` (or distro multiarch) WebKit/GTK/GLib/libsoup/GStreamer
+libraries. Host GStreamer uses its own system plugins. `linux_a2dp.rs` still
+prepends the AppImage's `usr/lib/Modora` plugin directory to
+`GST_PLUGIN_PATH_1_0` when the verified Bluetooth A2DP gate matches, so the
+Modora tracer loads into host GStreamer. `gst_env.rs` still points the AppImage
+at an app-specific registry cache under
+`$XDG_CACHE_HOME/com.modora.app/gstreamer-1.0/` and warms it in the background;
+with the host stack there is no bundled scanner or bundled plugin set to repair.
 
-### Missing or unloadable WebKit
+`scripts/tauri.mjs` post-processes and re-signs only the AppImage produced by
+the current build (it snapshots the output directories before running the CLI),
+so stale AppImages from earlier builds are ignored. It accepts
+`--bundles appimage`, `--bundles=appimage`, `-b appimage`, `-b=appimage` and
+`-bappimage`; `--no-bundle` still disables bundling.
 
-The main binary dynamically links `libwebkit2gtk-4.1.so.0`, so the pre-exec
-`AppRun` hook checks whether the host library is available before the loader
-runs. If it is missing or fails to load, the hook shows a native message using
-`zenity`, falling back to `kdialog`, `notify-send`, and stderr, then stops because
-the binary cannot start. It does not present 2.52.0 as a threshold.
+### Missing or unloadable libraries (pre-window check)
+
+The pre-exec `AppRun` hook checks the main binary and the host WebKit helpers
+(`WebKitWebProcess`, `WebKitNetworkProcess` and, when present,
+`WebKitGPUProcess` under the `webkit2gtk-4.1` directory next to the resolved
+`libwebkit2gtk-4.1.so.0`) with `LC_ALL=C ldd -r` using the same environment as
+the real launch. It detects a missing library (`=> not found` or a loader
+`error while loading shared libraries`), a symbol-version mismatch
+(`version ... not found`) and an unresolved/undefined symbol
+(`undefined symbol: ...`). If WebKitGTK itself is missing or unloadable, the
+user gets the pre-window WebKitGTK 4.1 message. If another library is missing,
+a distinct message names that library and does not blame WebKit.
+Symbol-version and undefined-symbol failures name the actual library/version or
+symbol (and helper) in the dialog and in stderr. Dialogs use `zenity`, falling
+back to `kdialog`, `notify-send`, and stderr, then the hook aborts before exec,
+so a loader failure never lets the app die silently before a window. It does not
+present 2.52.0 as a threshold. `MODORA_WEBKIT_VERSION_OVERRIDE` (`missing` or
+`X.Y.Z`) remains the diagnostic override used by tests.
 
 ### Version-mismatch notice
 
@@ -212,9 +242,12 @@ the installed host WebKitGTK 4.1 version (runtime
 version `REFERENCE_WEBKIT_VERSION` (currently **2.54.4** for this release). If
 they differ in either direction (host newer or host older), Modora shows a
 non-blocking informational notice stating both versions and which direction
-differs. Equal versions show no notice. The notice is spawned asynchronously
-(`zenity --info`, then `kdialog`, then `notify-send`, plus stderr) and startup
-continues even if no dialog helper is available.
+differs. Equal versions show no notice. Each dialog helper is spawned
+asynchronously with a short (200 ms) exit probe: a quick non-zero exit (for
+example `zenity` failing on a minimal/headless session) falls through to
+`kdialog`, then `notify-send`, plus stderr; a still-open dialog is treated as
+shown and reaped on a background thread. Startup is never blocked even if no
+dialog helper is available.
 
 - **Reference version:** `REFERENCE_WEBKIT_VERSION` is a checked-in constant in
   `src-tauri/src/webkit_env.rs`. Update it explicitly for each release only after
@@ -238,7 +271,29 @@ continues even if no dialog helper is available.
   2.50.4 retained the previous overlay frame and 2.54.4 did not, with
   intermediate versions untested.
 - **Tests:** Rust unit tests in `src-tauri/src/webkit_env.rs` cover equal, host
-  newer, host older, missing message, and both frequency modes;
-  `scripts/test-webkit-apprun-check.sh` covers the pre-exec missing message and
-  dialog fallbacks; `scripts/appimage-host-webkit.test.mjs` covers AppDir
-  sanitization and the AppRun hook wiring.
+  newer, host older, missing message, both frequency modes, the zenity
+  non-zero fallback and the bounded dialog probe.
+  `scripts/test-webkit-apprun-check.sh` covers the pre-exec missing WebKit
+  message, dialog fallbacks, non-WebKit missing library (distinct message),
+  undefined-symbol and symbol-version failures on the main binary and on a host
+  WebKit helper. `scripts/appimage-host-webkit.test.mjs` covers AppDir
+  host-stack/WebKit sanitization, A2DP plugin retention and clean AppRun wiring.
+  `scripts/tauri-wrapper.test.mjs` covers `-bappimage`/`--bundles=appimage`,
+  only-new AppImage processing/re-signing and stale AppImage skipping.
+  `pnpm test` runs the node unit suite plus all three script test files.
+
+### Container build equivalent to release.yml
+
+`scripts/build-appimage-ci-container.sh` builds the AppImage in an `ubuntu:22.04`
+container equivalent to `.github/workflows/release.yml` without publishing,
+signing or pushing anything. It prefers rootless podman and falls back to
+docker; the script exits with an explicit error before creating caches if neither
+engine is available. It uses the workflow's apt package list (plus base tools),
+Node 22, pnpm 10.28.2 (from `packageManager`), Rust stable, runs
+`tools/linux-a2dp/run-selftest.sh`, `pnpm install --frozen-lockfile` and
+`pnpm tauri build --bundles appimage --no-sign` through the wrapper. Container
+caches and output live under `.build-cache/target/alpha4-ci-container/`
+(`target/`, `cargo-home/`, `rustup/`, `pnpm-store/`, `npm-cache/`, XDG dirs);
+the AppImage is emitted under
+`.build-cache/target/alpha4-ci-container/target/release/bundle/appimage/`.
+`release.yml` is unchanged.
