@@ -218,7 +218,6 @@ test('Part5 T1 overlay already keeps its single Modora bubble centered near the 
 		await settledBoxes(page);
 		const stage = (await page.locator('.scene-container').boundingBox())!;
 		const bubble = (await page.locator('.speech-bubble-container.docked').boundingBox())!;
-		const tail = (await page.locator('.bubble-tail-down').boundingBox())!;
 		const dock = (await page.locator('.chat-controls').boundingBox())!;
 		const center = bubble.x + bubble.width / 2;
 		const stageCenter = stage.x + stage.width / 2;
@@ -230,10 +229,9 @@ test('Part5 T1 overlay already keeps its single Modora bubble centered near the 
 		expectInsideViewport(bubble, width, height);
 		expect(Math.abs(bubble.y + bubble.height - (height - 112))).toBeLessThanOrEqual(1);
 		expect(bubble.y + bubble.height).toBeLessThanOrEqual(dock.y - 8);
-		expect(tail.y + tail.height).toBeLessThanOrEqual(dock.y);
 		expectInsideViewport(dock, width, height);
 		expect(Math.abs(dock.y + dock.height - (height - 18))).toBeLessThanOrEqual(1);
-		await expect(page.locator('.overlay-container .bubble-tail-down')).toHaveCount(1);
+		await expect(page.locator('.overlay-container .bubble-tail, .overlay-container .bubble-tail-down')).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Open chat', exact: true })).toBeVisible();
 	}
 });

@@ -764,11 +764,10 @@
 	/* V3.2 paper card inside the overlay anchor; shared component keeps its markup. */
 	:global(html:has(.overlay-app) .overlay-container .overlay-camera-anchor .camera-panel) { width: 100%; max-height: none; overflow: visible; border: 1px solid var(--edge); border-radius: 0; background: var(--l2); box-shadow: var(--sh-card); backdrop-filter: none; -webkit-backdrop-filter: none; }
 
-	/* V3.2 docked speech bubble: centered above the dock with a square tail. */
+	/* V3.2 docked speech bubble: centered above the dock, no underside tail. */
 	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked) { bottom: 112px; max-width: min(340px, 86vw); }
 	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble) { padding: 10px 14px; background: var(--l2); border: 1px solid var(--edge); border-radius: 0; box-shadow: var(--sh-card); font-size: 13px; line-height: 1.5; color: var(--ink); text-align: center; }
 	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .speech-bubble-content) { padding: 0; max-height: 150px; }
-	:global(html:has(.overlay-app) .overlay-container .speech-bubble-container.docked .bubble-tail-down) { left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border: 0; border-right: 1px solid var(--edge); border-bottom: 1px solid var(--edge); transform: translateX(-50%) rotate(45deg); }
 
 	@keyframes slideUp {
 		from {

@@ -110,7 +110,6 @@
 				</div>
 			{/key}
 		{/if}
-		<div class="bubble-tail" class:bubble-tail-down={docked}></div>
 	</div>
 {/snippet}
 
@@ -173,7 +172,6 @@
 	.z-chat-bubble { max-height: none; padding: 0; }
 	.z-chat-bubble .speech-bubble-content { padding: 10px 20px 10px 14px; }
 	.z-chat-bubble .message { font: inherit; color: inherit; }
-	.z-chat-bubble .bubble-tail { display: none; }
 
 	@media (prefers-reduced-motion: reduce) {
 		.speech-bubble-container:not(.docked), .z-chat-bubble { transition: none; }
@@ -191,19 +189,7 @@
 		margin: 4px 0;
 	}
 
-	.bubble-tail {
-		position: absolute;
-		left: -8px;
-		top: 50%;
-		transform: translateY(-50%);
-		width: 0;
-		height: 0;
-		border-top: 8px solid transparent;
-		border-bottom: 8px solid transparent;
-		border-right: 10px solid var(--bg-secondary);
-	}
-
-	/* Docked dialog: centered above the overlay's bottom controls, tail down */
+	/* Docked dialog: centered above the overlay's bottom controls */
 	.speech-bubble-container.docked {
 		left: 50%;
 		right: auto;
@@ -222,17 +208,6 @@
 
 	.docked .speech-bubble-content {
 		max-height: 150px;
-	}
-
-	.bubble-tail-down {
-		left: 50%;
-		top: auto;
-		bottom: -8px;
-		transform: translateX(-50%);
-		border-top: 10px solid var(--bg-secondary);
-		border-left: 8px solid transparent;
-		border-right: 8px solid transparent;
-		border-bottom: none;
 	}
 
 	.message {

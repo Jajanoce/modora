@@ -25,7 +25,7 @@ const THEMES = {
 const ONE_PX = ['1px', '1px', '1px', '1px'] as const;
 const UNIT2_GEOMETRY = {
 	quickClose: [785, 462, 34, 34], quickInput: [459, 675, 320, 34], meBubble: [701, 534, 113, 42],
-	replyBubble: [524, 647, 232, 42], replyTail: [632, 680, 17, 17],
+	replyBubble: [524, 647, 232, 42],
 	statsClose: [837, 185, 34, 34], statsCell: [663, 319, 18, 10], cameraClose: [1177, 26, 34, 34]
 };
 const SIGNAL = 'rgb(255, 90, 31)';
@@ -77,20 +77,6 @@ async function readSurface(page: Page, selector: string) {
 			boxShadow: css.boxShadow, radius: css.borderTopLeftRadius, color: css.color, backgroundColor: css.backgroundColor
 		};
 	}, selector);
-}
-
-async function readTail(page: Page) {
-	return page.evaluate(() => {
-		const el = document.querySelector('.speech-bubble-container.docked .bubble-tail-down');
-		if (!el) return null;
-		const css = getComputedStyle(el);
-		const r = el.getBoundingClientRect();
-		return {
-			box: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
-			rightWidth: css.borderRightWidth, rightColor: css.borderRightColor,
-			bottomWidth: css.borderBottomWidth, bottomColor: css.borderBottomColor, backgroundColor: css.backgroundColor
-		};
-	});
 }
 
 async function readRangeInput(page: Page) {
@@ -518,12 +504,11 @@ for (const mode of ['day', 'night'] as const) {
 		});
 		const bubble = page.locator('.speech-bubble-container.docked');
 		await expect(bubble.locator('.message')).toHaveText('Respuesta acoplada de auditoría.');
-		const reply = { bubble: await readSurface(page, '.speech-bubble-container.docked .speech-bubble'), tail: await readTail(page) };
+		const reply = { bubble: await readSurface(page, '.speech-bubble-container.docked .speech-bubble') };
 		matches('reply.bubble', reply.bubble, { widths: ONE_PX, colors: four(theme.edge), boxShadow: theme.cardShadow, radius: '0px', color: theme.ink }, failures);
-		matches('reply.tail', reply.tail, { rightWidth: '1px', rightColor: theme.edge, bottomWidth: '1px', bottomColor: theme.edge }, failures);
+		await expect(page.locator('.speech-bubble-container.docked .bubble-tail, .speech-bubble-container.docked .bubble-tail-down')).toHaveCount(0);
 		await shoot(page, `overlay-unit2-reply-bubble-${mode}`);
 		await crop(page, `unit2-reply-bubble-${mode}`, '.speech-bubble-container.docked .speech-bubble');
-		await crop(page, `unit2-reply-tail-${mode}`, '.speech-bubble-container.docked .bubble-tail-down', 14);
 		if (mode === 'night') failures.push(...(await nightChromeOffenders(page)).map((f) => `reply ${f}`));
 		await page.locator('.speech-bubble-container.docked .speech-bubble').click();
 		await expect(page.locator('.speech-bubble-container')).toHaveCount(0);
@@ -585,7 +570,7 @@ for (const mode of ['day', 'night'] as const) {
 
 		const geometry = {
 			quickClose: quick.close!.box, quickInput: quick.input!.box, meBubble: quick.me!.box,
-			replyBubble: reply.bubble!.box, replyTail: reply.tail!.box,
+			replyBubble: reply.bubble!.box,
 			statsClose: stats.close!.box, statsCell: stats.cell!.box, cameraClose: camera.close!.box
 		};
 		console.log(`Overlay Unit 2 geometry ${mode}: ${JSON.stringify(geometry)}`);

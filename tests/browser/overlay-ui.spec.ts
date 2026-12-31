@@ -150,7 +150,7 @@ test('the overlay reply stays a docked bubble without the Companion chat recipes
 	await expect(docked.locator('.z-chat-bubble, .z-flap')).toHaveCount(0);
 	// No speaker label: the bubble is the container's only child.
 	await expect(docked.locator(':scope > :not(.speech-bubble)')).toHaveCount(0);
-	await expect(docked.locator('.bubble-tail-down')).toBeAttached();
+	await expect(docked.locator('.bubble-tail, .bubble-tail-down')).toHaveCount(0);
 });
 
 type RailTheme = { mode: 'light' | 'dark'; dark: boolean; ink: string; onSignal: string };

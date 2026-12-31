@@ -112,7 +112,7 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 			expect(Math.abs(cap - Math.min(440, 1280 - 2 * box.x))).toBeLessThanOrEqual(1);
 			expect(geo.bubble).toMatchObject({ padding: '12px 16px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'left', cursor: 'pointer' });
 			expect(geo.label).toMatchObject({ position: 'absolute', top: '12px', left: '16px', 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((geo.label as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((geo.label as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
-			expect(await latest.evaluate((el) => ({ tail: getComputedStyle(el, '::after').content, tailWidth: getComputedStyle(el, '::after').width, tailHeight: getComputedStyle(el, '::after').height, label: el.querySelector(':scope > span')?.textContent }))).toEqual({ tail: '""', tailWidth: '12px', tailHeight: '12px', label: 'Modora' });
+			expect(await latest.evaluate((el) => ({ tail: getComputedStyle(el, '::after').content, label: el.querySelector(':scope > span')?.textContent }))).toEqual({ tail: 'none', label: 'Modora' });
 			expect(await latest.locator('.z-bubble-seam, .z-bubble-plate, .z-flap').evaluateAll((els) => els.map((el) => getComputedStyle(el).display))).toEqual(['none', 'none', 'none']);
 			for (const [theme, spec] of Object.entries(themes)) {
 				await page.emulateMedia({ colorScheme: spec.scheme as 'light' | 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(theme === 'night' ? /dark/ : /^(?!.*dark)/);
@@ -120,7 +120,7 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 				const colors = await styles(page, { bubble: ['.speech-bubble', ['background-color', 'color', 'border-top', 'box-shadow']], label: ['.speech-bubble-container > span:first-child', ['color']], text: ['.speech-bubble-container .message', ['color', 'font-size', 'line-height', 'font-family']] });
 				expect(colors.bubble).toEqual({ 'background-color': spec.l2, color: spec.ink, 'border-top': `1px solid ${spec.ink2}`, 'box-shadow': spec.cardShadow }); expect(colors.label).toEqual({ color: spec.ink3 });
 				expect(colors.text).toMatchObject({ color: spec.ink, 'font-size': '13.5px', 'line-height': '20.25px' }); expect((colors.text as Record<string, string>)['font-family']).toContain('Rubik');
-				expect(await latest.evaluate((el) => { const css = getComputedStyle(el, '::after'); return { background: css.backgroundColor, right: css.borderRightColor, bottom: css.borderBottomColor }; })).toEqual({ background: spec.l2, right: spec.ink2, bottom: spec.ink2 });
+				expect(await latest.evaluate((el) => getComputedStyle(el, '::after').content)).toBe('none');
 				if (captureDir) await page.screenshot({ path: `${captureDir}/v32-10-${name}-bubble-${theme}.png`, animations: 'disabled' });
 			}
 		}
