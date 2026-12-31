@@ -1,21 +1,42 @@
-import { db, type DBCharacterState } from '$lib/db';
+import { db, runStorage, type DBCharacterState } from '$lib/db';
 import type { CharacterState } from '$lib/types/character';
 import { createDefaultCharacterState } from '$lib/engine/character-defaults';
 import { mergeCharacterStates } from './character-merge';
+import { storageStatus } from '$lib/stores/storage-status.svelte';
+
+async function readStorage<T>(operation: () => Promise<T>): Promise<T> {
+	try {
+		return await runStorage(operation);
+	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'load');
+		throw e;
+	}
+}
+
+async function writeStorage<T>(operation: () => Promise<T>): Promise<T> {
+	try {
+		return await runStorage(operation);
+	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'save');
+		throw e;
+	}
+}
 
 /**
  * Get the single character state from IndexedDB.
  * Returns the first (and only) record, or creates a default if none exists.
  */
-export async function getCharacterState(): Promise<CharacterState> {
-	const state = await db.characterStates.toCollection().first();
+export function getCharacterState(): Promise<CharacterState> {
+	return readStorage(async () => {
+		const state = await db.characterStates.toCollection().first();
 
-	if (state) {
-		return deserializeCharacterState(state);
-	}
+		if (state) {
+			return deserializeCharacterState(state);
+		}
 
-	// Return default state (not saved until explicitly saved)
-	return createDefaultCharacterState() as CharacterState;
+		// Return default state (not saved until explicitly saved)
+		return createDefaultCharacterState() as CharacterState;
+	});
 }
 
 /**
@@ -24,27 +45,29 @@ export async function getCharacterState(): Promise<CharacterState> {
  * window holding a stale snapshot can't erase progress another window already
  * persisted. The rw transaction makes read-merge-write atomic across windows.
  */
-export async function saveCharacterState(state: CharacterState): Promise<number> {
-	return db.transaction('rw', db.characterStates, async () => {
-		const existing = await db.characterStates.toCollection().first();
+export function saveCharacterState(state: CharacterState): Promise<number> {
+	return writeStorage(() =>
+		db.transaction('rw', db.characterStates, async () => {
+			const existing = await db.characterStates.toCollection().first();
 
-		if (existing && existing.id !== undefined) {
-			const merged = mergeCharacterStates(deserializeCharacterState(existing), state);
-			await db.characterStates.put({ ...serializeCharacterState(merged), id: existing.id });
-			return existing.id;
-		}
+			if (existing && existing.id !== undefined) {
+				const merged = mergeCharacterStates(deserializeCharacterState(existing), state);
+				await db.characterStates.put({ ...serializeCharacterState(merged), id: existing.id });
+				return existing.id;
+			}
 
-		// Create new record
-		const id = await db.characterStates.add(serializeCharacterState(state));
-		return id as number;
-	});
+			// Create new record
+			const id = await db.characterStates.add(serializeCharacterState(state));
+			return id as number;
+		})
+	);
 }
 
 /**
  * Delete all character state data (used for reset).
  */
-export async function deleteCharacterState(): Promise<void> {
-	await db.characterStates.clear();
+export function deleteCharacterState(): Promise<void> {
+	return writeStorage(() => db.characterStates.clear());
 }
 
 // Serialize dates for storage

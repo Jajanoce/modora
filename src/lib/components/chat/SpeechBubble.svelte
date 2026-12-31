@@ -18,6 +18,11 @@
 		/** Docked dialog mode: the window moves around in overlay mode, so the
 		 *  bubble anchors above the bottom controls instead of chasing the head */
 		docked?: boolean;
+		/** Full-avatar streaming: render incremental clean text without replaying
+		 *  the reveal/fade animation on every chunk. */
+		streaming?: boolean;
+		/** Full-avatar stack row: enter only, never linger on exit as a transient third box. */
+		stacked?: boolean;
 	}
 
 	let {
@@ -26,6 +31,8 @@
 		phase = 'thinking',
 		onHide,
 		docked = false,
+		streaming = false,
+		stacked = false,
 		suppressed = false
 	}: Props = $props();
 
@@ -71,24 +78,23 @@
 	}
 </script>
 
-{#if visible && (message || isTyping) && !suppressed}
-	<div
-		class="speech-bubble-container"
-		class:docked
-		transition:pop={{ duration: 220, y: 6, base: docked ? 'translateX(-50%)' : '' }}
-		role="status"
-		aria-live="polite"
-		style={bubbleStyle()}
-	>
-		{#if !docked}<ZChatLabel kind="assistant" />{/if}
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="speech-bubble" class:z-chat-bubble={!docked} class:z-chat-bubble--modora={!docked} onclick={handleClick}>
-			{#if !docked}
-				<span class="z-bubble-seam" aria-hidden="true"></span>
-				<span class="z-bubble-plate" aria-hidden="true"></span>
-				<span class="z-flap" aria-hidden="true"></span>
-			{/if}
+{#snippet bubbleContent()}
+	{#if !docked}<ZChatLabel kind="assistant" />{/if}
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="speech-bubble" class:z-chat-bubble={!docked} class:z-chat-bubble--modora={!docked} onclick={handleClick}>
+		{#if !docked}
+			<span class="z-bubble-seam" aria-hidden="true"></span>
+			<span class="z-bubble-plate" aria-hidden="true"></span>
+			<span class="z-flap" aria-hidden="true"></span>
+		{/if}
+		<!-- Streaming updates the same text node so partial text appears
+		     cleanly without restarting a reveal animation per chunk. -->
+		{#if streaming}
+			<div class="speech-bubble-content live">
+				<p class="message live">{message}</p>
+			</div>
+		{:else}
 			<!-- Keyed so consecutive replies fade in instead of hard-swapping text -->
 			{#key isTyping ? '::typing' : message}
 				<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
@@ -103,9 +109,33 @@
 					{/if}
 				</div>
 			{/key}
-			<div class="bubble-tail" class:bubble-tail-down={docked}></div>
-		</div>
+		{/if}
 	</div>
+{/snippet}
+
+{#if visible && (message || isTyping) && !suppressed}
+	{#if stacked}
+		<div
+			class="speech-bubble-container stacked"
+			in:pop={{ duration: 220, y: 6 }}
+			role="status"
+			aria-live="polite"
+			style={bubbleStyle()}
+		>
+			{@render bubbleContent()}
+		</div>
+	{:else}
+		<div
+			class="speech-bubble-container"
+			class:docked
+			transition:pop={{ duration: 220, y: 6, base: docked ? 'translateX(-50%)' : '' }}
+			role="status"
+			aria-live="polite"
+			style={bubbleStyle()}
+		>
+			{@render bubbleContent()}
+		</div>
+	{/if}
 {/if}
 
 <style>
@@ -138,11 +168,10 @@
 	}
 	.docked .speech-bubble:hover { box-shadow: var(--shadow-lg); }
 
-	/* Keep the original scroll area; the shared recipe sets the insets. */
+	/* Keep the original scroll area; the card owns the symmetric padding. */
 	.z-chat-bubble { max-height: none; padding: 0; }
-	.z-chat-bubble .speech-bubble-content { padding: 10px 20px 10px 14px; }
+	.z-chat-bubble .speech-bubble-content { padding: 0; }
 	.z-chat-bubble .message { font: inherit; color: inherit; }
-	.z-chat-bubble .bubble-tail { display: none; }
 
 	@media (prefers-reduced-motion: reduce) {
 		.speech-bubble-container:not(.docked), .z-chat-bubble { transition: none; }
@@ -152,7 +181,7 @@
 	.speech-bubble-content {
 		max-height: 120px;
 		overflow-y: auto;
-		padding: 0.75rem 1rem;
+		padding: 0;
 	}
 
 	/* The global scrollbar rule styles the thumb; inset the track from the corners. */
@@ -160,19 +189,7 @@
 		margin: 4px 0;
 	}
 
-	.bubble-tail {
-		position: absolute;
-		left: -8px;
-		top: 50%;
-		transform: translateY(-50%);
-		width: 0;
-		height: 0;
-		border-top: 8px solid transparent;
-		border-bottom: 8px solid transparent;
-		border-right: 10px solid var(--bg-secondary);
-	}
-
-	/* Docked dialog: centered above the overlay's bottom controls, tail down */
+	/* Docked dialog: centered above the overlay's bottom controls */
 	.speech-bubble-container.docked {
 		left: 50%;
 		right: auto;
@@ -193,17 +210,6 @@
 		max-height: 150px;
 	}
 
-	.bubble-tail-down {
-		left: 50%;
-		top: auto;
-		bottom: -8px;
-		transform: translateX(-50%);
-		border-top: 10px solid var(--bg-secondary);
-		border-left: 8px solid transparent;
-		border-right: 8px solid transparent;
-		border-bottom: none;
-	}
-
 	.message {
 		margin: 0;
 		font-size: 0.8125rem;
@@ -212,18 +218,21 @@
 		color: var(--text-primary);
 	}
 
+	.message.live { white-space: pre-wrap; }
+
 	.thinking-row {
 		display: flex;
 		align-items: center;
-		padding: 0.125rem 0;
+		justify-content: center;
+		padding: 0;
 	}
 
 	@media (max-width: 760px) {
 		/* Keep the tracked vertical position, but leave room to read the reply. */
-		.speech-bubble-container:not(.docked) {
-			left: auto !important;
-			right: var(--companion-gutter, 12px) !important;
-			max-width: 86vw;
+		.speech-bubble-container:not(.docked):not(.stacked) {
+			left: var(--companion-gutter, 12px) !important;
+			right: auto !important;
+			max-width: min(440px, calc(100% - 48px));
 		}
 	}
 

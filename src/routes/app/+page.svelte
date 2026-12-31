@@ -41,6 +41,20 @@
 		(photomodeStore.active || !defaultStageBackdrop) && effectiveBackdrop ? effectiveBackdrop : null
 	);
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
+	import { fullAvatarView, type FullAvatarEntry } from '$lib/components/chat/last-message';
+	import {
+		AVATAR_STAGE_REFERENCE_EVENT,
+		computeFullAvatarBandRanges,
+		computeFullAvatarLayout,
+		FULL_AVATAR_MIN_CARD_WIDTH,
+		publishAvatarStageBandRequest,
+		sanitizeAvatarStageReference,
+		type AvatarStageReference
+	} from '$lib/components/chat/full-avatar-layout';
+	import { flip } from 'svelte/animate';
+	import { expoOut } from 'svelte/easing';
+	import { renderMarkdown } from '$lib/components/chat/render-markdown';
+	import ZChatLabel from '$lib/components/visual-identity/ZChatLabel.svelte';
 	import { shouldSuppress } from '$lib/stores/mod-host-logic';
 	import { modHostStore } from '$lib/stores/mod-host.svelte';
 	import ChatWindow from '$lib/components/chat/ChatWindow.svelte';
@@ -94,6 +108,7 @@
 
 	// Speech bubble state
 	let latestResponse = $state('');
+	let dismissedBubbleId = $state<string | null>(null);
 	let isTyping = $state(false);
 	// What she's doing this turn, for the shimmer label
 	let thinkingPhase = $state<ThinkingPhase>('thinking');
@@ -125,16 +140,257 @@
 		}
 	});
 
-	// D1: latest-response bubble is eligible in Immersive and full avatar only;
-	// docked layouts keep their history panel. The projection can only hide it.
+	// T6a/S4a: Immersive hides every message box (Modora and user); only full
+	// avatar keeps the latest-response bubble. The projection can only hide it.
 	const showBubble = $derived(
-		displayStore.chatDisplayMode === 'bubble' ||
-			(displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full')
+		displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full'
+	);
+	// T6b/S4a(2)+L25 + Part 5 T2/L2: full avatar shows at most the last two
+	// eligible messages, oldest above newest, selected read-only from stored
+	// history: Modora left with typing dots, clean incremental streaming text or
+	// the settled reply, user right.
+	const turnInFlight = $derived(isTyping || chatStore.isLoading);
+	const avatarEntries = $derived(
+		fullAvatarView(chatStore.messages, { turnInFlight, isTyping, typingDotsVisible })
+	);
+	const hasModoraContent = $derived(
+		avatarEntries.some(
+			(entry) =>
+				entry.kind === 'typing' ||
+				((entry.kind === 'streaming' || entry.kind === 'reply') && entry.content.trim().length > 0)
+		)
 	);
 	// A bubble with real content: non-empty text or a visible typing indicator, the
 	// same condition that renders it natively. The projection can only hide one.
-	const hasRealContent = $derived(Boolean(latestResponse || (isTyping && typingDotsVisible)));
+	const hasRealContent = $derived(Boolean(latestResponse || hasModoraContent));
 	const suppressBubble = $derived(shouldSuppress(modHostStore.projection, hasRealContent));
+	// Suppression and dismissal only filter Modora entries; the selection never
+	// backfills an older archived message into the stack.
+	const visibleAvatarEntries = $derived(
+		showBubble
+			? avatarEntries.filter(
+					(entry) =>
+						entry.kind === 'user' ||
+						!(suppressBubble || (entry.id !== null && entry.id === dismissedBubbleId))
+				)
+			: []
+	);
+	let frameWidth = $state(0);
+	let frameHeight = $state(0);
+	let stackHeight = $state(0);
+	let stackElement = $state<HTMLDivElement | null>(null);
+	let latestAvatarReference: AvatarStageReference | null = null;
+	let faceRelocationActive = $state(false);
+	let suppressedEntries = $state<boolean[]>([]);
+	let cardMinWidths = $state({
+		modora: FULL_AVATAR_MIN_CARD_WIDTH,
+		user: FULL_AVATAR_MIN_CARD_WIDTH
+	});
+
+	function measureNaturalCardWidth(
+		container: Element | null,
+		cardSelector: string
+	): number {
+		if (!container || !container.parentElement) return FULL_AVATAR_MIN_CARD_WIDTH;
+		const clone = container.cloneNode(true) as HTMLElement;
+		clone.style.position = 'absolute';
+		clone.style.left = '-10000px';
+		clone.style.top = '0';
+		clone.style.visibility = 'hidden';
+		clone.style.pointerEvents = 'none';
+		clone.style.width = 'max-content';
+		clone.style.maxWidth = 'none';
+		container.parentElement.appendChild(clone);
+		const card = clone.matches(cardSelector) ? clone : clone.querySelector(cardSelector);
+		const width = card ? card.getBoundingClientRect().width : 0;
+		clone.remove();
+		if (!Number.isFinite(width) || width <= 0) return FULL_AVATAR_MIN_CARD_WIDTH;
+		return Math.min(FULL_AVATAR_MIN_CARD_WIDTH, width);
+	}
+
+	// L18: short single-line cards keep their intrinsic width; long cards use
+	// the ~200px readable minimum. Measure off-flow so layout never constrains
+	// before the natural width is known.
+	$effect(() => {
+		if (!browser) return;
+		const entries = visibleAvatarEntries;
+		const stack = stackElement;
+		void entries
+			.map((entry) => `${entry.kind}:${entry.content}`)
+			.join('|');
+		if (!stack || entries.length === 0) {
+			if (
+				cardMinWidths.modora !== FULL_AVATAR_MIN_CARD_WIDTH ||
+				cardMinWidths.user !== FULL_AVATAR_MIN_CARD_WIDTH
+			) {
+				cardMinWidths = {
+					modora: FULL_AVATAR_MIN_CARD_WIDTH,
+					user: FULL_AVATAR_MIN_CARD_WIDTH
+				};
+			}
+			return;
+		}
+		const modoraWidth = measureNaturalCardWidth(
+			stack.querySelector('.full-avatar-entry--modora .speech-bubble-container'),
+			'.speech-bubble'
+		);
+		const userWidth = measureNaturalCardWidth(
+			stack.querySelector('.full-avatar-entry--user .full-avatar-user-message'),
+			'.bubble'
+		);
+		if (modoraWidth !== cardMinWidths.modora || userWidth !== cardMinWidths.user) {
+			cardMinWidths = { modora: modoraWidth, user: userWidth };
+		}
+	});
+
+	function layoutFor(reference: AvatarStageReference | null, measuredStackHeight?: number) {
+		if (!showBubble || visibleAvatarEntries.length === 0) return null;
+		const width = frameWidth || (browser ? window.innerWidth : 0);
+		const height = frameHeight || (browser ? window.innerHeight : 0);
+		if (width <= 0 || height <= 0) return null;
+		const liveHeight =
+			measuredStackHeight ??
+			(stackElement ? Math.max(stackHeight, stackElement.getBoundingClientRect().height) : stackHeight);
+		const entryMetrics = stackElement
+			? [...stackElement.querySelectorAll<HTMLElement>(':scope > .full-avatar-entry')].map((entry) => ({
+					role: entry.classList.contains('full-avatar-entry--user') ? ('user' as const) : ('modora' as const),
+					height: entry.getBoundingClientRect().height
+				}))
+			: [];
+		return computeFullAvatarLayout({
+			viewportWidth: width,
+			viewportHeight: height,
+			reference,
+			modelKey: vrmStore.effectiveModelUrl ?? '',
+			stackHeight: liveHeight,
+			cardCount: visibleAvatarEntries.length,
+			entries: entryMetrics.length > 0 ? entryMetrics : undefined,
+			compact: width <= 760,
+			avatarAbsent: !vrmStore.vrm && !vrmStore.isLoading,
+			visibleRoles: {
+				modora: visibleAvatarEntries.some((entry) => entry.kind !== 'user'),
+				user: visibleAvatarEntries.some((entry) => entry.kind === 'user')
+			},
+			cardMinWidths: { modora: cardMinWidths.modora, user: cardMinWidths.user }
+		});
+	}
+
+	function applyLayoutStyles(stack: HTMLDivElement, layout: NonNullable<ReturnType<typeof layoutFor>>) {
+		stack.style.setProperty('--full-avatar-modora-right', `${layout.modoraRight}px`);
+		stack.style.setProperty('--full-avatar-user-left', `${layout.userLeft}px`);
+		stack.style.setProperty('--full-avatar-side-margin', `${layout.sideMargin}px`);
+		stack.style.setProperty('--full-avatar-bottom', `${layout.bottom}px`);
+		stack.style.setProperty('--full-avatar-card-max-height', `${layout.cardMaxHeight}px`);
+		stack.dataset.modoraAnchor = layout.modoraAnchor;
+		stack.dataset.userAnchor = layout.userAnchor;
+		stack.dataset.impossible = layout.impossible ? 'true' : 'false';
+		stack.dataset.faceRelocated = layout.faceRelocated ? 'true' : 'false';
+		stack.dataset.modoraSuppressed = layout.modoraSuppressed ? 'true' : 'false';
+		stack.dataset.userSuppressed = layout.userSuppressed ? 'true' : 'false';
+	}
+
+	function applyLayout(reference: AvatarStageReference | null) {
+		const stack = stackElement;
+		let layout = layoutFor(reference);
+		if (!stack || !layout) {
+			if (suppressedEntries.length > 0) suppressedEntries = [];
+			if (faceRelocationActive) faceRelocationActive = false;
+			return;
+		}
+		applyLayoutStyles(stack, layout);
+		// Card width changes at a face-safe gutter band can re-wrap text and
+		// change the real stack height. Re-measure synchronously before paint
+		// so the band reserved for the face always covers the final cards.
+		for (let pass = 0; pass < 3; pass += 1) {
+			const measuredHeight = stack.getBoundingClientRect().height;
+			const next = layoutFor(reference, measuredHeight);
+			if (!next) break;
+			const bandChanged = Math.abs(next.stackBottom - layout.stackBottom) > 0.01;
+			layout = next;
+			applyLayoutStyles(stack, layout);
+			if (!bandChanged) break;
+		}
+		const entryNodes = [...stack.querySelectorAll<HTMLElement>('.full-avatar-entry')];
+		const nextSuppressed = entryNodes.map((_, index) => layout.suppressedEntries[index] ?? false);
+		entryNodes.forEach((entry, index) => {
+			const suppressed = nextSuppressed[index];
+			entry.classList.toggle('full-avatar-entry--suppressed', suppressed);
+			// Keep the entry mounted and sized (no visibility:collapse/display:none)
+			// so suppressing one card never feeds a new stack height back into layout.
+			entry.style.visibility = suppressed ? 'hidden' : '';
+			if (suppressed || layout.faceRelocated) {
+				// L20/L21: never let a previous FLIP transform carry a card across
+				// the newly measured face or keep animating a suppressed card.
+				for (const animation of entry.getAnimations()) {
+					const target = (animation as Animation & { effect?: KeyframeEffect | null }).effect?.target;
+					if (target === entry) animation.cancel();
+				}
+			}
+		});
+		if (nextSuppressed.length !== suppressedEntries.length || nextSuppressed.some((v, i) => v !== suppressedEntries[i])) suppressedEntries = nextSuppressed;
+		if (faceRelocationActive !== layout.faceRelocated) {
+			faceRelocationActive = layout.faceRelocated;
+		}
+	}
+
+	// The Scene publishes posed geometry inside the render stage, before paint.
+	// Apply the card layout imperatively so live pose tracking updates the same
+	// frame without churning Svelte state every animation frame.
+	$effect(() => {
+		if (!browser) return;
+		const onReference = (event: Event) => {
+			latestAvatarReference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
+			applyLayout(latestAvatarReference);
+		};
+		window.addEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
+		return () => window.removeEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
+	});
+
+	// Re-apply the latest measured geometry whenever discrete layout inputs
+	// change (messages, stack height, resize, model switch, stack mount).
+	$effect(() => {
+		if (!browser) return;
+		void frameWidth;
+		void frameHeight;
+		void stackHeight;
+		void visibleAvatarEntries.length;
+		void vrmStore.effectiveModelUrl;
+		void stackElement;
+		void cardMinWidths.modora;
+		void cardMinWidths.user;
+		void suppressedEntries;
+		applyLayout(latestAvatarReference);
+	});
+
+	// Part 5 T1/S1+L11: route-local avatar-relative placement for the full-avatar
+	// stack. The deterministic fallback renders before the first measurement.
+	const fullAvatarLayout = $derived.by(() => layoutFor(null));
+	// Part 5 T1/L14: route -> Scene card-band requests so the Scene measures
+	// only the vertical bands cards can occupy (including FLIP/ascension slots).
+	const fullAvatarBandRequest = $derived.by(() => {
+		if (!showBubble || visibleAvatarEntries.length === 0) return null;
+		const width = frameWidth || (browser ? window.innerWidth : 0);
+		const height = frameHeight || (browser ? window.innerHeight : 0);
+		if (width <= 0 || height <= 0) return null;
+		const bands = computeFullAvatarBandRanges({
+			viewportWidth: width,
+			viewportHeight: height,
+			stackHeight,
+			cardCount: visibleAvatarEntries.length,
+			compact: width <= 760
+		});
+		return {
+			viewportWidth: width,
+			viewportHeight: height,
+			modelKey: vrmStore.effectiveModelUrl ?? '',
+			bands: bands.map((band) => ({ top: band.top, bottom: band.bottom }))
+		};
+	});
+	$effect(() => {
+		if (!browser) return;
+		publishAvatarStageBandRequest(fullAvatarBandRequest);
+	});
+
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
 	import { m } from '$lib/paraglide/messages';
 
@@ -171,8 +427,6 @@
 	function cycleChatSplit() {
 		displayStore.setChatWindowSplit(nextChatSplit);
 	}
-	let frameWidth = $state(0);
-	let frameHeight = $state(0);
 	// Images she's currently being shown, floated above her head while she thinks
 	let thinkingImages = $state<{ id: string; url: string }[]>([]);
 
@@ -263,8 +517,16 @@
 	}
 
 	// Handle speech bubble hide
-	function handleBubbleHide() {
+	function handleBubbleHide(entry: FullAvatarEntry) {
 		latestResponse = '';
+		dismissedBubbleId = entry.id;
+	}
+
+	function baseRiseDuration() {
+		return typeof window !== 'undefined' &&
+			window.matchMedia('(prefers-reduced-motion: reduce)').matches
+			? 0
+			: 240;
 	}
 
 	// Clear lives in the docked top-right toolbar (S19), never in the panel.
@@ -372,17 +634,57 @@
 			<!-- Floating Stat Indicators -->
 			<FloatingStatIndicators />
 
-		<!-- Floating Speech Bubble. D1: shown as the latest response in Immersive and
-		     full avatar, never as message history; kept gated by the Mod Host projection. -->
-		<!-- Speech Bubble (shows latest response, click to dismiss) -->
-			{#if showBubble && (latestResponse || (isTyping && typingDotsVisible))}
-			<SpeechBubble
-				message={latestResponse}
-				suppressed={suppressBubble}
-				isTyping={isTyping && typingDotsVisible}
-				phase={thinkingPhase}
-				onHide={handleBubbleHide}
-			/>
+		<!-- T6a/S4a: shown in full avatar only, never in Immersive; kept gated by
+		     the Mod Host projection.
+		     T6b/S4a(2)+L25 + Part 5 T2/L2: at most the last two eligible messages
+		     stacked oldest above newest; Modora left (typing dots, clean streaming
+		     partial, settled reply), user right. -->
+		{#if showBubble && visibleAvatarEntries.length > 0}
+			<div
+				class="full-avatar-stack"
+				data-full-avatar-stack
+				bind:this={stackElement}
+				data-modora-anchor={fullAvatarLayout?.modoraAnchor}
+				data-user-anchor={fullAvatarLayout?.userAnchor}
+				data-impossible={fullAvatarLayout?.impossible ? 'true' : 'false'}
+				bind:clientHeight={stackHeight}
+			>
+				{#each visibleAvatarEntries as entry, index (entry.key)}
+					<div
+						class="full-avatar-entry"
+						class:full-avatar-entry--user={entry.kind === 'user'}
+						class:full-avatar-entry--modora={entry.kind !== 'user'}
+						class:full-avatar-entry--suppressed={suppressedEntries[index] ?? false}
+						data-entry-key={entry.key}
+						data-entry-kind={entry.kind}
+						animate:flip={{
+							duration:
+								index === visibleAvatarEntries.length - 1 || faceRelocationActive
+									? 0
+									: baseRiseDuration(),
+							easing: expoOut
+						}}
+					>
+						{#if entry.kind === 'user'}
+							<div class="full-avatar-user-message">
+								<ZChatLabel kind="user" />
+								<div class="bubble z-chat-bubble z-chat-bubble--user">
+									<p>{@html renderMarkdown(entry.content)}</p>
+								</div>
+							</div>
+						{:else}
+							<SpeechBubble
+								stacked
+								message={entry.kind === 'streaming' || entry.kind === 'reply' ? entry.content : ''}
+								isTyping={entry.kind === 'typing'}
+								streaming={entry.kind === 'streaming'}
+								phase={thinkingPhase}
+								onHide={() => handleBubbleHide(entry)}
+							/>
+						{/if}
+					</div>
+				{/each}
+			</div>
 		{/if}
 
 		{#if dockedChat}
@@ -549,20 +851,104 @@
 		opacity: 0.7;
 	}
 
-	/* D1: the latest-response bubble follows the V3.2 centered card over the composer in Immersive/full. */
-	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: 50% !important; right: auto !important; bottom: 160px; transform: translateX(-50%); z-index: 10; width: max-content; max-width: min(440px, calc(100% - 48px)); pointer-events: auto; text-align: left; }
-	.app-container :global(.speech-bubble-container:not(.docked)::after) { content: ''; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
-	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: 12px; left: 16px; z-index: 1; pointer-events: none; }
-	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px 16px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: left; }
-	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble:hover) { transform: none; }
-	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble-content) { max-height: none; overflow: visible; padding: 16px 0 0; }
-	.app-container :global(.speech-bubble-container:not(.docked) .message) { font: inherit; color: inherit; }
-	.app-container :global(.speech-bubble-container:not(.docked) :is(.z-bubble-seam, .z-bubble-plate, .z-flap, .bubble-tail)) { display: none; }
-	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::before), .app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::after) { display: none; }
-	@media (max-width: 760px) {
-		.app-container :global(.speech-bubble-container:not(.docked)) { bottom: 152px; }
-		.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { max-height: 130px; }
+	/* Night: WebKitGTK composites a stage-colored radial overlay with 1-level
+	   rounding bands (faint dark rings across the background). Fade the grid
+	   lines with a mask on the grid itself so the solid stage background is
+	   never recomposited. Day keeps the original vignette. */
+	:global(html.dark) .companion-stage-grid::after {
+		content: none;
+		background: none;
 	}
+
+	:global(html.dark) .companion-stage-grid {
+		-webkit-mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
+		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
+	}
+
+	/* D1/T6b + Part 5 T1/S1+L11+L14+L18 + T2/L2: route-local avatar-relative
+	   stack at chest/shoulder height. Each side follows its independently
+	   measured posed torso/arm contour at the actual card band (20px preferred,
+	   16px minimum). When the lane cannot hold a readable card, the card keeps
+	   its minimum readable width pinned to the window gutter instead of
+	   shrinking, wrapping letter-by-letter or transforming the avatar. */
+	.full-avatar-stack {
+		position: absolute;
+		top: auto;
+		left: 0;
+		right: 0;
+		bottom: var(--full-avatar-bottom, 45%);
+		z-index: 10;
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+		width: auto;
+		pointer-events: none;
+		transition: none !important;
+	}
+	.full-avatar-entry {
+		display: flex;
+		width: auto;
+		min-width: 0;
+		pointer-events: none;
+		/* The global reduced-motion rule clamps every transition to 0.01ms;
+		   without this, width changes from live pose tracking lag one frame. */
+		transition: none !important;
+	}
+	.full-avatar-entry--suppressed {
+		visibility: hidden;
+		pointer-events: none;
+	}
+	.full-avatar-entry--modora {
+		margin-left: var(--full-avatar-side-margin, 24px);
+		width: calc(var(--full-avatar-modora-right, 50%) - var(--full-avatar-side-margin, 24px));
+		justify-content: flex-end;
+	}
+	.full-avatar-entry--user {
+		margin-left: var(--full-avatar-user-left, 50%);
+		width: calc(100% - var(--full-avatar-user-left, 50%) - var(--full-avatar-side-margin, 24px));
+		justify-content: flex-start;
+	}
+	/* Insufficient lane: pin the card to the minimum window gutter while the
+	   entry keeps the readable slot width returned by the layout. */
+	.full-avatar-stack[data-modora-anchor="gutter"] .full-avatar-entry--modora { justify-content: flex-start; }
+	.full-avatar-stack[data-user-anchor="gutter"] .full-avatar-entry--user { justify-content: flex-end; }
+	/* Part 5 T5/S5: centered text, equal padding on all four sides, intrinsic
+	   width up to the moderate cap; the speaker label sits outside the card so
+	   it never offsets or displaces the message text. */
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: relative; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; transform: none; z-index: 10; width: max-content; max-width: min(440px, 100%); min-width: 0; pointer-events: auto; text-align: center; }
+	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: auto; bottom: calc(100% + 1px); left: 0; z-index: 1; pointer-events: none; line-height: 1; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: var(--full-avatar-card-max-height, 190px); min-width: 0; overflow: auto; padding: 12px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: center; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble:hover) { transform: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble-content) { max-height: none; overflow: visible; padding: 0; }
+	.app-container :global(.speech-bubble-container:not(.docked) .message) { font: inherit; color: inherit; }
+	.app-container :global(.speech-bubble-container:not(.docked) :is(.z-bubble-seam, .z-bubble-plate, .z-flap)) { display: none; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::before), .app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::after) { display: none; }
+	.full-avatar-user-message {
+		position: relative;
+		top: auto;
+		right: auto;
+		bottom: auto;
+		z-index: 10;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		width: max-content;
+		max-width: min(440px, 100%);
+		pointer-events: auto;
+		text-align: left;
+	}
+	.full-avatar-user-message > :global(span:first-child) { position: absolute; top: auto; bottom: calc(100% + 1px); right: 0; z-index: 1; pointer-events: none; line-height: 1; }
+	.full-avatar-user-message .z-chat-bubble--user {
+		max-width: 100%;
+		max-height: var(--full-avatar-card-max-height, 190px);
+		overflow: auto;
+		white-space: pre-line;
+		user-select: text;
+		-webkit-user-select: text;
+		padding: 12px;
+		text-align: center;
+	}
+	.full-avatar-user-message p { margin: 0; }
 
 	.custom-backdrop { background-color: transparent; }
 	/* S19/T9l + T9m: Immersive and Avatar completo have no stage name label; it

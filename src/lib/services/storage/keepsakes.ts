@@ -3,6 +3,7 @@ import { STORAGE_INVENTORY } from '$lib/db/storage-inventory';
 import localforage from 'localforage';
 import { computeScaledDimensions } from '$lib/services/chat/image-scaling';
 import { chatHintStore } from '$lib/stores/chat-hint.svelte';
+import { storageStatus } from '$lib/stores/storage-status.svelte';
 
 // "Traces of life": the images you've shown her. Stored locally only. The blob
 // never leaves the device; only the single vision inference does. Mirrors the
@@ -166,7 +167,9 @@ export async function keepImage(
 	try {
 		await writeKeepsake(id, blob, meta);
 	} catch (e) {
-		if (!chatHintStore.reportStorageError(e)) throw e;
+		const quota = chatHintStore.reportStorageError(e);
+		storageStatus.reportStorageFailure(e, 'save');
+		if (!quota) throw e;
 	}
 }
 
@@ -193,12 +196,22 @@ async function writeKeepsake(
 
 /** All kept photo-memories, newest first. */
 export async function listKeepsakes(): Promise<KeepsakeRecord[]> {
-	const list = await readIndex();
-	return [...list].sort((a, b) => b.createdAt - a.createdAt);
+	try {
+		const list = await readIndex();
+		return [...list].sort((a, b) => b.createdAt - a.createdAt);
+	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'load');
+		throw e;
+	}
 }
 
 export async function getKeepsakeBlob(id: string): Promise<Blob | null> {
-	return (await keepsakeStorage?.getItem<Blob>(`keepsake-blob-${id}`)) ?? null;
+	try {
+		return (await keepsakeStorage?.getItem<Blob>(`keepsake-blob-${id}`)) ?? null;
+	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'load');
+		throw e;
+	}
 }
 
 /** Object URL for display. Caller revokes it when done. */
@@ -209,9 +222,14 @@ export async function getKeepsakeImageUrl(id: string): Promise<string | null> {
 
 /** She forgets it: hard-delete the blob and its record. */
 export async function forgetKeepsakeImage(id: string): Promise<void> {
-	await keepsakeStorage?.removeItem(`keepsake-blob-${id}`);
-	await editIndex(async () => {
-		const list = await readIndex();
-		await keepsakeStorage?.setItem(INDEX_KEY, list.filter((k) => k.id !== id));
-	});
+	try {
+		await keepsakeStorage?.removeItem(`keepsake-blob-${id}`);
+		await editIndex(async () => {
+			const list = await readIndex();
+			await keepsakeStorage?.setItem(INDEX_KEY, list.filter((k) => k.id !== id));
+		});
+	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'save');
+		throw e;
+	}
 }

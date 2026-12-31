@@ -82,10 +82,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	});
 	await page.route('**/api/chat', async (route) => {
 		await replyReady;
-		// The immersive bubble gets a reply long enough to overflow its 120px cap.
-		const more = mode === 'bubble' ? ' This reply keeps going for a while.'.repeat(8) : '';
-		const reply =
-			`Hello again!${more}` + '\n```json\n{"mood_change":{"emotion":"happy","intensity_delta":0}}\n```';
+		const reply = 'Hello again!\n```json\n{"mood_change":{"emotion":"happy","intensity_delta":0}}\n```';
 		await route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify(reply)}\n` });
 	});
 	await page.evaluate(async () => {
@@ -115,16 +112,22 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	} finally {
 		finishReply();
 	}
-	const reply = page.locator(mode === 'sidebar' ? '.message.assistant .bubble' : '.speech-bubble');
+	const reply = page.locator(mode === 'sidebar' ? '.message.assistant .bubble' : '.chat-window .message.assistant .bubble');
 	await expect(reply).toContainText('Hello again!', { timeout: 20_000 });
+	if (mode === 'bubble') {
+		await expect(page.locator('.speech-bubble-container')).toHaveCount(0);
+		await expect(page.locator('.speech-bubble')).toHaveCount(0);
+	}
 	await expect(input).not.toHaveAttribute('readonly', '');
 	await expect(input).toBeFocused();
 	await page.keyboard.type('My next message');
 	await expect(input).toHaveValue('My next message');
 
-	await expect(reply).toHaveCSS('border-top-width', '1px');
-	await expect(reply).toHaveCSS('border-radius', '0px');
-	await expect(reply.locator('.z-flap')).toHaveCSS('width', '15px');
+	if (mode === 'sidebar') {
+		await expect(reply).toHaveCSS('border-top-width', '1px');
+		await expect(reply).toHaveCSS('border-radius', '0px');
+		await expect(reply.locator('.z-flap')).toHaveCSS('width', '15px');
+	}
 
 	// ZInput (§4.13): Rubik 16/400 entry, hard shadow, plain tool buttons and the signal send.
 	await expect(input).toHaveCSS('font-weight', '400');
@@ -142,7 +145,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 	for (const name of ['Attach an image', 'Voice input']) {
 		await expect(page.getByRole('button', { name, exact: true })).toHaveCSS('border', '1px solid rgb(22, 22, 21)');
 	}
-	if (floating) {
+	if (layout === 'full') {
 		const latest = page.locator('.speech-bubble-container');
 		await expect(latest).toBeVisible();
 		await expect(latest.locator('.message')).toContainText('Hello again!');
@@ -178,9 +181,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 		await expect.soft(caption).toBeHidden();
 		await expect(page.locator('.companion-avatar-plate')).toHaveCount(0);
 		await expect(layoutButton).toBeHidden();
-		const narrowBubble = page.locator('.speech-bubble-container');
-		await expect(narrowBubble).toBeVisible();
-		await expect(narrowBubble).toHaveCSS('bottom', '152px');
+		await expect(page.locator('.speech-bubble-container')).toHaveCount(0);
 	}
 	// Opt-in review captures use a fresh context and the mocked reply above.
 	{
@@ -209,7 +210,7 @@ test(`${mode}${layout ? ` (${layout})` : ''}: streamed reply keeps focus and use
 					await expect.soft(divider).toHaveCSS('width', '1px');
 					await expect.soft(divider).toHaveCSS('height', `${height}px`);
 				}
-				if (shot === layout && (mode === 'bubble' || layout === 'balanced')) {
+				if (shot === layout && layout === 'balanced') {
 					const flap = reply.locator('.z-flap');
 					const edge = scheme === 'light' ? 'rgb(85, 82, 75)' : 'rgb(168, 165, 155)';
 					await expect.soft(reply).toHaveCSS('filter', 'none');
@@ -552,7 +553,7 @@ test('T9k shared bubble recipes: YOU, MODORA fold, labels and copy icon in both 
 	expect(botLabelDay.family).toContain('JetBrains Mono');
 	expect(botLabelDay).toMatchObject(dayLabel);
 	expect(await bubbleStyle(userBubble)).toEqual([
-		'rgb(255, 90, 31)', '1px solid rgb(236, 234, 228)', 'rgb(22, 22, 21)', '700',
+		'rgb(255, 90, 31)', '1px solid rgb(22, 22, 21)', 'rgb(22, 22, 21)', '700',
 		'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px'
 	]);
 	expect(await user.evaluate((el) => getComputedStyle(el).alignItems)).toBe('flex-end');

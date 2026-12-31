@@ -17,6 +17,7 @@ import {
 } from '$lib/services/storage/character';
 import { statChangesStore } from './stat-changes.svelte';
 import { chatHintStore } from './chat-hint.svelte';
+import { storageStatus } from './storage-status.svelte';
 import { resolveTimeDecayOnLoad } from '$lib/engine/state-updates';
 import { reconcileLegacyMarkers } from '$lib/engine/event-completion';
 import { calculateStage, STAGE_ORDER } from '$lib/engine/stages';
@@ -108,6 +109,7 @@ function createCharacterStore() {
 			isReady = true;
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Failed to load state';
+			storageStatus.reportStorageFailure(e, 'load');
 			console.error('Failed to load character state:', e);
 		} finally {
 			isLoading = false;
@@ -135,6 +137,7 @@ function createCharacterStore() {
 				notifyOtherWindows();
 			} catch (e) {
 				if (!chatHintStore.reportStorageError(e)) console.error('Failed to save character state:', e);
+				storageStatus.reportStorageFailure(e, 'save');
 			}
 		};
 
@@ -161,6 +164,7 @@ function createCharacterStore() {
 		try {
 			state = await getCharacterState();
 		} catch (e) {
+			storageStatus.reportStorageFailure(e, 'load');
 			console.error('Failed to sync character state:', e);
 		} finally {
 			isSyncing = false;
@@ -414,6 +418,7 @@ function createCharacterStore() {
 			state = createDefaultCharacterState() as CharacterState;
 			await save(true);
 		} catch (e) {
+			storageStatus.reportStorageFailure(e, 'save');
 			console.error('Failed to reset character state:', e);
 		}
 	}
@@ -448,7 +453,12 @@ function createCharacterStore() {
 				clearTimeout(saveTimeout);
 				saveTimeout = null;
 				const plainState = $state.snapshot(state);
-				saveCharacterState({ ...plainState, updatedAt: new Date() }).then(() => notifyOtherWindows());
+				saveCharacterState({ ...plainState, updatedAt: new Date() })
+					.then(() => notifyOtherWindows())
+					.catch((e) => {
+						chatHintStore.reportStorageError(e);
+						storageStatus.reportStorageFailure(e, 'save');
+					});
 			}
 		});
 	}

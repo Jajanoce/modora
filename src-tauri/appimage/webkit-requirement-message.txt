@@ -1,0 +1,3 @@
+Modora uses the system WebKitGTK 4.1 package (libwebkit2gtk-4.1), but WebKitGTK 4.1 is missing or failed to load.
+
+Please install, update or repair libwebkit2gtk-4.1 and start Modora again.
