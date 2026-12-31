@@ -25,7 +25,7 @@ const THEMES = {
 const ONE_PX = ['1px', '1px', '1px', '1px'] as const;
 const UNIT2_GEOMETRY = {
 	quickClose: [785, 462, 34, 34], quickInput: [459, 675, 320, 34], meBubble: [701, 534, 113, 42],
-	replyBubble: [524, 647, 232, 42],
+	replyBubble: [526, 643, 228, 46],
 	statsClose: [837, 185, 34, 34], statsCell: [663, 319, 18, 10], cameraClose: [1177, 26, 34, 34]
 };
 const SIGNAL = 'rgb(255, 90, 31)';

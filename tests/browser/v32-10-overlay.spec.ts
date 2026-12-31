@@ -110,8 +110,11 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 			expect(geo.container).toMatchObject({ position: 'absolute', bottom: '160px', 'z-index': '10' });
 			const cap = await latest.evaluate((el) => { const probe = el.cloneNode(true) as HTMLElement; probe.querySelector('.message')!.textContent = 'Long '.repeat(200); probe.style.visibility = 'hidden'; el.parentElement!.append(probe); const width = probe.getBoundingClientRect().width; probe.remove(); return width; });
 			expect(Math.abs(cap - Math.min(440, 1280 - 2 * box.x))).toBeLessThanOrEqual(1);
-			expect(geo.bubble).toMatchObject({ padding: '12px 16px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'left', cursor: 'pointer' });
-			expect(geo.label).toMatchObject({ position: 'absolute', top: '12px', left: '16px', 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((geo.label as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((geo.label as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
+			expect(geo.bubble).toMatchObject({ padding: '12px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'center', cursor: 'pointer' });
+			expect(geo.label).toMatchObject({ position: 'absolute', top: '-10.5px', left: '0px', 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((geo.label as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((geo.label as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
+			const labelBox = (await page.locator('.speech-bubble-container > span:first-child').boundingBox())!;
+			const bubbleBox = (await latest.locator('.speech-bubble').boundingBox())!;
+			expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(bubbleBox.y + 0.5);
 			expect(await latest.evaluate((el) => ({ tail: getComputedStyle(el, '::after').content, label: el.querySelector(':scope > span')?.textContent }))).toEqual({ tail: 'none', label: 'Modora' });
 			expect(await latest.locator('.z-bubble-seam, .z-bubble-plate, .z-flap').evaluateAll((els) => els.map((el) => getComputedStyle(el).display))).toEqual(['none', 'none', 'none']);
 			for (const [theme, spec] of Object.entries(themes)) {

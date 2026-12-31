@@ -119,17 +119,19 @@ test('Part5 T3 full avatar removes underside tails in Day/Night and preserves th
 				radius: css.borderTopLeftRadius,
 				shadow: css.boxShadow,
 				color: css.color,
-				fontSize: css.fontSize
+				fontSize: css.fontSize,
+				textAlign: css.textAlign
 			};
 		});
 		expect(bubble).toEqual({
-			padding: '12px 16px',
+			padding: '12px',
 			borderTop: `1px solid ${spec.ink2}`,
 			background: spec.l2,
 			radius: '0px',
 			shadow: spec.cardShadow,
 			color: spec.ink,
-			fontSize: '13.5px'
+			fontSize: '13.5px',
+			textAlign: 'center'
 		});
 
 		const userCard = await user.locator('.bubble').evaluate((el) => {
@@ -210,7 +212,7 @@ test('Part5 T3 overlay docked bubble removes underside tails in Day/Night and pr
 			};
 		});
 		expect(bubble).toEqual({
-			padding: '10px 14px',
+			padding: '12px',
 			borderTop: `1px solid ${spec.edge}`,
 			background: spec.l2,
 			radius: '0px',

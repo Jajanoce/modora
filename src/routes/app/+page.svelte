@@ -658,11 +658,14 @@
 	}
 	.full-avatar-entry--modora { justify-content: flex-start; }
 	.full-avatar-entry--user { justify-content: flex-end; }
-	.app-container :global(.speech-bubble-container:not(.docked)) { position: relative; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; transform: none; z-index: 10; width: max-content; max-width: min(440px, 100%); pointer-events: auto; text-align: left; }
-	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: 12px; left: 16px; z-index: 1; pointer-events: none; }
-	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px 16px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: left; }
+	/* Part 5 T5/S5: centered text, equal padding on all four sides, intrinsic
+	   width up to the moderate cap; the speaker label sits outside the card so
+	   it never offsets or displaces the message text. */
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: relative; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; transform: none; z-index: 10; width: max-content; max-width: min(440px, 100%); pointer-events: auto; text-align: center; }
+	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: auto; bottom: calc(100% + 1px); left: 0; z-index: 1; pointer-events: none; line-height: 1; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: center; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble:hover) { transform: none; }
-	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble-content) { max-height: none; overflow: visible; padding: 16px 0 0; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble-content) { max-height: none; overflow: visible; padding: 0; }
 	.app-container :global(.speech-bubble-container:not(.docked) .message) { font: inherit; color: inherit; }
 	.app-container :global(.speech-bubble-container:not(.docked) :is(.z-bubble-seam, .z-bubble-plate, .z-flap)) { display: none; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::before), .app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::after) { display: none; }
@@ -686,6 +689,8 @@
 		white-space: pre-line;
 		user-select: text;
 		-webkit-user-select: text;
+		padding: 12px;
+		text-align: center;
 	}
 	.full-avatar-user-message p { margin: 0; }
 	@media (max-width: 760px) {

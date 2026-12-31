@@ -168,9 +168,9 @@
 	}
 	.docked .speech-bubble:hover { box-shadow: var(--shadow-lg); }
 
-	/* Keep the original scroll area; the shared recipe sets the insets. */
+	/* Keep the original scroll area; the card owns the symmetric padding. */
 	.z-chat-bubble { max-height: none; padding: 0; }
-	.z-chat-bubble .speech-bubble-content { padding: 10px 20px 10px 14px; }
+	.z-chat-bubble .speech-bubble-content { padding: 0; }
 	.z-chat-bubble .message { font: inherit; color: inherit; }
 
 	@media (prefers-reduced-motion: reduce) {
@@ -181,7 +181,7 @@
 	.speech-bubble-content {
 		max-height: 120px;
 		overflow-y: auto;
-		padding: 0.75rem 1rem;
+		padding: 0;
 	}
 
 	/* The global scrollbar rule styles the thumb; inset the track from the corners. */
@@ -223,7 +223,8 @@
 	.thinking-row {
 		display: flex;
 		align-items: center;
-		padding: 0.125rem 0;
+		justify-content: center;
+		padding: 0;
 	}
 
 	@media (max-width: 760px) {
