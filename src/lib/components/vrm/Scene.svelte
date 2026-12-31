@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { applyChatFraming, type ChatFrame } from './chat-framing';
 	import {
-		buildAvatarPoseEnvelope,
-		projectPoseBandContours,
-		type AvatarPoseEnvelope
+		buildRestTorsoEnvelope,
+		projectRestTorsoContour,
+		type RestTorsoEnvelope
 	} from './avatar-stage-measurement';
 	// Minimal viewer scene: one white directional light, flat backdrop,
 	// grid + axes helpers, free orbit controls. No post-processing.
@@ -33,11 +33,11 @@
 	import * as m from '$lib/paraglide/messages';
 	import { displayStore } from '$lib/stores/display.svelte';
 	import {
-		AVATAR_STAGE_BAND_REQUEST_EVENT,
 		AVATAR_STAGE_REFERENCE_EVENT,
-		getAvatarStageBandRequest,
+		FULL_AVATAR_BAND_BOTTOM,
+		FULL_AVATAR_BAND_TOP,
 		sanitizeAvatarStageReference,
-		type AvatarBandRequest,
+		stableReferenceKey,
 		type AvatarStageReference
 	} from '$lib/components/chat/full-avatar-layout';
 	import { photomodeStore, type CaptureOptions } from '$lib/stores/photomode.svelte';
@@ -82,36 +82,18 @@
 		framing?: ChatFrame;
 	}
 
-	// Part 5 T1/L14: build a cached bone-local slice envelope once per model.
-	function createAvatarPoseEnvelope(vrm: VRM): AvatarPoseEnvelope | null {
+	// Part 6 T3/S5: cache the rest-pose torso geometry once per model.
+	function createRestPoseEnvelope(vrm: VRM): RestTorsoEnvelope | null {
 		const humanoid = vrm.humanoid;
 		if (!humanoid) return null;
-		const bodyNames = [
-			'spine',
-			'chest',
-			'upperChest',
-			'leftShoulder',
-			'rightShoulder',
-			'leftUpperArm',
-			'rightUpperArm',
-			'leftLowerArm',
-			'rightLowerArm',
-			'leftHand',
-			'rightHand'
-		] as const;
-		const faceNames = ['head', 'neck'] as const;
-		const bodyBones = new Set<Object3D>();
-		const faceBones = new Set<Object3D>();
-		for (const name of bodyNames) {
+		const torsoNames = ['spine', 'chest', 'upperChest', 'leftShoulder', 'rightShoulder'] as const;
+		const torsoBones = new Set<Object3D>();
+		for (const name of torsoNames) {
 			const bone = humanoid.getRawBoneNode(name);
-			if (bone) bodyBones.add(bone);
+			if (bone) torsoBones.add(bone);
 		}
-		for (const name of faceNames) {
-			const bone = humanoid.getRawBoneNode(name);
-			if (bone) faceBones.add(bone);
-		}
-		if (bodyBones.size === 0) return null;
-		return buildAvatarPoseEnvelope(vrm.scene, bodyBones, faceBones);
+		if (torsoBones.size === 0) return null;
+		return buildRestTorsoEnvelope(vrm.scene, torsoBones);
 	}
 
 	let { centered = false, locked = false, overlay = false, framing }: Props = $props();
@@ -147,16 +129,17 @@
 	const { isPresenting } = useXR();
 	let controls = $state.raw<OrbitControls | null>(null);
 	let modelRoot = $state<Group | undefined>();
-	let poseEnvelope = $state.raw<AvatarPoseEnvelope | null>(null);
+	let poseEnvelope = $state.raw<RestTorsoEnvelope | null>(null);
 	let poseEnvelopeVrm = $state.raw<VRM | null>(null);
-	let pendingBandRequest: AvatarBandRequest | null = null;
-	let publishedBandsKey = '';
+	let modelGeneration = 0;
+	let publishedRestKey = '';
 
 	$effect(() => {
 		const vrm = vrmStore.vrm;
 		void vrmStore.effectiveModelUrl;
-		publishedBandsKey = '';
-		poseEnvelope = vrm ? createAvatarPoseEnvelope(vrm) : null;
+		modelGeneration += 1;
+		publishedRestKey = '';
+		poseEnvelope = vrm ? createRestPoseEnvelope(vrm) : null;
 		poseEnvelopeVrm = vrm;
 	});
 
@@ -521,17 +504,16 @@
 		if (!$isPresenting) applyCamera();
 	});
 
-	const POSE_MARGIN_PX = 1;
-	const POSE_QUANTUM_PX = 2;
-
-	const quantizeOutward = (value: number, roundUp: boolean) => {
-		const scaled = value / POSE_QUANTUM_PX;
-		const result = (roundUp ? Math.ceil(scaled) : Math.floor(scaled)) * POSE_QUANTUM_PX;
-		return Object.is(result, -0) ? 0 : result;
-	};
-
-	function publishPoseReference() {
-		if (overlay || photomodeStore.active) return;
+	/**
+	 * Project the rest-pose torso contour once per (model, viewport, display
+	 * mode). The live animation never feeds this path, so the published cards
+	 * stay still across every animation frame without disturbing the live pose.
+	 */
+	function publishRestReference() {
+		if (overlay || photomodeStore.active) {
+			publishedRestKey = '';
+			return;
+		}
 		const vrm = vrmStore.vrm;
 		const envelope = poseEnvelope;
 		const cam = camera.current;
@@ -541,78 +523,48 @@
 		const width = canvas.clientWidth || rect.width;
 		const height = canvas.clientHeight || rect.height;
 		if (width <= 0 || height <= 0) return;
-		const request = pendingBandRequest ?? getAvatarStageBandRequest();
-		if (!request || request.bands.length === 0) return;
-		if (
-			Math.abs(request.viewportWidth - width) > 0.5 ||
-			Math.abs(request.viewportHeight - height) > 0.5
-		) {
-			return;
-		}
+		const modelKey = vrmStore.effectiveModelUrl ?? '';
+		const displayMode = `${displayStore.chatDisplayMode}:${displayStore.chatWindowSplit}:${displayStore.sidebarPosition}`;
+		const key = stableReferenceKey({
+			viewportWidth: width,
+			viewportHeight: height,
+			modelKey,
+			displayMode,
+			modelGeneration
+		});
+		if (key === publishedRestKey) return;
 		vrm.scene.updateWorldMatrix(true, true);
-		const contours = projectPoseBandContours(
+		cam.updateMatrixWorld();
+		cam.updateProjectionMatrix();
+		const contour = projectRestTorsoContour(
 			envelope,
 			cam,
 			{ left: 0, top: 0, width, height },
-			request.bands,
-			POSE_MARGIN_PX
+			{ top: height * FULL_AVATAR_BAND_TOP, bottom: height * FULL_AVATAR_BAND_BOTTOM }
 		);
-		if (!contours) return;
-		const faceLeft = quantizeOutward(contours.faceLeft, false);
-		const faceRight = quantizeOutward(contours.faceRight, true);
-		const faceTop = quantizeOutward(contours.faceTop, false);
-		const faceBottom = quantizeOutward(contours.faceBottom, true);
-		if (faceLeft >= faceRight) return;
-		if (!Number.isFinite(faceTop) || !Number.isFinite(faceBottom) || faceTop >= faceBottom) return;
-		let bodyLeft = Infinity;
-		let bodyRight = -Infinity;
-		const bands = contours.bands.map((band) => {
-			const left = quantizeOutward(band.bodyLeft, false);
-			const right = quantizeOutward(band.bodyRight, true);
-			if (left < bodyLeft) bodyLeft = left;
-			if (right > bodyRight) bodyRight = right;
-			return { top: band.top, bottom: band.bottom, bodyLeft: left, bodyRight: right };
-		});
-		if (!Number.isFinite(bodyLeft) || !Number.isFinite(bodyRight) || bodyLeft >= bodyRight) return;
-		const modelKey = vrmStore.effectiveModelUrl ?? '';
-		const key = `${width}|${height}|${modelKey}|${faceLeft}|${faceRight}|${faceTop}|${faceBottom}|${bands
-			.map((band) => `${band.top}:${band.bottom}:${band.bodyLeft}:${band.bodyRight}`)
-			.join(',')}`;
-		if (key === publishedBandsKey) return;
-		publishedBandsKey = key;
+		if (!contour) return;
+		const center = (contour.left + contour.right) / 2;
+		const half = Math.max(center - contour.left, contour.right - center);
 		const reference = sanitizeAvatarStageReference({
-			bodyLeft,
-			bodyRight,
-			faceLeft,
-			faceRight,
-			faceTop,
-			faceBottom,
-			bands,
+			bodyLeft: center - half,
+			bodyRight: center + half,
 			viewportWidth: width,
 			viewportHeight: height,
-			modelKey
+			modelKey,
+			displayMode
 		});
-		if (!reference || typeof window === 'undefined') return;
+		if (!reference) return;
+		publishedRestKey = key;
+		if (typeof window === 'undefined') return;
 		window.dispatchEvent(
 			new CustomEvent<AvatarStageReference>(AVATAR_STAGE_REFERENCE_EVENT, { detail: reference })
 		);
 	}
 
-	onMount(() => {
-		pendingBandRequest = getAvatarStageBandRequest();
-		const onRequest = (event: Event) => {
-			pendingBandRequest = (event as CustomEvent<AvatarBandRequest | null>).detail;
-			publishPoseReference();
-		};
-		window.addEventListener(AVATAR_STAGE_BAND_REQUEST_EVENT, onRequest);
-		return () => window.removeEventListener(AVATAR_STAGE_BAND_REQUEST_EVENT, onRequest);
-	});
-
-	// Measure current-frame posed boxes after VrmModel updates bones and before
-	// rendering; publish only when quantized screen geometry changes.
+	// Measure rest-pose geometry only when model, viewport or mode changes.
 	useTask(
 		() => {
-			publishPoseReference();
+			publishRestReference();
 		},
 		{ before: autoRenderTask }
 	);
