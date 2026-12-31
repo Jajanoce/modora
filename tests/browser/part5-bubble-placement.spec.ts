@@ -7,12 +7,19 @@ const FULL_AVATAR = {
 	chatWindowSplit: 'full'
 } as const;
 
+type PoseRect = { kind: 'body' | 'face'; left: number; right: number; top: number; bottom: number };
 type AvatarReference = {
 	bodyLeft: number;
 	bodyRight: number;
 	faceLeft: number;
 	faceRight: number;
+	poses?: PoseRect[];
+	viewportWidth?: number;
+	viewportHeight?: number;
+	modelKey?: string;
 };
+
+type Box = { x: number; y: number; width: number; height: number };
 
 const AVATAR_REFERENCE_EVENT = 'modora:avatar-stage-reference';
 
@@ -50,6 +57,11 @@ async function setAvatarReference(page: Page, reference: AvatarReference) {
 		{ event: AVATAR_REFERENCE_EVENT, reference }
 	);
 	await settledBoxes(page);
+}
+
+function expectBodyGap(gap: number, label: string) {
+	expect(gap, `${label} gap ${gap}px`).toBeGreaterThanOrEqual(16 - 0.5);
+	expect(gap, `${label} gap ${gap}px`).toBeLessThanOrEqual(24 + 0.5);
 }
 
 async function configureChat(page: Page) {
@@ -266,15 +278,16 @@ test('Part5 L11 long messages, resize and the narrow fallback keep cards inside 
 		expect(gap).toBeGreaterThanOrEqual(12);
 		expect(gap).toBeLessThanOrEqual(16);
 
-		// Cards never cover the face, and both roles keep the current typography.
-		expect(modora.right).toBeLessThanOrEqual(reference.faceLeft - 8);
-		expect(user.x).toBeGreaterThanOrEqual(reference.faceRight + 8);
-		if (!faceFallback) {
-			expect(modora.right).toBeLessThanOrEqual(reference.bodyLeft - 16);
-			expect(user.x).toBeGreaterThanOrEqual(reference.bodyRight + 16);
-		}
+		// Cards never cover the face or body; each side is measured against its
+		// own real contour even when the lane forces the 16px minimum gap.
+		expect(modora.right).toBeLessThanOrEqual(reference.faceLeft - 16 + 0.5);
+		expect(user.x).toBeGreaterThanOrEqual(reference.faceRight + 16 - 0.5);
+		expectBodyGap(reference.bodyLeft - modora.right, 'modora');
+		expectBodyGap(user.x - reference.bodyRight, 'user');
 		expect(modora.width).toBeLessThanOrEqual(441);
 		expect(user.width).toBeLessThanOrEqual(441);
+		expect(modora.width).toBeGreaterThanOrEqual(26);
+		expect(user.width).toBeGreaterThanOrEqual(26);
 		expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
 		expect(await userCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
 		expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).padding)).toBe('12px');
@@ -297,34 +310,607 @@ test('Part5 L11 long messages, resize and the narrow fallback keep cards inside 
 	await check(400, 800, narrowReference, { faceFallback: true });
 	const modoraNarrow = await rectOf(modoraCard(page));
 	const userNarrow = await rectOf(userCard(page));
-	expect(modoraNarrow.right).toBeLessThanOrEqual(narrowReference.faceLeft - 16);
-	expect(userNarrow.x).toBeGreaterThanOrEqual(narrowReference.faceRight + 16);
-	expect(modoraNarrow.width).toBeGreaterThan(40);
-	expect(userNarrow.width).toBeGreaterThan(40);
+	// Insufficient lane pins each card to its minimum window gutter with a
+	// 16px contour separation and a constrained 28px card width, never the
+	// old face-boundary fallback that covered the torso.
+	expect(modoraNarrow.x).toBeCloseTo(16, 0);
+	expect(modoraNarrow.right).toBeLessThanOrEqual(narrowReference.bodyLeft - 16 + 0.5);
+	expect(modoraNarrow.width).toBeGreaterThanOrEqual(26);
+	expect(modoraNarrow.width).toBeLessThanOrEqual(28.5);
+	expect(userNarrow.x).toBeGreaterThanOrEqual(narrowReference.bodyRight + 16 - 0.5);
+	expect(userNarrow.x + userNarrow.width).toBeCloseTo(384, 0);
+	expect(userNarrow.width).toBeGreaterThanOrEqual(26);
+	expect(userNarrow.width).toBeLessThanOrEqual(28.5);
 });
 
-test('Part5 L11 extreme avatar reference keeps both card lanes readable inside the window', async ({ page }) => {
+test('Part5 L14 impossible full-width geometry is reported instead of painted over the avatar, while bounded asymmetric geometry stays readable', async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await page.setViewportSize({ width: 960, height: 600 });
 	await openApp(page, FULL_AVATAR);
+	const stack = page.locator('.full-avatar-stack');
 	await setAvatarReference(page, { bodyLeft: -2000, bodyRight: 2960, faceLeft: -1000, faceRight: 1960 });
 	await addMessage(page, 'user', 'Extreme user probe');
 	await addMessage(page, 'assistant', 'Extreme reply probe');
 	await expect(userBox(page)).toContainText('Extreme user probe');
 	await expect(modoraBox(page).locator('.message')).toHaveText('Extreme reply probe');
 	await settledBoxes(page);
-	const modora = await rectOf(modoraBox(page));
-	const user = await rectOf(userBox(page));
+	expect(await stack.getAttribute('data-impossible')).toBe('true');
+	expect(await stack.getAttribute('data-modora-anchor')).toBe('impossible');
+	expect(await stack.getAttribute('data-user-anchor')).toBe('impossible');
+	expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
+	expect(await userCard(page).evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
+
+	// A bounded asymmetric pose (not a full-screen blocker) still yields two
+	// readable, body-relative cards inside the window.
+	await setAvatarReference(page, { bodyLeft: 260, bodyRight: 700, faceLeft: 320, faceRight: 640 });
+	await settledBoxes(page);
+	const modora = await rectOf(modoraCard(page));
+	const user = await rectOf(userCard(page));
+	const modoraLabelBox = await rectOf(modoraLabel(page));
+	const userLabelBox = await rectOf(userLabel(page));
+	expect(await stack.getAttribute('data-impossible')).toBe('false');
+	expect(modora.width).toBeGreaterThan(80);
+	expect(user.width).toBeGreaterThan(80);
+	expectBodyGap(260 - modora.right, 'bounded modora');
+	expectBodyGap(user.x - 700, 'bounded user');
 	expectInsideViewport(modora, 960, 600);
 	expectInsideViewport(user, 960, 600);
-	expect(modora.width).toBeGreaterThan(120);
-	expect(user.width).toBeGreaterThan(120);
-	expect(modora.right).toBeLessThanOrEqual(480);
-	expect(user.x).toBeGreaterThanOrEqual(480);
+	const visualTop = Math.min(modora.y, user.y, modoraLabelBox.y, userLabelBox.y);
+	const visualBottom = Math.max(modora.bottom, user.bottom);
+	expect(visualTop).toBeGreaterThanOrEqual(600 * 0.3 - 1);
+	expect(visualBottom).toBeLessThanOrEqual(600 * 0.55 + 1);
 	const gap = modora.y < user.y ? user.y - modora.bottom : modora.y - user.bottom;
 	expect(gap).toBeGreaterThanOrEqual(12);
 	expect(gap).toBeLessThanOrEqual(16);
 	expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+});
+
+const ASYMMETRIC_FIXTURES = [
+	{
+		width: 1920,
+		height: 1080,
+		reference: { bodyLeft: 760, bodyRight: 1350, faceLeft: 840, faceRight: 1080 }
+	},
+	{
+		width: 960,
+		height: 1080,
+		reference: { bodyLeft: 280, bodyRight: 760, faceLeft: 360, faceRight: 600 }
+	},
+	{
+		width: 960,
+		height: 600,
+		reference: { bodyLeft: 372, bodyRight: 720, faceLeft: 414, faceRight: 546 }
+	}
+] as const;
+
+test('Part5 L14 asymmetric contours anchor both roles and both stack orders across three sizes and Day/Night', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await openApp(page, FULL_AVATAR);
+
+	for (const theme of ['day', 'night'] as const) {
+		await page.emulateMedia({ colorScheme: theme === 'night' ? 'dark' : 'light', reducedMotion: 'reduce' });
+		for (const fixture of ASYMMETRIC_FIXTURES) {
+			const { width, height, reference } = fixture;
+			await page.setViewportSize({ width, height });
+			await setAvatarReference(page, reference);
+			for (const order of ['user-latest', 'modora-latest'] as const) {
+				await clearMessages(page);
+				if (order === 'user-latest') {
+					await addMessage(page, 'user', 'Asymmetric user probe');
+					await addMessage(page, 'assistant', 'Asymmetric reply probe');
+				} else {
+					await addMessage(page, 'assistant', 'Asymmetric reply probe');
+					await addMessage(page, 'user', 'Asymmetric user probe');
+				}
+				await expect(userBox(page)).toContainText('Asymmetric user probe');
+				await expect(modoraBox(page).locator('.message')).toHaveText('Asymmetric reply probe');
+				await settledBoxes(page);
+
+				const modoraCardBox = await rectOf(modoraCard(page));
+				const userCardBox = await rectOf(userCard(page));
+				const modoraLabelBox = await rectOf(modoraLabel(page));
+				const userLabelBox = await rectOf(userLabel(page));
+				const composer = await rectOf(page.locator('.chat-window.docked'));
+
+				expectBodyGap(reference.bodyLeft - modoraCardBox.right, `modora ${theme} ${width}x${height} ${order}`);
+				expectBodyGap(userCardBox.x - reference.bodyRight, `user ${theme} ${width}x${height} ${order}`);
+				expect(modoraCardBox.right).toBeLessThanOrEqual(reference.faceLeft - 16 + 0.5);
+				expect(userCardBox.x).toBeGreaterThanOrEqual(reference.faceRight + 16 - 0.5);
+
+				const visualTop = Math.min(
+					userCardBox.y,
+					modoraCardBox.y,
+					userLabelBox.y,
+					modoraLabelBox.y
+				);
+				const visualBottom = Math.max(userCardBox.bottom, modoraCardBox.bottom);
+				expect(visualTop).toBeGreaterThanOrEqual(height * 0.3 - 1);
+				expect(visualBottom).toBeLessThanOrEqual(height * 0.55 + 1);
+				expect(visualBottom).toBeLessThanOrEqual(composer.y - 8);
+				expectInsideViewport(modoraCardBox, width, height);
+				expectInsideViewport(userCardBox, width, height);
+
+				const gap = modoraCardBox.y < userCardBox.y
+					? userCardBox.y - modoraCardBox.bottom
+					: modoraCardBox.y - userCardBox.bottom;
+				expect(gap).toBeGreaterThanOrEqual(12);
+				expect(gap).toBeLessThanOrEqual(16);
+				expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+					theme === 'day' ? 'rgb(255, 255, 255)' : 'rgb(42, 42, 39)'
+				);
+				expect(await userCard(page).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(255, 90, 31)');
+				expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+				expect(await userCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+			}
+		}
+	}
+});
+
+test('Part5 L14 pose profiles select the real card vertical band, pin an insufficient lane and flag impossible geometry', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await openApp(page, FULL_AVATAR);
+	const stack = page.locator('.full-avatar-stack');
+
+	// Only the body box intersecting the actual card band reserves room; the
+	// higher wide box outside the card range must be ignored.
+	await setAvatarReference(page, {
+		bodyLeft: 300,
+		bodyRight: 1700,
+		faceLeft: 840,
+		faceRight: 1080,
+		poses: [
+			{ kind: 'body', left: 300, right: 1700, top: 300, bottom: 400 },
+			{ kind: 'body', left: 760, right: 1350, top: 450, bottom: 620 },
+			{ kind: 'face', left: 840, right: 1080, top: 150, bottom: 500 }
+		]
+	});
+	await addMessage(page, 'user', 'Band probe');
+	await addMessage(page, 'assistant', 'Band reply');
+	await expect(modoraBox(page)).toBeVisible();
+	await settledBoxes(page);
+	let modora = await rectOf(modoraCard(page));
+	let user = await rectOf(userCard(page));
+	expectBodyGap(760 - modora.right, 'profile modora');
+	expectBodyGap(user.x - 1350, 'profile user');
+	expect(await stack.getAttribute('data-modora-anchor')).toBe('body');
+	expect(await stack.getAttribute('data-user-anchor')).toBe('body');
+	expect(await stack.getAttribute('data-impossible')).toBe('false');
+
+	// Insufficient right lane: Modora stays body-anchored while the user card
+	// pins to the minimum window gutter with constrained width.
+	await setAvatarReference(page, {
+		bodyLeft: 760,
+		bodyRight: 1790,
+		faceLeft: 840,
+		faceRight: 1080,
+		poses: [
+			{ kind: 'body', left: 760, right: 1790, top: 450, bottom: 620 },
+			{ kind: 'face', left: 840, right: 1080, top: 150, bottom: 500 }
+		]
+	});
+	await clearMessages(page);
+	await addMessage(page, 'user', 'Asymmetric right lane probe card');
+	await addMessage(page, 'assistant', 'Asymmetric left lane reply');
+	await expect(userBox(page)).toContainText('Asymmetric right lane probe card');
+	await settledBoxes(page);
+	modora = await rectOf(modoraCard(page));
+	user = await rectOf(userCard(page));
+	expectBodyGap(760 - modora.right, 'gutter modora');
+	expect(user.x).toBeGreaterThanOrEqual(1790 + 16 - 0.5);
+	expect(user.x).toBeLessThanOrEqual(1790 + 24 + 0.5);
+	expect(user.right).toBeCloseTo(1920 - 24, 0);
+	expect(user.width).toBeLessThanOrEqual(90);
+	expect(await stack.getAttribute('data-modora-anchor')).toBe('body');
+	expect(await stack.getAttribute('data-user-anchor')).toBe('gutter');
+
+	// At 960x1080 a right arm blocks the default lower slot: the stack moves to
+	// an adjacent vertically safe slot within the 30-55% band.
+	await page.setViewportSize({ width: 960, height: 1080 });
+	await setAvatarReference(page, {
+		bodyLeft: 600,
+		bodyRight: 951,
+		faceLeft: 620,
+		faceRight: 720,
+		poses: [
+			{ kind: 'body', left: 600, right: 951, top: 486, bottom: 594 },
+			{ kind: 'body', left: 600, right: 800, top: 330, bottom: 450 },
+			{ kind: 'face', left: 620, right: 720, top: 150, bottom: 500 }
+		]
+	});
+	await clearMessages(page);
+	await addMessage(page, 'user', 'Hi');
+	await addMessage(page, 'assistant', 'Ok');
+	await expect(userBox(page)).toContainText('Hi');
+	await settledBoxes(page);
+	modora = await rectOf(modoraCard(page));
+	user = await rectOf(userCard(page));
+	const modoraLabelBox = await rectOf(modoraLabel(page));
+	const userLabelBox = await rectOf(userLabel(page));
+	const visualTop = Math.min(modora.y, user.y, modoraLabelBox.y, userLabelBox.y);
+	const visualBottom = Math.max(modora.bottom, user.bottom);
+	expect(visualTop).toBeGreaterThanOrEqual(1080 * 0.3 - 1);
+	expect(visualBottom).toBeLessThanOrEqual(594 - 10);
+	expect(visualBottom).toBeLessThanOrEqual(1080 * 0.55 + 1);
+	expectBodyGap(600 - modora.right, 'slot modora');
+	expectBodyGap(user.x - 800, 'slot user');
+	expect(await stack.getAttribute('data-user-anchor')).toBe('body');
+	expect(await stack.getAttribute('data-impossible')).toBe('false');
+
+	// A pose filling every allowed slot is reported as impossible rather than
+	// silently centering cards over the avatar.
+	await page.setViewportSize({ width: 400, height: 800 });
+	await setAvatarReference(page, {
+		bodyLeft: 0,
+		bodyRight: 400,
+		faceLeft: 50,
+		faceRight: 350,
+		poses: [
+			{ kind: 'body', left: 0, right: 400, top: 0, bottom: 800 },
+			{ kind: 'face', left: 50, right: 350, top: 100, bottom: 400 }
+		]
+	});
+	await clearMessages(page);
+	await addMessage(page, 'user', 'Blocked');
+	await addMessage(page, 'assistant', 'Blocked');
+	await settledBoxes(page);
+	expect(await stack.getAttribute('data-impossible')).toBe('true');
+	expect(await stack.getAttribute('data-modora-anchor')).toBe('impossible');
+	expect(await stack.getAttribute('data-user-anchor')).toBe('impossible');
+});
+
+test('Part5 L14 rejects stale reference coordinates after resize until the scene publishes fresh viewport geometry', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await openApp(page, FULL_AVATAR);
+	await setAvatarReference(page, {
+		bodyLeft: 760,
+		bodyRight: 1160,
+		faceLeft: 840,
+		faceRight: 1080,
+		viewportWidth: 1920,
+		viewportHeight: 1080
+	});
+	await addMessage(page, 'user', 'Stale viewport probe');
+	await addMessage(page, 'assistant', 'Stale viewport reply');
+	await settledBoxes(page);
+	let modora = await rectOf(modoraCard(page));
+	expect(Math.abs(modora.right - (760 - 20))).toBeLessThanOrEqual(1.5);
+
+	await page.setViewportSize({ width: 960, height: 1080 });
+	await settledBoxes(page);
+	const expectedFallbackRight = 960 / 2 - 1080 * 0.18383 - 20;
+	modora = await rectOf(modoraCard(page));
+	expect(Math.abs(modora.right - expectedFallbackRight)).toBeLessThanOrEqual(1.5);
+
+	await setAvatarReference(page, {
+		bodyLeft: 340,
+		bodyRight: 700,
+		faceLeft: 390,
+		faceRight: 610,
+		viewportWidth: 960,
+		viewportHeight: 1080
+	});
+	await settledBoxes(page);
+	modora = await rectOf(modoraCard(page));
+	expect(Math.abs(modora.right - (340 - 20))).toBeLessThanOrEqual(1.5);
+});
+
+async function installLiveAvatarProbe(page: Page) {
+	await page.evaluate(async () => {
+		const vrmPath = '/src/lib/stores/vrm.svelte.ts';
+		const { vrmStore } = await import(/* @vite-ignore */ vrmPath);
+		const vrm = (vrmStore as unknown as { vrm: any }).vrm;
+		if (!vrm) throw new Error('live avatar missing');
+		let root: any = vrm.scene;
+		while (root.parent) root = root.parent;
+		let camera: any = null;
+		root.traverse((obj: any) => {
+			if (obj.isCamera) camera = obj;
+		});
+		if (!camera) throw new Error('live camera missing');
+		const humanoid = vrm.humanoid;
+		const bodyNames = [
+			'spine', 'chest', 'upperChest',
+			'leftShoulder', 'rightShoulder',
+			'leftUpperArm', 'rightUpperArm',
+			'leftLowerArm', 'rightLowerArm',
+			'leftHand', 'rightHand'
+		];
+		const faceNames = ['head', 'neck'];
+		const bodyBones = new Set(bodyNames.map((name) => humanoid.getRawBoneNode(name)).filter(Boolean));
+		const faceBones = new Set(faceNames.map((name) => humanoid.getRawBoneNode(name)).filter(Boolean));
+		const meshes: { mesh: any; items: { index: number; kind: 'body' | 'face' }[] }[] = [];
+		vrm.scene.traverse((obj: any) => {
+			if (!obj.isMesh || !obj.isSkinnedMesh) return;
+			const name = `${obj.name} ${obj.parent?.name ?? ''}`;
+			if (/hair/i.test(name)) return;
+			const isFace = /face/i.test(name);
+			const position = obj.geometry.getAttribute('position');
+			const skinIndex = obj.geometry.getAttribute('skinIndex');
+			const skinWeight = obj.geometry.getAttribute('skinWeight');
+			if (!position || !skinIndex || !skinWeight) return;
+			const bones = obj.skeleton.bones;
+			const items: { index: number; kind: 'body' | 'face' }[] = [];
+			for (let index = 0; index < position.count; index += 1) {
+				let dominant = 0;
+				let best = -1;
+				for (let component = 0; component < 4; component += 1) {
+					const weight = skinWeight.getComponent(index, component);
+					if (weight > best) {
+						best = weight;
+						dominant = component;
+					}
+				}
+				const bone = bones[skinIndex.getComponent(index, dominant)];
+				if (isFace || faceBones.has(bone)) {
+					items.push({ index, kind: 'face' });
+				} else if (bodyBones.has(bone)) {
+					items.push({ index, kind: 'body' });
+				}
+			}
+			meshes.push({ mesh: obj, items });
+		});
+		const Vector = vrm.scene.position.constructor;
+		const vertex = new Vector();
+		const project = (point: any) => {
+			const projected = point.clone().project(camera);
+			return {
+				x: ((projected.x + 1) / 2) * window.innerWidth,
+				y: ((1 - projected.y) / 2) * window.innerHeight
+			};
+		};
+		(window as any).__l14Probe = {
+			sample(top: number, bottom: number) {
+				vrm.scene.updateMatrixWorld(true);
+				camera.updateMatrixWorld();
+				let bodyLeft = Infinity;
+				let bodyRight = -Infinity;
+				let faceLeft = Infinity;
+				let faceRight = -Infinity;
+				let bodyCount = 0;
+				for (const { mesh, items } of meshes) {
+					for (const { index, kind } of items) {
+						mesh.getVertexPosition(index, vertex);
+						vertex.applyMatrix4(mesh.matrixWorld);
+						const point = project(vertex);
+						if (kind === 'face') {
+							if (point.x < faceLeft) faceLeft = point.x;
+							if (point.x > faceRight) faceRight = point.x;
+						} else if (point.y >= top && point.y <= bottom) {
+							if (point.x < bodyLeft) bodyLeft = point.x;
+							if (point.x > bodyRight) bodyRight = point.x;
+							bodyCount += 1;
+						}
+					}
+				}
+				return {
+					body: bodyCount > 0 ? { left: bodyLeft, right: bodyRight, count: bodyCount } : null,
+					face: { left: faceLeft, right: faceRight }
+				};
+			}
+		};
+	});
+}
+
+async function liveSample(page: Page) {
+	return page.evaluate(() => {
+		const rect = (selector: string) => {
+			const element = document.querySelector(selector);
+			if (!element) return null;
+			const box = element.getBoundingClientRect();
+			return {
+				x: box.x,
+				y: box.y,
+				width: box.width,
+				height: box.height,
+				right: box.right,
+				bottom: box.bottom
+			};
+		};
+		const modoraCard = rect('.full-avatar-entry--modora .speech-bubble')!;
+		const userCard = rect('.full-avatar-entry--user .bubble')!;
+		const modoraLabel = rect('.full-avatar-entry--modora .speech-bubble-container > span:first-child')!;
+		const userLabel = rect('.full-avatar-entry--user .full-avatar-user-message > span:first-child')!;
+		const stack = document.querySelector('.full-avatar-stack')!;
+		const visualTop = Math.min(modoraCard.y, userCard.y, modoraLabel.y, userLabel.y);
+		const visualBottom = Math.max(modoraCard.bottom, userCard.bottom);
+		const contour = (window as any).__l14Probe.sample(visualTop, visualBottom);
+		const face = contour.face;
+		const refs = (window as any).__refs as any[];
+		const last = refs[refs.length - 1] ?? null;
+		return {
+			width: window.innerWidth,
+			height: window.innerHeight,
+			modoraCard,
+			userCard,
+			modoraLabel,
+			userLabel,
+			visualTop,
+			visualBottom,
+			contour,
+			face,
+			modoraAnchor: stack.getAttribute('data-modora-anchor'),
+			userAnchor: stack.getAttribute('data-user-anchor'),
+			impossible: stack.getAttribute('data-impossible'),
+			stackBottom: stack.getBoundingClientRect().bottom,
+			refCount: refs.length,
+			refHasBands: Array.isArray(last?.bands) && last.bands.length > 0,
+			refViewportWidth: last?.viewportWidth,
+			refViewportHeight: last?.viewportHeight,
+			modoraBackground: getComputedStyle(document.querySelector('.full-avatar-entry--modora .speech-bubble')!).backgroundColor,
+			userBackground: getComputedStyle(document.querySelector('.full-avatar-entry--user .bubble')!).backgroundColor
+		};
+	});
+}
+
+function assertLiveSample(sample: Awaited<ReturnType<typeof liveSample>>, label: string) {
+	const { width, height, modoraCard, userCard, visualTop, visualBottom, contour, face } = sample;
+	expect(modoraCard.x, `${label} modora inside`).toBeGreaterThanOrEqual(-0.5);
+	expect(userCard.right, `${label} user inside`).toBeLessThanOrEqual(width + 0.5);
+	expect(modoraCard.right, `${label} cards ordered`).toBeLessThanOrEqual(userCard.x + 0.5);
+	expect(visualTop, `${label} band top`).toBeGreaterThanOrEqual(height * 0.3 - 1);
+	expect(visualBottom, `${label} band bottom`).toBeLessThanOrEqual(height * 0.55 + 1);
+	const verticalGap = modoraCard.y < userCard.y
+		? userCard.y - modoraCard.bottom
+		: modoraCard.y - userCard.bottom;
+	expect(verticalGap, `${label} vertical gap`).toBeGreaterThanOrEqual(12 - 0.5);
+	expect(verticalGap, `${label} vertical gap`).toBeLessThanOrEqual(16 + 0.5);
+	if (contour.body) {
+		// The nearest relevant contour is the wider of body/arms and the full
+		// posed face bounds, matching the face-clear layout invariant.
+		const leftContour = Math.min(contour.body.left, face.left);
+		const rightContour = Math.max(contour.body.right, face.right);
+		const modoraGap = leftContour - modoraCard.right;
+		const userGap = userCard.x - rightContour;
+		expect(modoraGap, `${label} modora real contour gap ${modoraGap}`).toBeGreaterThanOrEqual(16 - 1);
+		expect(userGap, `${label} user real contour gap ${userGap}`).toBeGreaterThanOrEqual(16 - 1);
+		if (sample.modoraAnchor === 'body') {
+			expect(modoraGap, `${label} modora body gap ${modoraGap}`).toBeLessThanOrEqual(24 + 0.5);
+		} else {
+			expect(modoraCard.x, `${label} modora gutter pinned`).toBeLessThanOrEqual(24 + 2);
+		}
+		if (sample.userAnchor === 'body') {
+			expect(userGap, `${label} user body gap ${userGap}`).toBeLessThanOrEqual(24 + 0.5);
+		} else {
+			expect(width - userCard.right, `${label} user gutter pinned`).toBeLessThanOrEqual(24 + 2);
+		}
+	}
+	expect(modoraCard.right, `${label} face clear modora`).toBeLessThanOrEqual(face.left - 16 + 1);
+	expect(userCard.x, `${label} face clear user`).toBeGreaterThanOrEqual(face.right + 16 - 1);
+	expect(sample.impossible, `${label} impossible`).toBe('false');
+	expect(sample.refHasBands, `${label} live pose bands`).toBe(true);
+	expect(sample.refViewportWidth, `${label} ref width`).toBeCloseTo(width, 0);
+	expect(sample.refViewportHeight, `${label} ref height`).toBeCloseTo(height, 0);
+}
+
+async function installLiveStores(page: Page) {
+	await page.evaluate(async () => {
+		const vrmPath = '/src/lib/stores/vrm.svelte.ts';
+		const animPath = '/src/lib/stores/animation-library.svelte.ts';
+		const chatPath = '/src/lib/stores/chat.svelte.ts';
+		const { vrmStore } = await import(/* @vite-ignore */ vrmPath);
+		const { animationLibraryStore } = await import(/* @vite-ignore */ animPath);
+		const { chatStore } = await import(/* @vite-ignore */ chatPath);
+		(window as any).__liveStores = { vrmStore, animationLibraryStore, chatStore };
+	});
+}
+
+async function setOrder(page: Page, order: 'user-latest' | 'modora-latest') {
+	await page.evaluate(() => {
+		(window as any).__liveStores.chatStore.clearMessages();
+	});
+	if (order === 'user-latest') {
+		await addMessage(page, 'assistant', 'Live reply');
+		await addMessage(page, 'user', 'Live user');
+	} else {
+		await addMessage(page, 'user', 'Live user');
+		await addMessage(page, 'assistant', 'Live reply');
+	}
+	await expect(page.locator('.full-avatar-user-message')).toContainText('Live user');
+	await expect(page.locator('.speech-bubble-container .message')).toHaveText('Live reply');
+}
+
+async function clearLiveAnimation(page: Page) {
+	await page.evaluate(() => {
+		(window as any).__liveStores.vrmStore.setCurrentAnimation(null);
+	});
+}
+
+async function setLiveAnimation(page: Page, url: string) {
+	await page.evaluate((path) => {
+		(window as any).__liveStores.vrmStore.setCurrentAnimation(path);
+	}, url);
+}
+
+async function setIdlePoolLive(page: Page, ids: string[]) {
+	await page.evaluate((value) => {
+		(window as any).__liveStores.animationLibraryStore.setIdlePool(value);
+	}, ids);
+}
+
+test('Part5 L14 live avatar real mesh contours stay non-overlapped through asymmetric motion across three sizes and both orders/themes', { tag: '@avatar' }, async ({ page }) => {
+	test.setTimeout(360_000);
+	await page.addInitScript(() => {
+		(window as any).__refs = [];
+		window.addEventListener('modora:avatar-stage-reference', (event) => {
+			(window as any).__refs.push((event as CustomEvent).detail);
+		});
+	});
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await openApp(page, FULL_AVATAR);
+	await installLiveStores(page);
+	await setOrder(page, 'user-latest');
+	await expect.poll(async () => page.evaluate(() => ((window as any).__refs?.length ?? 0))).toBeGreaterThan(0);
+	await installLiveAvatarProbe(page);
+	const allSamples: (Awaited<ReturnType<typeof liveSample>> & { label: string })[] = [];
+
+	const collect = async (label: string, frames: number, interval: number, trigger?: () => Promise<void>) => {
+		if (trigger) await trigger();
+		const series: Partial<Awaited<ReturnType<typeof liveSample>>>[] = [];
+		let startRefCount = (await liveSample(page)).refCount;
+		for (let frame = 0; frame < frames; frame += 1) {
+			await page.waitForTimeout(interval);
+			const sample = await liveSample(page);
+			assertLiveSample(sample, `${label} frame ${frame}`);
+			allSamples.push({ ...sample, label });
+			series.push(sample);
+		}
+		return { series, startRefCount, endRefCount: (await liveSample(page)).refCount };
+	};
+
+	const leftOut = await collect('1920 vrma_04 left-out transition', 7, 70, () => setLiveAnimation(page, '/animations/VRMA_04.vrma'));
+	expect(leftOut.endRefCount).toBeGreaterThan(leftOut.startRefCount);
+	const leftBodies = leftOut.series.map((sample) => sample.contour?.body).filter(Boolean);
+	expect(leftBodies.length).toBeGreaterThan(6);
+	const leftSpan = Math.max(...leftBodies.map((body) => body!.right - body!.left)) - Math.min(...leftBodies.map((body) => body!.right - body!.left));
+	expect(leftSpan).toBeGreaterThan(40);
+	const leftAsymmetry = Math.max(...leftBodies.map((body) => Math.abs((960 - body!.left) - (body!.right - 960))));
+	expect(leftAsymmetry).toBeGreaterThan(40);
+
+	await clearLiveAnimation(page);
+	await setOrder(page, 'modora-latest');
+	const rightOut = await collect('1920 vrma_06 right-out transition', 7, 70, () => setLiveAnimation(page, '/animations/VRMA_06.vrma'));
+	expect(rightOut.endRefCount).toBeGreaterThan(rightOut.startRefCount);
+	const rightBodies = rightOut.series.map((sample) => sample.contour?.body).filter(Boolean);
+	const rightAsymmetry = Math.max(...rightBodies.map((body) => Math.abs((960 - body!.left) - (body!.right - 960))));
+	expect(rightAsymmetry).toBeGreaterThan(40);
+	await clearLiveAnimation(page);
+
+	// 960x1080 in Night: an idle loop with arm/torso motion, switching stack
+	// order and exercising constrained gutter lanes when the pose is wide.
+	await page.setViewportSize({ width: 960, height: 1080 });
+	await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+	await setOrder(page, 'user-latest');
+	await setIdlePoolLive(page, ['idle_2']);
+	const tall = await collect('960x1080 night idle_2 motion', 6, 70);
+	const tallBodies = tall.series.map((sample) => sample.contour?.body).filter(Boolean);
+	expect(tallBodies.length).toBeGreaterThan(4);
+	const tallAsymmetry = Math.max(...tallBodies.map((body) => Math.abs((480 - body!.left) - (body!.right - 480))));
+	expect(tallAsymmetry).toBeGreaterThan(25);
+	expect(tall.series.at(-1)!.modoraBackground).toBe('rgb(42, 42, 39)');
+	expect(tall.series.at(-1)!.userBackground).toBe('rgb(255, 90, 31)');
+
+	// 960x600 Day: the avatar occupies proportionally more width; an asymmetric
+	// emote and its return to idle must keep both cards clear.
+	await page.setViewportSize({ width: 960, height: 600 });
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+	await setOrder(page, 'modora-latest');
+	await setIdlePoolLive(page, ['idle_1']);
+	const compact = await collect('960x600 day vrma_04 transition', 6, 70, () =>
+		setLiveAnimation(page, '/animations/VRMA_04.vrma')
+	);
+	const compactBodies = compact.series.map((sample) => sample.contour?.body).filter(Boolean);
+	expect(compactBodies.length).toBeGreaterThan(4);
+	const compactSpan = Math.max(...compactBodies.map((body) => body!.right - body!.left)) - Math.min(...compactBodies.map((body) => body!.right - body!.left));
+	expect(compactSpan).toBeGreaterThan(15);
+	const compactSample = compact.series.at(-1)!;
+	expect(compactSample.modoraBackground).toBe('rgb(255, 255, 255)');
+	const anchorPairs = new Set(allSamples.map((sample) => `${sample.modoraAnchor}/${sample.userAnchor}`));
+	expect(anchorPairs.has('body/body')).toBe(true);
+	expect([...anchorPairs].some((pair) => pair.includes('gutter'))).toBe(true);
 });
 
 test('Part5 T1 overlay already keeps its single Modora bubble centered near the avatar above the dock, with no user box', async ({ page }) => {

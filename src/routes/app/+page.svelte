@@ -44,7 +44,9 @@
 	import { fullAvatarView, type FullAvatarEntry } from '$lib/components/chat/last-message';
 	import {
 		AVATAR_STAGE_REFERENCE_EVENT,
+		computeFullAvatarBandRanges,
 		computeFullAvatarLayout,
+		publishAvatarStageBandRequest,
 		sanitizeAvatarStageReference,
 		type AvatarStageReference
 	} from '$lib/components/chat/full-avatar-layout';
@@ -175,19 +177,10 @@
 	let frameWidth = $state(0);
 	let frameHeight = $state(0);
 	let stackHeight = $state(0);
-	let avatarReference = $state<AvatarStageReference | null>(null);
-	$effect(() => {
-		if (!browser) return;
-		const onReference = (event: Event) => {
-			avatarReference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
-		};
-		window.addEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
-		return () => window.removeEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
-	});
-	// Part 5 T1/S1+L11: route-local avatar-relative placement for the full-avatar
-	// stack. The measured reference arrives from the Scene; the deterministic
-	// default keeps the same geometry before the avatar is ready.
-	const fullAvatarLayout = $derived.by(() => {
+	let stackElement = $state<HTMLDivElement | null>(null);
+	let latestAvatarReference: AvatarStageReference | null = null;
+
+	function layoutFor(reference: AvatarStageReference | null) {
 		if (!showBubble || visibleAvatarEntries.length === 0) return null;
 		const width = frameWidth || (browser ? window.innerWidth : 0);
 		const height = frameHeight || (browser ? window.innerHeight : 0);
@@ -195,12 +188,83 @@
 		return computeFullAvatarLayout({
 			viewportWidth: width,
 			viewportHeight: height,
-			reference: avatarReference,
+			reference,
+			modelKey: vrmStore.effectiveModelUrl ?? '',
 			stackHeight,
 			cardCount: visibleAvatarEntries.length,
 			compact: width <= 760
 		});
+	}
+
+	function applyLayout(reference: AvatarStageReference | null) {
+		const stack = stackElement;
+		const layout = layoutFor(reference);
+		if (!stack || !layout) return;
+		stack.style.setProperty('--full-avatar-modora-right', `${layout.modoraRight}px`);
+		stack.style.setProperty('--full-avatar-user-left', `${layout.userLeft}px`);
+		stack.style.setProperty('--full-avatar-side-margin', `${layout.sideMargin}px`);
+		stack.style.setProperty('--full-avatar-bottom', `${layout.bottom}px`);
+		stack.style.setProperty('--full-avatar-card-max-height', `${layout.cardMaxHeight}px`);
+		stack.dataset.modoraAnchor = layout.modoraAnchor;
+		stack.dataset.userAnchor = layout.userAnchor;
+		stack.dataset.impossible = layout.impossible ? 'true' : 'false';
+	}
+
+	// The Scene publishes posed geometry inside the render stage, before paint.
+	// Apply the card layout imperatively so live pose tracking updates the same
+	// frame without churning Svelte state every animation frame.
+	$effect(() => {
+		if (!browser) return;
+		const onReference = (event: Event) => {
+			latestAvatarReference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
+			applyLayout(latestAvatarReference);
+		};
+		window.addEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
+		return () => window.removeEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
 	});
+
+	// Re-apply the latest measured geometry whenever discrete layout inputs
+	// change (messages, stack height, resize, model switch, stack mount).
+	$effect(() => {
+		if (!browser) return;
+		void frameWidth;
+		void frameHeight;
+		void stackHeight;
+		void visibleAvatarEntries.length;
+		void vrmStore.effectiveModelUrl;
+		void stackElement;
+		applyLayout(latestAvatarReference);
+	});
+
+	// Part 5 T1/S1+L11: route-local avatar-relative placement for the full-avatar
+	// stack. The deterministic fallback renders before the first measurement.
+	const fullAvatarLayout = $derived.by(() => layoutFor(null));
+	// Part 5 T1/L14: route -> Scene card-band requests so the Scene measures
+	// only the vertical bands cards can occupy (including FLIP/ascension slots).
+	const fullAvatarBandRequest = $derived.by(() => {
+		if (!showBubble || visibleAvatarEntries.length === 0) return null;
+		const width = frameWidth || (browser ? window.innerWidth : 0);
+		const height = frameHeight || (browser ? window.innerHeight : 0);
+		if (width <= 0 || height <= 0) return null;
+		const bands = computeFullAvatarBandRanges({
+			viewportWidth: width,
+			viewportHeight: height,
+			stackHeight,
+			cardCount: visibleAvatarEntries.length,
+			compact: width <= 760
+		});
+		return {
+			viewportWidth: width,
+			viewportHeight: height,
+			modelKey: vrmStore.effectiveModelUrl ?? '',
+			bands: bands.map((band) => ({ top: band.top, bottom: band.bottom }))
+		};
+	});
+	$effect(() => {
+		if (!browser) return;
+		publishAvatarStageBandRequest(fullAvatarBandRequest);
+	});
+
 	const fullAvatarStackStyle = $derived.by(() => {
 		const layout = fullAvatarLayout;
 		if (!layout) return '';
@@ -464,6 +528,10 @@
 			<div
 				class="full-avatar-stack"
 				data-full-avatar-stack
+				bind:this={stackElement}
+				data-modora-anchor={fullAvatarLayout?.modoraAnchor}
+				data-user-anchor={fullAvatarLayout?.userAnchor}
+				data-impossible={fullAvatarLayout?.impossible ? 'true' : 'false'}
 				bind:clientHeight={stackHeight}
 				style={fullAvatarStackStyle}
 			>
@@ -679,10 +747,11 @@
 		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
 	}
 
-	/* D1/T6b + Part 5 T1/S1+L11 + T2/L2: route-local avatar-relative stack at
-	   chest/shoulder height. The inner-facing card edges sit 20px outside the
-	   measured avatar torso (or its face-safety boundary on narrow fallbacks),
-	   with at most two rows oldest above newest and a 16px card border gap. */
+	/* D1/T6b + Part 5 T1/S1+L11+L14 + T2/L2: route-local avatar-relative stack
+	   at chest/shoulder height. Each side follows its independently measured
+	   posed torso/arm contour at the actual card band (20px preferred, 16px
+	   minimum), falling back to the minimum window gutter with constrained
+	   width when the lane is insufficient. */
 	.full-avatar-stack {
 		position: absolute;
 		top: auto;
@@ -695,12 +764,16 @@
 		gap: 16px;
 		width: auto;
 		pointer-events: none;
+		transition: none !important;
 	}
 	.full-avatar-entry {
 		display: flex;
 		width: auto;
 		min-width: 0;
 		pointer-events: none;
+		/* The global reduced-motion rule clamps every transition to 0.01ms;
+		   without this, width changes from live pose tracking lag one frame. */
+		transition: none !important;
 	}
 	.full-avatar-entry--modora {
 		margin-left: var(--full-avatar-side-margin, 24px);
@@ -711,6 +784,17 @@
 		margin-left: var(--full-avatar-user-left, 50%);
 		width: calc(100% - var(--full-avatar-user-left, 50%) - var(--full-avatar-side-margin, 24px));
 		justify-content: flex-start;
+	}
+	/* Insufficient lane: pin the card to the minimum window gutter while the
+	   entry width constrains the card to the safe lane. */
+	.full-avatar-stack[data-modora-anchor="gutter"] .full-avatar-entry--modora { justify-content: flex-start; }
+	.full-avatar-stack[data-user-anchor="gutter"] .full-avatar-entry--user { justify-content: flex-end; }
+	/* Mathematically impossible lateral geometry: never silently paint over the
+	   avatar; the layout flags it explicitly on the stack. */
+	.full-avatar-stack[data-modora-anchor="impossible"] .full-avatar-entry--modora,
+	.full-avatar-stack[data-user-anchor="impossible"] .full-avatar-entry--user {
+		visibility: hidden;
+		pointer-events: none;
 	}
 	/* Part 5 T5/S5: centered text, equal padding on all four sides, intrinsic
 	   width up to the moderate cap; the speaker label sits outside the card so
