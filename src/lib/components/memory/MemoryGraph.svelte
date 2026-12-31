@@ -5,6 +5,7 @@
 	import type { LinkObject } from 'force-graph';
 	import type { FactCategory } from '$lib/types/memory';
 	import { Button, Icon } from '$lib/components/ui';
+	import { storageStatus } from '$lib/stores/storage-status.svelte';
 	import MemoryFactSummary from './MemoryFactSummary.svelte';
 	import {
 		getFactsWithEmbeddings,
@@ -186,10 +187,12 @@
 				);
 				canvas?.setAttribute('role', 'img');
 			}
-		} catch {
-			if (!destroyed)
+		} catch (e) {
+			if (!destroyed) {
 				error =
 					'Could not load the memory graph. Your saved memories are still available in Facts.';
+				storageStatus.reportStorageFailure(e, 'load');
+			}
 		} finally {
 			if (!destroyed) loading = false;
 		}
@@ -260,7 +263,13 @@
 					{#if loading}<div class="graph-message" role="status">Loading graph...</div>
 					{:else if error}<div class="graph-message" role="alert">
 							<p>{error}</p>
-							<Button variant="secondary" onclick={load}>Retry graph</Button>
+							<Button
+								variant="secondary"
+								onclick={() => {
+									storageStatus.clearStorageFailure();
+									void load();
+								}}>Retry graph</Button
+							>
 						</div>
 					{:else if !fullData.nodes.length}<div class="graph-message">
 							<Icon name="brain" size={28} />

@@ -170,6 +170,11 @@ Prebuilt Linux packages are published on [GitHub Releases](https://github.com/Ja
   ./Modora_*.AppImage
   ```
 
+  The AppImage uses the host system's WebKitGTK 4.1 (`libwebkit2gtk-4.1` and its helper processes) instead of bundling its own copy. If WebKitGTK 4.1 is missing or fails to load, Modora shows a native message before opening. At startup Modora compares the installed WebKitGTK version with the explicit reference version this release was tested against (currently **2.54.4**, stored in `src-tauri/src/webkit_env.rs`) and shows a non-blocking informational notice if they differ in either direction, stating both versions.
+
+  **Memory-format note:** WebKitGTK **2.52.0** is the first stable release that reads and writes IndexedDB metadata format 2; older versions cannot open existing memory data written by a newer WebKit. The version notice compares against the tested reference version above, not against 2.52.0 as a threshold.
+
+  **`.deb`** builds and source runs also use the host WebKitGTK 4.1 runtime package.
 - **`.deb`**: for Debian, Ubuntu, and other Debian-based distributions:
 
   ```bash
@@ -193,7 +198,7 @@ This section is for developers. If you want to build or run Modora locally:
 - Linux (CachyOS as the primary distribution)
 - Node.js 22+
 - pnpm (recommended) or npm
-- The [Rust toolchain](https://rustup.rs/) and Tauri's system dependencies for Linux (WebKitGTK and GTK)
+- The [Rust toolchain](https://rustup.rs/) and Tauri's system dependencies for Linux: GTK 3, WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev` on Debian/Ubuntu) and GStreamer 1.0 development packages. The `.AppImage` uses the host `libwebkit2gtk-4.1` runtime; it does not bundle WebKitGTK 4.1 or its helper processes.
 
 #### Installation
 
@@ -292,7 +297,7 @@ modora/
 
 ```bash
 pnpm dev          # Start the frontend development server
-pnpm test         # Run the test suite (node --test)
+pnpm test         # Run the unit suite and AppImage script tests
 pnpm build        # Build the frontend for production
 pnpm preview      # Preview the production build
 pnpm lint         # Type-check the project (svelte-check)

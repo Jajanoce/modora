@@ -1,4 +1,4 @@
-import { db } from '$lib/db';
+import { db, runStorage } from '$lib/db';
 import { cosineSimilarity } from '$lib/services/embeddings';
 import { hasCurrentEmbedding } from '$lib/engine/embedding-version';
 import type { Fact, FactCategory } from '$lib/types/memory';
@@ -35,7 +35,7 @@ export interface GraphFilters {
 // Get all facts with current-model embeddings from the database. Stale-model
 // vectors are excluded: their similarities against current vectors are noise.
 export async function getFactsWithEmbeddings(): Promise<Fact[]> {
-	const allFacts = await db.facts.toArray();
+	const allFacts = await runStorage(() => db.facts.toArray());
 	return allFacts.filter((fact) => hasCurrentEmbedding(fact)) as Fact[];
 }
 

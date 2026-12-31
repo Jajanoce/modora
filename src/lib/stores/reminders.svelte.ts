@@ -1,6 +1,7 @@
 import { browser } from '$app/environment';
 import { STORAGE_INVENTORY } from '$lib/db/storage-inventory';
-import { db } from '$lib/db';
+import { db, runStorage } from '$lib/db';
+import { storageStatus } from './storage-status.svelte';
 import type { Reminder } from '$lib/types/memory';
 import {
 	classifyReminder,
@@ -32,15 +33,26 @@ function generateWindowId(): string {
 }
 const windowId = generateWindowId();
 
+async function reminderStorage<T>(action: 'load' | 'save', operation: () => Promise<T>): Promise<T> {
+	try {
+		return await runStorage(operation);
+	} catch (e) {
+		storageStatus.reportStorageFailure(e, action);
+		throw e;
+	}
+}
+
 async function loadUpcoming() {
 	const now = new Date();
 	// sessionId is kept only as metadata; pending reminders from any session are
 	// visible and fireable so timers survive a browser restart even when the
 	// current in-memory session id changes.
-	const items = await db.reminders
-		.where('[executed+triggerAt]')
-		.between([0, now], [0, MAX_DATE], false, false)
-		.toArray();
+	const items = await reminderStorage('load', () =>
+		db.reminders
+			.where('[executed+triggerAt]')
+			.between([0, now], [0, MAX_DATE], false, false)
+			.toArray()
+	);
 
 	items.sort((a, b) => a.triggerAt.getTime() - b.triggerAt.getTime());
 	upcoming = items as Reminder[];
@@ -50,11 +62,13 @@ async function loadRecentFired() {
 	const cutoff = Date.now() - DEFAULT_REMINDER_TTL_MS;
 	// Restore notifications that fired but have not been dismissed yet so the
 	// alarm icon/counter survives a browser reload.
-	const items = await db.reminders
-		.where('executed')
-		.equals(1)
-		.and((r) => !r.dismissed && r.triggerAt.getTime() > cutoff)
-		.toArray();
+	const items = await reminderStorage('load', () =>
+		db.reminders
+			.where('executed')
+			.equals(1)
+			.and((r) => !r.dismissed && r.triggerAt.getTime() > cutoff)
+			.toArray()
+	);
 
 	items.sort((a, b) => b.triggerAt.getTime() - a.triggerAt.getTime());
 	recentFired = items as Reminder[];
@@ -62,17 +76,19 @@ async function loadRecentFired() {
 
 async function cleanupOldReminders() {
 	const now = Date.now();
-	const old = await db.reminders
-		.where('executed')
-		.equals(1)
-		.and((r) => isOldExecutedReminder(r, now, DEFAULT_REMINDER_TTL_MS))
-		.toArray();
+	await reminderStorage('save', async () => {
+		const old = await db.reminders
+			.where('executed')
+			.equals(1)
+			.and((r) => isOldExecutedReminder(r, now, DEFAULT_REMINDER_TTL_MS))
+			.toArray();
 
-	for (const reminder of old) {
-		if (reminder.id !== undefined) {
-			await db.reminders.delete(reminder.id);
+		for (const reminder of old) {
+			if (reminder.id !== undefined) {
+				await db.reminders.delete(reminder.id);
+			}
 		}
-	}
+	});
 }
 
 async function checkReminders() {
@@ -80,20 +96,25 @@ async function checkReminders() {
 	const nowDate = new Date(now);
 	// Query all non-executed due reminders regardless of session so missed timers
 	// fire correctly after a browser restart.
-	const due = await db.reminders
-		.where('[executed+triggerAt]')
-		.between([0, new Date(0)], [0, nowDate], true, true)
-		.toArray();
+	const due = await reminderStorage('load', () =>
+		db.reminders
+			.where('[executed+triggerAt]')
+			.between([0, new Date(0)], [0, nowDate], true, true)
+			.toArray()
+	);
 
 	for (const reminder of due) {
-		if (reminder.id === undefined) continue;
+		const reminderId = reminder.id;
+		if (reminderId === undefined) continue;
 
 		// Atomic claim: only the first caller/window gets to process this row.
-		const claimed = await db.reminders
-			.where('id')
-			.equals(reminder.id)
-			.and((r) => !r.executed)
-			.modify({ executed: 1, dismissed: 0 });
+		const claimed = await reminderStorage('save', () =>
+			db.reminders
+				.where('id')
+				.equals(reminderId)
+				.and((r) => !r.executed)
+				.modify({ executed: 1, dismissed: 0 })
+		);
 
 		if (claimed === 0) continue;
 
@@ -121,7 +142,10 @@ async function checkReminders() {
 
 	if (now - lastCleanupAt > CLEANUP_INTERVAL_MS) {
 		lastCleanupAt = now;
-		cleanupOldReminders().catch((e) => console.error('[Reminders] Cleanup error:', e));
+		cleanupOldReminders().catch((e) => {
+			storageStatus.reportStorageFailure(e, 'save');
+			console.error('[Reminders] Cleanup error:', e);
+		});
 	}
 }
 
@@ -160,7 +184,10 @@ function handleVisibilityChange() {
 	if (document.hidden) return;
 	// Browsers throttle setInterval while the tab is hidden. Check immediately
 	// when the user returns so reminders don't sit unhandled.
-	checkReminders().catch((e) => console.error('[Reminders] Visibility check error:', e));
+	checkReminders().catch((e) => {
+		storageStatus.reportStorageFailure(e, 'load');
+		console.error('[Reminders] Visibility check error:', e);
+	});
 }
 
 export function startPolling() {
@@ -172,7 +199,10 @@ export function startPolling() {
 	}
 
 	pollTimer = setInterval(() => {
-		checkReminders().catch((e) => console.error('[Reminders] Poll error:', e));
+		checkReminders().catch((e) => {
+			storageStatus.reportStorageFailure(e, 'load');
+			console.error('[Reminders] Poll error:', e);
+		});
 	}, POLL_INTERVAL_MS);
 
 	document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -181,7 +211,10 @@ export function startPolling() {
 	loadRecentFired()
 		.then(() => loadUpcoming())
 		.then(() => checkReminders())
-		.catch((e) => console.error('[Reminders] Initial check error:', e));
+		.catch((e) => {
+			storageStatus.reportStorageFailure(e, 'load');
+			console.error('[Reminders] Initial check error:', e);
+		});
 }
 
 export function stopPolling() {
@@ -208,29 +241,32 @@ export async function addReminder(
 		throw new Error(validationError);
 	}
 
-	const id = await db.reminders.add({
-		content,
-		triggerAt,
-		sessionId,
-		executed: 0,
-		createdAt: new Date()
+	const reminder = await reminderStorage('save', async () => {
+		const id = await db.reminders.add({
+			content,
+			triggerAt,
+			sessionId,
+			executed: 0,
+			createdAt: new Date()
+		});
+		const created = await db.reminders.get(id);
+		if (!created) throw new Error('Failed to create reminder');
+		return created;
 	});
-	const reminder = await db.reminders.get(id);
-	if (!reminder) throw new Error('Failed to create reminder');
 
 	await loadUpcoming();
 	return reminder as Reminder;
 }
 
 export async function deleteReminder(id: number) {
-	await db.reminders.delete(id);
+	await reminderStorage('save', () => db.reminders.delete(id));
 	await loadUpcoming();
 }
 
 export async function dismissRecentFired(id?: number) {
 	if (id === undefined) return;
 	recentFired = recentFired.filter((r) => r.id !== id);
-	await db.reminders.where('id').equals(id).modify({ dismissed: 1 });
+	await reminderStorage('save', () => db.reminders.where('id').equals(id).modify({ dismissed: 1 }));
 }
 
 export function addReminderFiredListener(callback: (reminder: Reminder) => void): () => void {

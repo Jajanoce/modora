@@ -16,6 +16,7 @@ import * as memoryStorage from '$lib/services/storage/memory';
 import { embedText, findSimilarFacts, isEmbeddingReady } from '$lib/services/embeddings';
 import { hasCurrentEmbedding } from './embedding-version';
 import { getRecentTurns } from './memory-session';
+import { storageStatus } from '$lib/stores/storage-status.svelte';
 
 // Memory API - uses IndexedDB storage directly
 export const memoryApi = {
@@ -137,6 +138,7 @@ export async function retrieveRelevantContext(
 			}
 		}
 	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'load');
 		console.error('[Memory] Failed to fetch relevant facts:', e);
 	}
 
@@ -145,6 +147,7 @@ export async function retrieveRelevantContext(
 	try {
 		recentSessions = await memoryApi.getSessions(MAX_RECENT_SESSIONS);
 	} catch (e) {
+		storageStatus.reportStorageFailure(e, 'load');
 		console.error('Failed to fetch recent sessions:', e);
 	}
 
@@ -235,8 +238,13 @@ export async function backfillEmbeddings(
 		try {
 			const embedding = await embedText(fact.content);
 			if (embedding) {
-				await memoryStorage.updateFactEmbedding(fact.id, embedding);
-				success++;
+				try {
+					await memoryStorage.updateFactEmbedding(fact.id, embedding);
+					success++;
+				} catch (e) {
+					storageStatus.reportStorageFailure(e, 'save');
+					failed++;
+				}
 			} else {
 				failed++;
 			}

@@ -12,7 +12,8 @@
 	import ParserTest from '$lib/components/memory/ParserTest.svelte';
 	import { Tabs as PrimitiveTabs } from 'bits-ui';
 	import { liveQuery } from 'dexie';
-	import { db } from '$lib/db';
+	import { db, ensureDatabaseOpen } from '$lib/db';
+	import { storageStatus } from '$lib/stores/storage-status.svelte';
 	import { memoryApi } from '$lib/engine/memory';
 	import { deleteFact } from '$lib/services/storage/memory';
 	import { getWorkingMemory } from '$lib/engine/memory-session';
@@ -66,6 +67,7 @@
 	let selectedId = $state<number | null>(null);
 	let categories = $state<FactCategory[]>(['user', 'relationship', 'shared_experience']);
 	let factCount = $state<number | null>(null);
+	let factCountError = $state('');
 	const categoryOptions: { value: FactCategory; label: string }[] = [
 		{ value: 'user', label: 'About you' },
 		{ value: 'relationship', label: 'Relationship' },
@@ -85,11 +87,37 @@
 	let actionError = $state('');
 
 	$effect(() => {
-		const subscription = liveQuery(() => db.facts.count()).subscribe({
-			next: (count) => (factCount = count),
-			error: () => (factCount = null)
-		});
-		return () => subscription.unsubscribe();
+		void factRetry;
+		let cancelled = false;
+		let subscription: { unsubscribe: () => void } | undefined;
+		void (async () => {
+			try {
+				await ensureDatabaseOpen();
+			} catch (error) {
+				if (!cancelled) {
+					factCount = null;
+					factCountError = 'Count unavailable';
+					storageStatus.reportStorageFailure(error, 'load');
+				}
+				return;
+			}
+			if (cancelled) return;
+			subscription = liveQuery(() => db.facts.count()).subscribe({
+				next: (count) => {
+					factCount = count;
+					factCountError = '';
+				},
+				error: (error) => {
+					factCount = null;
+					factCountError = 'Count unavailable';
+					storageStatus.reportStorageFailure(error, 'load');
+				}
+			});
+		})();
+		return () => {
+			cancelled = true;
+			subscription?.unsubscribe();
+		};
 	});
 	$effect(() => {
 		void tab;
@@ -105,27 +133,49 @@
 		void factRetry;
 		factLoading = true;
 		factError = '';
-		const subscription = liveQuery(async () => {
-			const collection = db.facts.orderBy('createdAt').reverse().filter(
-				(fact) =>
-					(selectedId === undefined || fact.id === selectedId) &&
-					(filter === 'all' || fact.category === filter) &&
-					fact.content.toLocaleLowerCase().includes(search)
-			);
-			return { facts: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(), total: await collection.count() };
-		}).subscribe({
-			next: ({ facts: rows, total }) => {
-				facts = rows;
-				factTotal = total;
-				factLoading = false;
-				if (offset >= total && factPage > 0) factPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
-			},
-			error: () => {
-				factError = 'Could not load memories from this device.';
-				factLoading = false;
+		let cancelled = false;
+		let subscription: { unsubscribe: () => void } | undefined;
+		void (async () => {
+			try {
+				await ensureDatabaseOpen();
+			} catch (error) {
+				if (!cancelled) {
+					factError = 'Could not load memories from this device.';
+					factLoading = false;
+					storageStatus.reportStorageFailure(error, 'load');
+				}
+				return;
 			}
-		});
-		return () => subscription.unsubscribe();
+			if (cancelled) return;
+			subscription = liveQuery(async () => {
+				const collection = db.facts.orderBy('createdAt').reverse().filter(
+					(fact) =>
+						(selectedId === undefined || fact.id === selectedId) &&
+						(filter === 'all' || fact.category === filter) &&
+						fact.content.toLocaleLowerCase().includes(search)
+				);
+				return {
+					facts: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(),
+					total: await collection.count()
+				};
+			}).subscribe({
+				next: ({ facts: rows, total }) => {
+					facts = rows;
+					factTotal = total;
+					factLoading = false;
+					if (offset >= total && factPage > 0) factPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
+				},
+				error: (error) => {
+					factError = 'Could not load memories from this device.';
+					factLoading = false;
+					storageStatus.reportStorageFailure(error, 'load');
+				}
+			});
+		})();
+		return () => {
+			cancelled = true;
+			subscription?.unsubscribe();
+		};
 	});
 	$effect(() => {
 		void tab;
@@ -138,29 +188,56 @@
 		void sessionRetry;
 		sessionLoading = true;
 		sessionError = '';
-		const subscription = liveQuery(async () => {
-			if (saved) {
-				const collection = db.sessions.orderBy('startedAt').reverse();
-				return { sessions: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(), total: await collection.count() };
+		let cancelled = false;
+		let subscription: { unsubscribe: () => void } | undefined;
+		void (async () => {
+			try {
+				await ensureDatabaseOpen();
+			} catch (error) {
+				if (!cancelled) {
+					sessionError = 'Could not load memories from this device.';
+					sessionLoading = false;
+					storageStatus.reportStorageFailure(error, 'load');
+				}
+				return;
 			}
-			const activeId = getWorkingMemory().currentSessionId ?? (await db.sessions.orderBy('startedAt').reverse().first())?.id;
-			if (activeId === undefined) return { turns: [], total: 0 };
-			const collection = db.conversationTurns.where('sessionId').equals(activeId);
-			return { turns: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(), total: await collection.count() };
-		}).subscribe({
-			next: (data) => {
-				sessionTurns = 'turns' in data ? (data.turns ?? []) : [];
-				sessions = 'sessions' in data ? (data.sessions ?? []) : [];
-				sessionTotal = data.total;
-				sessionLoading = false;
-				if (offset >= data.total && sessionPage > 0) sessionPage = Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1);
-			},
-			error: () => {
-				sessionError = 'Could not load memories from this device.';
-				sessionLoading = false;
-			}
-		});
-		return () => subscription.unsubscribe();
+			if (cancelled) return;
+			subscription = liveQuery(async () => {
+				if (saved) {
+					const collection = db.sessions.orderBy('startedAt').reverse();
+					return {
+						sessions: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(),
+						total: await collection.count()
+					};
+				}
+				const activeId =
+					getWorkingMemory().currentSessionId ??
+					(await db.sessions.orderBy('startedAt').reverse().first())?.id;
+				if (activeId === undefined) return { turns: [], total: 0 };
+				const collection = db.conversationTurns.where('sessionId').equals(activeId);
+				return {
+					turns: await collection.clone().offset(offset).limit(PAGE_SIZE).toArray(),
+					total: await collection.count()
+				};
+			}).subscribe({
+				next: (data) => {
+					sessionTurns = 'turns' in data ? (data.turns ?? []) : [];
+					sessions = 'sessions' in data ? (data.sessions ?? []) : [];
+					sessionTotal = data.total;
+					sessionLoading = false;
+					if (offset >= data.total && sessionPage > 0) sessionPage = Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1);
+				},
+				error: (error) => {
+					sessionError = 'Could not load memories from this device.';
+					sessionLoading = false;
+					storageStatus.reportStorageFailure(error, 'load');
+				}
+			});
+		})();
+		return () => {
+			cancelled = true;
+			subscription?.unsubscribe();
+		};
 	});
 
 	function navigate(view: string, id?: number) {
@@ -256,7 +333,7 @@
 							<span class="tagchip sig">Selected from the graph</span><Button variant="secondary" size="sm" onclick={() => navigate('facts')}>Show all facts</Button>
 						</div>{/if}
 					<SettingsSection title="Remembered facts">
-						{#snippet actions()}<span class="section-meta">{factCount ?? 0} SAVED</span>{/snippet}
+						{#snippet actions()}{#if factCountError}<span class="section-meta" role="alert">{factCountError}</span>{:else}<span class="section-meta">{factCount ?? 0} SAVED</span>{/if}{/snippet}
 						<p class="field-hint">Stored on this device. Adding or deleting a fact affects future conversations.</p>
 						<div class="filters facts-filters">
 							<label>Search memories<input class="settings-field" type="search" bind:value={factQuery} placeholder="Find a memory" /></label>
@@ -285,7 +362,7 @@
 								</li>
 							{/each}
 						</ul>
-						{#if factError}<div role="alert" class="error">{factError}<Button size="sm" variant="secondary" onclick={() => factRetry++}>Retry</Button></div>
+						{#if factError}<div role="alert" class="error">{factError}<Button size="sm" variant="secondary" onclick={() => { storageStatus.clearStorageFailure(); factRetry++; }}>Retry</Button></div>
 						{:else if factLoading}<p role="status">Loading memories...</p>
 						{:else}<nav class="pagination mem-pager" aria-label="Memory pages">
 								<span>{factTotal} {factTotal === 1 ? 'fact' : 'facts'} · Page {factPage + 1} of {Math.max(1, Math.ceil(factTotal / PAGE_SIZE))}</span>
@@ -312,7 +389,7 @@
 								<SettingsSection title={sessionTab === 'session' ? 'Current session' : 'Saved sessions'}>
 									{#snippet actions()}<span class="section-meta">{sessionTotal} {sessionTab === 'session' ? (sessionTotal === 1 ? 'TURN' : 'TURNS') : 'RECORDED'}</span>{/snippet}
 									<p class="field-hint">{sessionTab === 'session' ? 'Saved turns from this run, or the latest saved session after a reload.' : 'Conversation summaries already recorded by the memory engine.'}</p>
-									{#if sessionError}<div role="alert" class="error">{sessionError}<Button size="sm" variant="secondary" onclick={() => sessionRetry++}>Retry</Button></div>
+									{#if sessionError}<div role="alert" class="error">{sessionError}<Button size="sm" variant="secondary" onclick={() => { storageStatus.clearStorageFailure(); sessionRetry++; }}>Retry</Button></div>
 									{:else if sessionLoading}<p role="status">Loading memories...</p>
 									{:else if sessionTab === 'session'}
 										{#if !sessionTurns.length}<div class="empty"><b>No saved turns in the current session</b>Send a message and the turn will be recorded here.</div>
@@ -360,7 +437,7 @@
 		<PrimitiveTabs.Root bind:value={() => tab, navigate}>
 			<PrimitiveTabs.List aria-label="Memory views" class="ui-tabs-list memory-tabs-list">
 				{#each tabs as item (item.value)}
-					<PrimitiveTabs.Trigger value={item.value} class="ui-tab memory-tab">{item.label}{#if item.value === 'facts' && factCount !== null}<span class="count" aria-hidden="true">{factCount}</span>{/if}</PrimitiveTabs.Trigger>
+					<PrimitiveTabs.Trigger value={item.value} class="ui-tab memory-tab">{item.label}{#if item.value === 'facts' && factCountError}<span class="count" title={factCountError} aria-hidden="true">!</span>{:else if item.value === 'facts' && factCount !== null}<span class="count" aria-hidden="true">{factCount}</span>{/if}</PrimitiveTabs.Trigger>
 				{/each}
 			</PrimitiveTabs.List>
 			{#each tabs as item (item.value)}

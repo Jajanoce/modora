@@ -1,5 +1,10 @@
 <script lang="ts">
 	import { applyChatFraming, type ChatFrame } from './chat-framing';
+	import {
+		buildAvatarPoseEnvelope,
+		projectPoseBandContours,
+		type AvatarPoseEnvelope
+	} from './avatar-stage-measurement';
 	// Minimal viewer scene: one white directional light, flat backdrop,
 	// grid + axes helpers, free orbit controls. No post-processing.
 	import { T, useThrelte, useTask } from '@threlte/core';
@@ -13,7 +18,8 @@
 		Vector2,
 		Raycaster,
 		PerspectiveCamera,
-		Group
+		Group,
+		type Object3D
 	} from 'three';
 	import type { VRM } from '@pixiv/three-vrm';
 	import ArPlacement from './ArPlacement.svelte';
@@ -26,6 +32,14 @@
 	import { resolveCompanionAvatarWhenReady } from '$lib/services/avatar-projection';
 	import * as m from '$lib/paraglide/messages';
 	import { displayStore } from '$lib/stores/display.svelte';
+	import {
+		AVATAR_STAGE_BAND_REQUEST_EVENT,
+		AVATAR_STAGE_REFERENCE_EVENT,
+		getAvatarStageBandRequest,
+		sanitizeAvatarStageReference,
+		type AvatarBandRequest,
+		type AvatarStageReference
+	} from '$lib/components/chat/full-avatar-layout';
 	import { photomodeStore, type CaptureOptions } from '$lib/stores/photomode.svelte';
 	import { bucketTouchZone } from '$lib/services/photo-touch';
 	import {
@@ -68,6 +82,38 @@
 		framing?: ChatFrame;
 	}
 
+	// Part 5 T1/L14: build a cached bone-local slice envelope once per model.
+	function createAvatarPoseEnvelope(vrm: VRM): AvatarPoseEnvelope | null {
+		const humanoid = vrm.humanoid;
+		if (!humanoid) return null;
+		const bodyNames = [
+			'spine',
+			'chest',
+			'upperChest',
+			'leftShoulder',
+			'rightShoulder',
+			'leftUpperArm',
+			'rightUpperArm',
+			'leftLowerArm',
+			'rightLowerArm',
+			'leftHand',
+			'rightHand'
+		] as const;
+		const faceNames = ['head', 'neck'] as const;
+		const bodyBones = new Set<Object3D>();
+		const faceBones = new Set<Object3D>();
+		for (const name of bodyNames) {
+			const bone = humanoid.getRawBoneNode(name);
+			if (bone) bodyBones.add(bone);
+		}
+		for (const name of faceNames) {
+			const bone = humanoid.getRawBoneNode(name);
+			if (bone) faceBones.add(bone);
+		}
+		if (bodyBones.size === 0) return null;
+		return buildAvatarPoseEnvelope(vrm.scene, bodyBones, faceBones);
+	}
+
 	let { centered = false, locked = false, overlay = false, framing }: Props = $props();
 
 	const modelUrl = $derived(vrmStore.effectiveModelUrl);
@@ -97,10 +143,22 @@
 		return () => { cancelled = true; };
 	});
 
-	const { camera, renderer, scene, size } = useThrelte();
+	const { camera, renderer, scene, size, autoRenderTask } = useThrelte();
 	const { isPresenting } = useXR();
 	let controls = $state.raw<OrbitControls | null>(null);
 	let modelRoot = $state<Group | undefined>();
+	let poseEnvelope = $state.raw<AvatarPoseEnvelope | null>(null);
+	let poseEnvelopeVrm = $state.raw<VRM | null>(null);
+	let pendingBandRequest: AvatarBandRequest | null = null;
+	let publishedBandsKey = '';
+
+	$effect(() => {
+		const vrm = vrmStore.vrm;
+		void vrmStore.effectiveModelUrl;
+		publishedBandsKey = '';
+		poseEnvelope = vrm ? createAvatarPoseEnvelope(vrm) : null;
+		poseEnvelopeVrm = vrm;
+	});
 
 	// Dark mode detection
 	let isDarkMode = $state(false);
@@ -462,6 +520,102 @@
 		controls.enabled = !$isPresenting;
 		if (!$isPresenting) applyCamera();
 	});
+
+	const POSE_MARGIN_PX = 1;
+	const POSE_QUANTUM_PX = 2;
+
+	const quantizeOutward = (value: number, roundUp: boolean) => {
+		const scaled = value / POSE_QUANTUM_PX;
+		const result = (roundUp ? Math.ceil(scaled) : Math.floor(scaled)) * POSE_QUANTUM_PX;
+		return Object.is(result, -0) ? 0 : result;
+	};
+
+	function publishPoseReference() {
+		if (overlay || photomodeStore.active) return;
+		const vrm = vrmStore.vrm;
+		const envelope = poseEnvelope;
+		const cam = camera.current;
+		const canvas = renderer?.domElement;
+		if (!vrm || !envelope || poseEnvelopeVrm !== vrm || !canvas || !(cam instanceof PerspectiveCamera)) return;
+		const rect = canvas.getBoundingClientRect();
+		const width = canvas.clientWidth || rect.width;
+		const height = canvas.clientHeight || rect.height;
+		if (width <= 0 || height <= 0) return;
+		const request = pendingBandRequest ?? getAvatarStageBandRequest();
+		if (!request || request.bands.length === 0) return;
+		if (
+			Math.abs(request.viewportWidth - width) > 0.5 ||
+			Math.abs(request.viewportHeight - height) > 0.5
+		) {
+			return;
+		}
+		vrm.scene.updateWorldMatrix(true, true);
+		const contours = projectPoseBandContours(
+			envelope,
+			cam,
+			{ left: 0, top: 0, width, height },
+			request.bands,
+			POSE_MARGIN_PX
+		);
+		if (!contours) return;
+		const faceLeft = quantizeOutward(contours.faceLeft, false);
+		const faceRight = quantizeOutward(contours.faceRight, true);
+		const faceTop = quantizeOutward(contours.faceTop, false);
+		const faceBottom = quantizeOutward(contours.faceBottom, true);
+		if (faceLeft >= faceRight) return;
+		if (!Number.isFinite(faceTop) || !Number.isFinite(faceBottom) || faceTop >= faceBottom) return;
+		let bodyLeft = Infinity;
+		let bodyRight = -Infinity;
+		const bands = contours.bands.map((band) => {
+			const left = quantizeOutward(band.bodyLeft, false);
+			const right = quantizeOutward(band.bodyRight, true);
+			if (left < bodyLeft) bodyLeft = left;
+			if (right > bodyRight) bodyRight = right;
+			return { top: band.top, bottom: band.bottom, bodyLeft: left, bodyRight: right };
+		});
+		if (!Number.isFinite(bodyLeft) || !Number.isFinite(bodyRight) || bodyLeft >= bodyRight) return;
+		const modelKey = vrmStore.effectiveModelUrl ?? '';
+		const key = `${width}|${height}|${modelKey}|${faceLeft}|${faceRight}|${faceTop}|${faceBottom}|${bands
+			.map((band) => `${band.top}:${band.bottom}:${band.bodyLeft}:${band.bodyRight}`)
+			.join(',')}`;
+		if (key === publishedBandsKey) return;
+		publishedBandsKey = key;
+		const reference = sanitizeAvatarStageReference({
+			bodyLeft,
+			bodyRight,
+			faceLeft,
+			faceRight,
+			faceTop,
+			faceBottom,
+			bands,
+			viewportWidth: width,
+			viewportHeight: height,
+			modelKey
+		});
+		if (!reference || typeof window === 'undefined') return;
+		window.dispatchEvent(
+			new CustomEvent<AvatarStageReference>(AVATAR_STAGE_REFERENCE_EVENT, { detail: reference })
+		);
+	}
+
+	onMount(() => {
+		pendingBandRequest = getAvatarStageBandRequest();
+		const onRequest = (event: Event) => {
+			pendingBandRequest = (event as CustomEvent<AvatarBandRequest | null>).detail;
+			publishPoseReference();
+		};
+		window.addEventListener(AVATAR_STAGE_BAND_REQUEST_EVENT, onRequest);
+		return () => window.removeEventListener(AVATAR_STAGE_BAND_REQUEST_EVENT, onRequest);
+	});
+
+	// Measure current-frame posed boxes after VrmModel updates bones and before
+	// rendering; publish only when quantized screen geometry changes.
+	useTask(
+		() => {
+			publishPoseReference();
+		},
+		{ before: autoRenderTask }
+	);
 
 	useTask(() => {
 		if (controls?.enabled) controls.update();

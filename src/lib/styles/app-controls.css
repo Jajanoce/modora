@@ -559,6 +559,10 @@ html:has(.app, .overlay-app) .ui-dialog.z-card {
 	font-weight: 700;
 	box-shadow: var(--sh-btn);
 }
+/* Day user bubbles take the ink edge; Night keeps the shared light rim. */
+html:not(.dark):has(.app, .overlay-app) .z-chat-bubble--user {
+	border-color: var(--edge);
+}
 .z-chat-bubble--modora {
 	--bubble-fold-size: 14px;
 	padding-right: 20px;

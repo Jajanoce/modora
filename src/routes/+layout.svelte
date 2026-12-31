@@ -12,6 +12,7 @@
 	import { moduleRegistry } from '$lib/services/modules';
 	import { migrateLegacyElevenLabsVoice } from '$lib/services/tts/legacy-voice-migration';
 	import { scheduleAudioContextPrewarm, shouldPrewarmAudioContext } from '$lib/services/tts';
+	import StorageNotice from '$lib/components/storage/StorageNotice.svelte';
 
 	let { children } = $props();
 
@@ -68,3 +69,4 @@
 </svelte:head>
 
 {@render children()}
+<StorageNotice />

@@ -6,6 +6,7 @@ import type { SendCompanionMessageOptions } from '$lib/services/chat/companion-c
 import { chatStore } from '$lib/stores/chat.svelte';
 import { reminderStore } from '$lib/stores/reminders.svelte';
 import { debugEventsStore } from '$lib/stores/debug-events.svelte';
+import { storageStatus } from '$lib/stores/storage-status.svelte';
 import type { EventDefinition } from '$lib/types/events';
 
 interface CompanionSessionHooks {
@@ -19,14 +20,22 @@ interface CompanionSessionHooks {
  * events and reminders. Call from onMount and return the cleanup.
  */
 export function startCompanionSession({ send, onEvent }: CompanionSessionHooks): () => void {
-	hydrateWorkingMemory().catch((e) => console.error('Failed to hydrate working memory:', e));
+	hydrateWorkingMemory().catch((e) => {
+		storageStatus.reportStorageFailure(e, 'load');
+		console.error('Failed to hydrate working memory:', e);
+	});
 
 	// Facts saved before the embedding model loaded get their vectors now
 	initEmbeddingModel()
 		.then(async (ready) => {
 			if (!ready) return;
-			const status = await getEmbeddingBackfillStatus();
-			if (status.withoutEmbeddings > 0) await backfillEmbeddings();
+			try {
+				const status = await getEmbeddingBackfillStatus();
+				if (status.withoutEmbeddings > 0) await backfillEmbeddings();
+			} catch (e) {
+				storageStatus.reportStorageFailure(e, 'load');
+				console.error('Failed to read memory embeddings:', e);
+			}
 		})
 		.catch((e) => console.error('Failed to initialize embedding model:', e));
 

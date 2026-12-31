@@ -80,6 +80,11 @@ fn dismiss_overlay(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Compare the host WebKitGTK version with Modora's explicit tested
+    // reference version before any webview is created. A mismatch shows a
+    // non-blocking informational notice; the AppImage AppRun hook reports a
+    // missing or unloadable WebKitGTK before the dynamic loader runs.
+    webkit_env::notify_host_webkit_version();
     // Compute and log the Linux environment gates once before any window or
     // workaround path runs; later tasks read the same cached detection.
     let environment = platform_env::environment();
