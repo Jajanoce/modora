@@ -42,6 +42,12 @@
 	);
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
 	import { fullAvatarView, type FullAvatarEntry } from '$lib/components/chat/last-message';
+	import {
+		AVATAR_STAGE_REFERENCE_EVENT,
+		computeFullAvatarLayout,
+		sanitizeAvatarStageReference,
+		type AvatarStageReference
+	} from '$lib/components/chat/full-avatar-layout';
 	import { flip } from 'svelte/animate';
 	import { expoOut } from 'svelte/easing';
 	import { renderMarkdown } from '$lib/components/chat/render-markdown';
@@ -166,6 +172,46 @@
 				)
 			: []
 	);
+	let frameWidth = $state(0);
+	let frameHeight = $state(0);
+	let stackHeight = $state(0);
+	let avatarReference = $state<AvatarStageReference | null>(null);
+	$effect(() => {
+		if (!browser) return;
+		const onReference = (event: Event) => {
+			avatarReference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
+		};
+		window.addEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
+		return () => window.removeEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
+	});
+	// Part 5 T1/S1+L11: route-local avatar-relative placement for the full-avatar
+	// stack. The measured reference arrives from the Scene; the deterministic
+	// default keeps the same geometry before the avatar is ready.
+	const fullAvatarLayout = $derived.by(() => {
+		if (!showBubble || visibleAvatarEntries.length === 0) return null;
+		const width = frameWidth || (browser ? window.innerWidth : 0);
+		const height = frameHeight || (browser ? window.innerHeight : 0);
+		if (width <= 0 || height <= 0) return null;
+		return computeFullAvatarLayout({
+			viewportWidth: width,
+			viewportHeight: height,
+			reference: avatarReference,
+			stackHeight,
+			cardCount: visibleAvatarEntries.length,
+			compact: width <= 760
+		});
+	});
+	const fullAvatarStackStyle = $derived.by(() => {
+		const layout = fullAvatarLayout;
+		if (!layout) return '';
+		return [
+			`--full-avatar-modora-right:${layout.modoraRight}px`,
+			`--full-avatar-user-left:${layout.userLeft}px`,
+			`--full-avatar-side-margin:${layout.sideMargin}px`,
+			`--full-avatar-bottom:${layout.bottom}px`,
+			`--full-avatar-card-max-height:${layout.cardMaxHeight}px`
+		].join(';');
+	});
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
 	import { m } from '$lib/paraglide/messages';
 
@@ -202,8 +248,6 @@
 	function cycleChatSplit() {
 		displayStore.setChatWindowSplit(nextChatSplit);
 	}
-	let frameWidth = $state(0);
-	let frameHeight = $state(0);
 	// Images she's currently being shown, floated above her head while she thinks
 	let thinkingImages = $state<{ id: string; url: string }[]>([]);
 
@@ -417,7 +461,12 @@
 		     stacked oldest above newest; Modora left (typing dots, clean streaming
 		     partial, settled reply), user right. -->
 		{#if showBubble && visibleAvatarEntries.length > 0}
-			<div class="full-avatar-stack" data-full-avatar-stack>
+			<div
+				class="full-avatar-stack"
+				data-full-avatar-stack
+				bind:clientHeight={stackHeight}
+				style={fullAvatarStackStyle}
+			>
 				{#each visibleAvatarEntries as entry, index (entry.key)}
 					<div
 						class="full-avatar-entry"
@@ -524,10 +573,6 @@
 		--chat-frame-color: var(--z-ink);
 		--chat-frame-width: 2px;
 		--chat-frame-radius: 0;
-		/* Part 5 T1/S1: pull the full-avatar message boxes inward from the
-		   viewport edges toward the centered avatar, cap the inset well short
-		   of center, and keep the same inset on both sides. */
-		--full-avatar-bubble-inset: clamp(24px, 16vw, 320px);
 		display: flex;
 		flex-direction: column;
 		height: 100%;
@@ -538,7 +583,7 @@
 	.app-container:has(.layout-avatar) { --chat-dock-width: 30vw; }
 	.app-container:has(.layout-full) { --chat-gutter: var(--companion-gutter); }
 	@media (max-width: 760px) {
-		.app-container { --chat-gutter: var(--companion-gutter); --full-avatar-bubble-inset: var(--companion-gutter, 12px); }
+		.app-container { --chat-gutter: var(--companion-gutter); }
 	}
 
 	.main-content {
@@ -634,36 +679,45 @@
 		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
 	}
 
-	/* D1/T6b + Part 5 T1/S1 + T2/L2: the full-avatar stack keeps the established
-	   anchor above the composer, at most two rows oldest above newest, with
-	   Modora left of center and the user right of center at the same T1 inset. */
+	/* D1/T6b + Part 5 T1/S1+L11 + T2/L2: route-local avatar-relative stack at
+	   chest/shoulder height. The inner-facing card edges sit 20px outside the
+	   measured avatar torso (or its face-safety boundary on narrow fallbacks),
+	   with at most two rows oldest above newest and a 16px card border gap. */
 	.full-avatar-stack {
 		position: absolute;
 		top: auto;
-		left: var(--full-avatar-bubble-inset);
-		right: var(--full-avatar-bubble-inset);
-		bottom: 160px;
+		left: 0;
+		right: 0;
+		bottom: var(--full-avatar-bottom, 45%);
 		z-index: 10;
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		gap: 16px;
 		width: auto;
 		pointer-events: none;
 	}
 	.full-avatar-entry {
 		display: flex;
-		width: 100%;
+		width: auto;
 		min-width: 0;
 		pointer-events: none;
 	}
-	.full-avatar-entry--modora { justify-content: flex-start; }
-	.full-avatar-entry--user { justify-content: flex-end; }
+	.full-avatar-entry--modora {
+		margin-left: var(--full-avatar-side-margin, 24px);
+		width: calc(var(--full-avatar-modora-right, 50%) - var(--full-avatar-side-margin, 24px));
+		justify-content: flex-end;
+	}
+	.full-avatar-entry--user {
+		margin-left: var(--full-avatar-user-left, 50%);
+		width: calc(100% - var(--full-avatar-user-left, 50%) - var(--full-avatar-side-margin, 24px));
+		justify-content: flex-start;
+	}
 	/* Part 5 T5/S5: centered text, equal padding on all four sides, intrinsic
 	   width up to the moderate cap; the speaker label sits outside the card so
 	   it never offsets or displaces the message text. */
-	.app-container :global(.speech-bubble-container:not(.docked)) { position: relative; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; transform: none; z-index: 10; width: max-content; max-width: min(440px, 100%); pointer-events: auto; text-align: center; }
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: relative; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; transform: none; z-index: 10; width: max-content; max-width: min(440px, 100%); min-width: 0; pointer-events: auto; text-align: center; }
 	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: auto; bottom: calc(100% + 1px); left: 0; z-index: 1; pointer-events: none; line-height: 1; }
-	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: center; }
+	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: var(--full-avatar-card-max-height, 190px); min-width: 0; overflow: auto; padding: 12px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: center; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble:hover) { transform: none; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble-content) { max-height: none; overflow: visible; padding: 0; }
 	.app-container :global(.speech-bubble-container:not(.docked) .message) { font: inherit; color: inherit; }
@@ -678,14 +732,16 @@
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;
-		gap: 0.125rem;
 		width: max-content;
 		max-width: min(440px, 100%);
 		pointer-events: auto;
 		text-align: left;
 	}
+	.full-avatar-user-message > :global(span:first-child) { position: absolute; top: auto; bottom: calc(100% + 1px); right: 0; z-index: 1; pointer-events: none; line-height: 1; }
 	.full-avatar-user-message .z-chat-bubble--user {
 		max-width: 100%;
+		max-height: var(--full-avatar-card-max-height, 190px);
+		overflow: auto;
 		white-space: pre-line;
 		user-select: text;
 		-webkit-user-select: text;
@@ -693,10 +749,6 @@
 		text-align: center;
 	}
 	.full-avatar-user-message p { margin: 0; }
-	@media (max-width: 760px) {
-		.full-avatar-stack { bottom: 152px; }
-		.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { max-height: 130px; }
-	}
 
 	.custom-backdrop { background-color: transparent; }
 	/* S19/T9l + T9m: Immersive and Avatar completo have no stage name label; it

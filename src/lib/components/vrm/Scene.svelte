@@ -13,7 +13,9 @@
 		Vector2,
 		Raycaster,
 		PerspectiveCamera,
-		Group
+		Group,
+		type Mesh,
+		type Object3D
 	} from 'three';
 	import type { VRM } from '@pixiv/three-vrm';
 	import ArPlacement from './ArPlacement.svelte';
@@ -26,6 +28,11 @@
 	import { resolveCompanionAvatarWhenReady } from '$lib/services/avatar-projection';
 	import * as m from '$lib/paraglide/messages';
 	import { displayStore } from '$lib/stores/display.svelte';
+	import {
+		AVATAR_STAGE_REFERENCE_EVENT,
+		sanitizeAvatarStageReference,
+		type AvatarStageReference
+	} from '$lib/components/chat/full-avatar-layout';
 	import { photomodeStore, type CaptureOptions } from '$lib/stores/photomode.svelte';
 	import { bucketTouchZone } from '$lib/services/photo-touch';
 	import {
@@ -68,6 +75,129 @@
 		framing?: ChatFrame;
 	}
 
+	interface AvatarProportions {
+		torsoHalf: number;
+		faceHalf: number;
+		chest: Object3D;
+		head: Object3D;
+	}
+
+	// Part 5 T1/L11: measure the avatar's rested torso and face extents once per
+	// model from the dominant skin weights (no per-frame render-loop coupling).
+	function measureAvatarProportions(vrm: VRM): AvatarProportions | null {
+		const humanoid = vrm.humanoid;
+		if (!humanoid) return null;
+		const chest =
+			humanoid.getRawBoneNode('upperChest') ??
+			humanoid.getRawBoneNode('chest') ??
+			humanoid.getRawBoneNode('spine');
+		const head = humanoid.getRawBoneNode('head');
+		if (!chest || !head) return null;
+		const torsoBones = new Set<Object3D>();
+		for (const name of ['spine', 'chest', 'upperChest'] as const) {
+			const bone = humanoid.getRawBoneNode(name);
+			if (bone) torsoBones.add(bone);
+		}
+		const headBones = new Set<Object3D>();
+		for (const name of ['head', 'neck'] as const) {
+			const bone = humanoid.getRawBoneNode(name);
+			if (bone) headBones.add(bone);
+		}
+		if (torsoBones.size === 0) return null;
+
+		let torsoHalf = 0;
+		let faceHalf = 0;
+		vrm.scene.updateWorldMatrix(true, true);
+		vrm.scene.traverse((child) => {
+			const mesh = child as Mesh & {
+				isSkinnedMesh?: boolean;
+				skeleton?: { bones: Object3D[] };
+			};
+			if (!mesh.isMesh) return;
+			const position = mesh.geometry.getAttribute('position');
+			if (!position) return;
+			const meshName = `${mesh.name} ${child.parent?.name ?? ''}`;
+			const isHair = /hair/i.test(meshName);
+			const isFace = /face/i.test(meshName);
+			if (mesh.isSkinnedMesh && mesh.skeleton) {
+				const skinIndex = mesh.geometry.getAttribute('skinIndex');
+				const skinWeight = mesh.geometry.getAttribute('skinWeight');
+				if (!skinIndex || !skinWeight) return;
+				const torsoIndices = new Set<number>();
+				const headIndices = new Set<number>();
+				mesh.skeleton.bones.forEach((bone, index) => {
+					if (torsoBones.has(bone)) torsoIndices.add(index);
+					if (headBones.has(bone)) headIndices.add(index);
+				});
+				for (let index = 0; index < position.count; index += 1) {
+					let dominant = 0;
+					let bestWeight = -1;
+					for (let component = 0; component < 4; component += 1) {
+						const weight = skinWeight.getComponent(index, component);
+						if (weight > bestWeight) {
+							bestWeight = weight;
+							dominant = component;
+						}
+					}
+					const joint = skinIndex.getComponent(index, dominant);
+					const x = Math.abs(position.getX(index));
+					if (!isHair && torsoIndices.has(joint)) torsoHalf = Math.max(torsoHalf, x);
+					if (isFace || (!isHair && headIndices.has(joint))) faceHalf = Math.max(faceHalf, x);
+				}
+			} else if (isFace) {
+				for (let index = 0; index < position.count; index += 1) {
+					faceHalf = Math.max(faceHalf, Math.abs(position.getX(index)));
+				}
+			}
+		});
+		if (torsoHalf <= 0) return null;
+		return {
+			torsoHalf,
+			faceHalf: faceHalf > 0 ? faceHalf : torsoHalf * 0.6,
+			chest,
+			head
+		};
+	}
+
+	function projectAvatarReference(
+		vrm: VRM,
+		proportions: AvatarProportions,
+		camera: PerspectiveCamera,
+		canvas: HTMLCanvasElement
+	): AvatarStageReference | null {
+		const rect = canvas.getBoundingClientRect();
+		if (rect.width <= 0 || rect.height <= 0) return null;
+		vrm.scene.updateWorldMatrix(true, true);
+		camera.updateMatrixWorld();
+		const dir = new Vector3(1, 0, 0).transformDirection(vrm.scene.matrixWorld);
+		if (dir.lengthSq() === 0) dir.set(1, 0, 0);
+		// Use the model's centered vertical axis at chest/head depth so idle sway
+		// never makes the horizontal anchor drift between resizes.
+		const centeredOnAxis = (bone: Object3D) => {
+			const local = vrm.scene.worldToLocal(bone.getWorldPosition(new Vector3()));
+			local.x = 0;
+			local.z = 0;
+			return vrm.scene.localToWorld(local);
+		};
+		const chestWorld = centeredOnAxis(proportions.chest);
+		const headWorld = centeredOnAxis(proportions.head);
+		const projectX = (origin: Vector3, half: number, sign: number) => {
+			const point = origin.clone().addScaledVector(dir, half * sign);
+			const ndc = point.project(camera);
+			return rect.left + ((ndc.x + 1) / 2) * rect.width;
+		};
+		const bodyA = projectX(chestWorld, proportions.torsoHalf, -1);
+		const bodyB = projectX(chestWorld, proportions.torsoHalf, 1);
+		const faceA = projectX(headWorld, proportions.faceHalf, -1);
+		const faceB = projectX(headWorld, proportions.faceHalf, 1);
+		return sanitizeAvatarStageReference({
+			bodyLeft: Math.min(bodyA, bodyB),
+			bodyRight: Math.max(bodyA, bodyB),
+			faceLeft: Math.min(faceA, faceB),
+			faceRight: Math.max(faceA, faceB)
+		});
+	}
+
 	let { centered = false, locked = false, overlay = false, framing }: Props = $props();
 
 	const modelUrl = $derived(vrmStore.effectiveModelUrl);
@@ -101,6 +231,12 @@
 	const { isPresenting } = useXR();
 	let controls = $state.raw<OrbitControls | null>(null);
 	let modelRoot = $state<Group | undefined>();
+	let avatarProportions = $state.raw<AvatarProportions | null>(null);
+
+	$effect(() => {
+		const vrm = vrmStore.vrm;
+		avatarProportions = vrm ? measureAvatarProportions(vrm) : null;
+	});
 
 	// Dark mode detection
 	let isDarkMode = $state(false);
@@ -461,6 +597,32 @@
 		if (!controls) return;
 		controls.enabled = !$isPresenting;
 		if (!$isPresenting) applyCamera();
+	});
+
+	// Publish the measured torso/face reference for the route-local full-avatar
+	// card layout whenever the model, viewport, framing or camera fit changes.
+	$effect(() => {
+		const vrm = vrmStore.vrm;
+		const proportions = avatarProportions;
+		const cam = $camera;
+		const canvas = renderer?.domElement;
+		void $size.width;
+		void $size.height;
+		void framing?.width;
+		void framing?.height;
+		void framing?.left;
+		void displayStore.camera.fov;
+		void displayStore.camera.zoom;
+		void displayStore.camera.height;
+		void displayStore.camera.panX;
+		void photomodeStore.active;
+		if (overlay || photomodeStore.active) return;
+		if (!vrm || !proportions || !canvas || !(cam instanceof PerspectiveCamera)) return;
+		const reference = projectAvatarReference(vrm, proportions, cam, canvas);
+		if (!reference || typeof window === 'undefined') return;
+		window.dispatchEvent(
+			new CustomEvent<AvatarStageReference>(AVATAR_STAGE_REFERENCE_EVENT, { detail: reference })
+		);
 	});
 
 	useTask(() => {

@@ -7,8 +7,21 @@ const FULL_AVATAR = {
 	chatWindowSplit: 'full'
 } as const;
 
+type AvatarReference = {
+	bodyLeft: number;
+	bodyRight: number;
+	faceLeft: number;
+	faceRight: number;
+};
+
+const AVATAR_REFERENCE_EVENT = 'modora:avatar-stage-reference';
+
 const userBox = (page: Page) => page.locator('.full-avatar-user-message');
 const modoraBox = (page: Page) => page.locator('.speech-bubble-container');
+const userCard = (page: Page) => page.locator('.full-avatar-user-message .bubble');
+const modoraCard = (page: Page) => page.locator('.speech-bubble-container .speech-bubble');
+const userLabel = (page: Page) => page.locator('.full-avatar-user-message > span:first-child');
+const modoraLabel = (page: Page) => page.locator('.speech-bubble-container > span:first-child');
 
 async function addMessage(page: Page, role: 'user' | 'assistant', content: string) {
 	await page.evaluate(
@@ -19,6 +32,24 @@ async function addMessage(page: Page, role: 'user' | 'assistant', content: strin
 		},
 		{ role, content }
 	);
+}
+
+async function clearMessages(page: Page) {
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ path);
+		chatStore.clearMessages();
+	});
+}
+
+async function setAvatarReference(page: Page, reference: AvatarReference) {
+	await page.evaluate(
+		({ event, reference }) => {
+			window.dispatchEvent(new CustomEvent(event, { detail: reference }));
+		},
+		{ event: AVATAR_REFERENCE_EVENT, reference }
+	);
+	await settledBoxes(page);
 }
 
 async function configureChat(page: Page) {
@@ -49,79 +80,147 @@ async function settledBoxes(page: Page) {
 	);
 }
 
-function expectInsideViewport(box: { x: number; y: number; width: number; height: number }, width: number, height: number) {
+function expectInsideViewport(
+	box: { x: number; y: number; width: number; height: number },
+	width: number,
+	height: number
+) {
 	expect(box.x).toBeGreaterThanOrEqual(0);
 	expect(box.y).toBeGreaterThanOrEqual(0);
 	expect(box.x + box.width).toBeLessThanOrEqual(width + 0.5);
 	expect(box.y + box.height).toBeLessThanOrEqual(height + 0.5);
 }
 
-test('Part5 T1 full avatar pulls Modora left and the user right of center, near the avatar, across 1920x1080, 960x1080 and 960x600', async ({ page }) => {
+type Rect = { x: number; y: number; width: number; height: number; right: number; bottom: number };
+async function rectOf(locator: ReturnType<Page['locator']>): Promise<Rect> {
+	const box = (await locator.boundingBox())!;
+	return { ...box, right: box.x + box.width, bottom: box.y + box.height };
+}
+
+const VIEWPORT_FIXTURES = [
+	{
+		width: 1920,
+		height: 1080,
+		reference: { bodyLeft: 760, bodyRight: 1160, faceLeft: 840, faceRight: 1080 } satisfies AvatarReference
+	},
+	{
+		width: 960,
+		height: 1080,
+		reference: { bodyLeft: 280, bodyRight: 680, faceLeft: 360, faceRight: 600 } satisfies AvatarReference
+	},
+	{
+		width: 960,
+		height: 600,
+		reference: { bodyLeft: 372, bodyRight: 588, faceLeft: 414, faceRight: 546 } satisfies AvatarReference
+	}
+] as const;
+
+test('Part5 L11 anchors full-avatar cards to the avatar body edges in the upper-mid band with clear card spacing across 1920x1080, 960x1080 and 960x600', async ({
+	page
+}) => {
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await page.setViewportSize({ width: 1920, height: 1080 });
 	await openApp(page, FULL_AVATAR);
 
-	const insets: Record<string, { modora: number; user: number }> = {};
-	const modoraWidths: Record<string, number> = {};
-	const modoraHeights: Record<string, number> = {};
-	const userWidths: Record<string, number> = {};
-
-	for (const [width, height] of [
-		[1920, 1080],
-		[960, 1080],
-		[960, 600]
-	] as const) {
-		const key = `${width}x${height}`;
+	for (const fixture of VIEWPORT_FIXTURES) {
+		const { width, height, reference } = fixture;
 		await page.setViewportSize({ width, height });
-		await addMessage(page, 'user', 'Placement probe');
-		const user = userBox(page);
-		await expect(user).toBeVisible();
-		await expect(user).toContainText('Placement probe');
-		await expect(user).toHaveCount(1);
-		expect(await modoraBox(page).count()).toBeLessThanOrEqual(1);
-		await settledBoxes(page);
-		const userBounds = (await user.boundingBox())!;
-		const composer = (await page.locator('.chat-window.docked').boundingBox())!;
-		expectInsideViewport(userBounds, width, height);
-		const userInset = width - (userBounds.x + userBounds.width);
-		expect(userInset).toBeGreaterThan(48);
-		expect(userInset).toBeLessThan(width / 4);
-		expect(userBounds.x).toBeGreaterThan(width / 2);
-		expect(userBounds.y + userBounds.height).toBeLessThanOrEqual(composer.y - 8);
-		userWidths[key] = userBounds.width;
+		await setAvatarReference(page, reference);
+		await clearMessages(page);
 
+		await addMessage(page, 'user', 'Placement probe');
 		await addMessage(page, 'assistant', 'Same-size probe');
-		const modora = modoraBox(page);
-		await expect(modora).toBeVisible();
-		await expect(modora.locator('.message')).toHaveText('Same-size probe');
-		await expect(userBox(page)).toHaveCount(1);
 		await expect(userBox(page)).toContainText('Placement probe');
-		await expect(modora.locator('.speech-bubble')).toHaveCSS('font-size', '13.5px');
+		await expect(modoraBox(page).locator('.message')).toHaveText('Same-size probe');
 		await settledBoxes(page);
-		const modoraBounds = (await modora.boundingBox())!;
-		const composerAfter = (await page.locator('.chat-window.docked').boundingBox())!;
-		expectInsideViewport(modoraBounds, width, height);
-		const modoraInset = modoraBounds.x;
-		expect(modoraInset).toBeGreaterThan(48);
-		expect(modoraInset).toBeLessThan(width / 4);
-		expect(modoraBounds.x + modoraBounds.width).toBeLessThan(width / 2);
-		expect(modoraBounds.y + modoraBounds.height).toBeLessThanOrEqual(composerAfter.y - 8);
-		expect(Math.abs(modoraInset - userInset)).toBeLessThanOrEqual(1);
-		insets[key] = { modora: modoraInset, user: userInset };
-		modoraWidths[key] = modoraBounds.width;
-		modoraHeights[key] = modoraBounds.height;
+
+		const modora = await rectOf(modoraBox(page));
+		const user = await rectOf(userBox(page));
+		const modoraCardBox = await rectOf(modoraCard(page));
+		const userCardBox = await rectOf(userCard(page));
+		const modoraLabelBox = await rectOf(modoraLabel(page));
+		const userLabelBox = await rectOf(userLabel(page));
+		const composer = await rectOf(page.locator('.chat-window.docked'));
+
+		// Inner-facing card edges sit just outside the avatar torso, with the
+		// preferred 16-24 CSS px gap, and stay clear of the face.
+		const modoraBodyGap = reference.bodyLeft - modora.right;
+		const userBodyGap = user.x - reference.bodyRight;
+		expect(modoraBodyGap).toBeGreaterThanOrEqual(16);
+		expect(modoraBodyGap).toBeLessThanOrEqual(24);
+		expect(userBodyGap).toBeGreaterThanOrEqual(16);
+		expect(userBodyGap).toBeLessThanOrEqual(24);
+		expect(modora.right).toBeLessThanOrEqual(reference.faceLeft - 16);
+		expect(user.x).toBeGreaterThanOrEqual(reference.faceRight + 16);
+		expect(modora.right).toBeLessThan(width / 2);
+		expect(user.x).toBeGreaterThan(width / 2);
+
+		// The two-card stack sits around chest/shoulder height: inside the
+		// 30-55% window band and above the composer, never in the bottom gutter.
+		const visualTop = Math.min(
+			userCardBox.y,
+			modoraCardBox.y,
+			userLabelBox.y,
+			modoraLabelBox.y
+		);
+		const visualBottom = Math.max(userCardBox.bottom, modoraCardBox.bottom);
+		expect(visualTop).toBeGreaterThanOrEqual(height * 0.3 - 1);
+		expect(visualBottom).toBeLessThanOrEqual(height * 0.55 + 1);
+		expect(visualBottom).toBeGreaterThan(height * 0.3);
+		expect(visualBottom).toBeLessThanOrEqual(composer.y - 8);
+		expectInsideViewport(modora, width, height);
+		expectInsideViewport(user, width, height);
+
+		// User above Modora: 12-16 px between card borders, labels outside the
+		// cards and clear of the neighbouring card border.
+		const gap = modoraCardBox.y - userCardBox.bottom;
+		expect(gap).toBeGreaterThanOrEqual(12);
+		expect(gap).toBeLessThanOrEqual(16);
+		expect(userLabelBox.bottom).toBeLessThanOrEqual(userCardBox.y + 0.5);
+		expect(modoraLabelBox.bottom).toBeLessThanOrEqual(modoraCardBox.y + 0.5);
+		expect(modoraLabelBox.y).toBeGreaterThanOrEqual(userCardBox.bottom - 0.5);
+		expect(await userCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+		expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+
+		// Reverse stack order (Modora above, user below) keeps the same spacing.
+		await clearMessages(page);
+		await addMessage(page, 'assistant', 'Modora top probe');
+		await addMessage(page, 'user', 'User bottom probe');
+		await expect(userBox(page)).toContainText('User bottom probe');
+		await expect(modoraBox(page).locator('.message')).toHaveText('Modora top probe');
+		await settledBoxes(page);
+		const reverseModora = await rectOf(modoraCard(page));
+		const reverseUser = await rectOf(userCard(page));
+		const reverseModoraLabel = await rectOf(modoraLabel(page));
+		const reverseUserLabel = await rectOf(userLabel(page));
+		const reverseGap = reverseUser.y - reverseModora.bottom;
+		expect(reverseGap).toBeGreaterThanOrEqual(12);
+		expect(reverseGap).toBeLessThanOrEqual(16);
+		expect(reverseUserLabel.y).toBeGreaterThanOrEqual(reverseModora.bottom - 0.5);
+		expect(reverseModoraLabel.bottom).toBeLessThanOrEqual(reverseModora.y + 0.5);
+		expect(reverseModora.y).toBeLessThan(reverseUser.y);
 	}
 
-	// Responsive inward offsets grow with the window; boxes keep their natural
-	// moderate size instead of scaling with the viewport.
-	expect(insets['1920x1080'].modora).toBeGreaterThan(insets['960x1080'].modora + 24);
-	expect(insets['1920x1080'].user).toBeGreaterThan(insets['960x1080'].user + 24);
-	expect(Math.abs(modoraWidths['1920x1080'] - modoraWidths['960x1080'])).toBeLessThanOrEqual(1);
-	expect(Math.abs(modoraHeights['1920x1080'] - modoraHeights['960x1080'])).toBeLessThanOrEqual(1);
-	expect(Math.abs(userWidths['1920x1080'] - userWidths['960x1080'])).toBeLessThanOrEqual(1);
+	// A different explicit avatar reference moves the anchors with it; the
+	// geometry is avatar-relative, not a fixed viewport inset.
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await setAvatarReference(page, { bodyLeft: 700, bodyRight: 1220, faceLeft: 800, faceRight: 1120 });
+	await clearMessages(page);
+	await addMessage(page, 'user', 'Moved body probe');
+	await addMessage(page, 'assistant', 'Moved reply probe');
+	await settledBoxes(page);
+	const movedModora = await rectOf(modoraBox(page));
+	const movedUser = await rectOf(userBox(page));
+	expect(movedModora.right).toBeGreaterThanOrEqual(700 - 24);
+	expect(movedModora.right).toBeLessThanOrEqual(700 - 16);
+	expect(movedUser.x).toBeGreaterThanOrEqual(1220 + 16);
+	expect(movedUser.x).toBeLessThanOrEqual(1220 + 24);
 });
 
-test('Part5 T1 long full-avatar boxes stay inside the viewport and above the composer at 960x600', async ({ page }) => {
+test('Part5 L11 long messages, resize and the narrow fallback keep cards inside the window, off the face, and non-overlapping', async ({
+	page
+}) => {
+	test.setTimeout(120_000);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await page.setViewportSize({ width: 960, height: 600 });
 	await openApp(page, FULL_AVATAR);
@@ -130,55 +229,78 @@ test('Part5 T1 long full-avatar boxes stay inside the viewport and above the com
 			4
 		);
 
-	await addMessage(page, 'user', longText);
-	const user = userBox(page);
-	await expect(user).toBeVisible();
+	const compactReference: AvatarReference = { bodyLeft: 372, bodyRight: 588, faceLeft: 414, faceRight: 546 };
+	await setAvatarReference(page, compactReference);
+	await addMessage(page, 'user', 'User ' + longText);
+	await addMessage(page, 'assistant', 'Modora ' + longText);
+	await expect(userBox(page)).toBeVisible();
+	await expect(modoraBox(page)).toBeVisible();
 	await settledBoxes(page);
-	const userBounds = (await user.boundingBox())!;
-	const composer = (await page.locator('.chat-window.docked').boundingBox())!;
-	expectInsideViewport(userBounds, 960, 600);
-	expect(userBounds.width).toBeLessThanOrEqual(441);
-	expect(userBounds.y + userBounds.height).toBeLessThanOrEqual(composer.y - 8);
 
-	await addMessage(page, 'assistant', longText);
-	const modora = modoraBox(page);
-	await expect(modora).toBeVisible();
-	await settledBoxes(page);
-	const modoraBounds = (await modora.boundingBox())!;
-	const composerAfter = (await page.locator('.chat-window.docked').boundingBox())!;
-	expectInsideViewport(modoraBounds, 960, 600);
-	expect(modoraBounds.width).toBeLessThanOrEqual(441);
-	expect(modoraBounds.height).toBeLessThanOrEqual(192);
-	expect(modoraBounds.y).toBeGreaterThanOrEqual(0);
-	expect(modoraBounds.y + modoraBounds.height).toBeLessThanOrEqual(composerAfter.y - 8);
-});
+	const check = async (
+		width: number,
+		height: number,
+		reference: AvatarReference,
+		{ faceFallback = false }: { faceFallback?: boolean } = {}
+	) => {
+		await settledBoxes(page);
+		const modora = await rectOf(modoraCard(page));
+		const user = await rectOf(userCard(page));
+		const modoraContainer = await rectOf(modoraBox(page));
+		const userContainer = await rectOf(userBox(page));
+		const modoraLabelBox = await rectOf(modoraLabel(page));
+		const userLabelBox = await rectOf(userLabel(page));
+		const composer = await rectOf(page.locator('.chat-window.docked'));
 
-test('Part5 T1 max width derives from the effective inset with an equal opposite margin for both roles', async ({ page }) => {
-	await page.emulateMedia({ reducedMotion: 'reduce' });
+		expectInsideViewport(modoraContainer, width, height);
+		expectInsideViewport(userContainer, width, height);
+		expectInsideViewport(modora, width, height);
+		expectInsideViewport(user, width, height);
+		expect(modoraLabelBox.y).toBeGreaterThanOrEqual(0);
+		expect(userLabelBox.y).toBeGreaterThanOrEqual(0);
+		expect(modora.bottom).toBeLessThanOrEqual(composer.y - 8);
+		expect(user.bottom).toBeLessThanOrEqual(composer.y - 8);
+		expect(Math.max(modora.bottom, user.bottom)).toBeLessThanOrEqual(height);
+
+		const gap = modora.y < user.y ? user.y - modora.bottom : modora.y - user.bottom;
+		expect(gap).toBeGreaterThanOrEqual(12);
+		expect(gap).toBeLessThanOrEqual(16);
+
+		// Cards never cover the face, and both roles keep the current typography.
+		expect(modora.right).toBeLessThanOrEqual(reference.faceLeft - 8);
+		expect(user.x).toBeGreaterThanOrEqual(reference.faceRight + 8);
+		if (!faceFallback) {
+			expect(modora.right).toBeLessThanOrEqual(reference.bodyLeft - 16);
+			expect(user.x).toBeGreaterThanOrEqual(reference.bodyRight + 16);
+		}
+		expect(modora.width).toBeLessThanOrEqual(441);
+		expect(user.width).toBeLessThanOrEqual(441);
+		expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+		expect(await userCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+		expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).padding)).toBe('12px');
+	};
+
+	await check(960, 600, compactReference);
+
+	// Resize with messages already mounted.
+	await page.setViewportSize({ width: 960, height: 1080 });
+	const tallReference: AvatarReference = { bodyLeft: 280, bodyRight: 680, faceLeft: 360, faceRight: 600 };
+	await setAvatarReference(page, tallReference);
+	await check(960, 1080, tallReference);
+
+	// Narrow/long fallback: the torso gap is physically infeasible, so the
+	// cards relax to the face-safety boundary without leaving the window,
+	// covering the face, or scaling the type.
 	await page.setViewportSize({ width: 400, height: 800 });
-	await openApp(page, FULL_AVATAR);
-	const long = 'Long placement probe wraps inside the available inset span at a narrow viewport. '.repeat(4);
-	const contracts = [
-		{ role: 'user' as const, box: userBox(page), edge: (r: { x: number; width: number }) => ({ inset: 400 - (r.x + r.width), opposite: r.x }) },
-		{ role: 'assistant' as const, box: modoraBox(page), edge: (r: { x: number; width: number }) => ({ inset: r.x, opposite: 400 - (r.x + r.width) }) }
-	];
-	for (const { role, box, edge } of contracts) {
-		await addMessage(page, role, long);
-		await expect(box).toBeVisible();
-		await settledBoxes(page);
-		const longBox = (await box.boundingBox())!;
-		const { inset, opposite } = edge(longBox);
-		expect(Math.abs(inset - 16)).toBeLessThanOrEqual(1);
-		expect(opposite).toBeGreaterThanOrEqual(inset - 1);
-		expect(Math.abs(longBox.width - (400 - 2 * inset))).toBeLessThanOrEqual(1);
-		await addMessage(page, role, 'Short');
-		const shortLocator = role === 'user' ? userBox(page).last() : modoraBox(page).last();
-		await expect(shortLocator).toContainText('Short');
-		await settledBoxes(page);
-		const shortBox = (await shortLocator.boundingBox())!;
-		expect(shortBox.width).toBeLessThan(longBox.width - 8);
-		expect(edge(shortBox).opposite).toBeGreaterThan(inset + 8);
-	}
+	const narrowReference: AvatarReference = { bodyLeft: 60, bodyRight: 340, faceLeft: 112, faceRight: 288 };
+	await setAvatarReference(page, narrowReference);
+	await check(400, 800, narrowReference, { faceFallback: true });
+	const modoraNarrow = await rectOf(modoraCard(page));
+	const userNarrow = await rectOf(userCard(page));
+	expect(modoraNarrow.right).toBeLessThanOrEqual(narrowReference.faceLeft - 16);
+	expect(userNarrow.x).toBeGreaterThanOrEqual(narrowReference.faceRight + 16);
+	expect(modoraNarrow.width).toBeGreaterThan(40);
+	expect(userNarrow.width).toBeGreaterThan(40);
 });
 
 test('Part5 T1 overlay already keeps its single Modora bubble centered near the avatar above the dock, with no user box', async ({ page }) => {

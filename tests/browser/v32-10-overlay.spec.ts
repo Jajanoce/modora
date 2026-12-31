@@ -2,6 +2,8 @@ import { test, expect, type Page } from '@playwright/test';
 import { openApp, waitForHydration } from './helpers';
 
 const captureDir = process.env.MODORA_V32_10_CAPTURES;
+const AVATAR_REFERENCE_EVENT = 'modora:avatar-stage-reference';
+const AVATAR_REFERENCE_1280 = { bodyLeft: 500, bodyRight: 780, faceLeft: 552, faceRight: 728 }; const AVATAR_MODORA_RIGHT_1280 = AVATAR_REFERENCE_1280.bodyLeft - 20; const AVATAR_SIDE_MARGIN_1280 = 24;
 const themes = {
 	day: { scheme: 'light', l2: 'rgb(255, 255, 255)', l3: 'rgb(243, 242, 238)', l4: 'rgb(228, 225, 216)', ink: 'rgb(22, 22, 21)', ink2: 'rgb(85, 82, 75)', ink3: 'rgb(127, 123, 114)', edge: 'rgb(22, 22, 21)', actEdge: 'rgb(22, 22, 21)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(192, 58, 7)', onSignal: 'rgb(22, 22, 21)', hairline: 'rgba(22, 22, 21, 0.16)', plate: 'rgb(184, 179, 164)', seam: 'rgb(22, 22, 21)', inEdge: 'rgb(22, 22, 21)', cardShadow: 'rgb(184, 179, 164) 5px 5px 0px 0px, rgb(22, 22, 21) 6px 6px 0px 0px', segShadow: 'rgb(184, 179, 164) 2px 2px 0px 0px, rgb(22, 22, 21) 3px 3px 0px 0px', btnShadow: 'rgb(184, 179, 164) 3px 3px 0px 0px, rgb(22, 22, 21) 4px 4px 0px 0px' },
 	night: { scheme: 'dark', l2: 'rgb(42, 42, 39)', l3: 'rgb(53, 53, 48)', l4: 'rgb(69, 68, 63)', ink: 'rgb(236, 234, 228)', ink2: 'rgb(168, 165, 155)', ink3: 'rgb(124, 121, 111)', edge: 'rgb(60, 59, 54)', actEdge: 'rgb(255, 90, 31)', signal: 'rgb(255, 90, 31)', signalText: 'rgb(255, 122, 71)', onSignal: 'rgb(17, 17, 16)', hairline: 'rgba(236, 234, 228, 0.09)', plate: 'rgb(58, 57, 51)', seam: 'rgb(10, 10, 9)', inEdge: 'rgba(236, 234, 228, 0.16)', cardShadow: 'rgb(58, 57, 51) 5px 5px 0px 0px', segShadow: 'rgb(58, 57, 51) 2px 2px 0px 0px', btnShadow: 'rgb(58, 57, 51) 3px 3px 0px 0px' }
@@ -81,6 +83,7 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 	const layouts = [['immersive', { chatDisplayMode: 'bubble' }], ['full', { chatDisplayMode: 'sidebar', sidebarPosition: 'right', chatWindowSplit: 'full' }]] as const;
 	for (const [name, display] of layouts) {
 		await page.setViewportSize({ width: 1280, height: 800 }); await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' }); await openApp(page, display); await setupChat(page);
+		if (name === 'full') await page.evaluate(({ event, reference }) => { window.dispatchEvent(new CustomEvent(event, { detail: reference })); }, { event: AVATAR_REFERENCE_EVENT, reference: AVATAR_REFERENCE_1280 });
 		await page.evaluate(async () => { const c = '/src/lib/stores/chat.svelte.ts'; const { chatStore } = await import(/* @vite-ignore */ c); chatStore.addMessage('user', 'Older history'); chatStore.addMessage('assistant', 'Older reply'); });
 		expect(await visibleHistory(page)).toBe(0);
 		const latest = page.locator('.speech-bubble-container');
@@ -90,7 +93,7 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 			// T6b/L2: full avatar shows the last two stored messages, Modora on the left.
 			await expect(latest).toHaveCount(1); await expect(latest.locator('.message')).toHaveText('Older reply');
 			await expect(page.locator('.full-avatar-user-message')).toContainText('Older history');
-			const olderBox = (await latest.boundingBox())!; expect(Math.abs(olderBox.x - Math.min(320, 1280 * 0.16))).toBeLessThanOrEqual(1);
+			const olderBox = (await latest.boundingBox())!; expect(Math.abs(olderBox.x + olderBox.width - AVATAR_MODORA_RIGHT_1280)).toBeLessThanOrEqual(1.5);
 		}
 		const reply = `Fresh ${name} reply`; await page.route('**/api/chat', (route) => route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify(reply)}\n` }));
 		const input = page.getByRole('textbox', { name: 'Message', exact: true }); await input.fill('Latest question'); await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -105,11 +108,12 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 			await expect(input).toBeVisible();
 		} else {
 			await expect(latest).toBeVisible({ timeout: 30_000 }); await expect(latest.locator('.message')).toHaveText(reply, { timeout: 30_000 });
-			const box = (await latest.boundingBox())!; expect(Math.abs(box.x - Math.min(320, 1280 * 0.16))).toBeLessThanOrEqual(1); expect(box.x + box.width / 2).toBeLessThan(640); expect(Math.abs(box.y + box.height - (800 - 160))).toBeLessThanOrEqual(1);
+			const box = (await latest.boundingBox())!; expect(Math.abs(box.x + box.width - AVATAR_MODORA_RIGHT_1280)).toBeLessThanOrEqual(1.5); expect(box.x + box.width / 2).toBeLessThan(640); expect(box.y + box.height).toBeGreaterThanOrEqual(800 * 0.3 - 1); expect(box.y + box.height).toBeLessThanOrEqual(800 * 0.55 + 1);
 			const geo = await styles(page, { container: ['.full-avatar-stack', ['position', 'bottom', 'z-index']], bubble: ['.speech-bubble', ['padding', 'border-top', 'border-top-left-radius', 'box-shadow', 'font-size', 'line-height', 'text-align', 'cursor']], label: ['.speech-bubble-container > span:first-child', ['position', 'top', 'left', 'font-family', 'font-size', 'letter-spacing', 'text-transform']] });
-			expect(geo.container).toMatchObject({ position: 'absolute', bottom: '160px', 'z-index': '10' });
+			expect(geo.container).toMatchObject({ position: 'absolute', 'z-index': '10' });
+			expect(parseFloat((geo.container as Record<string, string>).bottom)).toBeCloseTo(800 - 800 * 0.55, 0);
 			const cap = await latest.evaluate((el) => { const probe = el.cloneNode(true) as HTMLElement; probe.querySelector('.message')!.textContent = 'Long '.repeat(200); probe.style.visibility = 'hidden'; el.parentElement!.append(probe); const width = probe.getBoundingClientRect().width; probe.remove(); return width; });
-			expect(Math.abs(cap - Math.min(440, 1280 - 2 * box.x))).toBeLessThanOrEqual(1);
+			expect(Math.abs(cap - Math.min(440, AVATAR_MODORA_RIGHT_1280 - AVATAR_SIDE_MARGIN_1280))).toBeLessThanOrEqual(1);
 			expect(geo.bubble).toMatchObject({ padding: '12px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'center', cursor: 'pointer' });
 			expect(geo.label).toMatchObject({ position: 'absolute', top: '-10.5px', left: '0px', 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((geo.label as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((geo.label as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
 			const labelBox = (await page.locator('.speech-bubble-container > span:first-child').boundingBox())!;

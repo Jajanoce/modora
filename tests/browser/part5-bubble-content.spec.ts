@@ -13,6 +13,23 @@ const NATIVE_VIEWPORTS = [
 	[960, 600]
 ] as const;
 
+const AVATAR_REFERENCE_EVENT = 'modora:avatar-stage-reference';
+const AVATAR_REFERENCES: Record<string, { bodyLeft: number; bodyRight: number; faceLeft: number; faceRight: number }> = {
+	'1920x1080': { bodyLeft: 760, bodyRight: 1160, faceLeft: 840, faceRight: 1080 },
+	'960x1080': { bodyLeft: 280, bodyRight: 680, faceLeft: 360, faceRight: 600 },
+	'960x600': { bodyLeft: 372, bodyRight: 588, faceLeft: 414, faceRight: 546 }
+};
+
+async function setAvatarReference(page: Page, reference: { bodyLeft: number; bodyRight: number; faceLeft: number; faceRight: number }) {
+	await page.evaluate(
+		({ event, reference }) => {
+			window.dispatchEvent(new CustomEvent(event, { detail: reference }));
+		},
+		{ event: AVATAR_REFERENCE_EVENT, reference }
+	);
+	await settled(page);
+}
+
 const THEMES = {
 	day: {
 		scheme: 'light',
@@ -341,8 +358,15 @@ test('Part5 T5 full avatar cards center content with equal padding and intrinsic
 
 		for (const [width, height] of NATIVE_VIEWPORTS) {
 			await page.setViewportSize({ width, height });
-			const inset = Math.min(320, Math.max(24, width * 0.16));
-			const cap = Math.min(440, width - inset * 2);
+			const reference = AVATAR_REFERENCES[`${width}x${height}`];
+			await setAvatarReference(page, reference);
+			const sideMargin = width <= 760 ? 16 : 24;
+			const modoraRight = reference.bodyLeft - 20;
+			const userLeft = reference.bodyRight + 20;
+			const cap = {
+				user: Math.min(440, width - sideMargin - userLeft),
+				assistant: Math.min(440, modoraRight - sideMargin)
+			};
 
 			for (const scenario of scenarios) {
 				await clearMessages(page);
@@ -370,7 +394,7 @@ test('Part5 T5 full avatar cards center content with equal padding and intrinsic
 					expectSymmetricPadding(metrics);
 					expectCentered(metrics);
 					if (scenario.mode === 'capped') {
-						expectCappedWidth(metrics, cap);
+						expectCappedWidth(metrics, cap[role]);
 					} else {
 						expectFittedWidth(metrics, scenario.lines[role]);
 					}
@@ -404,10 +428,8 @@ test('Part5 T5 full avatar cards center content with equal padding and intrinsic
 
 				const userBox = (await page.locator('.full-avatar-user-message').boundingBox())!;
 				const modoraBox = (await page.locator('.speech-bubble-container').boundingBox())!;
-				expect(Math.abs(modoraBox.x - inset)).toBeLessThanOrEqual(1.5);
-				expect(
-					Math.abs(userBox.x + userBox.width - (width - inset))
-				).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(modoraBox.x + modoraBox.width - modoraRight)).toBeLessThanOrEqual(1.5);
+				expect(Math.abs(userBox.x - userLeft)).toBeLessThanOrEqual(1.5);
 				expect(userBox.y + userBox.height).toBeLessThan(modoraBox.y);
 				if (scenario.name === 'short') {
 					expect(modoraBox.x + modoraBox.width).toBeLessThan(width / 2);
