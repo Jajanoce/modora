@@ -35,12 +35,15 @@ export interface AvatarStageReference {
 	modelKey?: string;
 }
 
+export type FullAvatarEntryMetric = { role: 'modora' | 'user'; height: number };
+
 export interface FullAvatarLayoutInput {
 	viewportWidth: number;
 	viewportHeight: number;
 	reference: AvatarStageReference | null;
 	stackHeight: number;
 	cardCount: number;
+	entries?: FullAvatarEntryMetric[];
 	compact?: boolean;
 	modelKey?: string;
 	avatarAbsent?: boolean;
@@ -66,6 +69,7 @@ export interface FullAvatarLayout {
 	faceRelocated: boolean;
 	modoraSuppressed: boolean;
 	userSuppressed: boolean;
+	suppressedEntries: boolean[];
 	modoraRight: number;
 	userLeft: number;
 	modoraWidth: number;
@@ -531,6 +535,16 @@ function summaryFaceGuard(
 	return { left: reference.faceLeft, right: reference.faceRight };
 }
 
+function faceGuardForBounds(reference: AvatarStageReference, top: number, bottom: number) {
+	const facePoses = reference.poses?.filter((pose) => pose.kind === 'face') ?? [];
+	if (facePoses.length > 0) {
+		const hits = facePoses.filter((pose) => pose.bottom >= top && pose.top <= bottom);
+		return hits.length ? { left: Math.min(...hits.map((p) => p.left)), right: Math.max(...hits.map((p) => p.right)) } : null;
+	}
+	if (reference.faceTop !== undefined && reference.faceBottom !== undefined && !(bottom > reference.faceTop && top < reference.faceBottom)) return null;
+	return { left: reference.faceLeft, right: reference.faceRight };
+}
+
 function contourForBand(
 	reference: AvatarStageReference,
 	band: FullAvatarBandRange
@@ -698,7 +712,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		return {
 			anchor: 'gutter', modoraAnchor: 'gutter', userAnchor: 'gutter',
 			impossible: false, faceRelocated: false,
-			modoraSuppressed: false, userSuppressed: false,
+			modoraSuppressed: false, userSuppressed: false, suppressedEntries: [],
 			modoraRight: sideMargin + lane, userLeft: width - sideMargin - lane,
 			modoraWidth: lane, userWidth: lane, sideMargin, horizontalGap: gap,
 			bottom: height - stackBottom, cardMaxHeight: geometry.cardMaxHeight,
@@ -717,56 +731,68 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		// until the Scene answers the new band request.
 		resolved = defaultAvatarStageReference(width, height);
 	}
+	const rawEntries = input.entries;
+	const entries = rawEntries && rawEntries.length > 0 && rawEntries.length === Math.max(1, Math.floor(input.cardCount))
+		? rawEntries.map((e) => ({ role: e.role === 'user' ? ('user' as const) : ('modora' as const), height: Number.isFinite(e.height) ? Math.max(0, e.height) : 0 })) : null;
+	let entryCursor = 0;
+	const entryRanges = entries?.map((entry) => {
+		const top = entryCursor - LABEL_ALLOWANCE;
+		entryCursor += entry.height + FULL_AVATAR_VERTICAL_GAP;
+		return { top, bottom: entryCursor - FULL_AVATAR_VERTICAL_GAP };
+	});
+	const evaluateEntriesAt = (band: FullAvatarBandRange, extended: boolean) => {
+		const top = band.stackBottom - effectiveHeight;
+		let leftFace = Infinity;
+		let rightFace = -Infinity;
+		const guards = entryRanges!.map((range, index) => {
+			const guard = faceGuardForBounds(resolved, top + range.top, top + range.bottom);
+			if (!guard) return guard;
+			if (entries![index].role === 'modora') leftFace = Math.min(leftFace, guard.left);
+			else rightFace = Math.max(rightFace, guard.right);
+			return guard;
+		});
+		const leftGuard = Number.isFinite(leftFace) ? leftFace : null;
+		const rightGuard = Number.isFinite(rightFace) ? rightFace : null;
+		const contour = extended ? null : contourForBand(resolved, band);
+		if (!extended && !contour) return null;
+		const left = extended ? gutterLeft(sideMargin, modoraPinnedWidth, leftGuard)
+			: placeLeftSide(leftGuard !== null ? Math.min(contour!.bodyLeft, leftGuard) : contour!.bodyLeft, sideMargin, modoraPinnedWidth, leftGuard);
+		const right = extended ? gutterRight(width, sideMargin, userPinnedWidth, rightGuard)
+			: placeRightSide(rightGuard !== null ? Math.max(contour!.bodyRight, rightGuard) : contour!.bodyRight, width, sideMargin, userPinnedWidth, rightGuard);
+		const suppressedEntries = entries!.map((entry, index) => {
+			const guard = guards[index];
+			if (!guard) return false;
+			const edge = (entry.role === 'modora' ? left : right).edge;
+			return entry.role === 'modora' ? edge > guard.left - FACE_CLEARANCE : edge < guard.right + FACE_CLEARANCE;
+		});
+		const safeCount = suppressedEntries.filter((suppressed) => !suppressed).length;
+		return { stackBottom: band.stackBottom, left, right, faceSafe: safeCount === entries!.length, safeCount, suppressedEntries };
+	};
 	const evaluateAt = (band: FullAvatarBandRange) => {
+		if (entries) return evaluateEntriesAt(band, false);
 		const contour = contourForBand(resolved, band);
 		if (!contour) return null;
 		const faceActive = contour.faceLeft !== null && contour.faceRight !== null;
 		const contourLeft = faceActive ? Math.min(contour.bodyLeft, contour.faceLeft!) : contour.bodyLeft;
 		const contourRight = faceActive ? Math.max(contour.bodyRight, contour.faceRight!) : contour.bodyRight;
 		const left = placeLeftSide(contourLeft, sideMargin, modoraPinnedWidth, faceActive ? contour.faceLeft : null);
-		const right = placeRightSide(
-			contourRight,
-			width,
-			sideMargin,
-			userPinnedWidth,
-			faceActive ? contour.faceRight : null
-		);
-		return {
-			stackBottom: band.stackBottom,
-			left,
-			right,
-			faceSafe: (!visibleModora || left.faceSafe) && (!visibleUser || right.faceSafe)
-		};
+		const right = placeRightSide(contourRight, width, sideMargin, userPinnedWidth, faceActive ? contour.faceRight : null);
+		return { stackBottom: band.stackBottom, left, right, faceSafe: (!visibleModora || left.faceSafe) && (!visibleUser || right.faceSafe), safeCount: (visibleModora && left.faceSafe ? 1 : 0) + (visibleUser && right.faceSafe ? 1 : 0), suppressedEntries: [] };
 	};
 	const evaluateExtendedAt = (band: FullAvatarBandRange) => {
+		if (entries) return evaluateEntriesAt(band, true);
 		const contour = contourForExtendedBand(resolved, band);
 		const faceActive = contour.faceLeft !== null && contour.faceRight !== null;
 		const left = gutterLeft(sideMargin, modoraPinnedWidth, faceActive ? contour.faceLeft : null);
 		const right = gutterRight(width, sideMargin, userPinnedWidth, faceActive ? contour.faceRight : null);
-		return {
-			stackBottom: band.stackBottom,
-			left,
-			right,
-			faceSafe: (!visibleModora || left.faceSafe) && (!visibleUser || right.faceSafe)
-		};
+		return { stackBottom: band.stackBottom, left, right, faceSafe: (!visibleModora || left.faceSafe) && (!visibleUser || right.faceSafe), safeCount: (visibleModora && left.faceSafe ? 1 : 0) + (visibleUser && right.faceSafe ? 1 : 0), suppressedEntries: [] };
 	};
 	const defaultCandidate = evaluateAt(bandRanges[0]);
 	const defaultFaceSafe = defaultCandidate?.faceSafe ?? false;
 	type Candidate = NonNullable<ReturnType<typeof evaluateAt>>;
-	const safeSideCount = (candidate: Candidate) =>
-		(visibleModora && candidate.left.faceSafe ? 1 : 0) +
-		(visibleUser && candidate.right.faceSafe ? 1 : 0);
 	const selectPartial = (candidates: (Candidate | null)[]): Candidate | null => {
 		let best: Candidate | null = null;
-		let bestCount = 0;
-		for (const candidate of candidates) {
-			if (!candidate) continue;
-			const count = safeSideCount(candidate);
-			if (count > bestCount) {
-				best = candidate;
-				bestCount = count;
-			}
-		}
+		for (const candidate of candidates) if (candidate && candidate.safeCount > 0 && (!best || candidate.safeCount > best.safeCount)) best = candidate;
 		return best;
 	};
 
@@ -789,7 +815,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		const extendedBands = computeFullAvatarExtendedBandRanges(input);
 		for (const band of extendedBands) {
 			const candidate = evaluateExtendedAt(band);
-			if (candidate.faceSafe) {
+			if (candidate?.faceSafe) {
 				chosen = candidate;
 				break;
 			}
@@ -812,6 +838,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 			anchor: 'impossible', modoraAnchor: 'gutter', userAnchor: 'gutter',
 			impossible: true, faceRelocated: true,
 			modoraSuppressed: visibleModora, userSuppressed: visibleUser,
+			suppressedEntries: entries ? entries.map(() => true) : [],
 			modoraRight: sideMargin + modoraPinnedWidth,
 			userLeft: width - sideMargin - userPinnedWidth, modoraWidth: modoraPinnedWidth,
 			userWidth: userPinnedWidth, sideMargin, horizontalGap: gap,
@@ -819,9 +846,11 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 			stackTop: stackBottom - effectiveHeight, stackBottom
 		};
 	}
-	const modoraSuppressed = visibleModora && !chosen.left.faceSafe;
-	const userSuppressed = visibleUser && !chosen.right.faceSafe;
-	const impossible = modoraSuppressed || userSuppressed;
+	const suppressedEntries = entries ? chosen.suppressedEntries : [];
+	const roleSuppressed = (role: 'modora' | 'user') => entries?.some((entry, index) => entry.role === role && suppressedEntries[index]) ?? false;
+	const modoraSuppressed = entries ? roleSuppressed('modora') : visibleModora && !chosen.left.faceSafe;
+	const userSuppressed = entries ? roleSuppressed('user') : visibleUser && !chosen.right.faceSafe;
+	const impossible = entries ? suppressedEntries.some(Boolean) : modoraSuppressed || userSuppressed;
 	const faceRelocated = !defaultFaceSafe;
 	const modoraAnchor = chosen.left.anchor;
 	const userAnchor = chosen.right.anchor;
@@ -843,6 +872,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		faceRelocated,
 		modoraSuppressed,
 		userSuppressed,
+		suppressedEntries,
 		modoraRight: chosen.left.edge,
 		userLeft: chosen.right.edge,
 		modoraWidth: chosen.left.width,

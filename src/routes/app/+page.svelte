@@ -181,7 +181,7 @@
 	let stackElement = $state<HTMLDivElement | null>(null);
 	let latestAvatarReference: AvatarStageReference | null = null;
 	let faceRelocationActive = $state(false);
-	let suppressedRoles = $state({ modora: false, user: false });
+	let suppressedEntries = $state<boolean[]>([]);
 	let cardMinWidths = $state({
 		modora: FULL_AVATAR_MIN_CARD_WIDTH,
 		user: FULL_AVATAR_MIN_CARD_WIDTH
@@ -251,6 +251,12 @@
 		const liveHeight =
 			measuredStackHeight ??
 			(stackElement ? Math.max(stackHeight, stackElement.getBoundingClientRect().height) : stackHeight);
+		const entryMetrics = stackElement
+			? [...stackElement.querySelectorAll<HTMLElement>(':scope > .full-avatar-entry')].map((entry) => ({
+					role: entry.classList.contains('full-avatar-entry--user') ? ('user' as const) : ('modora' as const),
+					height: entry.getBoundingClientRect().height
+				}))
+			: [];
 		return computeFullAvatarLayout({
 			viewportWidth: width,
 			viewportHeight: height,
@@ -258,6 +264,7 @@
 			modelKey: vrmStore.effectiveModelUrl ?? '',
 			stackHeight: liveHeight,
 			cardCount: visibleAvatarEntries.length,
+			entries: entryMetrics.length > 0 ? entryMetrics : undefined,
 			compact: width <= 760,
 			avatarAbsent: !vrmStore.vrm && !vrmStore.isLoading,
 			visibleRoles: {
@@ -286,9 +293,7 @@
 		const stack = stackElement;
 		let layout = layoutFor(reference);
 		if (!stack || !layout) {
-			if (suppressedRoles.modora || suppressedRoles.user) {
-				suppressedRoles = { modora: false, user: false };
-			}
+			if (suppressedEntries.length > 0) suppressedEntries = [];
 			if (faceRelocationActive) faceRelocationActive = false;
 			return;
 		}
@@ -305,9 +310,10 @@
 			applyLayoutStyles(stack, layout);
 			if (!bandChanged) break;
 		}
-		for (const entry of stack.querySelectorAll<HTMLElement>('.full-avatar-entry')) {
-			const isUser = entry.classList.contains('full-avatar-entry--user');
-			const suppressed = isUser ? layout.userSuppressed : layout.modoraSuppressed;
+		const entryNodes = [...stack.querySelectorAll<HTMLElement>('.full-avatar-entry')];
+		const nextSuppressed = entryNodes.map((_, index) => layout.suppressedEntries[index] ?? false);
+		entryNodes.forEach((entry, index) => {
+			const suppressed = nextSuppressed[index];
 			entry.classList.toggle('full-avatar-entry--suppressed', suppressed);
 			// Keep the entry mounted and sized (no visibility:collapse/display:none)
 			// so suppressing one card never feeds a new stack height back into layout.
@@ -320,16 +326,8 @@
 					if (target === entry) animation.cancel();
 				}
 			}
-		}
-		if (
-			suppressedRoles.modora !== layout.modoraSuppressed ||
-			suppressedRoles.user !== layout.userSuppressed
-		) {
-			suppressedRoles = {
-				modora: layout.modoraSuppressed,
-				user: layout.userSuppressed
-			};
-		}
+		});
+		if (nextSuppressed.length !== suppressedEntries.length || nextSuppressed.some((v, i) => v !== suppressedEntries[i])) suppressedEntries = nextSuppressed;
 		if (faceRelocationActive !== layout.faceRelocated) {
 			faceRelocationActive = layout.faceRelocated;
 		}
@@ -360,8 +358,7 @@
 		void stackElement;
 		void cardMinWidths.modora;
 		void cardMinWidths.user;
-		void suppressedRoles.modora;
-		void suppressedRoles.user;
+		void suppressedEntries;
 		applyLayout(latestAvatarReference);
 	});
 
@@ -657,7 +654,7 @@
 						class="full-avatar-entry"
 						class:full-avatar-entry--user={entry.kind === 'user'}
 						class:full-avatar-entry--modora={entry.kind !== 'user'}
-						class:full-avatar-entry--suppressed={entry.kind === 'user' ? suppressedRoles.user : suppressedRoles.modora}
+						class:full-avatar-entry--suppressed={suppressedEntries[index] ?? false}
 						data-entry-key={entry.key}
 						data-entry-kind={entry.kind}
 						animate:flip={{

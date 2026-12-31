@@ -371,6 +371,24 @@ test('L20 a face covering the whole available placement area is reported as a tr
 	assert.equal(layout.faceRelocated, true);
 });
 
+test('R4-001 tall stack uses each entry vertical bounds, role and order before suppression', () => {
+	const base = { viewportWidth: 960, viewportHeight: 1080, stackHeight: 340, cardCount: 2 };
+	const feasibleRef = { bodyLeft: 436, bodyRight: 902, faceLeft: 436, faceRight: 730, faceTop: 232, faceBottom: 608 };
+	const entries = [{ role: 'modora' as const, height: 162 }, { role: 'user' as const, height: 162 }];
+	const feasible = computeFullAvatarLayout({ ...base, reference: feasibleRef, entries });
+	assert.deepEqual(feasible.suppressedEntries, [false, false]);
+	assert.equal(feasible.impossible, false); assert.equal(feasible.userSuppressed, false);
+	assert.ok(feasible.stackTop + 162 + 16 - 12 > feasibleRef.faceBottom);
+	assert.equal(feasible.userLeft, 736);
+	assert.equal(feasible.modoraRight, 224);
+	const blocked = computeFullAvatarLayout({ ...base, reference: { ...feasibleRef, faceBottom: 760 }, entries });
+	assert.deepEqual(blocked.suppressedEntries, [false, true]);
+	assert.equal(blocked.modoraSuppressed, false); assert.equal(blocked.userSuppressed, true);
+	assert.ok(blocked.modoraRight <= feasibleRef.faceLeft - 16);
+	const duplicate = computeFullAvatarLayout({ ...base, reference: feasibleRef, entries: [{ role: 'user', height: 162 }, { role: 'user', height: 162 }] });
+	assert.deepEqual(duplicate.suppressedEntries, [true, false]);
+});
+
 test('L21 true conflict suppresses both roles and restores both when a safe band exists', () => {
 	const blockedReference = {
 		bodyLeft: 0,

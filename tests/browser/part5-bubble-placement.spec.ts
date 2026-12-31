@@ -719,7 +719,6 @@ test('L20 face-safe band search clears centered and leaning faces with labels be
 				expect(visualTop).toBeGreaterThanOrEqual(0);
 				if (expectRelocation) {
 					expect(visualBottom).toBeGreaterThan(1080 * 0.55 + 1080 * 0.08);
-					expect(visualTop).toBeGreaterThanOrEqual(reference.faceBottom! - 12 - 0.5);
 				} else {
 					expect(visualBottom).toBeLessThanOrEqual(1080 * 0.55 + 1);
 				}
@@ -1044,6 +1043,45 @@ test('L21 true and partial face conflicts suppress only conflicting floating car
 	expect(await history()).toEqual(expectedHistory);
 	expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
 	expect(await userCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+});
+
+test('R4-001 route uses per-entry heights so a tall lower user card stays visible unless its own slot overlaps the face', async ({ page }) => {
+	test.setTimeout(120_000);
+	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
+	await page.setViewportSize({ width: 960, height: 1080 });
+	await openApp(page, FULL_AVATAR);
+	const stack = page.locator('.full-avatar-stack');
+	const stage = page.locator('.vrm-stage');
+	const stageBefore = await rectOf(stage);
+	const tall = 'Tall message probe keeps this card tall enough to span a vertical slot. '.repeat(12);
+	const feasible: AvatarReference = { bodyLeft: 436, bodyRight: 902, faceLeft: 436, faceRight: 730, faceTop: 232, faceBottom: 608 };
+	const blocked: AvatarReference = { ...feasible, faceBottom: 760 };
+	const history = () => page.evaluate(async () => { const p = '/src/lib/stores/chat.svelte.ts'; const { chatStore } = await import(/* @vite-ignore */ p); return chatStore.messages.map((m: { role: string; content: string }) => ({ role: m.role, content: m.content })); });
+	await setAvatarReference(page, feasible);
+	await addMessage(page, 'assistant', tall);
+	await addMessage(page, 'user', tall);
+	await expect(userBox(page)).toBeVisible();
+	await settledBoxes(page);
+	const heights = await page.locator('.full-avatar-entry').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+	expect(Math.min(...heights)).toBeGreaterThan(150);
+	const stored = await history();
+	expect(await stack.getAttribute('data-user-suppressed')).toBe('false');
+	await expect(userBox(page)).toBeVisible(); await expect(modoraBox(page)).toBeVisible();
+	expectFaceClearReference([await rectOf(userCard(page)), await rectOf(userLabel(page)), await rectOf(modoraCard(page)), await rectOf(modoraLabel(page))], feasible, 'R4 feasible');
+	await setAvatarReference(page, blocked);
+	await settledBoxes(page);
+	expect(await stack.getAttribute('data-modora-suppressed')).toBe('false');
+	expect(await stack.getAttribute('data-user-suppressed')).toBe('true');
+	await expect(modoraBox(page)).toBeVisible(); await expect(userBox(page)).toBeHidden();
+	expectFaceClearReference([await rectOf(modoraCard(page)), await rectOf(modoraLabel(page))], blocked, 'R4 blocked');
+	expect(await stack.locator(':scope > .full-avatar-entry').count()).toBe(2);
+	expect(await history()).toEqual(stored);
+	expect(await stage.evaluate((el) => getComputedStyle(el).transform)).toBe('none');
+	expect(await rectOf(stage)).toEqual(stageBefore);
+	await setAvatarReference(page, feasible);
+	await settledBoxes(page);
+	await expect(userBox(page)).toBeVisible();
+	expect(await history()).toEqual(stored);
 });
 
 const ASYMMETRIC_FIXTURES = [
