@@ -621,7 +621,15 @@ async function installLiveAvatarProbe(page: Page) {
 		const faceNames = ['head', 'neck'];
 		const bodyBones = new Set(bodyNames.map((name) => humanoid.getRawBoneNode(name)).filter(Boolean));
 		const faceBones = new Set(faceNames.map((name) => humanoid.getRawBoneNode(name)).filter(Boolean));
-		const meshes: { mesh: any; items: { index: number; kind: 'body' | 'face' }[] }[] = [];
+		const meshes: {
+			mesh: any;
+			neededIndices: number[];
+			faceIndices: number[];
+			bodyTriangles: [number, number, number][];
+			xs: Float32Array;
+			ys: Float32Array;
+			valid: Uint8Array;
+		}[] = [];
 		vrm.scene.traverse((obj: any) => {
 			if (!obj.isMesh || !obj.isSkinnedMesh) return;
 			const name = `${obj.name} ${obj.parent?.name ?? ''}`;
@@ -632,7 +640,8 @@ async function installLiveAvatarProbe(page: Page) {
 			const skinWeight = obj.geometry.getAttribute('skinWeight');
 			if (!position || !skinIndex || !skinWeight) return;
 			const bones = obj.skeleton.bones;
-			const items: { index: number; kind: 'body' | 'face' }[] = [];
+			const kinds = new Uint8Array(position.count);
+			const faceIndices: number[] = [];
 			for (let index = 0; index < position.count; index += 1) {
 				let dominant = 0;
 				let best = -1;
@@ -645,21 +654,62 @@ async function installLiveAvatarProbe(page: Page) {
 				}
 				const bone = bones[skinIndex.getComponent(index, dominant)];
 				if (isFace || faceBones.has(bone)) {
-					items.push({ index, kind: 'face' });
+					kinds[index] = 2;
+					faceIndices.push(index);
 				} else if (bodyBones.has(bone)) {
-					items.push({ index, kind: 'body' });
+					kinds[index] = 1;
 				}
 			}
-			meshes.push({ mesh: obj, items });
+			const indexAttr = obj.geometry.getIndex?.();
+			const triangleCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(position.count / 3);
+			const bodyTriangles: [number, number, number][] = [];
+			const needed = new Set<number>(faceIndices);
+			for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+				const base = triangle * 3;
+				const a = indexAttr ? indexAttr.getX(base) : base;
+				const b = indexAttr ? indexAttr.getX(base + 1) : base + 1;
+				const c = indexAttr ? indexAttr.getX(base + 2) : base + 2;
+				if (kinds[a] !== 1 && kinds[b] !== 1 && kinds[c] !== 1) continue;
+				bodyTriangles.push([a, b, c]);
+				needed.add(a);
+				needed.add(b);
+				needed.add(c);
+			}
+			meshes.push({
+				mesh: obj,
+				neededIndices: [...needed],
+				faceIndices,
+				bodyTriangles,
+				xs: new Float32Array(position.count),
+				ys: new Float32Array(position.count),
+				valid: new Uint8Array(position.count)
+			});
 		});
 		const Vector = vrm.scene.position.constructor;
 		const vertex = new Vector();
-		const project = (point: any) => {
-			const projected = point.clone().project(camera);
-			return {
-				x: ((projected.x + 1) / 2) * window.innerWidth,
-				y: ((1 - projected.y) / 2) * window.innerHeight
-			};
+		const edgeBandRange = (
+			ax: number,
+			ay: number,
+			bx: number,
+			by: number,
+			top: number,
+			bottom: number
+		): [number, number] | null => {
+			const minY = Math.min(ay, by);
+			const maxY = Math.max(ay, by);
+			if (maxY < top || minY > bottom) return null;
+			if (Math.abs(ay - by) < 1e-9) {
+				if (ay < top || ay > bottom) return null;
+				return [Math.min(ax, bx), Math.max(ax, bx)];
+			}
+			const tTop = (top - ay) / (by - ay);
+			const tBottom = (bottom - ay) / (by - ay);
+			const t0 = Math.max(0, Math.min(tTop, tBottom));
+			const t1 = Math.min(1, Math.max(tTop, tBottom));
+			if (t0 > t1 + 1e-9) return null;
+			const x0 = ax + (bx - ax) * t0;
+			const x1 = ax + (bx - ax) * t1;
+			return [Math.min(x0, x1), Math.max(x0, x1)];
 		};
 		(window as any).__l14Probe = {
 			sample(top: number, bottom: number) {
@@ -670,17 +720,40 @@ async function installLiveAvatarProbe(page: Page) {
 				let faceLeft = Infinity;
 				let faceRight = -Infinity;
 				let bodyCount = 0;
-				for (const { mesh, items } of meshes) {
-					for (const { index, kind } of items) {
+				for (const data of meshes) {
+					const { mesh, neededIndices, faceIndices, bodyTriangles, xs, ys, valid } = data;
+					for (const index of neededIndices) {
 						mesh.getVertexPosition(index, vertex);
-						vertex.applyMatrix4(mesh.matrixWorld);
-						const point = project(vertex);
-						if (kind === 'face') {
-							if (point.x < faceLeft) faceLeft = point.x;
-							if (point.x > faceRight) faceRight = point.x;
-						} else if (point.y >= top && point.y <= bottom) {
-							if (point.x < bodyLeft) bodyLeft = point.x;
-							if (point.x > bodyRight) bodyRight = point.x;
+						vertex.applyMatrix4(mesh.matrixWorld).project(camera);
+						if (
+							Number.isFinite(vertex.x) &&
+							Number.isFinite(vertex.y)
+						) {
+							xs[index] = ((vertex.x + 1) / 2) * window.innerWidth;
+							ys[index] = ((1 - vertex.y) / 2) * window.innerHeight;
+							valid[index] = 1;
+						} else {
+							valid[index] = 0;
+						}
+					}
+					for (const index of faceIndices) {
+						if (!valid[index]) continue;
+						if (xs[index] < faceLeft) faceLeft = xs[index];
+						if (xs[index] > faceRight) faceRight = xs[index];
+					}
+					// Independent surface oracle: intersect actual mesh triangle
+					// edges with the card band instead of filtering vertices.
+					for (const [a, b, c] of bodyTriangles) {
+						if (!valid[a] || !valid[b] || !valid[c]) continue;
+						for (const [from, to] of [
+							[a, b],
+							[b, c],
+							[c, a]
+						] as const) {
+							const range = edgeBandRange(xs[from], ys[from], xs[to], ys[to], top, bottom);
+							if (!range) continue;
+							if (range[0] < bodyLeft) bodyLeft = range[0];
+							if (range[1] > bodyRight) bodyRight = range[1];
 							bodyCount += 1;
 						}
 					}
@@ -829,6 +902,75 @@ async function setIdlePoolLive(page: Page, ids: string[]) {
 		(window as any).__liveStores.animationLibraryStore.setIdlePool(value);
 	}, ids);
 }
+
+test('Part5 L14 ordinary-motion FLIP keeps both cards outside the avatar contour on every animation frame', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await openApp(page, FULL_AVATAR);
+	const reference = { bodyLeft: 760, bodyRight: 1350, faceLeft: 840, faceRight: 1080 };
+	await setAvatarReference(page, reference);
+	await addMessage(page, 'user', 'Rise collision probe');
+	await expect(userBox(page)).toContainText('Rise collision probe');
+	await settledBoxes(page);
+
+	const result = await page.evaluate(async () => {
+		const chatPath = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ chatPath);
+		const rect = (selector: string) => {
+			const element = document.querySelector(selector);
+			if (!element) return null;
+			const box = element.getBoundingClientRect();
+			return { x: box.x, y: box.y, width: box.width, height: box.height, right: box.right, bottom: box.bottom };
+		};
+		const sample = () => ({
+			modora: rect('.full-avatar-entry--modora .speech-bubble'),
+			user: rect('.full-avatar-entry--user .bubble'),
+			entries: document.querySelectorAll('.full-avatar-entry').length
+		});
+		const before = sample();
+		chatStore.addMessage('assistant', 'Rise reply probe');
+		await new Promise<void>((done) => requestAnimationFrame(() => done()));
+		const animations = [...document.querySelectorAll<HTMLElement>('.full-avatar-entry')].flatMap((entry) =>
+			entry.getAnimations()
+		);
+		const durations = animations.map((animation) => {
+			const timing = animation.effect?.getTiming();
+			return typeof timing?.duration === 'number' ? timing.duration : 0;
+		});
+		const frames = [];
+		for (let frame = 0; frame < 24; frame += 1) {
+			await new Promise<void>((done) => requestAnimationFrame(() => done()));
+			frames.push(sample());
+		}
+		return { before, animations: animations.length, durations, frames, final: sample() };
+	});
+
+	expect(result.animations).toBeGreaterThan(0);
+	expect(result.durations.some((duration) => duration > 0)).toBe(true);
+	expect(result.before.user).not.toBeNull();
+	expect(result.before.user!.y).toBeGreaterThan(result.final.user!.y);
+	const animatedYs = new Set(result.frames.map((frame) => frame.user && Math.round(frame.user.y * 2) / 2));
+	expect(animatedYs.size).toBeGreaterThan(2);
+	for (const [index, frame] of result.frames.entries()) {
+		expect(frame.entries, `frame ${index} entries`).toBeLessThanOrEqual(2);
+		expect(frame.modora, `frame ${index} modora present`).not.toBeNull();
+		expect(frame.user, `frame ${index} user present`).not.toBeNull();
+		const modora = frame.modora!;
+		const user = frame.user!;
+		expect(user.x, `frame ${index} user left gap`).toBeGreaterThanOrEqual(1350 + 16 - 0.5);
+		expect(user.x, `frame ${index} user left gap`).toBeLessThanOrEqual(1350 + 24 + 0.5);
+		expect(modora.right, `frame ${index} modora right gap`).toBeLessThanOrEqual(760 - 16 + 0.5);
+		expect(modora.right, `frame ${index} modora right gap`).toBeGreaterThanOrEqual(760 - 24 - 0.5);
+		expect(modora.right, `frame ${index} cards ordered`).toBeLessThanOrEqual(user.x + 0.5);
+		expectInsideViewport(modora, 1920, 1080);
+		expectInsideViewport(user, 1920, 1080);
+	}
+	const finalModora = result.final.modora!;
+	const finalUser = result.final.user!;
+	const finalGap = finalModora.y < finalUser.y ? finalUser.y - finalModora.bottom : finalModora.y - finalUser.bottom;
+	expect(finalGap).toBeGreaterThanOrEqual(12 - 0.5);
+	expect(finalGap).toBeLessThanOrEqual(16 + 0.5);
+});
 
 test('Part5 L14 live avatar real mesh contours stay non-overlapped through asymmetric motion across three sizes and both orders/themes', { tag: '@avatar' }, async ({ page }) => {
 	test.setTimeout(360_000);

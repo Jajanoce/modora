@@ -45,7 +45,11 @@ export interface StaticFaceCloud {
 }
 
 export interface AvatarPoseEnvelope {
+	/** Face hull slices used for full horizontal face-safety bounds. */
 	slices: PoseEnvelopeSlice[];
+	/** Actual relevant body surface vertices and triangle edges. */
+	bodyPoints: SkinnedInfluence[][];
+	bodyEdges: [number, number][];
 	staticFace: StaticFaceCloud[];
 }
 
@@ -152,6 +156,117 @@ interface VertexRecord {
 	influences: SkinnedInfluence[];
 }
 
+function coordinateKey(x: number, y: number, z: number) {
+	return `${x},${y},${z}`;
+}
+
+function allPairs(indices: number[]): [number, number][] {
+	const pairs: [number, number][] = [];
+	for (let a = 0; a < indices.length; a += 1) {
+		for (let b = a + 1; b < indices.length; b += 1) {
+			pairs.push([indices[a], indices[b]]);
+		}
+	}
+	return pairs;
+}
+
+function planarHullEdges(points: number[], candidateIndices: number[]): [number, number][] {
+	const count = candidateIndices.length;
+	if (count < 2) return [];
+	if (count <= 16) return allPairs(candidateIndices);
+	const mins = [Infinity, Infinity, Infinity];
+	const maxs = [-Infinity, -Infinity, -Infinity];
+	for (let index = 0; index < count; index += 1) {
+		for (let axis = 0; axis < 3; axis += 1) {
+			const value = points[index * 3 + axis];
+			if (value < mins[axis]) mins[axis] = value;
+			if (value > maxs[axis]) maxs[axis] = value;
+		}
+	}
+	const axes = [0, 1, 2].sort((a, b) => maxs[b] - mins[b] - (maxs[a] - mins[a])).slice(0, 2);
+	const entries = candidateIndices.map((candidateIndex, index) => ({
+		candidateIndex,
+		u: points[index * 3 + axes[0]],
+		v: points[index * 3 + axes[1]]
+	}));
+	entries.sort((a, b) => a.u - b.u || a.v - b.v);
+	const cross = (
+		o: { u: number; v: number },
+		a: { u: number; v: number },
+		b: { u: number; v: number }
+	) => (a.u - o.u) * (b.v - o.v) - (a.v - o.v) * (b.u - o.u);
+	const lower: typeof entries = [];
+	for (const entry of entries) {
+		while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], entry) <= 0) {
+			lower.pop();
+		}
+		lower.push(entry);
+	}
+	const upper: typeof entries = [];
+	for (let index = entries.length - 1; index >= 0; index -= 1) {
+		const entry = entries[index];
+		while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], entry) <= 0) {
+			upper.pop();
+		}
+		upper.push(entry);
+	}
+	const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
+	if (hull.length < 2) return allPairs(candidateIndices);
+	if (hull.length === 2) return [[hull[0].candidateIndex, hull[1].candidateIndex]];
+	const edges: [number, number][] = [];
+	for (let index = 0; index < hull.length; index += 1) {
+		edges.push([
+			hull[index].candidateIndex,
+			hull[(index + 1) % hull.length].candidateIndex
+		]);
+	}
+	return edges;
+}
+
+function convexHullEdges(points: number[], candidateIndices: number[]): [number, number][] {
+	const count = candidateIndices.length;
+	if (count < 2) return [];
+	if (count <= 4) return allPairs(candidateIndices);
+	const vectors: Vector3[] = [];
+	const lookup = new Map<string, number>();
+	for (let index = 0; index < count; index += 1) {
+		const x = points[index * 3];
+		const y = points[index * 3 + 1];
+		const z = points[index * 3 + 2];
+		vectors.push(new Vector3(x, y, z));
+		lookup.set(coordinateKey(x, y, z), candidateIndices[index]);
+	}
+	const hull = new ConvexHull().setFromPoints(vectors);
+	const edges = new Map<string, [number, number]>();
+	if (hull.faces && hull.faces.length > 0) {
+		for (const face of hull.faces) {
+			const base = (face as unknown as { edge?: { next?: unknown; vertex?: { point: Vector3 } } }).edge;
+			let edge = base;
+			if (!edge) continue;
+			const start = edge;
+			const facePoints: Vector3[] = [];
+			let guard = 0;
+			while (edge && guard < 16) {
+				if (edge.vertex?.point) facePoints.push(edge.vertex.point);
+				edge = edge.next as typeof edge;
+				guard += 1;
+				if (edge === start) break;
+			}
+			for (let index = 0; index < facePoints.length; index += 1) {
+				const p = facePoints[index];
+				const q = facePoints[(index + 1) % facePoints.length];
+				const a = lookup.get(coordinateKey(p.x, p.y, p.z));
+				const b = lookup.get(coordinateKey(q.x, q.y, q.z));
+				if (a === undefined || b === undefined || a === b) continue;
+				const lo = Math.min(a, b);
+				const hi = Math.max(a, b);
+				edges.set(`${lo}:${hi}`, [lo, hi]);
+			}
+		}
+	}
+	return edges.size > 0 ? [...edges.values()] : planarHullEdges(points, candidateIndices);
+}
+
 /**
  * Cache a model's skinned torso/arm/face geometry as a small set of convex-hull
  * vertices grouped by bone slices. Building scans the mesh once per model;
@@ -169,31 +284,22 @@ export function buildAvatarPoseEnvelope(
 		{ bone: Object3D; kind: 'body' | 'face'; records: VertexRecord[] }
 	>();
 	const staticFace: StaticFaceCloud[] = [];
+	const bodyPoints: SkinnedInfluence[][] = [];
+	const bodyEdges: [number, number][] = [];
 	const bindPoint = new Vector3();
 	const localPoint = new Vector3();
 	const transformed = new Vector3();
 
-	const collect = (
-		mesh: Mesh & {
-			isSkinnedMesh?: boolean;
-			skeleton?: { bones: Object3D[]; boneInverses: Matrix4[] };
-			bindMatrix?: Matrix4;
-		},
-		index: number,
-		kind: 'body' | 'face',
-		dominantBone: Object3D,
+	const collectInfluences = (
+		position: BufferAttribute | InterleavedBufferAttribute,
 		skinIndex: BufferAttribute | InterleavedBufferAttribute,
 		skinWeight: BufferAttribute | InterleavedBufferAttribute,
+		index: number,
 		bindMatrix: Matrix4,
 		bones: Object3D[],
 		inverses: Matrix4[]
-	) => {
-		const position = mesh.geometry.getAttribute('position');
-		if (!position) return;
-		const dominantInverse = inverses[bones.indexOf(dominantBone)];
-		if (!dominantInverse) return;
+	): SkinnedInfluence[] => {
 		bindPoint.fromBufferAttribute(position, index).applyMatrix4(bindMatrix);
-		localPoint.copy(bindPoint).applyMatrix4(dominantInverse);
 		const influences: SkinnedInfluence[] = [];
 		for (let component = 0; component < 4; component += 1) {
 			const weight = skinWeight.getComponent(index, component);
@@ -211,11 +317,39 @@ export function buildAvatarPoseEnvelope(
 				z: transformed.z
 			});
 		}
+		return influences;
+	};
+
+	const collectFaceRecord = (
+		mesh: Mesh,
+		position: BufferAttribute | InterleavedBufferAttribute,
+		skinIndex: BufferAttribute | InterleavedBufferAttribute,
+		skinWeight: BufferAttribute | InterleavedBufferAttribute,
+		index: number,
+		bone: Object3D,
+		bindMatrix: Matrix4,
+		bones: Object3D[],
+		inverses: Matrix4[]
+	) => {
+		const boneIndex = bones.indexOf(bone);
+		const inverse = inverses[boneIndex];
+		if (!inverse) return;
+		bindPoint.fromBufferAttribute(position, index).applyMatrix4(bindMatrix);
+		localPoint.copy(bindPoint).applyMatrix4(inverse);
+		const influences = collectInfluences(
+			position,
+			skinIndex,
+			skinWeight,
+			index,
+			bindMatrix,
+			bones,
+			inverses
+		);
 		if (influences.length === 0) return;
-		const bucketKey = `${mesh.uuid}|${dominantBone.uuid}`;
+		const bucketKey = `${mesh.uuid}|${bone.uuid}`;
 		let bucket = buckets.get(bucketKey);
 		if (!bucket) {
-			bucket = { bone: dominantBone, kind, records: [] };
+			bucket = { bone, kind: 'face', records: [] };
 			buckets.set(bucketKey, bucket);
 		}
 		bucket.records.push({
@@ -263,12 +397,8 @@ export function buildAvatarPoseEnvelope(
 			if (bodyBones.has(bone)) bodyIndices.add(index);
 			if (faceBones.has(bone)) faceIndices.add(index);
 		});
-		let faceFallbackIndex = -1;
-		if (isFace) {
-			faceFallbackIndex = bones.findIndex((bone) => faceBones.has(bone));
-		}
 
-		for (let index = 0; index < position.count; index += 1) {
+		const dominantJoint = (index: number) => {
 			let dominant = 0;
 			let bestWeight = -1;
 			for (let component = 0; component < 4; component += 1) {
@@ -278,27 +408,137 @@ export function buildAvatarPoseEnvelope(
 					dominant = component;
 				}
 			}
-			const joint = skinIndex.getComponent(index, dominant);
-			let targetIndex = -1;
-			let kind: 'body' | 'face' | null = null;
-			if (isFace) {
-				if (faceIndices.has(joint)) {
-					targetIndex = joint;
-				} else if (faceFallbackIndex >= 0) {
-					targetIndex = faceFallbackIndex;
-				}
-				kind = 'face';
-			} else if (bodyIndices.has(joint)) {
-				targetIndex = joint;
-				kind = 'body';
-			} else if (faceIndices.has(joint)) {
-				targetIndex = joint;
-				kind = 'face';
+			return skinIndex.getComponent(index, dominant);
+		};
+
+		if (isFace) {
+			const faceFallbackIndex = bones.findIndex((bone) => faceBones.has(bone));
+			for (let index = 0; index < position.count; index += 1) {
+				const joint = dominantJoint(index);
+				const targetIndex = faceIndices.has(joint) ? joint : faceFallbackIndex;
+				if (targetIndex < 0) continue;
+				const bone = bones[targetIndex];
+				if (!bone) continue;
+				collectFaceRecord(
+					mesh,
+					position,
+					skinIndex,
+					skinWeight,
+					index,
+					bone,
+					bindMatrix,
+					bones,
+					inverses
+				);
 			}
-			if (!kind || targetIndex < 0) continue;
-			const bone = bones[targetIndex];
+			return;
+		}
+
+		const kinds = new Uint8Array(position.count);
+		const joints = new Int32Array(position.count);
+		for (let index = 0; index < position.count; index += 1) {
+			const joint = dominantJoint(index);
+			joints[index] = joint;
+			if (faceIndices.has(joint)) kinds[index] = 2;
+			else if (bodyIndices.has(joint)) kinds[index] = 1;
+		}
+		for (let index = 0; index < position.count; index += 1) {
+			if (kinds[index] !== 2) continue;
+			const bone = bones[joints[index]];
 			if (!bone) continue;
-			collect(mesh, index, kind, bone, skinIndex, skinWeight, bindMatrix, bones, inverses);
+			collectFaceRecord(
+				mesh,
+				position,
+				skinIndex,
+				skinWeight,
+				index,
+				bone,
+				bindMatrix,
+				bones,
+				inverses
+			);
+		}
+
+		const indexAttr = mesh.geometry.getIndex?.();
+		const triangleCount = indexAttr
+			? Math.floor(indexAttr.count / 3)
+			: Math.floor(position.count / 3);
+		const influencesByVertex: (SkinnedInfluence[] | null)[] = new Array(position.count).fill(null);
+		const globalByVertex = new Int32Array(position.count).fill(-1);
+		const getBodyPoint = (vertexIndex: number) => {
+			if (globalByVertex[vertexIndex] >= 0) return globalByVertex[vertexIndex];
+			let influences = influencesByVertex[vertexIndex];
+			if (!influences) {
+				influences = collectInfluences(
+					position,
+					skinIndex,
+					skinWeight,
+					vertexIndex,
+					bindMatrix,
+					bones,
+					inverses
+				);
+				influencesByVertex[vertexIndex] = influences;
+			}
+			if (influences.length === 0) return -1;
+			const globalIndex = bodyPoints.length;
+			bodyPoints.push(influences);
+			globalByVertex[vertexIndex] = globalIndex;
+			return globalIndex;
+		};
+		const edgeKeys = new Set<string>();
+		const addBodyEdge = (a: number, b: number) => {
+			if (a < 0 || b < 0 || a === b) return;
+			const lo = Math.min(a, b);
+			const hi = Math.max(a, b);
+			const key = `${lo}:${hi}`;
+			if (edgeKeys.has(key)) return;
+			edgeKeys.add(key);
+			bodyEdges.push([lo, hi]);
+		};
+		const referenced = new Set<number>();
+		for (let triangle = 0; triangle < triangleCount; triangle += 1) {
+			const base = triangle * 3;
+			const a = indexAttr ? indexAttr.getX(base) : base;
+			const b = indexAttr ? indexAttr.getX(base + 1) : base + 1;
+			const c = indexAttr ? indexAttr.getX(base + 2) : base + 2;
+			if (kinds[a] !== 1 && kinds[b] !== 1 && kinds[c] !== 1) continue;
+			referenced.add(a);
+			referenced.add(b);
+			referenced.add(c);
+			const ga = getBodyPoint(a);
+			const gb = getBodyPoint(b);
+			const gc = getBodyPoint(c);
+			addBodyEdge(ga, gb);
+			addBodyEdge(gb, gc);
+			addBodyEdge(gc, ga);
+		}
+		let hasUnreferencedBody = false;
+		for (let index = 0; index < position.count; index += 1) {
+			if (kinds[index] === 1 && !referenced.has(index)) {
+				hasUnreferencedBody = true;
+				break;
+			}
+		}
+		if (hasUnreferencedBody) {
+			// Sparse/non-indexed fixtures may carry relevant corners without a
+			// complete triangle list; bound them with their local convex hull.
+			const bodyVertexIndices: number[] = [];
+			for (let index = 0; index < position.count; index += 1) {
+				if (kinds[index] === 1) bodyVertexIndices.push(index);
+			}
+			if (bodyVertexIndices.length <= 32) {
+				const coordinates: number[] = [];
+				const globalIndices: number[] = [];
+				for (const index of bodyVertexIndices) {
+					const globalIndex = getBodyPoint(index);
+					if (globalIndex < 0) continue;
+					bindPoint.fromBufferAttribute(position, index).applyMatrix4(bindMatrix);
+					coordinates.push(bindPoint.x, bindPoint.y, bindPoint.z);
+					globalIndices.push(globalIndex);
+				}
+				for (const [a, b] of convexHullEdges(coordinates, globalIndices)) addBodyEdge(a, b);
+			}
 		}
 	});
 
@@ -306,8 +546,6 @@ export function buildAvatarPoseEnvelope(
 	for (const bucket of buckets.values()) {
 		const { bone, records } = bucket;
 		if (records.length === 0) continue;
-		// Bone local axes are not guaranteed to align with Y. Slice along the
-		// longest local extent so each slice stays a short cross-limb segment.
 		const mins = [Infinity, Infinity, Infinity];
 		const maxs = [-Infinity, -Infinity, -Infinity];
 		const read = (record: VertexRecord, axis: number) =>
@@ -352,14 +590,18 @@ export function buildAvatarPoseEnvelope(
 		}
 	}
 
-	if (slices.length === 0 && staticFace.length === 0) return null;
-	return { slices, staticFace };
+	if (slices.length === 0 && staticFace.length === 0 && bodyPoints.length === 0) return null;
+	return { slices, bodyPoints, bodyEdges, staticFace };
 }
 
 /**
- * Project the cached hull points once and measure exact independent left/right
- * contours for each requested card band. Face bounds always cover the full
- * posed face so cards stay clear of it in every band.
+ * Project the cached hull points once and measure independent left/right
+ * contours for each requested card band. In-band vertices are combined with
+ * projected local convex-hull edges clipped to the band (and to the camera
+ * near plane) so sparse surfaces crossing the band cannot fall back to
+ * face-only bounds; edges are grouped per mesh/bone bucket so unrelated
+ * out-of-band geometry cannot widen the band. Face bounds always cover the
+ * full posed face so cards stay clear of it in every band.
  */
 export function projectPoseBandContours(
 	envelope: AvatarPoseEnvelope,
@@ -371,50 +613,70 @@ export function projectPoseBandContours(
 	camera.updateMatrixWorld();
 	const corner = new Vector3();
 	const world = new Vector3();
-	const bodyXs: number[] = [];
-	const bodyYs: number[] = [];
-	let faceLeft = Infinity;
-	let faceRight = -Infinity;
-	let bodyMinX = Infinity;
-	let bodyMaxX = -Infinity;
-	const projectPoint = (influences: SkinnedInfluence[]) => {
+	const projection = camera.projectionMatrix.elements;
+	const nearZ = -camera.near;
+	const projectView = (x: number, y: number, z: number) => {
+		if (z > nearZ) return null;
+		const clipX = projection[0] * x + projection[4] * y + projection[8] * z + projection[12];
+		const clipY = projection[1] * x + projection[5] * y + projection[9] * z + projection[13];
+		const clipW = projection[3] * x + projection[7] * y + projection[11] * z + projection[15];
+		if (!Number.isFinite(clipW) || Math.abs(clipW) < 1e-12) return null;
+		const ndcX = clipX / clipW;
+		const ndcY = clipY / clipW;
+		if (!Number.isFinite(ndcX) || !Number.isFinite(ndcY)) return null;
+		return {
+			x: viewport.left + ((ndcX + 1) / 2) * viewport.width,
+			y: viewport.top + ((1 - ndcY) / 2) * viewport.height
+		};
+	};
+	type ViewPoint = { x: number; y: number; z: number; screen: { x: number; y: number } | null };
+	const viewCache = new Map<SkinnedInfluence[], ViewPoint>();
+	const getView = (influences: SkinnedInfluence[]): ViewPoint => {
+		const cached = viewCache.get(influences);
+		if (cached) return cached;
 		world.set(0, 0, 0);
 		for (const influence of influences) {
 			corner.set(influence.x, influence.y, influence.z).applyMatrix4(influence.bone.matrixWorld);
 			world.addScaledVector(corner, influence.weight);
 		}
-		corner.copy(world).project(camera);
-		if (!Number.isFinite(corner.x) || !Number.isFinite(corner.y)) return null;
-		return {
-			x: viewport.left + ((corner.x + 1) / 2) * viewport.width,
-			y: viewport.top + ((1 - corner.y) / 2) * viewport.height
+		corner.copy(world).applyMatrix4(camera.matrixWorldInverse);
+		const view: ViewPoint = {
+			x: corner.x,
+			y: corner.y,
+			z: corner.z,
+			screen: projectView(corner.x, corner.y, corner.z)
 		};
+		viewCache.set(influences, view);
+		return view;
 	};
+	let faceLeft = Infinity;
+	let faceRight = -Infinity;
+	let bodyMinX = Infinity;
+	let bodyMaxX = -Infinity;
 	for (const entry of envelope.slices) {
 		for (const point of entry.points) {
-			const projected = projectPoint(point);
+			const projected = getView(point).screen;
 			if (!projected) continue;
-			if (entry.kind === 'face') {
-				if (projected.x < faceLeft) faceLeft = projected.x;
-				if (projected.x > faceRight) faceRight = projected.x;
-			} else {
-				bodyXs.push(projected.x);
-				bodyYs.push(projected.y);
-				if (projected.x < bodyMinX) bodyMinX = projected.x;
-				if (projected.x > bodyMaxX) bodyMaxX = projected.x;
-			}
+			if (projected.x < faceLeft) faceLeft = projected.x;
+			if (projected.x > faceRight) faceRight = projected.x;
 		}
+	}
+	for (const point of envelope.bodyPoints) {
+		const projected = getView(point).screen;
+		if (!projected) continue;
+		if (projected.x < bodyMinX) bodyMinX = projected.x;
+		if (projected.x > bodyMaxX) bodyMaxX = projected.x;
 	}
 	for (const entry of envelope.staticFace) {
 		for (let index = 0; index < entry.points.length; index += 3) {
 			corner
 				.set(entry.points[index], entry.points[index + 1], entry.points[index + 2])
 				.applyMatrix4(entry.object.matrixWorld)
-				.project(camera);
-			if (!Number.isFinite(corner.x) || !Number.isFinite(corner.y)) continue;
-			const x = viewport.left + ((corner.x + 1) / 2) * viewport.width;
-			if (x < faceLeft) faceLeft = x;
-			if (x > faceRight) faceRight = x;
+				.applyMatrix4(camera.matrixWorldInverse);
+			const projected = projectView(corner.x, corner.y, corner.z);
+			if (!projected) continue;
+			if (projected.x < faceLeft) faceLeft = projected.x;
+			if (projected.x > faceRight) faceRight = projected.x;
 		}
 	}
 	if (!Number.isFinite(faceLeft) || !Number.isFinite(faceRight) || faceLeft >= faceRight) {
@@ -426,24 +688,76 @@ export function projectPoseBandContours(
 		faceLeft = center - half;
 		faceRight = center + half;
 	}
-	const projectedBands: ProjectedBandContour[] = [];
-	for (const band of bands) {
-		let left = Infinity;
-		let right = -Infinity;
-		for (let index = 0; index < bodyXs.length; index += 1) {
-			const y = bodyYs[index];
-			if (y < band.top || y > band.bottom) continue;
-			const x = bodyXs[index];
-			if (x < left) left = x;
-			if (x > right) right = x;
+	const bandLeft = bands.map(() => Infinity);
+	const bandRight = bands.map(() => -Infinity);
+	const projectedSegment = (a: ViewPoint, b: ViewPoint) => {
+		const aIn = a.z <= nearZ;
+		const bIn = b.z <= nearZ;
+		if (!aIn && !bIn) return null;
+		if (aIn && bIn) {
+			if (!a.screen || !b.screen) return null;
+			return { a: a.screen, b: b.screen };
 		}
+		const t = (nearZ - a.z) / (b.z - a.z);
+		const clipped = {
+			x: a.x + (b.x - a.x) * t,
+			y: a.y + (b.y - a.y) * t,
+			z: nearZ
+		};
+		const clippedScreen = projectView(clipped.x, clipped.y, clipped.z);
+		if (!clippedScreen) return null;
+		if (aIn) {
+			if (!a.screen) return null;
+			return { a: a.screen, b: clippedScreen };
+		}
+		if (!b.screen) return null;
+		return { a: clippedScreen, b: b.screen };
+	};
+	const includeSegment = (a: { x: number; y: number }, b: { x: number; y: number }) => {
+		const minY = Math.min(a.y, b.y);
+		const maxY = Math.max(a.y, b.y);
+		for (let bandIndex = 0; bandIndex < bands.length; bandIndex += 1) {
+			const band = bands[bandIndex];
+			if (maxY < band.top || minY > band.bottom) continue;
+			if (Math.abs(a.y - b.y) < 1e-9) {
+				if (a.y < band.top || a.y > band.bottom) continue;
+				if (a.x < bandLeft[bandIndex]) bandLeft[bandIndex] = a.x;
+				if (a.x > bandRight[bandIndex]) bandRight[bandIndex] = a.x;
+				if (b.x < bandLeft[bandIndex]) bandLeft[bandIndex] = b.x;
+				if (b.x > bandRight[bandIndex]) bandRight[bandIndex] = b.x;
+				continue;
+			}
+			const tTop = (band.top - a.y) / (b.y - a.y);
+			const tBottom = (band.bottom - a.y) / (b.y - a.y);
+			const t0 = Math.max(0, Math.min(tTop, tBottom));
+			const t1 = Math.min(1, Math.max(tTop, tBottom));
+			if (t0 > t1 + 1e-9) continue;
+			const x0 = a.x + (b.x - a.x) * t0;
+			const x1 = a.x + (b.x - a.x) * t1;
+			const lo = Math.min(x0, x1);
+			const hi = Math.max(x0, x1);
+			if (lo < bandLeft[bandIndex]) bandLeft[bandIndex] = lo;
+			if (hi > bandRight[bandIndex]) bandRight[bandIndex] = hi;
+		}
+	};
+	for (const [aIndex, bIndex] of envelope.bodyEdges) {
+		const segment = projectedSegment(
+			getView(envelope.bodyPoints[aIndex]),
+			getView(envelope.bodyPoints[bIndex])
+		);
+		if (segment) includeSegment(segment.a, segment.b);
+	}
+	const projectedBands: ProjectedBandContour[] = [];
+	for (let bandIndex = 0; bandIndex < bands.length; bandIndex += 1) {
+		let left = bandLeft[bandIndex];
+		let right = bandRight[bandIndex];
 		if (!Number.isFinite(left) || !Number.isFinite(right) || left >= right) {
 			left = faceLeft;
 			right = faceRight;
 		}
 		projectedBands.push({
-			top: band.top,
-			bottom: band.bottom,
+			top: bands[bandIndex].top,
+			bottom: bands[bandIndex].bottom,
 			bodyLeft: left - marginPx,
 			bodyRight: right + marginPx
 		});
