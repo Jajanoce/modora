@@ -192,7 +192,12 @@
 			modelKey: vrmStore.effectiveModelUrl ?? '',
 			stackHeight,
 			cardCount: visibleAvatarEntries.length,
-			compact: width <= 760
+			compact: width <= 760,
+			avatarAbsent: !vrmStore.vrm && !vrmStore.isLoading,
+			visibleRoles: {
+				modora: visibleAvatarEntries.some((entry) => entry.kind !== 'user'),
+				user: visibleAvatarEntries.some((entry) => entry.kind === 'user')
+			}
 		});
 	}
 
@@ -208,6 +213,12 @@
 		stack.dataset.modoraAnchor = layout.modoraAnchor;
 		stack.dataset.userAnchor = layout.userAnchor;
 		stack.dataset.impossible = layout.impossible ? 'true' : 'false';
+		stack.dataset.fallback = layout.fallback ? 'true' : 'false';
+		const main = stack.closest<HTMLElement>('.main-content');
+		if (main) {
+			main.dataset.avatarFallback = layout.fallback ? 'true' : 'false';
+			main.style.setProperty('--full-avatar-stage-scale', `${layout.stageScale}`);
+		}
 	}
 
 	// The Scene publishes posed geometry inside the render stage, before paint.
@@ -265,17 +276,6 @@
 		publishAvatarStageBandRequest(fullAvatarBandRequest);
 	});
 
-	const fullAvatarStackStyle = $derived.by(() => {
-		const layout = fullAvatarLayout;
-		if (!layout) return '';
-		return [
-			`--full-avatar-modora-right:${layout.modoraRight}px`,
-			`--full-avatar-user-left:${layout.userLeft}px`,
-			`--full-avatar-side-margin:${layout.sideMargin}px`,
-			`--full-avatar-bottom:${layout.bottom}px`,
-			`--full-avatar-card-max-height:${layout.cardMaxHeight}px`
-		].join(';');
-	});
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
 	import { m } from '$lib/paraglide/messages';
 
@@ -532,8 +532,8 @@
 				data-modora-anchor={fullAvatarLayout?.modoraAnchor}
 				data-user-anchor={fullAvatarLayout?.userAnchor}
 				data-impossible={fullAvatarLayout?.impossible ? 'true' : 'false'}
+				data-fallback={fullAvatarLayout?.fallback ? 'true' : 'false'}
 				bind:clientHeight={stackHeight}
-				style={fullAvatarStackStyle}
 			>
 				{#each visibleAvatarEntries as entry, index (entry.key)}
 					<div
@@ -789,12 +789,13 @@
 	   entry width constrains the card to the safe lane. */
 	.full-avatar-stack[data-modora-anchor="gutter"] .full-avatar-entry--modora { justify-content: flex-start; }
 	.full-avatar-stack[data-user-anchor="gutter"] .full-avatar-entry--user { justify-content: flex-end; }
-	/* Mathematically impossible lateral geometry: never silently paint over the
-	   avatar; the layout flags it explicitly on the stack. */
-	.full-avatar-stack[data-modora-anchor="impossible"] .full-avatar-entry--modora,
-	.full-avatar-stack[data-user-anchor="impossible"] .full-avatar-entry--user {
-		visibility: hidden;
-		pointer-events: none;
+	/* Impossible measured geometry: readable edge-aligned strip plus a shrunk
+	   drawable stage above it, so cards stay visible without avatar overlap. */
+	.full-avatar-stack[data-fallback="true"] .full-avatar-entry--modora { justify-content: flex-start; }
+	.full-avatar-stack[data-fallback="true"] .full-avatar-entry--user { justify-content: flex-end; }
+	:global(.main-content[data-avatar-fallback="true"] .vrm-stage) {
+		transform: scale(var(--full-avatar-stage-scale, 1));
+		transform-origin: 50% 0%;
 	}
 	/* Part 5 T5/S5: centered text, equal padding on all four sides, intrinsic
 	   width up to the moderate cap; the speaker label sits outside the card so

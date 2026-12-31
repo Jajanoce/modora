@@ -538,12 +538,14 @@
 		const canvas = renderer?.domElement;
 		if (!vrm || !envelope || poseEnvelopeVrm !== vrm || !canvas || !(cam instanceof PerspectiveCamera)) return;
 		const rect = canvas.getBoundingClientRect();
-		if (rect.width <= 0 || rect.height <= 0) return;
+		const width = canvas.clientWidth || rect.width;
+		const height = canvas.clientHeight || rect.height;
+		if (width <= 0 || height <= 0) return;
 		const request = pendingBandRequest ?? getAvatarStageBandRequest();
 		if (!request || request.bands.length === 0) return;
 		if (
-			Math.abs(request.viewportWidth - rect.width) > 0.5 ||
-			Math.abs(request.viewportHeight - rect.height) > 0.5
+			Math.abs(request.viewportWidth - width) > 0.5 ||
+			Math.abs(request.viewportHeight - height) > 0.5
 		) {
 			return;
 		}
@@ -551,7 +553,7 @@
 		const contours = projectPoseBandContours(
 			envelope,
 			cam,
-			{ left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+			{ left: 0, top: 0, width, height },
 			request.bands,
 			POSE_MARGIN_PX
 		);
@@ -570,7 +572,7 @@
 		});
 		if (!Number.isFinite(bodyLeft) || !Number.isFinite(bodyRight) || bodyLeft >= bodyRight) return;
 		const modelKey = vrmStore.effectiveModelUrl ?? '';
-		const key = `${rect.width}|${rect.height}|${modelKey}|${faceLeft}|${faceRight}|${bands
+		const key = `${width}|${height}|${modelKey}|${faceLeft}|${faceRight}|${bands
 			.map((band) => `${band.top}:${band.bottom}:${band.bodyLeft}:${band.bodyRight}`)
 			.join(',')}`;
 		if (key === publishedBandsKey) return;
@@ -581,8 +583,8 @@
 			faceLeft,
 			faceRight,
 			bands,
-			viewportWidth: rect.width,
-			viewportHeight: rect.height,
+			viewportWidth: width,
+			viewportHeight: height,
 			modelKey
 		});
 		if (!reference || typeof window === 'undefined') return;

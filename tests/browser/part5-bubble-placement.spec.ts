@@ -337,8 +337,17 @@ test('Part5 L14 impossible full-width geometry is reported instead of painted ov
 	expect(await stack.getAttribute('data-impossible')).toBe('true');
 	expect(await stack.getAttribute('data-modora-anchor')).toBe('impossible');
 	expect(await stack.getAttribute('data-user-anchor')).toBe('impossible');
-	expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
-	expect(await userCard(page).evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
+	expect(await stack.getAttribute('data-fallback')).toBe('true');
+	const modoraFallback = await rectOf(modoraCard(page));
+	const userFallback = await rectOf(userCard(page));
+	expect(modoraFallback.width).toBeGreaterThan(100);
+	expect(userFallback.width).toBeGreaterThan(100);
+	expect(modoraFallback.x).toBeCloseTo(24, 0);
+	expect(userFallback.right).toBeCloseTo(960 - 24, 0);
+	const stageBox = (await page.locator('.vrm-stage').boundingBox())!;
+	expect(stageBox.y + stageBox.height).toBeLessThanOrEqual(modoraFallback.y - 4);
+	await settledBoxes(page);
+	expect((await rectOf(modoraCard(page))).y).toBeCloseTo(modoraFallback.y, 0);
 
 	// A bounded asymmetric pose (not a full-screen blocker) still yields two
 	// readable, body-relative cards inside the window.
@@ -349,6 +358,7 @@ test('Part5 L14 impossible full-width geometry is reported instead of painted ov
 	const modoraLabelBox = await rectOf(modoraLabel(page));
 	const userLabelBox = await rectOf(userLabel(page));
 	expect(await stack.getAttribute('data-impossible')).toBe('false');
+	expect(await stack.getAttribute('data-fallback')).toBe('false');
 	expect(modora.width).toBeGreaterThan(80);
 	expect(user.width).toBeGreaterThan(80);
 	expectBodyGap(260 - modora.right, 'bounded modora');
@@ -558,6 +568,47 @@ test('Part5 L14 pose profiles select the real card vertical band, pin an insuffi
 	expect(await stack.getAttribute('data-impossible')).toBe('true');
 	expect(await stack.getAttribute('data-modora-anchor')).toBe('impossible');
 	expect(await stack.getAttribute('data-user-anchor')).toBe('impossible');
+	expect(await stack.getAttribute('data-fallback')).toBe('true');
+	expect((await rectOf(userCard(page))).width).toBeGreaterThan(50);
+});
+
+test('Part5 L14 correction: no-avatar 400x800 lanes and one-role recovery stay readable', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.setViewportSize({ width: 400, height: 800 });
+	await openApp(page, FULL_AVATAR);
+	const stack = page.locator('.full-avatar-stack');
+	await addMessage(page, 'user', 'Readable no avatar lane probe');
+	await addMessage(page, 'assistant', 'Readable reply');
+	await expect(userBox(page)).toContainText('Readable no avatar lane probe');
+	await settledBoxes(page);
+	expect(await stack.getAttribute('data-impossible')).toBe('false'); expect(await stack.getAttribute('data-modora-anchor')).toBe('gutter');
+	const modora = await rectOf(modoraCard(page));
+	const user = await rectOf(userCard(page));
+	expect(modora.x).toBeCloseTo(16, 0); expect(user.right).toBeCloseTo(384, 0);
+	expect(modora.width).toBeGreaterThan(100); expect(user.width).toBeGreaterThan(100);
+	expectInsideViewport(modora, 400, 800);
+	expectInsideViewport(user, 400, 800);
+	await clearMessages(page);
+	await setAvatarReference(page, {
+		bodyLeft: 50,
+		bodyRight: 355,
+		faceLeft: 100,
+		faceRight: 220,
+		poses: [
+			{ kind: 'body', left: 50, right: 355, top: 392, bottom: 500 },
+			{ kind: 'body', left: 50, right: 260, top: 200, bottom: 390 },
+			{ kind: 'face', left: 100, right: 220, top: 100, bottom: 500 }
+		]
+	});
+	await addMessage(page, 'user', 'Recovered user lane probe');
+	await expect(userBox(page)).toContainText('Recovered user lane probe');
+	await settledBoxes(page);
+	expect(await stack.getAttribute('data-impossible')).toBe('false');
+	expect(await stack.getAttribute('data-user-anchor')).toBe('body');
+	const recovered = await rectOf(userCard(page));
+	expect(recovered.x).toBeGreaterThanOrEqual(260 + 16 - 0.5);
+	expect(recovered.x).toBeLessThanOrEqual(260 + 24 + 0.5);
+	expect(recovered.width).toBeGreaterThan(80);
 });
 
 test('Part5 L14 rejects stale reference coordinates after resize until the scene publishes fresh viewport geometry', async ({ page }) => {
@@ -580,9 +631,10 @@ test('Part5 L14 rejects stale reference coordinates after resize until the scene
 
 	await page.setViewportSize({ width: 960, height: 1080 });
 	await settledBoxes(page);
-	const expectedFallbackRight = 960 / 2 - 1080 * 0.18383 - 20;
 	modora = await rectOf(modoraCard(page));
-	expect(Math.abs(modora.right - expectedFallbackRight)).toBeLessThanOrEqual(1.5);
+	expect(await page.locator('.full-avatar-stack').getAttribute('data-modora-anchor')).toBe('gutter');
+	expect(modora.x).toBeCloseTo(24, 0);
+	expect(modora.right).toBeLessThanOrEqual(470 + 0.5);
 
 	await setAvatarReference(page, {
 		bodyLeft: 340,

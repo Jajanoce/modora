@@ -293,10 +293,34 @@ test('mathematically impossible lateral geometry is flagged instead of silently 
 	assert.equal(layout.anchor, 'impossible');
 	assert.equal(layout.modoraAnchor, 'impossible');
 	assert.equal(layout.userAnchor, 'impossible');
-	assert.equal(layout.modoraWidth, 0);
-	assert.equal(layout.userWidth, 0);
-	assert.equal(layout.modoraRight, 16);
-	assert.equal(layout.userLeft, 384);
+	assert.equal(layout.fallback, true);
+	assert.equal(layout.modoraRight, 384);
+	assert.ok(layout.modoraWidth >= 300 && layout.userWidth >= 300);
+});
+
+test('L14 correction: absent lanes, visible-role recovery and fallback strip', () => {
+	const base = { viewportWidth: 400, viewportHeight: 800, stackHeight: 108, cardCount: 2, compact: true };
+	const absent = computeFullAvatarLayout({ ...base, reference: null, avatarAbsent: true });
+	assert.equal(absent.impossible, false); assert.equal(absent.modoraAnchor, 'gutter');
+	assert.ok(absent.modoraWidth >= 150 && absent.userWidth >= 150);
+	assert.equal(computeFullAvatarLayout({ ...base, reference: null }).impossible, true);
+	const ranges = computeFullAvatarBandRanges({ ...base, stackHeight: 46, cardCount: 1 });
+	const bands = ranges.map((range) => ({ top: range.top, bottom: range.bottom, bodyLeft: 50, bodyRight: range.bottom >= 392 ? 355 : 260 }));
+	const oneRole = computeFullAvatarLayout({
+		...base,
+		stackHeight: 46,
+		cardCount: 1,
+		visibleRoles: { modora: false, user: true },
+		reference: { bodyLeft: 50, bodyRight: 355, faceLeft: 100, faceRight: 220, bands, viewportWidth: 400, viewportHeight: 800 }
+	});
+	assert.equal(oneRole.impossible, false); assert.equal(oneRole.userAnchor, 'body');
+	near(oneRole.userLeft, 280); near(oneRole.userWidth, 104);
+	assert.ok(oneRole.stackBottom < ranges[0].stackBottom);
+	const blocked = computeFullAvatarLayout({ ...base, reference: { bodyLeft: 0, bodyRight: 400, faceLeft: 50, faceRight: 350 } });
+	assert.equal(blocked.impossible, true); assert.equal(blocked.fallback, true);
+	assert.ok(blocked.modoraWidth >= 300 && blocked.userWidth >= 300); assert.ok(blocked.stageScale > 0 && blocked.stageScale < 1);
+	assert.ok(blocked.stackTop >= 800 * FULL_AVATAR_BAND_TOP - 1);
+	assert.ok(800 * blocked.stageScale <= blocked.stackTop - 8);
 });
 
 test('an adjacent vertically safe slot inside the 30-55% band is selected when the default lower slot is blocked', () => {
@@ -352,6 +376,7 @@ test('a pose that fills every allowed vertical slot is explicitly reported impos
 	assert.equal(layout.anchor, 'impossible');
 	assert.equal(layout.modoraAnchor, 'impossible');
 	assert.equal(layout.userAnchor, 'impossible');
+	assert.equal(layout.fallback, true);
 });
 
 test('exact band contours choose the default band and an adjacent safe slot, and stale band lists fall back', () => {

@@ -40,6 +40,8 @@ export interface FullAvatarLayoutInput {
 	cardCount: number;
 	compact?: boolean;
 	modelKey?: string;
+	avatarAbsent?: boolean;
+	visibleRoles?: { modora: boolean; user: boolean };
 }
 
 export type SideAnchor = 'body' | 'gutter' | 'impossible';
@@ -56,6 +58,8 @@ export interface FullAvatarLayout {
 	modoraAnchor: SideAnchor;
 	userAnchor: SideAnchor;
 	impossible: boolean;
+	fallback: boolean;
+	stageScale: number;
 	modoraRight: number;
 	userLeft: number;
 	modoraWidth: number;
@@ -486,6 +490,24 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 			reference = null;
 		}
 	}
+	if (!reference && input.avatarAbsent) {
+		const geometry = computeVerticalGeometry(input);
+		const lane = Math.max(0, Math.floor((width - 2 * sideMargin - gap) / 2));
+		const stackBottom = geometry.preferredStackBottom;
+		return {
+			anchor: 'gutter', modoraAnchor: 'gutter', userAnchor: 'gutter',
+			impossible: false, fallback: false, stageScale: 1,
+			modoraRight: sideMargin + lane, userLeft: width - sideMargin - lane,
+			modoraWidth: lane, userWidth: lane, sideMargin, horizontalGap: gap,
+			bottom: height - stackBottom, cardMaxHeight: geometry.cardMaxHeight,
+			stackTop: stackBottom - geometry.effectiveHeight, stackBottom
+		};
+	}
+	const visibleModora = input.visibleRoles?.modora ?? true;
+	const visibleUser = input.visibleRoles?.user ?? true;
+	const visibleImpossible = (choice: { left: SidePlacement; right: SidePlacement }) =>
+		(visibleModora && choice.left.anchor === 'impossible') ||
+		(visibleUser && choice.right.anchor === 'impossible');
 	const geometry = computeVerticalGeometry(input);
 	const { effectiveHeight, cardMaxHeight } = geometry;
 	const bandRanges = computeFullAvatarBandRanges(input);
@@ -521,25 +543,34 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 	const hasPoseProfile =
 		(resolved.bands && resolved.bands.length > 0) ||
 		(resolved.poses && resolved.poses.length > 0);
-	if (
-		(chosen.left.anchor === 'impossible' || chosen.right.anchor === 'impossible') &&
-		hasPoseProfile
-	) {
+	if (visibleImpossible(chosen) && hasPoseProfile) {
 		for (let index = 1; index < bandRanges.length; index += 1) {
 			const next = evaluateAt(bandRanges[index]);
 			if (!next) continue;
-			if (next.left.anchor !== 'impossible' && next.right.anchor !== 'impossible') {
+			if (!visibleImpossible(next)) {
 				chosen = next;
 				break;
 			}
 		}
 	}
 
-	const stackBottom = chosen.stackBottom;
-	const stackTop = stackBottom - effectiveHeight;
 	const modoraAnchor = chosen.left.anchor;
 	const userAnchor = chosen.right.anchor;
-	const impossible = modoraAnchor === 'impossible' || userAnchor === 'impossible';
+	const impossible = visibleImpossible(chosen);
+	if (impossible) {
+		const stackBottom = bandRanges[0].stackBottom;
+		const stackTop = stackBottom - effectiveHeight;
+		const lane = Math.max(0, width - 2 * sideMargin);
+		return {
+			anchor: 'impossible', modoraAnchor, userAnchor, impossible: true, fallback: true,
+			stageScale: Math.max(0, Math.min(1, (stackTop - LABEL_ALLOWANCE - 8) / Math.max(1, height))),
+			modoraRight: width - sideMargin, userLeft: sideMargin,
+			modoraWidth: lane, userWidth: lane, sideMargin, horizontalGap: gap,
+			bottom: height - stackBottom, cardMaxHeight, stackTop, stackBottom
+		};
+	}
+	const stackBottom = chosen.stackBottom;
+	const stackTop = stackBottom - effectiveHeight;
 	const anchor: FullAvatarLayout['anchor'] = impossible
 		? 'impossible'
 		: modoraAnchor === 'body' && userAnchor === 'body'
@@ -553,6 +584,8 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		modoraAnchor,
 		userAnchor,
 		impossible,
+		fallback: false,
+		stageScale: 1,
 		modoraRight: chosen.left.edge,
 		userLeft: chosen.right.edge,
 		modoraWidth: chosen.left.width,
