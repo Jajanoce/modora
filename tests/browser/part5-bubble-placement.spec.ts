@@ -151,6 +151,33 @@ test('Part5 T1 long full-avatar boxes stay inside the viewport and above the com
 	expect(modoraBounds.y + modoraBounds.height).toBeLessThanOrEqual(composerAfter.y - 8);
 });
 
+test('Part5 T1 max width derives from the effective inset with an equal opposite margin for both roles', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.setViewportSize({ width: 400, height: 800 });
+	await openApp(page, FULL_AVATAR);
+	const long = 'Long placement probe wraps inside the available inset span at a narrow viewport. '.repeat(4);
+	const contracts = [
+		{ role: 'user' as const, box: userBox(page), edge: (r: { x: number; width: number }) => ({ inset: 400 - (r.x + r.width), opposite: r.x }) },
+		{ role: 'assistant' as const, box: modoraBox(page), edge: (r: { x: number; width: number }) => ({ inset: r.x, opposite: 400 - (r.x + r.width) }) }
+	];
+	for (const { role, box, edge } of contracts) {
+		await addMessage(page, role, long);
+		await expect(box).toBeVisible();
+		await settledBoxes(page);
+		const longBox = (await box.boundingBox())!;
+		const { inset, opposite } = edge(longBox);
+		expect(Math.abs(inset - 16)).toBeLessThanOrEqual(1);
+		expect(opposite).toBeGreaterThanOrEqual(inset - 1);
+		expect(Math.abs(longBox.width - (400 - 2 * inset))).toBeLessThanOrEqual(1);
+		await addMessage(page, role, 'Short');
+		await expect(box).toContainText('Short');
+		await settledBoxes(page);
+		const shortBox = (await box.boundingBox())!;
+		expect(shortBox.width).toBeLessThan(longBox.width - 8);
+		expect(edge(shortBox).opposite).toBeGreaterThan(inset + 8);
+	}
+});
+
 test('Part5 T1 overlay already keeps its single Modora bubble centered near the avatar above the dock, with no user box', async ({ page }) => {
 	test.setTimeout(120_000);
 	await page.addInitScript(() => {

@@ -506,7 +506,7 @@
 	.app-container:has(.layout-avatar) { --chat-dock-width: 30vw; }
 	.app-container:has(.layout-full) { --chat-gutter: var(--companion-gutter); }
 	@media (max-width: 760px) {
-		.app-container { --chat-gutter: var(--companion-gutter); }
+		.app-container { --chat-gutter: var(--companion-gutter); --full-avatar-bubble-inset: var(--companion-gutter, 12px); }
 	}
 
 	.main-content {
@@ -605,7 +605,7 @@
 	/* D1/T6b + Part 5 T1/S1: the full-avatar single message box: Modora's latest
 	   reply sits left of center, the user's last message right of center, both
 	   pulled inward toward the avatar and above the composer. */
-	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: var(--full-avatar-bubble-inset) !important; right: auto !important; bottom: 160px; transform: none; z-index: 10; width: max-content; max-width: min(440px, calc(100% - 48px)); pointer-events: auto; text-align: left; }
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: var(--full-avatar-bubble-inset) !important; right: auto !important; bottom: 160px; transform: none; z-index: 10; width: max-content; max-width: min(440px, calc(100% - var(--full-avatar-bubble-inset) - var(--full-avatar-bubble-inset))); pointer-events: auto; text-align: left; }
 	.app-container :global(.speech-bubble-container:not(.docked)::after) { content: ''; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
 	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: 12px; left: 16px; z-index: 1; pointer-events: none; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px 16px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: left; }
@@ -625,7 +625,7 @@
 		align-items: flex-end;
 		gap: 0.125rem;
 		width: max-content;
-		max-width: min(440px, calc(100% - 48px));
+		max-width: min(440px, calc(100% - var(--full-avatar-bubble-inset) - var(--full-avatar-bubble-inset)));
 		pointer-events: auto;
 		text-align: left;
 	}
@@ -637,9 +637,9 @@
 	}
 	.full-avatar-user-message p { margin: 0; }
 	@media (max-width: 760px) {
-		.app-container :global(.speech-bubble-container:not(.docked)) { bottom: 152px; left: var(--companion-gutter, 12px) !important; right: auto !important; }
+		.app-container :global(.speech-bubble-container:not(.docked)) { bottom: 152px; }
 		.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { max-height: 130px; }
-		.full-avatar-user-message { bottom: 152px; right: var(--companion-gutter, 12px); }
+		.full-avatar-user-message { bottom: 152px; }
 	}
 
 	.custom-backdrop { background-color: transparent; }
