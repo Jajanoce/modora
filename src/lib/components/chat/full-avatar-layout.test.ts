@@ -169,6 +169,51 @@ test('narrow viewports fall back from the torso gap to the face-safety boundary'
 	assert.ok(layout.modoraWidth > reference.bodyLeft - FULL_AVATAR_HORIZONTAL_GAP - layout.sideMargin);
 });
 
+test('extreme avatar references fall back to bounded readable viewport lanes and keep calibrated face fallback', () => {
+	const extremes = [
+		{ bodyLeft: -2000, bodyRight: 2960, faceLeft: -1000, faceRight: 1960 },
+		{ bodyLeft: 5000, bodyRight: 6000, faceLeft: 5000, faceRight: 6000 }
+	];
+	for (const [width, height] of [
+		[960, 600],
+		[400, 800]
+	] as const) {
+		for (const reference of extremes) {
+			const layout = computeFullAvatarLayout({
+				viewportWidth: width,
+				viewportHeight: height,
+				reference,
+				stackHeight: 108,
+				cardCount: 2
+			});
+			assert.equal(layout.anchor, 'viewport');
+			assert.ok(layout.modoraWidth >= 120);
+			assert.ok(layout.userWidth >= 120);
+			assert.ok(layout.modoraRight <= width / 2);
+			assert.ok(layout.userLeft >= width / 2);
+			assert.ok(layout.modoraRight <= layout.userLeft);
+		}
+	}
+	const calibrated = computeFullAvatarLayout({
+		viewportWidth: 400,
+		viewportHeight: 800,
+		reference: { bodyLeft: 60, bodyRight: 340, faceLeft: 112, faceRight: 288 },
+		stackHeight: 108,
+		cardCount: 2
+	});
+	assert.equal(calibrated.anchor, 'face');
+	assert.ok(calibrated.modoraWidth >= 72 && calibrated.userWidth >= 72);
+	const invalid = computeFullAvatarLayout({
+		viewportWidth: 960,
+		viewportHeight: 600,
+		reference: { bodyLeft: Number.NaN, bodyRight: 10, faceLeft: 2, faceRight: 8 },
+		stackHeight: 108,
+		cardCount: 2
+	});
+	assert.equal(invalid.anchor, 'body');
+	assert.ok(invalid.modoraWidth > 0 && invalid.userWidth > 0);
+});
+
 test('moving the avatar reference moves the card anchors instead of using a fixed inset', () => {
 	const base = { bodyLeft: 760, bodyRight: 1160, faceLeft: 840, faceRight: 1080 };
 	const moved = { bodyLeft: 700, bodyRight: 1220, faceLeft: 800, faceRight: 1120 };

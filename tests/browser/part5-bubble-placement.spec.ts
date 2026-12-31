@@ -303,6 +303,30 @@ test('Part5 L11 long messages, resize and the narrow fallback keep cards inside 
 	expect(userNarrow.width).toBeGreaterThan(40);
 });
 
+test('Part5 L11 extreme avatar reference keeps both card lanes readable inside the window', async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await page.setViewportSize({ width: 960, height: 600 });
+	await openApp(page, FULL_AVATAR);
+	await setAvatarReference(page, { bodyLeft: -2000, bodyRight: 2960, faceLeft: -1000, faceRight: 1960 });
+	await addMessage(page, 'user', 'Extreme user probe');
+	await addMessage(page, 'assistant', 'Extreme reply probe');
+	await expect(userBox(page)).toContainText('Extreme user probe');
+	await expect(modoraBox(page).locator('.message')).toHaveText('Extreme reply probe');
+	await settledBoxes(page);
+	const modora = await rectOf(modoraBox(page));
+	const user = await rectOf(userBox(page));
+	expectInsideViewport(modora, 960, 600);
+	expectInsideViewport(user, 960, 600);
+	expect(modora.width).toBeGreaterThan(120);
+	expect(user.width).toBeGreaterThan(120);
+	expect(modora.right).toBeLessThanOrEqual(480);
+	expect(user.x).toBeGreaterThanOrEqual(480);
+	const gap = modora.y < user.y ? user.y - modora.bottom : modora.y - user.bottom;
+	expect(gap).toBeGreaterThanOrEqual(12);
+	expect(gap).toBeLessThanOrEqual(16);
+	expect(await modoraCard(page).evaluate((el) => getComputedStyle(el).fontSize)).toBe('13.5px');
+});
+
 test('Part5 T1 overlay already keeps its single Modora bubble centered near the avatar above the dock, with no user box', async ({ page }) => {
 	test.setTimeout(120_000);
 	await page.addInitScript(() => {

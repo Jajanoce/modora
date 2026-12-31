@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { applyChatFraming, type ChatFrame } from './chat-framing';
+	import { meshToSceneMatrix, sceneSpaceX } from './avatar-stage-measurement';
 	// Minimal viewer scene: one white directional light, flat backdrop,
 	// grid + axes helpers, free orbit controls. No post-processing.
 	import { T, useThrelte, useTask } from '@threlte/core';
@@ -107,6 +108,7 @@
 
 		let torsoHalf = 0;
 		let faceHalf = 0;
+		const vertex = new Vector3();
 		vrm.scene.updateWorldMatrix(true, true);
 		vrm.scene.traverse((child) => {
 			const mesh = child as Mesh & {
@@ -116,6 +118,7 @@
 			if (!mesh.isMesh) return;
 			const position = mesh.geometry.getAttribute('position');
 			if (!position) return;
+			const toScene = meshToSceneMatrix(vrm.scene.matrixWorld, mesh.matrixWorld);
 			const meshName = `${mesh.name} ${child.parent?.name ?? ''}`;
 			const isHair = /hair/i.test(meshName);
 			const isFace = /face/i.test(meshName);
@@ -140,13 +143,13 @@
 						}
 					}
 					const joint = skinIndex.getComponent(index, dominant);
-					const x = Math.abs(position.getX(index));
+					const x = Math.abs(sceneSpaceX(position, index, toScene, vertex));
 					if (!isHair && torsoIndices.has(joint)) torsoHalf = Math.max(torsoHalf, x);
 					if (isFace || (!isHair && headIndices.has(joint))) faceHalf = Math.max(faceHalf, x);
 				}
 			} else if (isFace) {
 				for (let index = 0; index < position.count; index += 1) {
-					faceHalf = Math.max(faceHalf, Math.abs(position.getX(index)));
+					faceHalf = Math.max(faceHalf, Math.abs(sceneSpaceX(position, index, toScene, vertex)));
 				}
 			}
 		});
@@ -169,27 +172,26 @@
 		if (rect.width <= 0 || rect.height <= 0) return null;
 		vrm.scene.updateWorldMatrix(true, true);
 		camera.updateMatrixWorld();
-		const dir = new Vector3(1, 0, 0).transformDirection(vrm.scene.matrixWorld);
-		if (dir.lengthSq() === 0) dir.set(1, 0, 0);
 		// Use the model's centered vertical axis at chest/head depth so idle sway
 		// never makes the horizontal anchor drift between resizes.
 		const centeredOnAxis = (bone: Object3D) => {
 			const local = vrm.scene.worldToLocal(bone.getWorldPosition(new Vector3()));
 			local.x = 0;
 			local.z = 0;
-			return vrm.scene.localToWorld(local);
+			return local;
 		};
-		const chestWorld = centeredOnAxis(proportions.chest);
-		const headWorld = centeredOnAxis(proportions.head);
+		const chestLocal = centeredOnAxis(proportions.chest);
+		const headLocal = centeredOnAxis(proportions.head);
 		const projectX = (origin: Vector3, half: number, sign: number) => {
-			const point = origin.clone().addScaledVector(dir, half * sign);
-			const ndc = point.project(camera);
+			const local = origin.clone();
+			local.x = half * sign;
+			const ndc = vrm.scene.localToWorld(local).project(camera);
 			return rect.left + ((ndc.x + 1) / 2) * rect.width;
 		};
-		const bodyA = projectX(chestWorld, proportions.torsoHalf, -1);
-		const bodyB = projectX(chestWorld, proportions.torsoHalf, 1);
-		const faceA = projectX(headWorld, proportions.faceHalf, -1);
-		const faceB = projectX(headWorld, proportions.faceHalf, 1);
+		const bodyA = projectX(chestLocal, proportions.torsoHalf, -1);
+		const bodyB = projectX(chestLocal, proportions.torsoHalf, 1);
+		const faceA = projectX(headLocal, proportions.faceHalf, -1);
+		const faceB = projectX(headLocal, proportions.faceHalf, 1);
 		return sanitizeAvatarStageReference({
 			bodyLeft: Math.min(bodyA, bodyB),
 			bodyRight: Math.max(bodyA, bodyB),

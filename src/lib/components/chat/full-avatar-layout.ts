@@ -21,8 +21,8 @@ export interface FullAvatarLayoutInput {
 }
 
 export interface FullAvatarLayout {
-	/** Body-relative normally; face-safety boundary on narrow fallbacks. */
-	anchor: 'body' | 'face';
+	/** Body-relative normally; face-safety or bounded viewport fallback. */
+	anchor: 'body' | 'face' | 'viewport';
 	modoraRight: number;
 	userLeft: number;
 	modoraWidth: number;
@@ -51,6 +51,7 @@ const COMPACT_BOTTOM_RESERVE = 152;
 const CARD_MAX_HEIGHT = 190;
 const COMPACT_CARD_MAX_HEIGHT = 130;
 const MIN_BODY_SIDE_WIDTH = 96;
+const MIN_READABLE_LANE_WIDTH = 64;
 
 // Ratios measured from the default fitted avatar render (AvatarSample_B at the
 // default camera fit, relative to viewport height).
@@ -99,7 +100,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 	const height = Math.max(0, input.viewportHeight);
 	const compact = input.compact ?? width <= 760;
 	const sideMargin = compact ? COMPACT_SIDE_MARGIN : SIDE_MARGIN;
-	const reference = input.reference ?? defaultAvatarStageReference(width, height);
+	const reference = sanitizeAvatarStageReference(input.reference) ?? defaultAvatarStageReference(width, height);
 	const gap = FULL_AVATAR_HORIZONTAL_GAP;
 
 	const bodyModoraRight = reference.bodyLeft - gap;
@@ -108,7 +109,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 	const bodyUserWidth = width - sideMargin - bodyUserLeft;
 	const bodyFits = bodyModoraWidth >= MIN_BODY_SIDE_WIDTH && bodyUserWidth >= MIN_BODY_SIDE_WIDTH;
 
-	let anchor: 'body' | 'face' = bodyFits ? 'body' : 'face';
+	let anchor: 'body' | 'face' | 'viewport' = bodyFits ? 'body' : 'face';
 	let modoraRight = bodyFits ? bodyModoraRight : reference.faceLeft - gap;
 	let userLeft = bodyFits ? bodyUserLeft : reference.faceRight + gap;
 	if (!bodyFits) {
@@ -126,8 +127,26 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		userLeft = Math.max(userLeft, center);
 	}
 
-	const modoraWidth = Math.max(0, modoraRight - sideMargin);
-	const userWidth = Math.max(0, width - sideMargin - userLeft);
+	let modoraWidth = Math.max(0, modoraRight - sideMargin);
+	let userWidth = Math.max(0, width - sideMargin - userLeft);
+	if (modoraWidth < MIN_READABLE_LANE_WIDTH || userWidth < MIN_READABLE_LANE_WIDTH) {
+		anchor = 'viewport';
+		const lane = Math.max(
+			0,
+			Math.min(
+				FULL_AVATAR_MAX_CARD_WIDTH,
+				Math.floor((width - 2 * sideMargin - gap) / 2)
+			)
+		);
+		modoraRight = sideMargin + lane;
+		userLeft = width - sideMargin - lane;
+		if (modoraRight > userLeft) {
+			modoraRight = width / 2;
+			userLeft = width / 2;
+		}
+		modoraWidth = Math.max(0, modoraRight - sideMargin);
+		userWidth = Math.max(0, width - sideMargin - userLeft);
+	}
 
 	const topMargin = TOP_MARGIN;
 	const bottomReserve = compact ? COMPACT_BOTTOM_RESERVE : BOTTOM_RESERVE;
