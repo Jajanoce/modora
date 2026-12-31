@@ -89,7 +89,7 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 		} else {
 			// T6b: full avatar shows only the last stored message, Modora on the left.
 			await expect(latest).toHaveCount(1); await expect(latest.locator('.message')).toHaveText('Older reply');
-			const olderBox = (await latest.boundingBox())!; expect(Math.abs(olderBox.x - 24)).toBeLessThanOrEqual(1);
+			const olderBox = (await latest.boundingBox())!; expect(Math.abs(olderBox.x - Math.min(320, 1280 * 0.16))).toBeLessThanOrEqual(1);
 		}
 		const reply = `Fresh ${name} reply`; await page.route('**/api/chat', (route) => route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify(reply)}\n` }));
 		const input = page.getByRole('textbox', { name: 'Message', exact: true }); await input.fill('Latest question'); await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -104,7 +104,7 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 			await expect(input).toBeVisible();
 		} else {
 			await expect(latest).toBeVisible({ timeout: 30_000 }); await expect(latest.locator('.message')).toHaveText(reply, { timeout: 30_000 });
-			const box = (await latest.boundingBox())!; expect(Math.abs(box.x - 24)).toBeLessThanOrEqual(1); expect(box.x + box.width / 2).toBeLessThan(640); expect(Math.abs(box.y + box.height - (800 - 160))).toBeLessThanOrEqual(1);
+			const box = (await latest.boundingBox())!; expect(Math.abs(box.x - Math.min(320, 1280 * 0.16))).toBeLessThanOrEqual(1); expect(box.x + box.width / 2).toBeLessThan(640); expect(Math.abs(box.y + box.height - (800 - 160))).toBeLessThanOrEqual(1);
 			const geo = await styles(page, { container: ['.speech-bubble-container', ['position', 'bottom', 'z-index', 'max-width']], bubble: ['.speech-bubble', ['padding', 'border-top', 'border-top-left-radius', 'box-shadow', 'font-size', 'line-height', 'text-align', 'cursor']], label: ['.speech-bubble-container > span:first-child', ['position', 'top', 'left', 'font-family', 'font-size', 'letter-spacing', 'text-transform']] });
 			expect(geo.container).toMatchObject({ position: 'absolute', bottom: '160px', 'z-index': '10', 'max-width': 'min(440px, 100% - 48px)' });
 			expect(geo.bubble).toMatchObject({ padding: '12px 16px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'left', cursor: 'pointer' });

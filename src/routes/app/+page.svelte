@@ -492,6 +492,10 @@
 		--chat-frame-color: var(--z-ink);
 		--chat-frame-width: 2px;
 		--chat-frame-radius: 0;
+		/* Part 5 T1/S1: pull the full-avatar message boxes inward from the
+		   viewport edges toward the centered avatar, cap the inset well short
+		   of center, and keep the same inset on both sides. */
+		--full-avatar-bubble-inset: clamp(24px, 16vw, 320px);
 		display: flex;
 		flex-direction: column;
 		height: 100%;
@@ -598,9 +602,10 @@
 		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
 	}
 
-	/* D1/T6b: the full-avatar single message box: Modora's latest reply sits on
-	   the left, the user's last message on the right, both above the composer. */
-	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: 24px !important; right: auto !important; bottom: 160px; transform: none; z-index: 10; width: max-content; max-width: min(440px, calc(100% - 48px)); pointer-events: auto; text-align: left; }
+	/* D1/T6b + Part 5 T1/S1: the full-avatar single message box: Modora's latest
+	   reply sits left of center, the user's last message right of center, both
+	   pulled inward toward the avatar and above the composer. */
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: var(--full-avatar-bubble-inset) !important; right: auto !important; bottom: 160px; transform: none; z-index: 10; width: max-content; max-width: min(440px, calc(100% - 48px)); pointer-events: auto; text-align: left; }
 	.app-container :global(.speech-bubble-container:not(.docked)::after) { content: ''; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
 	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: 12px; left: 16px; z-index: 1; pointer-events: none; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px 16px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: left; }
@@ -612,7 +617,7 @@
 	.full-avatar-user-message {
 		position: absolute;
 		top: auto;
-		right: 24px;
+		right: var(--full-avatar-bubble-inset);
 		bottom: 160px;
 		z-index: 10;
 		display: flex;

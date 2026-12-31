@@ -38,6 +38,7 @@ function replyWith(dialogue: string) {
 
 const userBox = (page: Page) => page.locator('.full-avatar-user-message');
 const modoraBox = (page: Page) => page.locator('.speech-bubble-container');
+const fullAvatarInset = (width: number) => Math.min(320, Math.max(24, width * 0.16));
 
 async function visibleBoxes(page: Page) {
 	return page.locator('.speech-bubble-container, .full-avatar-user-message').evaluateAll((elements) =>
@@ -130,7 +131,7 @@ test('T6b full avatar keeps one box through typing delay, typing dots, streaming
 	await expect(page.locator('.chat-window .message:visible')).toHaveCount(0);
 	const userBounds = (await userBox(page).boundingBox())!;
 	expect(userBounds.x + userBounds.width).toBeGreaterThan(1280 / 2);
-	expect(Math.abs(userBounds.x + userBounds.width - (1280 - 24))).toBeLessThanOrEqual(2);
+	expect(Math.abs(userBounds.x + userBounds.width - (1280 - fullAvatarInset(1280)))).toBeLessThanOrEqual(2);
 	expect(userBounds.x).toBeGreaterThanOrEqual(0);
 
 	// Once responding starts, the single box flips to Modora left with typing dots.
@@ -140,7 +141,7 @@ test('T6b full avatar keeps one box through typing delay, typing dots, streaming
 	await expect(userBox(page)).toHaveCount(0);
 	expect(await visibleBoxes(page)).toBe(1);
 	const typingBounds = (await modoraBox(page).boundingBox())!;
-	expect(Math.abs(typingBounds.x - 24)).toBeLessThanOrEqual(2);
+	expect(Math.abs(typingBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 
 	// Streaming partial replaces the dots in the same left box with clean text.
 	await setStreamingPartial(page, '<thinking>plan</thinking>Hola parcial');
@@ -151,7 +152,7 @@ test('T6b full avatar keeps one box through typing delay, typing dots, streaming
 	await expect(userBox(page)).toHaveCount(0);
 	expect(await visibleBoxes(page)).toBe(1);
 	const streamingBounds = (await modoraBox(page).boundingBox())!;
-	expect(Math.abs(streamingBounds.x - 24)).toBeLessThanOrEqual(2);
+	expect(Math.abs(streamingBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 
 	reply.release();
 	await expect(input).not.toHaveAttribute('readonly', '', { timeout: 20_000 });
@@ -162,7 +163,7 @@ test('T6b full avatar keeps one box through typing delay, typing dots, streaming
 	await expect(page.locator('.speech-bubble')).toHaveCount(1);
 	expect(await visibleBoxes(page)).toBe(1);
 	const settledBounds = (await modoraBox(page).boundingBox())!;
-	expect(Math.abs(settledBounds.x - 24)).toBeLessThanOrEqual(2);
+	expect(Math.abs(settledBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 });
 
 test('T6b full avatar alternates turns and keeps only the latest box', async ({ page }) => {
@@ -205,7 +206,7 @@ test('T6b full avatar alternates turns and keeps only the latest box', async ({ 
 	await expect(page.getByText('Modora reply one.', { exact: true })).toBeHidden();
 	expect(await visibleBoxes(page)).toBe(1);
 	const userBounds = (await userBox(page).boundingBox())!;
-	expect(Math.abs(userBounds.x + userBounds.width - (1280 - 24))).toBeLessThanOrEqual(2);
+	expect(Math.abs(userBounds.x + userBounds.width - (1280 - fullAvatarInset(1280)))).toBeLessThanOrEqual(2);
 
 	await setTypingDelay(page, 0);
 	await expect(modoraBox(page)).toBeVisible();
@@ -225,7 +226,7 @@ test('T6b full avatar alternates turns and keeps only the latest box', async ({ 
 	await expect(userBox(page)).toHaveCount(0);
 	expect(await visibleBoxes(page)).toBe(1);
 	const modoraBounds = (await modoraBox(page).boundingBox())!;
-	expect(Math.abs(modoraBounds.x - 24)).toBeLessThanOrEqual(2);
+	expect(Math.abs(modoraBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 });
 
 test('T6b full avatar cleans incremental streaming markup without mutating history', async ({ page }) => {
@@ -298,7 +299,7 @@ test('T6b full avatar cleans incremental streaming markup without mutating histo
 	await expect(userBox(page)).toHaveCount(0);
 	expect(await visibleBoxes(page)).toBe(1);
 	const bounds = (await modoraBox(page).boundingBox())!;
-	expect(Math.abs(bounds.x - 24)).toBeLessThanOrEqual(2);
+	expect(Math.abs(bounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 });
 
 test('T6b full avatar keeps the stored chat history and shows all of it again in 50/50', async ({ page }) => {
@@ -485,7 +486,7 @@ test('T6b full avatar keeps the Mod Host projection hiding Modora through typing
 	await expect(userBox(page)).toHaveCount(0);
 	expect(await visibleBoxes(page)).toBe(1);
 	const bounds = (await modoraBox(page).boundingBox())!;
-	expect(Math.abs(bounds.x - 24)).toBeLessThanOrEqual(2);
+	expect(Math.abs(bounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 });
 
 test('T6b full avatar keeps an LLM provider error visible without stale boxes', async ({ page }) => {
