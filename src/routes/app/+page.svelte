@@ -44,10 +44,9 @@
 	import { fullAvatarView, type FullAvatarEntry } from '$lib/components/chat/last-message';
 	import {
 		AVATAR_STAGE_REFERENCE_EVENT,
-		computeFullAvatarBandRanges,
 		computeFullAvatarLayout,
 		FULL_AVATAR_MIN_CARD_WIDTH,
-		publishAvatarStageBandRequest,
+		liveAvatarReferenceKey,
 		sanitizeAvatarStageReference,
 		type AvatarStageReference
 	} from '$lib/components/chat/full-avatar-layout';
@@ -180,8 +179,7 @@
 	let stackHeight = $state(0);
 	let stackElement = $state<HTMLDivElement | null>(null);
 	let latestAvatarReference: AvatarStageReference | null = null;
-	let faceRelocationActive = $state(false);
-	let suppressedEntries = $state<boolean[]>([]);
+	let frozenLiveReferenceKey = '';
 	let cardMinWidths = $state({
 		modora: FULL_AVATAR_MIN_CARD_WIDTH,
 		user: FULL_AVATAR_MIN_CARD_WIDTH
@@ -251,12 +249,6 @@
 		const liveHeight =
 			measuredStackHeight ??
 			(stackElement ? Math.max(stackHeight, stackElement.getBoundingClientRect().height) : stackHeight);
-		const entryMetrics = stackElement
-			? [...stackElement.querySelectorAll<HTMLElement>(':scope > .full-avatar-entry')].map((entry) => ({
-					role: entry.classList.contains('full-avatar-entry--user') ? ('user' as const) : ('modora' as const),
-					height: entry.getBoundingClientRect().height
-				}))
-			: [];
 		return computeFullAvatarLayout({
 			viewportWidth: width,
 			viewportHeight: height,
@@ -264,13 +256,8 @@
 			modelKey: vrmStore.effectiveModelUrl ?? '',
 			stackHeight: liveHeight,
 			cardCount: visibleAvatarEntries.length,
-			entries: entryMetrics.length > 0 ? entryMetrics : undefined,
 			compact: width <= 760,
 			avatarAbsent: !vrmStore.vrm && !vrmStore.isLoading,
-			visibleRoles: {
-				modora: visibleAvatarEntries.some((entry) => entry.kind !== 'user'),
-				user: visibleAvatarEntries.some((entry) => entry.kind === 'user')
-			},
 			cardMinWidths: { modora: cardMinWidths.modora, user: cardMinWidths.user }
 		});
 	}
@@ -283,24 +270,15 @@
 		stack.style.setProperty('--full-avatar-card-max-height', `${layout.cardMaxHeight}px`);
 		stack.dataset.modoraAnchor = layout.modoraAnchor;
 		stack.dataset.userAnchor = layout.userAnchor;
-		stack.dataset.impossible = layout.impossible ? 'true' : 'false';
-		stack.dataset.faceRelocated = layout.faceRelocated ? 'true' : 'false';
-		stack.dataset.modoraSuppressed = layout.modoraSuppressed ? 'true' : 'false';
-		stack.dataset.userSuppressed = layout.userSuppressed ? 'true' : 'false';
 	}
 
 	function applyLayout(reference: AvatarStageReference | null) {
 		const stack = stackElement;
 		let layout = layoutFor(reference);
-		if (!stack || !layout) {
-			if (suppressedEntries.length > 0) suppressedEntries = [];
-			if (faceRelocationActive) faceRelocationActive = false;
-			return;
-		}
+		if (!stack || !layout) return;
 		applyLayoutStyles(stack, layout);
-		// Card width changes at a face-safe gutter band can re-wrap text and
-		// change the real stack height. Re-measure synchronously before paint
-		// so the band reserved for the face always covers the final cards.
+		// Card width changes can re-wrap text and change the real stack height;
+		// re-measure synchronously before paint so the chest band stays bounded.
 		for (let pass = 0; pass < 3; pass += 1) {
 			const measuredHeight = stack.getBoundingClientRect().height;
 			const next = layoutFor(reference, measuredHeight);
@@ -310,86 +288,74 @@
 			applyLayoutStyles(stack, layout);
 			if (!bandChanged) break;
 		}
-		const entryNodes = [...stack.querySelectorAll<HTMLElement>('.full-avatar-entry')];
-		const nextSuppressed = entryNodes.map((_, index) => layout.suppressedEntries[index] ?? false);
-		entryNodes.forEach((entry, index) => {
-			const suppressed = nextSuppressed[index];
-			entry.classList.toggle('full-avatar-entry--suppressed', suppressed);
-			// Keep the entry mounted and sized (no visibility:collapse/display:none)
-			// so suppressing one card never feeds a new stack height back into layout.
-			entry.style.visibility = suppressed ? 'hidden' : '';
-			if (suppressed || layout.faceRelocated) {
-				// L20/L21: never let a previous FLIP transform carry a card across
-				// the newly measured face or keep animating a suppressed card.
-				for (const animation of entry.getAnimations()) {
-					const target = (animation as Animation & { effect?: KeyframeEffect | null }).effect?.target;
-					if (target === entry) animation.cancel();
-				}
-			}
-		});
-		if (nextSuppressed.length !== suppressedEntries.length || nextSuppressed.some((v, i) => v !== suppressedEntries[i])) suppressedEntries = nextSuppressed;
-		if (faceRelocationActive !== layout.faceRelocated) {
-			faceRelocationActive = layout.faceRelocated;
-		}
 	}
 
-	// The Scene publishes posed geometry inside the render stage, before paint.
-	// Apply the card layout imperatively so live pose tracking updates the same
-	// frame without churning Svelte state every animation frame.
+	// The Scene publishes one stable pose envelope per model/viewport/mode.
+	// Freeze live card placement: ignore animation-driven reference updates with
+	// the same viewport/model/band identity. Summary fixtures (no bands) remain
+	// immediate for deterministic geometry tests.
 	$effect(() => {
 		if (!browser) return;
 		const onReference = (event: Event) => {
-			latestAvatarReference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
+			const reference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
+			if (!reference) return;
+			const liveKey = liveAvatarReferenceKey(reference);
+			if (liveKey !== null && liveKey === frozenLiveReferenceKey) return;
+			latestAvatarReference = reference;
+			frozenLiveReferenceKey = liveKey ?? '';
 			applyLayout(latestAvatarReference);
 		};
 		window.addEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
 		return () => window.removeEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
 	});
 
-	// Re-apply the latest measured geometry whenever discrete layout inputs
-	// change (messages, stack height, resize, model switch, stack mount).
+	const avatarEntrySignature = $derived(visibleAvatarEntries.map((entry) => entry.key).join('|'));
+	let lastViewportTrigger = '';
+	let lastModelTrigger = '';
+	let lastEntryTrigger = '';
+	let lastShowBubbleTrigger = false;
+	let lastLoadedVrm: unknown = null;
+
+	// Re-apply the latest measured geometry only on discrete layout triggers:
+	// resize, display mode entry/exit, avatar change or a new message entering
+	// the stack. While frozen, animation frames never reach this path.
 	$effect(() => {
 		if (!browser) return;
-		void frameWidth;
-		void frameHeight;
+		const viewportTrigger = `${frameWidth}x${frameHeight}`;
+		const modelTrigger = vrmStore.effectiveModelUrl ?? '';
+		const entryTrigger = avatarEntrySignature;
+		const loadedVrm = vrmStore.vrm;
+		if (viewportTrigger !== lastViewportTrigger) {
+			lastViewportTrigger = viewportTrigger;
+			frozenLiveReferenceKey = '';
+		}
+		if (modelTrigger !== lastModelTrigger || loadedVrm !== lastLoadedVrm) {
+			lastModelTrigger = modelTrigger;
+			lastLoadedVrm = loadedVrm;
+			latestAvatarReference = null;
+			frozenLiveReferenceKey = '';
+		}
+		if (entryTrigger !== lastEntryTrigger) {
+			lastEntryTrigger = entryTrigger;
+			frozenLiveReferenceKey = '';
+		}
+		if (showBubble !== lastShowBubbleTrigger) {
+			lastShowBubbleTrigger = showBubble;
+			latestAvatarReference = null;
+			frozenLiveReferenceKey = '';
+		}
 		void stackHeight;
 		void visibleAvatarEntries.length;
-		void vrmStore.effectiveModelUrl;
 		void stackElement;
 		void cardMinWidths.modora;
 		void cardMinWidths.user;
-		void suppressedEntries;
+		if (!showBubble) return;
 		applyLayout(latestAvatarReference);
 	});
 
 	// Part 5 T1/S1+L11: route-local avatar-relative placement for the full-avatar
 	// stack. The deterministic fallback renders before the first measurement.
 	const fullAvatarLayout = $derived.by(() => layoutFor(null));
-	// Part 5 T1/L14: route -> Scene card-band requests so the Scene measures
-	// only the vertical bands cards can occupy (including FLIP/ascension slots).
-	const fullAvatarBandRequest = $derived.by(() => {
-		if (!showBubble || visibleAvatarEntries.length === 0) return null;
-		const width = frameWidth || (browser ? window.innerWidth : 0);
-		const height = frameHeight || (browser ? window.innerHeight : 0);
-		if (width <= 0 || height <= 0) return null;
-		const bands = computeFullAvatarBandRanges({
-			viewportWidth: width,
-			viewportHeight: height,
-			stackHeight,
-			cardCount: visibleAvatarEntries.length,
-			compact: width <= 760
-		});
-		return {
-			viewportWidth: width,
-			viewportHeight: height,
-			modelKey: vrmStore.effectiveModelUrl ?? '',
-			bands: bands.map((band) => ({ top: band.top, bottom: band.bottom }))
-		};
-	});
-	$effect(() => {
-		if (!browser) return;
-		publishAvatarStageBandRequest(fullAvatarBandRequest);
-	});
 
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
 	import { m } from '$lib/paraglide/messages';
@@ -646,7 +612,6 @@
 				bind:this={stackElement}
 				data-modora-anchor={fullAvatarLayout?.modoraAnchor}
 				data-user-anchor={fullAvatarLayout?.userAnchor}
-				data-impossible={fullAvatarLayout?.impossible ? 'true' : 'false'}
 				bind:clientHeight={stackHeight}
 			>
 				{#each visibleAvatarEntries as entry, index (entry.key)}
@@ -654,14 +619,10 @@
 						class="full-avatar-entry"
 						class:full-avatar-entry--user={entry.kind === 'user'}
 						class:full-avatar-entry--modora={entry.kind !== 'user'}
-						class:full-avatar-entry--suppressed={suppressedEntries[index] ?? false}
 						data-entry-key={entry.key}
 						data-entry-kind={entry.kind}
 						animate:flip={{
-							duration:
-								index === visibleAvatarEntries.length - 1 || faceRelocationActive
-									? 0
-									: baseRiseDuration(),
+							duration: index === visibleAvatarEntries.length - 1 ? 0 : baseRiseDuration(),
 							easing: expoOut
 						}}
 					>
@@ -865,12 +826,12 @@
 		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
 	}
 
-	/* D1/T6b + Part 5 T1/S1+L11+L14+L18 + T2/L2: route-local avatar-relative
-	   stack at chest/shoulder height. Each side follows its independently
-	   measured posed torso/arm contour at the actual card band (20px preferred,
-	   16px minimum). When the lane cannot hold a readable card, the card keeps
-	   its minimum readable width pinned to the window gutter instead of
-	   shrinking, wrapping letter-by-letter or transforming the avatar. */
+	/* D1/T6b + Part 5 T1/S1+L11+L14+L18 + T2/L2 + Part 6 T3/S5: route-local
+	   rest-pose avatar-relative stack at chest/shoulder height, always drawn
+	   above the avatar canvas (z-index above .vrm-stage). Each side sits 20px
+	   outside the rest torso contour; when the lane cannot hold a readable card,
+	   the card keeps its minimum readable width pinned to the window gutter
+	   instead of shrinking, wrapping letter-by-letter or transforming the avatar. */
 	.full-avatar-stack {
 		position: absolute;
 		top: auto;
@@ -893,10 +854,6 @@
 		/* The global reduced-motion rule clamps every transition to 0.01ms;
 		   without this, width changes from live pose tracking lag one frame. */
 		transition: none !important;
-	}
-	.full-avatar-entry--suppressed {
-		visibility: hidden;
-		pointer-events: none;
 	}
 	.full-avatar-entry--modora {
 		margin-left: var(--full-avatar-side-margin, 24px);
