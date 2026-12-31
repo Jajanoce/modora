@@ -342,3 +342,22 @@ test('pose band contours follow the requested vertical band independently of fac
 	assert.ok(Math.abs(contours.bands[0].bodyRight - contours.bands[1].bodyRight) > 10);
 	assert.ok(contours.faceLeft < contours.faceRight);
 });
+
+test('projected pose contours report the full face vertical span for band-aware face safety', () => {
+	const { root, bones } = syntheticAvatar();
+	const [bodyBone, armBone, headBone] = bones;
+	const envelope = buildAvatarPoseEnvelope(root, new Set([bodyBone, armBone]), new Set([headBone]));
+	assert.ok(envelope);
+	const cam = camera();
+	const rest = projectPoseBandContours(envelope, cam, viewport, bandRange);
+	assert.ok(rest);
+	assert.ok(Number.isFinite(rest.faceTop));
+	assert.ok(Number.isFinite(rest.faceBottom));
+	assert.ok(rest.faceBottom > rest.faceTop);
+	headBone.position.y = 0.2;
+	root.updateMatrixWorld(true);
+	const raised = projectPoseBandContours(envelope, cam, viewport, bandRange);
+	assert.ok(raised);
+	assert.ok(raised.faceTop < rest.faceTop - 5);
+	assert.ok(raised.faceBottom < rest.faceBottom - 5);
+});

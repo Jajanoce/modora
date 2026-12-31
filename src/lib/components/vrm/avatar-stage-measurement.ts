@@ -76,6 +76,8 @@ export interface ProjectedPoseContours {
 	bands: ProjectedBandContour[];
 	faceLeft: number;
 	faceRight: number;
+	faceTop: number;
+	faceBottom: number;
 }
 
 function hullPoints(points: number[]): Float32Array | null {
@@ -651,6 +653,8 @@ export function projectPoseBandContours(
 	};
 	let faceLeft = Infinity;
 	let faceRight = -Infinity;
+	let faceTop = Infinity;
+	let faceBottom = -Infinity;
 	let bodyMinX = Infinity;
 	let bodyMaxX = -Infinity;
 	for (const entry of envelope.slices) {
@@ -659,6 +663,8 @@ export function projectPoseBandContours(
 			if (!projected) continue;
 			if (projected.x < faceLeft) faceLeft = projected.x;
 			if (projected.x > faceRight) faceRight = projected.x;
+			if (projected.y < faceTop) faceTop = projected.y;
+			if (projected.y > faceBottom) faceBottom = projected.y;
 		}
 	}
 	for (const point of envelope.bodyPoints) {
@@ -677,6 +683,8 @@ export function projectPoseBandContours(
 			if (!projected) continue;
 			if (projected.x < faceLeft) faceLeft = projected.x;
 			if (projected.x > faceRight) faceRight = projected.x;
+			if (projected.y < faceTop) faceTop = projected.y;
+			if (projected.y > faceBottom) faceBottom = projected.y;
 		}
 	}
 	if (!Number.isFinite(faceLeft) || !Number.isFinite(faceRight) || faceLeft >= faceRight) {
@@ -687,6 +695,10 @@ export function projectPoseBandContours(
 		const half = (bodyMaxX - bodyMinX) * 0.31;
 		faceLeft = center - half;
 		faceRight = center + half;
+	}
+	if (!Number.isFinite(faceTop) || !Number.isFinite(faceBottom) || faceTop >= faceBottom) {
+		faceTop = viewport.top;
+		faceBottom = viewport.top + viewport.height;
 	}
 	const bandLeft = bands.map(() => Infinity);
 	const bandRight = bands.map(() => -Infinity);
@@ -765,6 +777,8 @@ export function projectPoseBandContours(
 	return {
 		bands: projectedBands,
 		faceLeft: faceLeft - marginPx,
-		faceRight: faceRight + marginPx
+		faceRight: faceRight + marginPx,
+		faceTop: faceTop - marginPx,
+		faceBottom: faceBottom + marginPx
 	};
 }

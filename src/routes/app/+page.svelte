@@ -46,6 +46,7 @@
 		AVATAR_STAGE_REFERENCE_EVENT,
 		computeFullAvatarBandRanges,
 		computeFullAvatarLayout,
+		FULL_AVATAR_MIN_CARD_WIDTH,
 		publishAvatarStageBandRequest,
 		sanitizeAvatarStageReference,
 		type AvatarStageReference
@@ -179,32 +180,95 @@
 	let stackHeight = $state(0);
 	let stackElement = $state<HTMLDivElement | null>(null);
 	let latestAvatarReference: AvatarStageReference | null = null;
+	let faceRelocationActive = $state(false);
+	let suppressedRoles = $state({ modora: false, user: false });
+	let cardMinWidths = $state({
+		modora: FULL_AVATAR_MIN_CARD_WIDTH,
+		user: FULL_AVATAR_MIN_CARD_WIDTH
+	});
 
-	function layoutFor(reference: AvatarStageReference | null) {
+	function measureNaturalCardWidth(
+		container: Element | null,
+		cardSelector: string
+	): number {
+		if (!container || !container.parentElement) return FULL_AVATAR_MIN_CARD_WIDTH;
+		const clone = container.cloneNode(true) as HTMLElement;
+		clone.style.position = 'absolute';
+		clone.style.left = '-10000px';
+		clone.style.top = '0';
+		clone.style.visibility = 'hidden';
+		clone.style.pointerEvents = 'none';
+		clone.style.width = 'max-content';
+		clone.style.maxWidth = 'none';
+		container.parentElement.appendChild(clone);
+		const card = clone.matches(cardSelector) ? clone : clone.querySelector(cardSelector);
+		const width = card ? card.getBoundingClientRect().width : 0;
+		clone.remove();
+		if (!Number.isFinite(width) || width <= 0) return FULL_AVATAR_MIN_CARD_WIDTH;
+		return Math.min(FULL_AVATAR_MIN_CARD_WIDTH, width);
+	}
+
+	// L18: short single-line cards keep their intrinsic width; long cards use
+	// the ~200px readable minimum. Measure off-flow so layout never constrains
+	// before the natural width is known.
+	$effect(() => {
+		if (!browser) return;
+		const entries = visibleAvatarEntries;
+		const stack = stackElement;
+		void entries
+			.map((entry) => `${entry.kind}:${entry.content}`)
+			.join('|');
+		if (!stack || entries.length === 0) {
+			if (
+				cardMinWidths.modora !== FULL_AVATAR_MIN_CARD_WIDTH ||
+				cardMinWidths.user !== FULL_AVATAR_MIN_CARD_WIDTH
+			) {
+				cardMinWidths = {
+					modora: FULL_AVATAR_MIN_CARD_WIDTH,
+					user: FULL_AVATAR_MIN_CARD_WIDTH
+				};
+			}
+			return;
+		}
+		const modoraWidth = measureNaturalCardWidth(
+			stack.querySelector('.full-avatar-entry--modora .speech-bubble-container'),
+			'.speech-bubble'
+		);
+		const userWidth = measureNaturalCardWidth(
+			stack.querySelector('.full-avatar-entry--user .full-avatar-user-message'),
+			'.bubble'
+		);
+		if (modoraWidth !== cardMinWidths.modora || userWidth !== cardMinWidths.user) {
+			cardMinWidths = { modora: modoraWidth, user: userWidth };
+		}
+	});
+
+	function layoutFor(reference: AvatarStageReference | null, measuredStackHeight?: number) {
 		if (!showBubble || visibleAvatarEntries.length === 0) return null;
 		const width = frameWidth || (browser ? window.innerWidth : 0);
 		const height = frameHeight || (browser ? window.innerHeight : 0);
 		if (width <= 0 || height <= 0) return null;
+		const liveHeight =
+			measuredStackHeight ??
+			(stackElement ? Math.max(stackHeight, stackElement.getBoundingClientRect().height) : stackHeight);
 		return computeFullAvatarLayout({
 			viewportWidth: width,
 			viewportHeight: height,
 			reference,
 			modelKey: vrmStore.effectiveModelUrl ?? '',
-			stackHeight,
+			stackHeight: liveHeight,
 			cardCount: visibleAvatarEntries.length,
 			compact: width <= 760,
 			avatarAbsent: !vrmStore.vrm && !vrmStore.isLoading,
 			visibleRoles: {
 				modora: visibleAvatarEntries.some((entry) => entry.kind !== 'user'),
 				user: visibleAvatarEntries.some((entry) => entry.kind === 'user')
-			}
+			},
+			cardMinWidths: { modora: cardMinWidths.modora, user: cardMinWidths.user }
 		});
 	}
 
-	function applyLayout(reference: AvatarStageReference | null) {
-		const stack = stackElement;
-		const layout = layoutFor(reference);
-		if (!stack || !layout) return;
+	function applyLayoutStyles(stack: HTMLDivElement, layout: NonNullable<ReturnType<typeof layoutFor>>) {
 		stack.style.setProperty('--full-avatar-modora-right', `${layout.modoraRight}px`);
 		stack.style.setProperty('--full-avatar-user-left', `${layout.userLeft}px`);
 		stack.style.setProperty('--full-avatar-side-margin', `${layout.sideMargin}px`);
@@ -213,11 +277,61 @@
 		stack.dataset.modoraAnchor = layout.modoraAnchor;
 		stack.dataset.userAnchor = layout.userAnchor;
 		stack.dataset.impossible = layout.impossible ? 'true' : 'false';
-		stack.dataset.fallback = layout.fallback ? 'true' : 'false';
-		const main = stack.closest<HTMLElement>('.main-content');
-		if (main) {
-			main.dataset.avatarFallback = layout.fallback ? 'true' : 'false';
-			main.style.setProperty('--full-avatar-stage-scale', `${layout.stageScale}`);
+		stack.dataset.faceRelocated = layout.faceRelocated ? 'true' : 'false';
+		stack.dataset.modoraSuppressed = layout.modoraSuppressed ? 'true' : 'false';
+		stack.dataset.userSuppressed = layout.userSuppressed ? 'true' : 'false';
+	}
+
+	function applyLayout(reference: AvatarStageReference | null) {
+		const stack = stackElement;
+		let layout = layoutFor(reference);
+		if (!stack || !layout) {
+			if (suppressedRoles.modora || suppressedRoles.user) {
+				suppressedRoles = { modora: false, user: false };
+			}
+			if (faceRelocationActive) faceRelocationActive = false;
+			return;
+		}
+		applyLayoutStyles(stack, layout);
+		// Card width changes at a face-safe gutter band can re-wrap text and
+		// change the real stack height. Re-measure synchronously before paint
+		// so the band reserved for the face always covers the final cards.
+		for (let pass = 0; pass < 3; pass += 1) {
+			const measuredHeight = stack.getBoundingClientRect().height;
+			const next = layoutFor(reference, measuredHeight);
+			if (!next) break;
+			const bandChanged = Math.abs(next.stackBottom - layout.stackBottom) > 0.01;
+			layout = next;
+			applyLayoutStyles(stack, layout);
+			if (!bandChanged) break;
+		}
+		for (const entry of stack.querySelectorAll<HTMLElement>('.full-avatar-entry')) {
+			const isUser = entry.classList.contains('full-avatar-entry--user');
+			const suppressed = isUser ? layout.userSuppressed : layout.modoraSuppressed;
+			entry.classList.toggle('full-avatar-entry--suppressed', suppressed);
+			// Keep the entry mounted and sized (no visibility:collapse/display:none)
+			// so suppressing one card never feeds a new stack height back into layout.
+			entry.style.visibility = suppressed ? 'hidden' : '';
+			if (suppressed || layout.faceRelocated) {
+				// L20/L21: never let a previous FLIP transform carry a card across
+				// the newly measured face or keep animating a suppressed card.
+				for (const animation of entry.getAnimations()) {
+					const target = (animation as Animation & { effect?: KeyframeEffect | null }).effect?.target;
+					if (target === entry) animation.cancel();
+				}
+			}
+		}
+		if (
+			suppressedRoles.modora !== layout.modoraSuppressed ||
+			suppressedRoles.user !== layout.userSuppressed
+		) {
+			suppressedRoles = {
+				modora: layout.modoraSuppressed,
+				user: layout.userSuppressed
+			};
+		}
+		if (faceRelocationActive !== layout.faceRelocated) {
+			faceRelocationActive = layout.faceRelocated;
 		}
 	}
 
@@ -244,6 +358,10 @@
 		void visibleAvatarEntries.length;
 		void vrmStore.effectiveModelUrl;
 		void stackElement;
+		void cardMinWidths.modora;
+		void cardMinWidths.user;
+		void suppressedRoles.modora;
+		void suppressedRoles.user;
 		applyLayout(latestAvatarReference);
 	});
 
@@ -407,7 +525,7 @@
 		dismissedBubbleId = entry.id;
 	}
 
-	function riseDuration() {
+	function baseRiseDuration() {
 		return typeof window !== 'undefined' &&
 			window.matchMedia('(prefers-reduced-motion: reduce)').matches
 			? 0
@@ -532,7 +650,6 @@
 				data-modora-anchor={fullAvatarLayout?.modoraAnchor}
 				data-user-anchor={fullAvatarLayout?.userAnchor}
 				data-impossible={fullAvatarLayout?.impossible ? 'true' : 'false'}
-				data-fallback={fullAvatarLayout?.fallback ? 'true' : 'false'}
 				bind:clientHeight={stackHeight}
 			>
 				{#each visibleAvatarEntries as entry, index (entry.key)}
@@ -540,10 +657,14 @@
 						class="full-avatar-entry"
 						class:full-avatar-entry--user={entry.kind === 'user'}
 						class:full-avatar-entry--modora={entry.kind !== 'user'}
+						class:full-avatar-entry--suppressed={entry.kind === 'user' ? suppressedRoles.user : suppressedRoles.modora}
 						data-entry-key={entry.key}
 						data-entry-kind={entry.kind}
 						animate:flip={{
-							duration: index === visibleAvatarEntries.length - 1 ? 0 : riseDuration(),
+							duration:
+								index === visibleAvatarEntries.length - 1 || faceRelocationActive
+									? 0
+									: baseRiseDuration(),
 							easing: expoOut
 						}}
 					>
@@ -747,11 +868,12 @@
 		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
 	}
 
-	/* D1/T6b + Part 5 T1/S1+L11+L14 + T2/L2: route-local avatar-relative stack
-	   at chest/shoulder height. Each side follows its independently measured
-	   posed torso/arm contour at the actual card band (20px preferred, 16px
-	   minimum), falling back to the minimum window gutter with constrained
-	   width when the lane is insufficient. */
+	/* D1/T6b + Part 5 T1/S1+L11+L14+L18 + T2/L2: route-local avatar-relative
+	   stack at chest/shoulder height. Each side follows its independently
+	   measured posed torso/arm contour at the actual card band (20px preferred,
+	   16px minimum). When the lane cannot hold a readable card, the card keeps
+	   its minimum readable width pinned to the window gutter instead of
+	   shrinking, wrapping letter-by-letter or transforming the avatar. */
 	.full-avatar-stack {
 		position: absolute;
 		top: auto;
@@ -775,6 +897,10 @@
 		   without this, width changes from live pose tracking lag one frame. */
 		transition: none !important;
 	}
+	.full-avatar-entry--suppressed {
+		visibility: hidden;
+		pointer-events: none;
+	}
 	.full-avatar-entry--modora {
 		margin-left: var(--full-avatar-side-margin, 24px);
 		width: calc(var(--full-avatar-modora-right, 50%) - var(--full-avatar-side-margin, 24px));
@@ -786,17 +912,9 @@
 		justify-content: flex-start;
 	}
 	/* Insufficient lane: pin the card to the minimum window gutter while the
-	   entry width constrains the card to the safe lane. */
+	   entry keeps the readable slot width returned by the layout. */
 	.full-avatar-stack[data-modora-anchor="gutter"] .full-avatar-entry--modora { justify-content: flex-start; }
 	.full-avatar-stack[data-user-anchor="gutter"] .full-avatar-entry--user { justify-content: flex-end; }
-	/* Impossible measured geometry: readable edge-aligned strip plus a shrunk
-	   drawable stage above it, so cards stay visible without avatar overlap. */
-	.full-avatar-stack[data-fallback="true"] .full-avatar-entry--modora { justify-content: flex-start; }
-	.full-avatar-stack[data-fallback="true"] .full-avatar-entry--user { justify-content: flex-end; }
-	:global(.main-content[data-avatar-fallback="true"] .vrm-stage) {
-		transform: scale(var(--full-avatar-stage-scale, 1));
-		transform-origin: 50% 0%;
-	}
 	/* Part 5 T5/S5: centered text, equal padding on all four sides, intrinsic
 	   width up to the moderate cap; the speaker label sits outside the card so
 	   it never offsets or displaces the message text. */

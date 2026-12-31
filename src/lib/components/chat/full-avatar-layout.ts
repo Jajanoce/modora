@@ -23,6 +23,9 @@ export interface AvatarStageReference {
 	bodyRight: number;
 	faceLeft: number;
 	faceRight: number;
+	/** Vertical face span (chin up) for band-aware face safety. */
+	faceTop?: number;
+	faceBottom?: number;
 	/** Exact posed torso/arm contours measured for each card-band candidate. */
 	bands?: AvatarBandContour[];
 	/** Posed torso/arm/face screen boxes (profile fixtures and fallback). */
@@ -42,9 +45,11 @@ export interface FullAvatarLayoutInput {
 	modelKey?: string;
 	avatarAbsent?: boolean;
 	visibleRoles?: { modora: boolean; user: boolean };
+	/** Per-role readable minimum width (short one-line messages may be narrower than 200px). */
+	cardMinWidths?: { modora?: number; user?: number };
 }
 
-export type SideAnchor = 'body' | 'gutter' | 'impossible';
+export type SideAnchor = 'body' | 'gutter';
 
 export interface FullAvatarBandRange {
 	stackBottom: number;
@@ -58,8 +63,9 @@ export interface FullAvatarLayout {
 	modoraAnchor: SideAnchor;
 	userAnchor: SideAnchor;
 	impossible: boolean;
-	fallback: boolean;
-	stageScale: number;
+	faceRelocated: boolean;
+	modoraSuppressed: boolean;
+	userSuppressed: boolean;
 	modoraRight: number;
 	userLeft: number;
 	modoraWidth: number;
@@ -114,7 +120,7 @@ export const FULL_AVATAR_VERTICAL_GAP = 16;
 export const FULL_AVATAR_BAND_TOP = 0.3;
 export const FULL_AVATAR_BAND_BOTTOM = 0.55;
 export const FULL_AVATAR_MAX_CARD_WIDTH = 440;
-export const FULL_AVATAR_MIN_CARD_WIDTH = 28;
+export const FULL_AVATAR_MIN_CARD_WIDTH = 200;
 
 const SIDE_MARGIN = 24;
 const COMPACT_SIDE_MARGIN = 16;
@@ -123,10 +129,11 @@ const BOTTOM_RESERVE = 160;
 const COMPACT_BOTTOM_RESERVE = 152;
 const CARD_MAX_HEIGHT = 190;
 const COMPACT_CARD_MAX_HEIGHT = 130;
-const MIN_BODY_SIDE_WIDTH = 96;
 const MIN_CARD_HEIGHT = 46;
-const LABEL_ALLOWANCE = 10;
+const LABEL_ALLOWANCE = 12;
 const SHADOW_ALLOWANCE = 0;
+const FACE_CLEARANCE = 16;
+const MAX_VERTICAL_FACE_ADJUST_RATIO = 0.08;
 const VERTICAL_SLOT_STEP = 8;
 
 // Ratios measured from the default fitted avatar render (AvatarSample_B at the
@@ -224,6 +231,19 @@ export function sanitizeAvatarStageReference(value: unknown): AvatarStageReferen
 		return null;
 	}
 	if (candidate.modelKey !== undefined && typeof candidate.modelKey !== 'string') return null;
+	const hasFaceTop = candidate.faceTop !== undefined;
+	const hasFaceBottom = candidate.faceBottom !== undefined;
+	if (hasFaceTop !== hasFaceBottom) return null;
+	if (
+		hasFaceTop &&
+		(typeof candidate.faceTop !== 'number' ||
+			!Number.isFinite(candidate.faceTop) ||
+			typeof candidate.faceBottom !== 'number' ||
+			!Number.isFinite(candidate.faceBottom) ||
+			candidate.faceTop >= candidate.faceBottom)
+	) {
+		return null;
+	}
 	const poses = sanitizePoseRects(candidate.poses);
 	if (poses === null) return null;
 	const bands = sanitizeBandContours(candidate.bands);
@@ -234,6 +254,10 @@ export function sanitizeAvatarStageReference(value: unknown): AvatarStageReferen
 		faceLeft: reference.faceLeft,
 		faceRight: reference.faceRight
 	};
+	if (candidate.faceTop !== undefined && candidate.faceBottom !== undefined) {
+		sanitized.faceTop = candidate.faceTop;
+		sanitized.faceBottom = candidate.faceBottom;
+	}
 	if (candidate.viewportWidth !== undefined) sanitized.viewportWidth = candidate.viewportWidth;
 	if (candidate.viewportHeight !== undefined) sanitized.viewportHeight = candidate.viewportHeight;
 	if (candidate.modelKey !== undefined) sanitized.modelKey = candidate.modelKey;
@@ -246,65 +270,86 @@ interface SidePlacement {
 	anchor: SideAnchor;
 	/** Inner-facing card edge. */
 	edge: number;
-	/** Space available from the window gutter to the inner edge. */
+	/** Space available from the window gutter to the inner edge (or pinned width). */
 	width: number;
 	gap: number;
+	faceSafe: boolean;
 }
 
-function placeLeftSide(leftContour: number, sideMargin: number): SidePlacement {
-	const edge = leftContour - FULL_AVATAR_HORIZONTAL_GAP;
+function placeLeftSide(
+	contourLeft: number,
+	sideMargin: number,
+	pinnedWidth: number,
+	faceLeft: number | null
+): SidePlacement {
+	const edge = contourLeft - FULL_AVATAR_HORIZONTAL_GAP;
 	const lane = edge - sideMargin;
-	if (lane >= FULL_AVATAR_MIN_CARD_WIDTH) {
+	if (lane >= pinnedWidth) {
 		return {
-			anchor: lane >= MIN_BODY_SIDE_WIDTH ? 'body' : 'gutter',
+			anchor: 'body',
 			edge,
 			width: lane,
-			gap: FULL_AVATAR_HORIZONTAL_GAP
+			gap: FULL_AVATAR_HORIZONTAL_GAP,
+			faceSafe: true
 		};
 	}
-	const minEdge = leftContour - FULL_AVATAR_MIN_HORIZONTAL_GAP;
+	const minEdge = contourLeft - FULL_AVATAR_MIN_HORIZONTAL_GAP;
 	const minLane = minEdge - sideMargin;
-	if (minLane >= FULL_AVATAR_MIN_CARD_WIDTH) {
+	if (minLane >= pinnedWidth) {
 		return {
-			anchor: 'gutter',
+			anchor: 'body',
 			edge: minEdge,
 			width: minLane,
-			gap: FULL_AVATAR_MIN_HORIZONTAL_GAP
+			gap: FULL_AVATAR_MIN_HORIZONTAL_GAP,
+			faceSafe: true
 		};
 	}
-	return { anchor: 'impossible', edge: sideMargin, width: 0, gap: FULL_AVATAR_MIN_HORIZONTAL_GAP };
+	const pinnedEdge = sideMargin + pinnedWidth;
+	return {
+		anchor: 'gutter',
+		edge: pinnedEdge,
+		width: pinnedWidth,
+		gap: contourLeft - pinnedEdge,
+		faceSafe: faceLeft === null || pinnedEdge <= faceLeft - FACE_CLEARANCE
+	};
 }
 
 function placeRightSide(
-	rightContour: number,
+	contourRight: number,
 	viewportWidth: number,
-	sideMargin: number
+	sideMargin: number,
+	pinnedWidth: number,
+	faceRight: number | null
 ): SidePlacement {
-	const edge = rightContour + FULL_AVATAR_HORIZONTAL_GAP;
+	const edge = contourRight + FULL_AVATAR_HORIZONTAL_GAP;
 	const lane = viewportWidth - sideMargin - edge;
-	if (lane >= FULL_AVATAR_MIN_CARD_WIDTH) {
+	if (lane >= pinnedWidth) {
 		return {
-			anchor: lane >= MIN_BODY_SIDE_WIDTH ? 'body' : 'gutter',
+			anchor: 'body',
 			edge,
 			width: lane,
-			gap: FULL_AVATAR_HORIZONTAL_GAP
+			gap: FULL_AVATAR_HORIZONTAL_GAP,
+			faceSafe: true
 		};
 	}
-	const minEdge = rightContour + FULL_AVATAR_MIN_HORIZONTAL_GAP;
+	const minEdge = contourRight + FULL_AVATAR_MIN_HORIZONTAL_GAP;
 	const minLane = viewportWidth - sideMargin - minEdge;
-	if (minLane >= FULL_AVATAR_MIN_CARD_WIDTH) {
+	if (minLane >= pinnedWidth) {
 		return {
-			anchor: 'gutter',
+			anchor: 'body',
 			edge: minEdge,
 			width: minLane,
-			gap: FULL_AVATAR_MIN_HORIZONTAL_GAP
+			gap: FULL_AVATAR_MIN_HORIZONTAL_GAP,
+			faceSafe: true
 		};
 	}
+	const pinnedEdge = viewportWidth - sideMargin - pinnedWidth;
 	return {
-		anchor: 'impossible',
-		edge: viewportWidth - sideMargin,
-		width: 0,
-		gap: FULL_AVATAR_MIN_HORIZONTAL_GAP
+		anchor: 'gutter',
+		edge: pinnedEdge,
+		width: pinnedWidth,
+		gap: pinnedEdge - contourRight,
+		faceSafe: faceRight === null || pinnedEdge >= faceRight + FACE_CLEARANCE
 	};
 }
 
@@ -314,6 +359,7 @@ interface VerticalGeometry {
 	maxStackHeight: number;
 	minStackHeight: number;
 	preferredStackBottom: number;
+	maxBottomY: number;
 }
 
 function computeVerticalGeometry(input: {
@@ -352,7 +398,8 @@ function computeVerticalGeometry(input: {
 		cardMaxHeight,
 		maxStackHeight,
 		minStackHeight,
-		preferredStackBottom
+		preferredStackBottom,
+		maxBottomY
 	};
 }
 
@@ -398,7 +445,60 @@ export function computeFullAvatarBandRanges(input: {
 	) {
 		bands.push(bandAt(minSlotBottom, geometry));
 	}
+	// Bounded downward face-safe adjustment: keep the stack at chest/shoulder
+	// height instead of falling back to the composer.
+	const maxFaceAdjustBottom = Math.min(
+		geometry.maxBottomY,
+		geometry.preferredStackBottom + height * MAX_VERTICAL_FACE_ADJUST_RATIO
+	);
+	let lower = geometry.preferredStackBottom + VERTICAL_SLOT_STEP;
+	while (lower <= maxFaceAdjustBottom + 0.001) {
+		bands.push(bandAt(lower, geometry));
+		lower += VERTICAL_SLOT_STEP;
+	}
 	return bands;
+}
+
+/**
+ * L20: continue the vertical band search beyond the local ±8% face-adjust
+ * window, nearest to the preferred chest/shoulder slot first, while staying
+ * between the top margin and the bottom composer reserve.
+ */
+export function computeFullAvatarExtendedBandRanges(input: {
+	viewportWidth: number;
+	viewportHeight: number;
+	stackHeight: number;
+	cardCount: number;
+	compact?: boolean;
+}): FullAvatarBandRange[] {
+	const height = Math.max(0, input.viewportHeight);
+	const geometry = computeVerticalGeometry(input);
+	const guardHeight = Math.min(
+		geometry.maxStackHeight,
+		Math.max(geometry.effectiveHeight, geometry.minStackHeight)
+	);
+	const preferred = geometry.preferredStackBottom;
+	const localTopLimit = height * FULL_AVATAR_BAND_TOP + guardHeight + LABEL_ALLOWANCE;
+	const localBottomLimit = Math.min(
+		geometry.maxBottomY,
+		preferred + height * MAX_VERTICAL_FACE_ADJUST_RATIO
+	);
+	const topLimit = TOP_MARGIN + guardHeight + LABEL_ALLOWANCE;
+	const bottomLimit = geometry.maxBottomY;
+	const candidates: FullAvatarBandRange[] = [];
+	for (let value = preferred + VERTICAL_SLOT_STEP; value <= bottomLimit + 0.001; value += VERTICAL_SLOT_STEP) {
+		if (value > localBottomLimit + 0.001) candidates.push(bandAt(value, geometry));
+	}
+	for (let value = preferred - VERTICAL_SLOT_STEP; value >= topLimit - 0.001; value -= VERTICAL_SLOT_STEP) {
+		if (value < localTopLimit - 0.001) candidates.push(bandAt(value, geometry));
+	}
+	candidates.sort((a, b) => {
+		const distanceA = Math.abs(a.stackBottom - preferred);
+		const distanceB = Math.abs(b.stackBottom - preferred);
+		if (Math.abs(distanceA - distanceB) > 0.001) return distanceA - distanceB;
+		return b.stackBottom - a.stackBottom;
+	});
+	return candidates;
 }
 
 function findBand(
@@ -414,52 +514,138 @@ function findBand(
 	return null;
 }
 
-function contourForBand(
+interface BandContour {
+	bodyLeft: number;
+	bodyRight: number;
+	faceLeft: number | null;
+	faceRight: number | null;
+}
+
+function summaryFaceGuard(
 	reference: AvatarStageReference,
 	band: FullAvatarBandRange
 ): { left: number; right: number } | null {
+	if (reference.faceTop !== undefined && reference.faceBottom !== undefined) {
+		if (!(band.bottom > reference.faceTop && band.top < reference.faceBottom)) return null;
+	}
+	return { left: reference.faceLeft, right: reference.faceRight };
+}
+
+function contourForBand(
+	reference: AvatarStageReference,
+	band: FullAvatarBandRange
+): BandContour | null {
 	if (reference.bands && reference.bands.length > 0) {
 		const match = findBand(reference, band);
 		if (!match) return null;
+		const guard = summaryFaceGuard(reference, band);
 		return {
-			left: Math.min(match.bodyLeft, reference.faceLeft),
-			right: Math.max(match.bodyRight, reference.faceRight)
+			bodyLeft: match.bodyLeft,
+			bodyRight: match.bodyRight,
+			faceLeft: guard?.left ?? null,
+			faceRight: guard?.right ?? null
 		};
 	}
 	const poses = reference.poses;
 	if (!poses || poses.length === 0) {
+		const guard = summaryFaceGuard(reference, band);
 		return {
-			left: Math.min(reference.bodyLeft, reference.faceLeft),
-			right: Math.max(reference.bodyRight, reference.faceRight)
+			bodyLeft: reference.bodyLeft,
+			bodyRight: reference.bodyRight,
+			faceLeft: guard?.left ?? null,
+			faceRight: guard?.right ?? null
 		};
 	}
 	let faceLeft = Infinity;
 	let faceRight = -Infinity;
 	let bodyLeft = Infinity;
 	let bodyRight = -Infinity;
-	let hasFace = false;
+	let hasFacePose = false;
+	let hasFaceInBand = false;
 	let hasBody = false;
 	for (const pose of poses) {
 		if (pose.kind === 'face') {
-			hasFace = true;
-			if (pose.left < faceLeft) faceLeft = pose.left;
-			if (pose.right > faceRight) faceRight = pose.right;
+			hasFacePose = true;
+			if (pose.bottom >= band.top && pose.top <= band.bottom) {
+				hasFaceInBand = true;
+				if (pose.left < faceLeft) faceLeft = pose.left;
+				if (pose.right > faceRight) faceRight = pose.right;
+			}
 		} else if (pose.bottom >= band.top && pose.top <= band.bottom) {
 			hasBody = true;
 			if (pose.left < bodyLeft) bodyLeft = pose.left;
 			if (pose.right > bodyRight) bodyRight = pose.right;
 		}
 	}
-	if (!hasFace) {
-		faceLeft = reference.faceLeft;
-		faceRight = reference.faceRight;
-	}
+	const guard = hasFacePose
+		? hasFaceInBand
+			? { left: faceLeft, right: faceRight }
+			: null
+		: summaryFaceGuard(reference, band);
 	if (!hasBody) {
-		return { left: faceLeft, right: faceRight };
+		bodyLeft = reference.bodyLeft;
+		bodyRight = reference.bodyRight;
 	}
 	return {
-		left: Math.min(bodyLeft, faceLeft),
-		right: Math.max(bodyRight, faceRight)
+		bodyLeft,
+		bodyRight,
+		faceLeft: guard?.left ?? null,
+		faceRight: guard?.right ?? null
+	};
+}
+
+function contourForExtendedBand(
+	reference: AvatarStageReference,
+	band: FullAvatarBandRange
+): BandContour {
+	if (reference.bands && reference.bands.length > 0) {
+		const guard = summaryFaceGuard(reference, band);
+		return {
+			bodyLeft: reference.bodyLeft,
+			bodyRight: reference.bodyRight,
+			faceLeft: guard?.left ?? null,
+			faceRight: guard?.right ?? null
+		};
+	}
+	const contour = contourForBand(reference, band);
+	if (contour) return contour;
+	const guard = summaryFaceGuard(reference, band);
+	return {
+		bodyLeft: reference.bodyLeft,
+		bodyRight: reference.bodyRight,
+		faceLeft: guard?.left ?? null,
+		faceRight: guard?.right ?? null
+	};
+}
+
+function gutterLeft(
+	sideMargin: number,
+	pinnedWidth: number,
+	faceLeft: number | null
+): SidePlacement {
+	const edge = sideMargin + pinnedWidth;
+	return {
+		anchor: 'gutter',
+		edge,
+		width: pinnedWidth,
+		gap: 0,
+		faceSafe: faceLeft === null || edge <= faceLeft - FACE_CLEARANCE
+	};
+}
+
+function gutterRight(
+	viewportWidth: number,
+	sideMargin: number,
+	pinnedWidth: number,
+	faceRight: number | null
+): SidePlacement {
+	const edge = viewportWidth - sideMargin - pinnedWidth;
+	return {
+		anchor: 'gutter',
+		edge,
+		width: pinnedWidth,
+		gap: 0,
+		faceSafe: faceRight === null || edge >= faceRight + FACE_CLEARANCE
 	};
 }
 
@@ -469,6 +655,15 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 	const compact = input.compact ?? width <= 760;
 	const sideMargin = compact ? COMPACT_SIDE_MARGIN : SIDE_MARGIN;
 	const gap = FULL_AVATAR_HORIZONTAL_GAP;
+	const availableWidth = Math.max(0, width - 2 * sideMargin);
+	const requestedMinWidth = (value: number | undefined) => {
+		if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+			return FULL_AVATAR_MIN_CARD_WIDTH;
+		}
+		return Math.min(FULL_AVATAR_MIN_CARD_WIDTH, value);
+	};
+	const modoraPinnedWidth = Math.min(availableWidth, requestedMinWidth(input.cardMinWidths?.modora));
+	const userPinnedWidth = Math.min(availableWidth, requestedMinWidth(input.cardMinWidths?.user));
 
 	let reference = sanitizeAvatarStageReference(input.reference);
 	if (reference) {
@@ -492,11 +687,18 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 	}
 	if (!reference && input.avatarAbsent) {
 		const geometry = computeVerticalGeometry(input);
-		const lane = Math.max(0, Math.floor((width - 2 * sideMargin - gap) / 2));
+		const lane = Math.min(
+			availableWidth,
+			Math.max(
+				Math.min(Math.max(modoraPinnedWidth, userPinnedWidth), availableWidth),
+				Math.floor((availableWidth - gap) / 2)
+			)
+		);
 		const stackBottom = geometry.preferredStackBottom;
 		return {
 			anchor: 'gutter', modoraAnchor: 'gutter', userAnchor: 'gutter',
-			impossible: false, fallback: false, stageScale: 1,
+			impossible: false, faceRelocated: false,
+			modoraSuppressed: false, userSuppressed: false,
 			modoraRight: sideMargin + lane, userLeft: width - sideMargin - lane,
 			modoraWidth: lane, userWidth: lane, sideMargin, horizontalGap: gap,
 			bottom: height - stackBottom, cardMaxHeight: geometry.cardMaxHeight,
@@ -505,9 +707,6 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 	}
 	const visibleModora = input.visibleRoles?.modora ?? true;
 	const visibleUser = input.visibleRoles?.user ?? true;
-	const visibleImpossible = (choice: { left: SidePlacement; right: SidePlacement }) =>
-		(visibleModora && choice.left.anchor === 'impossible') ||
-		(visibleUser && choice.right.anchor === 'impossible');
 	const geometry = computeVerticalGeometry(input);
 	const { effectiveHeight, cardMaxHeight } = geometry;
 	const bandRanges = computeFullAvatarBandRanges(input);
@@ -518,57 +717,114 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		// until the Scene answers the new band request.
 		resolved = defaultAvatarStageReference(width, height);
 	}
-
 	const evaluateAt = (band: FullAvatarBandRange) => {
 		const contour = contourForBand(resolved, band);
 		if (!contour) return null;
-		const left = placeLeftSide(contour.left, sideMargin);
-		const right = placeRightSide(contour.right, width, sideMargin);
-		return { stackBottom: band.stackBottom, left, right };
+		const faceActive = contour.faceLeft !== null && contour.faceRight !== null;
+		const contourLeft = faceActive ? Math.min(contour.bodyLeft, contour.faceLeft!) : contour.bodyLeft;
+		const contourRight = faceActive ? Math.max(contour.bodyRight, contour.faceRight!) : contour.bodyRight;
+		const left = placeLeftSide(contourLeft, sideMargin, modoraPinnedWidth, faceActive ? contour.faceLeft : null);
+		const right = placeRightSide(
+			contourRight,
+			width,
+			sideMargin,
+			userPinnedWidth,
+			faceActive ? contour.faceRight : null
+		);
+		return {
+			stackBottom: band.stackBottom,
+			left,
+			right,
+			faceSafe: (!visibleModora || left.faceSafe) && (!visibleUser || right.faceSafe)
+		};
+	};
+	const evaluateExtendedAt = (band: FullAvatarBandRange) => {
+		const contour = contourForExtendedBand(resolved, band);
+		const faceActive = contour.faceLeft !== null && contour.faceRight !== null;
+		const left = gutterLeft(sideMargin, modoraPinnedWidth, faceActive ? contour.faceLeft : null);
+		const right = gutterRight(width, sideMargin, userPinnedWidth, faceActive ? contour.faceRight : null);
+		return {
+			stackBottom: band.stackBottom,
+			left,
+			right,
+			faceSafe: (!visibleModora || left.faceSafe) && (!visibleUser || right.faceSafe)
+		};
+	};
+	const defaultCandidate = evaluateAt(bandRanges[0]);
+	const defaultFaceSafe = defaultCandidate?.faceSafe ?? false;
+	type Candidate = NonNullable<ReturnType<typeof evaluateAt>>;
+	const safeSideCount = (candidate: Candidate) =>
+		(visibleModora && candidate.left.faceSafe ? 1 : 0) +
+		(visibleUser && candidate.right.faceSafe ? 1 : 0);
+	const selectPartial = (candidates: (Candidate | null)[]): Candidate | null => {
+		let best: Candidate | null = null;
+		let bestCount = 0;
+		for (const candidate of candidates) {
+			if (!candidate) continue;
+			const count = safeSideCount(candidate);
+			if (count > bestCount) {
+				best = candidate;
+				bestCount = count;
+			}
+		}
+		return best;
 	};
 
-	let chosen = evaluateAt(bandRanges[0]);
-	if (!chosen) {
-		chosen = {
-			stackBottom: bandRanges[0].stackBottom,
-			left: { anchor: 'impossible', edge: sideMargin, width: 0, gap: FULL_AVATAR_MIN_HORIZONTAL_GAP },
-			right: {
-				anchor: 'impossible',
-				edge: width - sideMargin,
-				width: 0,
-				gap: FULL_AVATAR_MIN_HORIZONTAL_GAP
-			}
-		};
+	let chosen: Candidate | null = null;
+	let safeChosen: Candidate | null = null;
+	for (const band of bandRanges) {
+		const candidate = evaluateAt(band);
+		if (!candidate || !candidate.faceSafe) continue;
+		if (!safeChosen) safeChosen = candidate;
+		const bothBody =
+			(!visibleModora || candidate.left.anchor === 'body') &&
+			(!visibleUser || candidate.right.anchor === 'body');
+		if (bothBody) {
+			chosen = candidate;
+			break;
+		}
 	}
-	const hasPoseProfile =
-		(resolved.bands && resolved.bands.length > 0) ||
-		(resolved.poses && resolved.poses.length > 0);
-	if (visibleImpossible(chosen) && hasPoseProfile) {
-		for (let index = 1; index < bandRanges.length; index += 1) {
-			const next = evaluateAt(bandRanges[index]);
-			if (!next) continue;
-			if (!visibleImpossible(next)) {
-				chosen = next;
+	if (!chosen && safeChosen) chosen = safeChosen;
+	if (!chosen) {
+		const extendedBands = computeFullAvatarExtendedBandRanges(input);
+		for (const band of extendedBands) {
+			const candidate = evaluateExtendedAt(band);
+			if (candidate.faceSafe) {
+				chosen = candidate;
 				break;
 			}
 		}
 	}
-
-	const modoraAnchor = chosen.left.anchor;
-	const userAnchor = chosen.right.anchor;
-	const impossible = visibleImpossible(chosen);
-	if (impossible) {
+	if (!chosen) {
+		// L21: if no band fits both roles, keep the maximum number of face-safe
+		// roles and suppress only the floating cards that do not fit.
+		chosen = selectPartial(bandRanges.map((band) => evaluateAt(band)));
+		if (!chosen) {
+			chosen = selectPartial(
+				computeFullAvatarExtendedBandRanges(input).map((band) => evaluateExtendedAt(band))
+			);
+		}
+		if (!chosen) chosen = evaluateAt(bandRanges[0]);
+	}
+	if (!chosen) {
 		const stackBottom = bandRanges[0].stackBottom;
-		const stackTop = stackBottom - effectiveHeight;
-		const lane = Math.max(0, width - 2 * sideMargin);
 		return {
-			anchor: 'impossible', modoraAnchor, userAnchor, impossible: true, fallback: true,
-			stageScale: Math.max(0, Math.min(1, (stackTop - LABEL_ALLOWANCE - 8) / Math.max(1, height))),
-			modoraRight: width - sideMargin, userLeft: sideMargin,
-			modoraWidth: lane, userWidth: lane, sideMargin, horizontalGap: gap,
-			bottom: height - stackBottom, cardMaxHeight, stackTop, stackBottom
+			anchor: 'impossible', modoraAnchor: 'gutter', userAnchor: 'gutter',
+			impossible: true, faceRelocated: true,
+			modoraSuppressed: visibleModora, userSuppressed: visibleUser,
+			modoraRight: sideMargin + modoraPinnedWidth,
+			userLeft: width - sideMargin - userPinnedWidth, modoraWidth: modoraPinnedWidth,
+			userWidth: userPinnedWidth, sideMargin, horizontalGap: gap,
+			bottom: height - stackBottom, cardMaxHeight,
+			stackTop: stackBottom - effectiveHeight, stackBottom
 		};
 	}
+	const modoraSuppressed = visibleModora && !chosen.left.faceSafe;
+	const userSuppressed = visibleUser && !chosen.right.faceSafe;
+	const impossible = modoraSuppressed || userSuppressed;
+	const faceRelocated = !defaultFaceSafe;
+	const modoraAnchor = chosen.left.anchor;
+	const userAnchor = chosen.right.anchor;
 	const stackBottom = chosen.stackBottom;
 	const stackTop = stackBottom - effectiveHeight;
 	const anchor: FullAvatarLayout['anchor'] = impossible
@@ -584,8 +840,9 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		modoraAnchor,
 		userAnchor,
 		impossible,
-		fallback: false,
-		stageScale: 1,
+		faceRelocated,
+		modoraSuppressed,
+		userSuppressed,
 		modoraRight: chosen.left.edge,
 		userLeft: chosen.right.edge,
 		modoraWidth: chosen.left.width,

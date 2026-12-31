@@ -560,7 +560,10 @@
 		if (!contours) return;
 		const faceLeft = quantizeOutward(contours.faceLeft, false);
 		const faceRight = quantizeOutward(contours.faceRight, true);
+		const faceTop = quantizeOutward(contours.faceTop, false);
+		const faceBottom = quantizeOutward(contours.faceBottom, true);
 		if (faceLeft >= faceRight) return;
+		if (!Number.isFinite(faceTop) || !Number.isFinite(faceBottom) || faceTop >= faceBottom) return;
 		let bodyLeft = Infinity;
 		let bodyRight = -Infinity;
 		const bands = contours.bands.map((band) => {
@@ -572,7 +575,7 @@
 		});
 		if (!Number.isFinite(bodyLeft) || !Number.isFinite(bodyRight) || bodyLeft >= bodyRight) return;
 		const modelKey = vrmStore.effectiveModelUrl ?? '';
-		const key = `${width}|${height}|${modelKey}|${faceLeft}|${faceRight}|${bands
+		const key = `${width}|${height}|${modelKey}|${faceLeft}|${faceRight}|${faceTop}|${faceBottom}|${bands
 			.map((band) => `${band.top}:${band.bottom}:${band.bodyLeft}:${band.bodyRight}`)
 			.join(',')}`;
 		if (key === publishedBandsKey) return;
@@ -582,6 +585,8 @@
 			bodyRight,
 			faceLeft,
 			faceRight,
+			faceTop,
+			faceBottom,
 			bands,
 			viewportWidth: width,
 			viewportHeight: height,
