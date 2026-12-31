@@ -2,8 +2,12 @@
 	import { applyChatFraming, type ChatFrame } from './chat-framing';
 	import {
 		buildAvatarPoseEnvelope,
-		projectPoseBandContours,
-		type AvatarPoseEnvelope
+		createPoseStripAccumulator,
+		mergePoseStripEnvelope,
+		poseContoursFromStripEnvelope,
+		projectPoseStripEnvelope,
+		type AvatarPoseEnvelope,
+		type PoseStripEnvelope
 	} from './avatar-stage-measurement';
 	// Minimal viewer scene: one white directional light, flat backdrop,
 	// grid + axes helpers, free orbit controls. No post-processing.
@@ -16,12 +20,17 @@
 		Box3,
 		Vector3,
 		Vector2,
+		Quaternion,
+		AnimationClip,
+		AnimationMixer,
 		Raycaster,
 		PerspectiveCamera,
 		Group,
 		type Object3D
 	} from 'three';
 	import type { VRM } from '@pixiv/three-vrm';
+	import { createVRMAnimationClip, type VRMAnimation } from '@pixiv/three-vrm-animation';
+	import { loadVrmAnimation } from '$lib/services/vrm-animations';
 	import ArPlacement from './ArPlacement.svelte';
 	import VrmModel from './VrmModel.svelte';
 	import { vrmStore } from '$lib/stores/vrm.svelte';
@@ -35,10 +44,14 @@
 	import {
 		AVATAR_STAGE_BAND_REQUEST_EVENT,
 		AVATAR_STAGE_REFERENCE_EVENT,
+		advanceStableReferenceFreeze,
+		createStableReferenceFreeze,
 		getAvatarStageBandRequest,
 		sanitizeAvatarStageReference,
+		stableReferenceKey,
 		type AvatarBandRequest,
-		type AvatarStageReference
+		type AvatarStageReference,
+		type StableReferenceFreezeState
 	} from '$lib/components/chat/full-avatar-layout';
 	import { photomodeStore, type CaptureOptions } from '$lib/stores/photomode.svelte';
 	import { bucketTouchZone } from '$lib/services/photo-touch';
@@ -150,12 +163,32 @@
 	let poseEnvelope = $state.raw<AvatarPoseEnvelope | null>(null);
 	let poseEnvelopeVrm = $state.raw<VRM | null>(null);
 	let pendingBandRequest: AvatarBandRequest | null = null;
-	let publishedBandsKey = '';
+	let modelGeneration = 0;
+	let stableKey = '';
+	let stableFrozen = false;
+	let stableLoading = false;
+	let useFallbackSampling = false;
+	let fallbackFreeze: StableReferenceFreezeState = createStableReferenceFreeze();
+	let stripAccumulator: PoseStripEnvelope | null = null;
+	let frozenBandsKey = '';
+	let publishedReferenceKey = '';
+
+	function resetStableReferenceState() {
+		stableKey = '';
+		stableFrozen = false;
+		stableLoading = false;
+		useFallbackSampling = false;
+		fallbackFreeze = createStableReferenceFreeze();
+		stripAccumulator = null;
+		frozenBandsKey = '';
+		publishedReferenceKey = '';
+	}
 
 	$effect(() => {
 		const vrm = vrmStore.vrm;
 		void vrmStore.effectiveModelUrl;
-		publishedBandsKey = '';
+		modelGeneration += 1;
+		resetStableReferenceState();
 		poseEnvelope = vrm ? createAvatarPoseEnvelope(vrm) : null;
 		poseEnvelopeVrm = vrm;
 	});
@@ -523,6 +556,10 @@
 
 	const POSE_MARGIN_PX = 1;
 	const POSE_QUANTUM_PX = 2;
+	// Extra safety around the sampled idle union so un-sampled idle sway stays
+	// clear; the face gets a wider margin than the body.
+	const POSE_BODY_MARGIN_PX = 8;
+	const POSE_FACE_MARGIN_PX = 24;
 
 	const quantizeOutward = (value: number, roundUp: boolean) => {
 		const scaled = value / POSE_QUANTUM_PX;
@@ -530,8 +567,189 @@
 		return Object.is(result, -0) ? 0 : result;
 	};
 
+	function bandsKeyFor(request: AvatarBandRequest): string {
+		return request.bands.map((band) => `${band.top}:${band.bottom}`).join(',');
+	}
+
+	function buildReferenceFromEnvelope(
+		envelope: PoseStripEnvelope,
+		request: AvatarBandRequest,
+		width: number,
+		height: number
+	): AvatarStageReference | null {
+		const contours = poseContoursFromStripEnvelope(
+			envelope,
+			request.bands,
+			POSE_MARGIN_PX + POSE_BODY_MARGIN_PX,
+			POSE_MARGIN_PX + POSE_FACE_MARGIN_PX
+		);
+		if (!contours) return null;
+		const faceLeft = quantizeOutward(contours.faceLeft, false);
+		const faceRight = quantizeOutward(contours.faceRight, true);
+		const faceTop = quantizeOutward(contours.faceTop, false);
+		const faceBottom = quantizeOutward(contours.faceBottom, true);
+		if (faceLeft >= faceRight) return null;
+		if (!Number.isFinite(faceTop) || !Number.isFinite(faceBottom) || faceTop >= faceBottom) return null;
+		let bodyLeft = Infinity;
+		let bodyRight = -Infinity;
+		const bands = contours.bands.map((band) => {
+			const left = quantizeOutward(band.bodyLeft, false);
+			const right = quantizeOutward(band.bodyRight, true);
+			if (left < bodyLeft) bodyLeft = left;
+			if (right > bodyRight) bodyRight = right;
+			return { top: band.top, bottom: band.bottom, bodyLeft: left, bodyRight: right };
+		});
+		if (!Number.isFinite(bodyLeft) || !Number.isFinite(bodyRight) || bodyLeft >= bodyRight) return null;
+		return sanitizeAvatarStageReference({
+			bodyLeft,
+			bodyRight,
+			faceLeft,
+			faceRight,
+			faceTop,
+			faceBottom,
+			bands,
+			viewportWidth: width,
+			viewportHeight: height,
+			modelKey: request.modelKey,
+			displayMode: request.displayMode
+		});
+	}
+
+	function dispatchEnvelopeReference(
+		envelope: PoseStripEnvelope,
+		request: AvatarBandRequest,
+		width: number,
+		height: number,
+		key: string
+	) {
+		const referenceKey = `${key}|${bandsKeyFor(request)}`;
+		if (referenceKey === publishedReferenceKey) return;
+		const reference = buildReferenceFromEnvelope(envelope, request, width, height);
+		if (!reference || typeof window === 'undefined') return;
+		publishedReferenceKey = referenceKey;
+		window.dispatchEvent(
+			new CustomEvent<AvatarStageReference>(AVATAR_STAGE_REFERENCE_EVENT, { detail: reference })
+		);
+	}
+
+	interface RigPoseSnapshot {
+		node: Object3D;
+		position: Vector3;
+		quaternion: Quaternion;
+		scale: Vector3;
+	}
+
+	function captureRigPose(root: Object3D): RigPoseSnapshot[] {
+		const snapshot: RigPoseSnapshot[] = [];
+		root.traverse((node) => {
+			snapshot.push({
+				node,
+				position: node.position.clone(),
+				quaternion: node.quaternion.clone(),
+				scale: node.scale.clone()
+			});
+		});
+		return snapshot;
+	}
+
+	function restoreRigPose(snapshot: RigPoseSnapshot[]) {
+		for (const pose of snapshot) {
+			pose.node.position.copy(pose.position);
+			pose.node.quaternion.copy(pose.quaternion);
+			pose.node.scale.copy(pose.scale);
+		}
+	}
+
+	/**
+	 * Sample every idle loop over its full duration offscreen (restoring the live
+	 * pose synchronously) and return the frozen union strip envelope. This covers
+	 * idle sway/face motion that a short live settle window would miss.
+	 */
+	async function prepareStableEnvelope(
+		vrm: VRM,
+		envelope: AvatarPoseEnvelope,
+		cam: PerspectiveCamera,
+		width: number,
+		height: number,
+		key: string
+	): Promise<PoseStripEnvelope | null> {
+		const urls = [...vrmStore.idleAnimationUrls];
+		if (urls.length === 0) return null;
+		const loaded = await Promise.all(
+			urls.map(async (url) => {
+				try {
+					return await loadVrmAnimation(url);
+				} catch {
+					return null;
+				}
+			})
+		);
+		if (stableKey !== key || poseEnvelopeVrm !== vrm) return null;
+		const animations = loaded.filter((animation): animation is VRMAnimation => Boolean(animation));
+		if (animations.length === 0) return null;
+		const humanoid = vrm.humanoid;
+		const normalizedRoot = humanoid.normalizedHumanBonesRoot;
+		if (!normalizedRoot) return null;
+		const nodeNames = new Set<string>();
+		normalizedRoot.traverse((node) => {
+			if (node.name) nodeNames.add(node.name);
+		});
+		const accumulator = createPoseStripAccumulator({ left: 0, top: 0, width, height });
+		const snapshot = captureRigPose(normalizedRoot);
+		let merged = false;
+		try {
+			for (const animation of animations) {
+				let clip: AnimationClip;
+				try {
+					clip = createVRMAnimationClip(animation, vrm);
+				} catch {
+					continue;
+				}
+				if (!clip || clip.duration <= 0) continue;
+				const tracks = clip.tracks.filter((track) => {
+					const dot = track.name.lastIndexOf('.');
+					return dot > 0 && nodeNames.has(track.name.slice(0, dot));
+				});
+				if (tracks.length === 0) continue;
+				const sampleCount = Math.min(16, Math.max(8, Math.ceil(clip.duration / 0.75)));
+				const filtered = new AnimationClip(`${clip.name}:envelope`, clip.duration, tracks);
+				const mixer = new AnimationMixer(normalizedRoot);
+				const action = mixer.clipAction(filtered);
+				action.play();
+				for (let index = 0; index < sampleCount; index += 1) {
+					const time = (clip.duration * index) / sampleCount;
+					restoreRigPose(snapshot);
+					action.time = time;
+					mixer.update(0);
+					normalizedRoot.updateWorldMatrix(true, true);
+					humanoid.update();
+					vrm.scene.updateWorldMatrix(true, true);
+					const sample = projectPoseStripEnvelope(envelope, cam, {
+						left: 0,
+						top: 0,
+						width,
+						height
+					});
+					if (sample && mergePoseStripEnvelope(accumulator, sample)) merged = true;
+				}
+				mixer.stopAllAction();
+			}
+		} finally {
+			restoreRigPose(snapshot);
+			normalizedRoot.updateWorldMatrix(true, true);
+			humanoid.update();
+			vrm.scene.updateWorldMatrix(true, true);
+		}
+		if (!merged) return null;
+		if (stableKey !== key || poseEnvelopeVrm !== vrm) return null;
+		return accumulator;
+	}
+
 	function publishPoseReference() {
-		if (overlay || photomodeStore.active) return;
+		if (overlay || photomodeStore.active) {
+			if (stableKey !== '') resetStableReferenceState();
+			return;
+		}
 		const vrm = vrmStore.vrm;
 		const envelope = poseEnvelope;
 		const cam = camera.current;
@@ -542,60 +760,80 @@
 		const height = canvas.clientHeight || rect.height;
 		if (width <= 0 || height <= 0) return;
 		const request = pendingBandRequest ?? getAvatarStageBandRequest();
-		if (!request || request.bands.length === 0) return;
+		if (!request || request.bands.length === 0) {
+			if (stableKey !== '') resetStableReferenceState();
+			return;
+		}
 		if (
 			Math.abs(request.viewportWidth - width) > 0.5 ||
 			Math.abs(request.viewportHeight - height) > 0.5
 		) {
 			return;
 		}
-		vrm.scene.updateWorldMatrix(true, true);
-		const contours = projectPoseBandContours(
-			envelope,
-			cam,
-			{ left: 0, top: 0, width, height },
-			request.bands,
-			POSE_MARGIN_PX
-		);
-		if (!contours) return;
-		const faceLeft = quantizeOutward(contours.faceLeft, false);
-		const faceRight = quantizeOutward(contours.faceRight, true);
-		const faceTop = quantizeOutward(contours.faceTop, false);
-		const faceBottom = quantizeOutward(contours.faceBottom, true);
-		if (faceLeft >= faceRight) return;
-		if (!Number.isFinite(faceTop) || !Number.isFinite(faceBottom) || faceTop >= faceBottom) return;
-		let bodyLeft = Infinity;
-		let bodyRight = -Infinity;
-		const bands = contours.bands.map((band) => {
-			const left = quantizeOutward(band.bodyLeft, false);
-			const right = quantizeOutward(band.bodyRight, true);
-			if (left < bodyLeft) bodyLeft = left;
-			if (right > bodyRight) bodyRight = right;
-			return { top: band.top, bottom: band.bottom, bodyLeft: left, bodyRight: right };
-		});
-		if (!Number.isFinite(bodyLeft) || !Number.isFinite(bodyRight) || bodyLeft >= bodyRight) return;
-		const modelKey = vrmStore.effectiveModelUrl ?? '';
-		const key = `${width}|${height}|${modelKey}|${faceLeft}|${faceRight}|${faceTop}|${faceBottom}|${bands
-			.map((band) => `${band.top}:${band.bottom}:${band.bodyLeft}:${band.bodyRight}`)
-			.join(',')}`;
-		if (key === publishedBandsKey) return;
-		publishedBandsKey = key;
-		const reference = sanitizeAvatarStageReference({
-			bodyLeft,
-			bodyRight,
-			faceLeft,
-			faceRight,
-			faceTop,
-			faceBottom,
-			bands,
+		const key = stableReferenceKey({
 			viewportWidth: width,
 			viewportHeight: height,
-			modelKey
+			modelKey: request.modelKey,
+			displayMode: request.displayMode,
+			modelGeneration
 		});
-		if (!reference || typeof window === 'undefined') return;
-		window.dispatchEvent(
-			new CustomEvent<AvatarStageReference>(AVATAR_STAGE_REFERENCE_EVENT, { detail: reference })
-		);
+		const bandsKey = bandsKeyFor(request);
+		if (stableKey !== key) {
+			resetStableReferenceState();
+			stableKey = key;
+			stableLoading = true;
+			const pendingKey = key;
+			void prepareStableEnvelope(vrm, envelope, cam, width, height, pendingKey)
+				.then((prepared) => {
+					if (stableKey !== pendingKey || poseEnvelopeVrm !== vrm) return;
+					stableLoading = false;
+					if (!prepared) {
+						useFallbackSampling = true;
+						return;
+					}
+					stripAccumulator = prepared;
+					stableFrozen = true;
+					const activeRequest = pendingBandRequest ?? getAvatarStageBandRequest();
+					if (activeRequest && activeRequest.bands.length > 0) {
+						frozenBandsKey = bandsKeyFor(activeRequest);
+						dispatchEnvelopeReference(prepared, activeRequest, width, height, pendingKey);
+					}
+				})
+				.catch(() => {
+					if (stableKey !== pendingKey || poseEnvelopeVrm !== vrm) return;
+					stableLoading = false;
+					useFallbackSampling = true;
+				});
+			return;
+		}
+		if (stableFrozen && stripAccumulator) {
+			// Frozen placement: ignore animation-driven frames. Only a new card
+			// band request (new message) re-queries the frozen envelope.
+			if (bandsKey !== frozenBandsKey) {
+				frozenBandsKey = bandsKey;
+				dispatchEnvelopeReference(stripAccumulator, request, width, height, key);
+			}
+			return;
+		}
+		if (stableLoading || !useFallbackSampling) return;
+		// Fallback when no idle clip can be sampled: freeze the rest/current pose
+		// after a short live settle window.
+		vrm.scene.updateWorldMatrix(true, true);
+		const sample = projectPoseStripEnvelope(envelope, cam, { left: 0, top: 0, width, height });
+		if (!sample) return;
+		const advanced = advanceStableReferenceFreeze(fallbackFreeze, key, performance.now());
+		fallbackFreeze = advanced.state;
+		if (advanced.keyChanged || !stripAccumulator) {
+			stripAccumulator = createPoseStripAccumulator({ left: 0, top: 0, width, height });
+			frozenBandsKey = '';
+			publishedReferenceKey = '';
+		}
+		if (!mergePoseStripEnvelope(stripAccumulator, sample)) return;
+		if (advanced.phase === 'freeze') {
+			stableFrozen = true;
+			frozenBandsKey = bandsKey;
+			dispatchEnvelopeReference(stripAccumulator, request, width, height, key);
+		}
 	}
 
 	onMount(() => {

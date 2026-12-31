@@ -15,8 +15,12 @@ import {
 } from 'three';
 import {
 	buildAvatarPoseEnvelope,
+	createPoseStripAccumulator,
+	mergePoseStripEnvelope,
 	meshToSceneMatrix,
+	poseContoursFromStripEnvelope,
 	projectPoseBandContours,
+	projectPoseStripEnvelope,
 	sceneSpaceX
 } from './avatar-stage-measurement.ts';
 
@@ -360,4 +364,67 @@ test('projected pose contours report the full face vertical span for band-aware 
 	assert.ok(raised);
 	assert.ok(raised.faceTop < rest.faceTop - 5);
 	assert.ok(raised.faceBottom < rest.faceBottom - 5);
+});
+
+test('strip envelope union covers posed frames and answers arbitrary card bands with margins', () => {
+	const { root, bones } = syntheticAvatar();
+	const [bodyBone, armBone, headBone] = bones;
+	const envelope = buildAvatarPoseEnvelope(root, new Set([bodyBone, armBone]), new Set([headBone]));
+	assert.ok(envelope);
+	const cam = camera();
+	const stripHeight = 40;
+	const bodyBand = { top: 380, bottom: 460 };
+	const wideBand = { top: 0, bottom: 800 };
+	const restBand = projectPoseBandContours(envelope, cam, viewport, [bodyBand, wideBand]);
+	assert.ok(restBand);
+	const restStrips = projectPoseStripEnvelope(envelope, cam, viewport, stripHeight);
+	assert.ok(restStrips);
+
+	armBone.position.x = 0.5;
+	headBone.position.x = -0.15;
+	root.updateMatrixWorld(true);
+	const movedBand = projectPoseBandContours(envelope, cam, viewport, [bodyBand, wideBand]);
+	assert.ok(movedBand);
+	const movedStrips = projectPoseStripEnvelope(envelope, cam, viewport, stripHeight);
+	assert.ok(movedStrips);
+
+	const accumulator = createPoseStripAccumulator(viewport, stripHeight);
+	assert.equal(mergePoseStripEnvelope(accumulator, restStrips), true);
+	assert.equal(mergePoseStripEnvelope(accumulator, movedStrips), true);
+	// Re-merging is idempotent and mismatched strip geometry is rejected.
+	assert.equal(mergePoseStripEnvelope(accumulator, restStrips), true);
+	assert.equal(
+		mergePoseStripEnvelope(accumulator, { ...restStrips, stripHeight: stripHeight * 2 }),
+		false
+	);
+
+	const margin = 3;
+	const faceMargin = 9;
+	const contours = poseContoursFromStripEnvelope(
+		accumulator,
+		[bodyBand, wideBand],
+		margin,
+		faceMargin
+	);
+	assert.ok(contours);
+	assert.equal(contours.bands.length, 2);
+	const near = (actual: number, expected: number, tolerance = 1.5) =>
+		assert.ok(
+			Math.abs(actual - expected) <= tolerance,
+			`expected ${actual} within ${tolerance} of ${expected}`
+		);
+	const expectedNarrowLeft = Math.min(restBand.bands[0].bodyLeft, movedBand.bands[0].bodyLeft) - margin;
+	const expectedNarrowRight = Math.max(restBand.bands[0].bodyRight, movedBand.bands[0].bodyRight) + margin;
+	const expectedWideLeft = Math.min(restBand.bands[1].bodyLeft, movedBand.bands[1].bodyLeft) - margin;
+	const expectedWideRight = Math.max(restBand.bands[1].bodyRight, movedBand.bands[1].bodyRight) + margin;
+	near(contours.bands[0].bodyLeft, expectedNarrowLeft);
+	near(contours.bands[0].bodyRight, expectedNarrowRight);
+	near(contours.bands[1].bodyLeft, expectedWideLeft);
+	near(contours.bands[1].bodyRight, expectedWideRight);
+	assert.ok(contours.bands[0].bodyLeft >= contours.bands[1].bodyLeft - 1.5);
+	assert.ok(contours.bands[0].bodyRight <= contours.bands[1].bodyRight + 1.5);
+	near(contours.faceLeft, Math.min(restBand.faceLeft, movedBand.faceLeft) - faceMargin);
+	near(contours.faceRight, Math.max(restBand.faceRight, movedBand.faceRight) + faceMargin);
+	near(contours.faceTop, Math.min(restBand.faceTop, movedBand.faceTop) - faceMargin);
+	near(contours.faceBottom, Math.max(restBand.faceBottom, movedBand.faceBottom) + faceMargin);
 });

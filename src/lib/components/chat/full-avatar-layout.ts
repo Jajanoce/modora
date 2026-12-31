@@ -33,6 +33,7 @@ export interface AvatarStageReference {
 	viewportWidth?: number;
 	viewportHeight?: number;
 	modelKey?: string;
+	displayMode?: string;
 }
 
 export type FullAvatarEntryMetric = { role: 'modora' | 'user'; height: number };
@@ -85,11 +86,88 @@ export interface FullAvatarLayout {
 
 export const AVATAR_STAGE_REFERENCE_EVENT = 'modora:avatar-stage-reference';
 export const AVATAR_STAGE_BAND_REQUEST_EVENT = 'modora:avatar-stage-band-request';
+export const STABLE_REFERENCE_SETTLE_MS = 1200;
+export const STABLE_REFERENCE_MIN_SAMPLES = 6;
+
+export interface StableReferenceFreezeState {
+	key: string;
+	startedAt: number;
+	samples: number;
+	frozen: boolean;
+}
+
+export interface StableReferenceFreezeOptions {
+	settleMs?: number;
+	minSamples?: number;
+}
+
+export type StableReferencePhase = 'sampling' | 'freeze' | 'frozen';
+
+export function createStableReferenceFreeze(): StableReferenceFreezeState {
+	return { key: '', startedAt: 0, samples: 0, frozen: false };
+}
+
+/** One stable reference per avatar model, viewport size and display mode. */
+export function stableReferenceKey(input: {
+	viewportWidth: number;
+	viewportHeight: number;
+	modelKey?: string;
+	displayMode?: string;
+	modelGeneration?: number;
+}): string {
+	return `${input.viewportWidth}x${input.viewportHeight}|${input.modelKey ?? ''}|${input.displayMode ?? ''}|${input.modelGeneration ?? 0}`;
+}
+
+/**
+ * Sample a short settle window of rest/idle frames and then freeze. While
+ * frozen, animation-driven frames are ignored until the key changes.
+ */
+export function advanceStableReferenceFreeze(
+	state: StableReferenceFreezeState,
+	key: string,
+	now: number,
+	options: StableReferenceFreezeOptions = {}
+): { state: StableReferenceFreezeState; keyChanged: boolean; phase: StableReferencePhase } {
+	if (state.key !== key) {
+		return {
+			state: { key, startedAt: now, samples: 1, frozen: false },
+			keyChanged: true,
+			phase: 'sampling'
+		};
+	}
+	if (state.frozen) return { state, keyChanged: false, phase: 'frozen' };
+	const settleMs = options.settleMs ?? STABLE_REFERENCE_SETTLE_MS;
+	const minSamples = Math.max(1, options.minSamples ?? STABLE_REFERENCE_MIN_SAMPLES);
+	const samples = state.samples + 1;
+	if (now - state.startedAt >= settleMs && samples >= minSamples) {
+		return {
+			state: { ...state, samples, frozen: true },
+			keyChanged: false,
+			phase: 'freeze'
+		};
+	}
+	return { state: { ...state, samples }, keyChanged: false, phase: 'sampling' };
+}
+
+/**
+ * Identity of a live measured reference: viewport, model and requested bands.
+ * Contours are deliberately excluded so animation frames with the same bands
+ * share one frozen identity, while new bands (new message) or a new viewport
+ * produce a new key. Summary fixtures without bands are not frozen here.
+ */
+export function liveAvatarReferenceKey(reference: AvatarStageReference | null): string | null {
+	if (!reference) return null;
+	if (reference.viewportWidth === undefined || reference.viewportHeight === undefined) return null;
+	if (!reference.bands || reference.bands.length === 0) return null;
+	const bands = reference.bands.map((band) => `${band.top}:${band.bottom}`).join(',');
+	return `${reference.viewportWidth}x${reference.viewportHeight}|${reference.modelKey ?? ''}|${reference.displayMode ?? ''}|${bands}`;
+}
 
 export interface AvatarBandRequest {
 	viewportWidth: number;
 	viewportHeight: number;
 	modelKey: string;
+	displayMode?: string;
 	bands: { top: number; bottom: number }[];
 }
 
@@ -99,7 +177,7 @@ let currentBandRequestKey = '';
 /** Route -> Scene: publish the card-band candidates to measure this frame. */
 export function publishAvatarStageBandRequest(request: AvatarBandRequest | null) {
 	const key = request
-		? `${request.viewportWidth}|${request.viewportHeight}|${request.modelKey}|${request.bands
+		? `${request.viewportWidth}|${request.viewportHeight}|${request.modelKey}|${request.displayMode ?? ''}|${request.bands
 				.map((band) => `${band.top}:${band.bottom}`)
 				.join(',')}`
 		: '';
@@ -235,6 +313,7 @@ export function sanitizeAvatarStageReference(value: unknown): AvatarStageReferen
 		return null;
 	}
 	if (candidate.modelKey !== undefined && typeof candidate.modelKey !== 'string') return null;
+	if (candidate.displayMode !== undefined && typeof candidate.displayMode !== 'string') return null;
 	const hasFaceTop = candidate.faceTop !== undefined;
 	const hasFaceBottom = candidate.faceBottom !== undefined;
 	if (hasFaceTop !== hasFaceBottom) return null;
@@ -265,6 +344,7 @@ export function sanitizeAvatarStageReference(value: unknown): AvatarStageReferen
 	if (candidate.viewportWidth !== undefined) sanitized.viewportWidth = candidate.viewportWidth;
 	if (candidate.viewportHeight !== undefined) sanitized.viewportHeight = candidate.viewportHeight;
 	if (candidate.modelKey !== undefined) sanitized.modelKey = candidate.modelKey;
+	if (candidate.displayMode !== undefined) sanitized.displayMode = candidate.displayMode;
 	if (poses !== undefined) sanitized.poses = poses;
 	if (bands !== undefined) sanitized.bands = bands;
 	return sanitized;

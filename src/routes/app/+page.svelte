@@ -47,6 +47,7 @@
 		computeFullAvatarBandRanges,
 		computeFullAvatarLayout,
 		FULL_AVATAR_MIN_CARD_WIDTH,
+		liveAvatarReferenceKey,
 		publishAvatarStageBandRequest,
 		sanitizeAvatarStageReference,
 		type AvatarStageReference
@@ -180,6 +181,7 @@
 	let stackHeight = $state(0);
 	let stackElement = $state<HTMLDivElement | null>(null);
 	let latestAvatarReference: AvatarStageReference | null = null;
+	let frozenLiveReferenceKey = '';
 	let faceRelocationActive = $state(false);
 	let suppressedEntries = $state<boolean[]>([]);
 	let cardMinWidths = $state({
@@ -333,32 +335,67 @@
 		}
 	}
 
-	// The Scene publishes posed geometry inside the render stage, before paint.
-	// Apply the card layout imperatively so live pose tracking updates the same
-	// frame without churning Svelte state every animation frame.
+	// The Scene publishes one stable pose envelope per model/viewport/mode.
+	// Freeze live card placement: ignore animation-driven reference updates with
+	// the same viewport/model/band identity. Summary fixtures (no bands) remain
+	// immediate for deterministic geometry tests.
 	$effect(() => {
 		if (!browser) return;
 		const onReference = (event: Event) => {
-			latestAvatarReference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
+			const reference = sanitizeAvatarStageReference((event as CustomEvent<unknown>).detail);
+			if (!reference) return;
+			const liveKey = liveAvatarReferenceKey(reference);
+			if (liveKey !== null && liveKey === frozenLiveReferenceKey) return;
+			latestAvatarReference = reference;
+			frozenLiveReferenceKey = liveKey ?? '';
 			applyLayout(latestAvatarReference);
 		};
 		window.addEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
 		return () => window.removeEventListener(AVATAR_STAGE_REFERENCE_EVENT, onReference);
 	});
 
-	// Re-apply the latest measured geometry whenever discrete layout inputs
-	// change (messages, stack height, resize, model switch, stack mount).
+	const avatarEntrySignature = $derived(visibleAvatarEntries.map((entry) => entry.key).join('|'));
+	let lastViewportTrigger = '';
+	let lastModelTrigger = '';
+	let lastEntryTrigger = '';
+	let lastShowBubbleTrigger = false;
+	let lastLoadedVrm: unknown = null;
+
+	// Re-apply the latest measured geometry only on discrete layout triggers:
+	// resize, display mode entry/exit, avatar change or a new message entering
+	// the stack. While frozen, animation frames never reach this path.
 	$effect(() => {
 		if (!browser) return;
-		void frameWidth;
-		void frameHeight;
+		const viewportTrigger = `${frameWidth}x${frameHeight}`;
+		const modelTrigger = vrmStore.effectiveModelUrl ?? '';
+		const entryTrigger = avatarEntrySignature;
+		const loadedVrm = vrmStore.vrm;
+		if (viewportTrigger !== lastViewportTrigger) {
+			lastViewportTrigger = viewportTrigger;
+			frozenLiveReferenceKey = '';
+		}
+		if (modelTrigger !== lastModelTrigger || loadedVrm !== lastLoadedVrm) {
+			lastModelTrigger = modelTrigger;
+			lastLoadedVrm = loadedVrm;
+			latestAvatarReference = null;
+			frozenLiveReferenceKey = '';
+		}
+		if (entryTrigger !== lastEntryTrigger) {
+			lastEntryTrigger = entryTrigger;
+			frozenLiveReferenceKey = '';
+		}
+		if (showBubble !== lastShowBubbleTrigger) {
+			lastShowBubbleTrigger = showBubble;
+			latestAvatarReference = null;
+			frozenLiveReferenceKey = '';
+		}
 		void stackHeight;
 		void visibleAvatarEntries.length;
-		void vrmStore.effectiveModelUrl;
 		void stackElement;
 		void cardMinWidths.modora;
 		void cardMinWidths.user;
 		void suppressedEntries;
+		if (!showBubble) return;
 		applyLayout(latestAvatarReference);
 	});
 
@@ -383,6 +420,7 @@
 			viewportWidth: width,
 			viewportHeight: height,
 			modelKey: vrmStore.effectiveModelUrl ?? '',
+			displayMode: `${displayStore.chatDisplayMode}:${displayStore.chatWindowSplit}:${displayStore.sidebarPosition}`,
 			bands: bands.map((band) => ({ top: band.top, bottom: band.bottom }))
 		};
 	});

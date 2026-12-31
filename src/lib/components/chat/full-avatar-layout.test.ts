@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	advanceStableReferenceFreeze,
 	computeFullAvatarBandRanges,
 	computeFullAvatarLayout,
+	createStableReferenceFreeze,
 	defaultAvatarStageReference,
+	liveAvatarReferenceKey,
 	sanitizeAvatarStageReference,
+	stableReferenceKey,
 	FULL_AVATAR_BAND_BOTTOM,
 	FULL_AVATAR_BAND_TOP,
 	FULL_AVATAR_HORIZONTAL_GAP,
@@ -737,4 +741,116 @@ test('moving the avatar reference moves the card anchors instead of using a fixe
 	near(b.userLeft - a.userLeft, moved.bodyRight - base.bodyRight);
 	assert.ok(a.modoraRight !== b.modoraRight);
 	assert.ok(a.userLeft !== b.userLeft);
+});
+
+test('stable reference key changes with avatar model, viewport, mode and model generation', () => {
+	const base = stableReferenceKey({
+		viewportWidth: 1920,
+		viewportHeight: 1080,
+		modelKey: '/models/A.vrm',
+		displayMode: 'sidebar:full:right',
+		modelGeneration: 1
+	});
+	assert.notEqual(
+		base,
+		stableReferenceKey({ viewportWidth: 960, viewportHeight: 1080, modelKey: '/models/A.vrm', displayMode: 'sidebar:full:right', modelGeneration: 1 })
+	);
+	assert.notEqual(
+		base,
+		stableReferenceKey({ viewportWidth: 1920, viewportHeight: 600, modelKey: '/models/A.vrm', displayMode: 'sidebar:full:right', modelGeneration: 1 })
+	);
+	assert.notEqual(
+		base,
+		stableReferenceKey({ viewportWidth: 1920, viewportHeight: 1080, modelKey: '/models/B.vrm', displayMode: 'sidebar:full:right', modelGeneration: 1 })
+	);
+	assert.notEqual(
+		base,
+		stableReferenceKey({ viewportWidth: 1920, viewportHeight: 1080, modelKey: '/models/A.vrm', displayMode: 'sidebar:full:left', modelGeneration: 1 })
+	);
+	assert.notEqual(
+		base,
+		stableReferenceKey({ viewportWidth: 1920, viewportHeight: 1080, modelKey: '/models/A.vrm', displayMode: 'sidebar:full:right', modelGeneration: 2 })
+	);
+	assert.equal(
+		base,
+		stableReferenceKey({ viewportWidth: 1920, viewportHeight: 1080, modelKey: '/models/A.vrm', displayMode: 'sidebar:full:right', modelGeneration: 1 })
+	);
+});
+
+test('stable reference freeze samples a short settle window, then ignores animation frames until the key changes', () => {
+	const options = { settleMs: 1000, minSamples: 3 };
+	const first = advanceStableReferenceFreeze(createStableReferenceFreeze(), 'key-a', 0, options);
+	assert.equal(first.keyChanged, true);
+	assert.equal(first.phase, 'sampling');
+	assert.equal(first.state.samples, 1);
+	assert.equal(first.state.frozen, false);
+
+	const second = advanceStableReferenceFreeze(first.state, 'key-a', 400, options);
+	assert.equal(second.keyChanged, false);
+	assert.equal(second.phase, 'sampling');
+	assert.equal(second.state.samples, 2);
+
+	const third = advanceStableReferenceFreeze(second.state, 'key-a', 700, options);
+	assert.equal(third.phase, 'sampling');
+	assert.equal(third.state.samples, 3);
+	assert.equal(third.state.frozen, false);
+
+	const frozen = advanceStableReferenceFreeze(third.state, 'key-a', 1100, options);
+	assert.equal(frozen.keyChanged, false);
+	assert.equal(frozen.phase, 'freeze');
+	assert.equal(frozen.state.frozen, true);
+
+	const ignored = advanceStableReferenceFreeze(frozen.state, 'key-a', 5000, options);
+	assert.equal(ignored.keyChanged, false);
+	assert.equal(ignored.phase, 'frozen');
+	assert.equal(ignored.state, frozen.state);
+
+	const reset = advanceStableReferenceFreeze(ignored.state, 'key-b', 5200, options);
+	assert.equal(reset.keyChanged, true);
+	assert.equal(reset.phase, 'sampling');
+	assert.equal(reset.state.frozen, false);
+	assert.equal(reset.state.key, 'key-b');
+	assert.equal(reset.state.startedAt, 5200);
+	assert.equal(reset.state.samples, 1);
+});
+
+test('live reference freeze key ignores animation contour changes but changes with bands or viewport', () => {
+	const bands = computeFullAvatarBandRanges({
+		viewportWidth: 1920,
+		viewportHeight: 1080,
+		stackHeight: 108,
+		cardCount: 2
+	}).slice(0, 2).map((band) => ({ ...band, bodyLeft: 760, bodyRight: 1160 }));
+	const base = {
+		bodyLeft: 760,
+		bodyRight: 1160,
+		faceLeft: 840,
+		faceRight: 1080,
+		viewportWidth: 1920,
+		viewportHeight: 1080,
+		modelKey: '/models/A.vrm',
+		bands
+	};
+	const key = liveAvatarReferenceKey(base);
+	assert.ok(key);
+	assert.equal(
+		liveAvatarReferenceKey({ ...base, bodyLeft: 700, bodyRight: 1220, bands: bands.map((band) => ({ ...band, bodyLeft: 700, bodyRight: 1220 })) }),
+		key
+	);
+	assert.equal(liveAvatarReferenceKey({ ...base, viewportWidth: 960 }), key?.replace('1920x1080', '960x1080'));
+	assert.notEqual(
+		liveAvatarReferenceKey({ ...base, bands: bands.map((band, index) => index === 0 ? { ...band, top: band.top - 5 } : band) }),
+		key
+	);
+	assert.notEqual(
+		liveAvatarReferenceKey({ ...base, modelKey: '/models/B.vrm' }),
+		key
+	);
+	assert.notEqual(
+		liveAvatarReferenceKey({ ...base, displayMode: 'sidebar:full:left' }),
+		key
+	);
+	// Simple summary fixtures have no viewport/band identity and are not frozen.
+	assert.equal(liveAvatarReferenceKey({ bodyLeft: 0, bodyRight: 100, faceLeft: 10, faceRight: 90 }), null);
+	assert.equal(liveAvatarReferenceKey({ bodyLeft: 0, bodyRight: 100, faceLeft: 10, faceRight: 90, viewportWidth: 1920, viewportHeight: 1080 }), null);
 });

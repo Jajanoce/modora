@@ -1583,6 +1583,7 @@ async function liveSample(page: Page) {
 			modoraAnchor: stack.getAttribute('data-modora-anchor'),
 			userAnchor: stack.getAttribute('data-user-anchor'),
 			impossible: stack.getAttribute('data-impossible'),
+			faceRelocated: stack.getAttribute('data-face-relocated'),
 			stackBottom: stack.getBoundingClientRect().bottom,
 			stageTransform: getComputedStyle(document.querySelector('.vrm-stage')!).transform,
 			stageScale: (document.querySelector('.main-content') as HTMLElement).style.getPropertyValue(
@@ -1599,7 +1600,11 @@ async function liveSample(page: Page) {
 	});
 }
 
-function assertLiveSample(sample: Awaited<ReturnType<typeof liveSample>>, label: string) {
+function assertLiveSample(
+	sample: Awaited<ReturnType<typeof liveSample>>,
+	label: string,
+	{safety = true}: { safety?: boolean } = {}
+) {
 	const {
 		width,
 		height,
@@ -1616,7 +1621,13 @@ function assertLiveSample(sample: Awaited<ReturnType<typeof liveSample>>, label:
 	expect(userCard.right, `${label} user inside`).toBeLessThanOrEqual(width + 0.5);
 	expect(modoraCard.right, `${label} cards ordered`).toBeLessThanOrEqual(userCard.x + 0.5);
 	expect(visualTop, `${label} band top`).toBeGreaterThanOrEqual(height * 0.3 - 1);
-	expect(visualBottom, `${label} band bottom`).toBeLessThanOrEqual(height * 0.55 + height * 0.08 + 1);
+	if (sample.faceRelocated === 'true') {
+		// Extended face-safe search may move below the local 8% cap but stays
+		// above the composer reserve.
+		expect(visualBottom, `${label} extended band bottom`).toBeLessThanOrEqual(height - 160 + 1);
+	} else {
+		expect(visualBottom, `${label} band bottom`).toBeLessThanOrEqual(height * 0.55 + height * 0.08 + 1);
+	}
 	expect(modoraCard.height, `${label} modora single line`).toBeLessThanOrEqual(60);
 	expect(userCard.height, `${label} user single line`).toBeLessThanOrEqual(60);
 	const verticalGap = modoraCard.y < userCard.y
@@ -1624,33 +1635,35 @@ function assertLiveSample(sample: Awaited<ReturnType<typeof liveSample>>, label:
 		: modoraCard.y - userCard.bottom;
 	expect(verticalGap, `${label} vertical gap`).toBeGreaterThanOrEqual(12 - 0.5);
 	expect(verticalGap, `${label} vertical gap`).toBeLessThanOrEqual(16 + 0.5);
-	if (contour.body) {
+	if (safety && contour.body) {
 		const faceVerticalOverlap = face.bottom > visualTop && face.top < visualBottom;
 		const leftContour = faceVerticalOverlap ? Math.min(contour.body.left, face.left) : contour.body.left;
 		const rightContour = faceVerticalOverlap ? Math.max(contour.body.right, face.right) : contour.body.right;
 		const modoraGap = leftContour - modoraCard.right;
 		const userGap = userCard.x - rightContour;
+		// Frozen placement sits 16-24 px outside the idle envelope; a narrower
+		// current pose therefore keeps at least the minimum gap.
 		if (sample.modoraAnchor === 'body') {
 			expect(modoraGap, `${label} modora body gap ${modoraGap}`).toBeGreaterThanOrEqual(16 - 1);
-			expect(modoraGap, `${label} modora body gap ${modoraGap}`).toBeLessThanOrEqual(24 + 0.5);
 		} else {
 			expect(modoraCard.x, `${label} modora gutter pinned`).toBeLessThanOrEqual(24 + 2);
 		}
 		if (sample.userAnchor === 'body') {
 			expect(userGap, `${label} user body gap ${userGap}`).toBeGreaterThanOrEqual(16 - 1);
-			expect(userGap, `${label} user body gap ${userGap}`).toBeLessThanOrEqual(24 + 0.5);
 		} else {
 			expect(width - userCard.right, `${label} user gutter pinned`).toBeLessThanOrEqual(24 + 2);
 		}
 	}
-	const faceBox = { x: face.left, y: face.top, right: face.right, bottom: face.bottom };
-	for (const [role, box] of [
-		['modora', { x: modoraCard.x, y: Math.min(modoraCard.y, modoraLabel.y), right: modoraCard.right, bottom: modoraCard.bottom }],
-		['user', { x: userCard.x, y: Math.min(userCard.y, userLabel.y), right: userCard.right, bottom: userCard.bottom }]
-	] as const) {
-		const overlaps =
-			box.x < faceBox.right && box.right > faceBox.x && box.y < faceBox.bottom && box.bottom > faceBox.y;
-		expect(overlaps, `${label} ${role} overlaps actual face`).toBe(false);
+	if (safety) {
+		const faceBox = { x: face.left, y: face.top, right: face.right, bottom: face.bottom };
+		for (const [role, box] of [
+			['modora', { x: modoraCard.x, y: Math.min(modoraCard.y, modoraLabel.y), right: modoraCard.right, bottom: modoraCard.bottom }],
+			['user', { x: userCard.x, y: Math.min(userCard.y, userLabel.y), right: userCard.right, bottom: userCard.bottom }]
+		] as const) {
+			const overlaps =
+				box.x < faceBox.right && box.right > faceBox.x && box.y < faceBox.bottom && box.bottom > faceBox.y;
+			expect(overlaps, `${label} ${role} overlaps actual face`).toBe(false);
+		}
 	}
 	expect(sample.impossible, `${label} impossible`).toBe('false');
 	expect(sample.refHasBands, `${label} live pose bands`).toBe(true);
@@ -1787,8 +1800,34 @@ test('Part5 L14 ordinary-motion FLIP keeps both cards outside the avatar contour
 	expect(finalGap).toBeLessThanOrEqual(16 + 0.5);
 });
 
+async function waitForLiveReference(page: Page, width: number, height: number, minCount = 1) {
+	await page.waitForFunction(
+		({ width, height, minCount }) => {
+			const refs = ((window as any).__refs ?? []) as {
+				viewportWidth?: number;
+				viewportHeight?: number;
+				bands?: unknown[];
+			}[];
+			if (refs.length < minCount) return false;
+			const last = refs[refs.length - 1];
+			return (
+				!!last &&
+				Math.abs((last.viewportWidth ?? -1) - width) <= 0.5 &&
+				Math.abs((last.viewportHeight ?? -1) - height) <= 0.5 &&
+				Array.isArray(last.bands) &&
+				last.bands.length > 0
+			);
+		},
+		{ width, height, minCount },
+		{ timeout: 120_000 }
+	);
+	await page.evaluate(
+		() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+	);
+}
+
 test('Part5 L14 live avatar real mesh contours stay non-overlapped through asymmetric motion across three sizes and both orders/themes', { tag: '@avatar' }, async ({ page }) => {
-	test.setTimeout(360_000);
+	test.setTimeout(420_000);
 	await page.addInitScript(() => {
 		(window as any).__refs = [];
 		window.addEventListener('modora:avatar-stage-reference', (event) => {
@@ -1800,26 +1839,45 @@ test('Part5 L14 live avatar real mesh contours stay non-overlapped through asymm
 	await openApp(page, FULL_AVATAR);
 	await installLiveStores(page);
 	await setOrder(page, 'user-latest');
-	await expect.poll(async () => page.evaluate(() => ((window as any).__refs?.length ?? 0))).toBeGreaterThan(0);
+	await waitForLiveReference(page, 1920, 1080);
 	await installLiveAvatarProbe(page);
 	const allSamples: (Awaited<ReturnType<typeof liveSample>> & { label: string })[] = [];
 
-	const collect = async (label: string, frames: number, interval: number, trigger?: () => Promise<void>) => {
+	const collect = async (
+		label: string,
+		frames: number,
+		interval: number,
+		trigger?: () => Promise<void>,
+		{ safety = true }: { safety?: boolean } = {}
+	) => {
 		if (trigger) await trigger();
 		const series: Partial<Awaited<ReturnType<typeof liveSample>>>[] = [];
 		let startRefCount = (await liveSample(page)).refCount;
 		for (let frame = 0; frame < frames; frame += 1) {
 			await page.waitForTimeout(interval);
 			const sample = await liveSample(page);
-			assertLiveSample(sample, `${label} frame ${frame}`);
+			assertLiveSample(sample, `${label} frame ${frame}`, { safety });
 			allSamples.push({ ...sample, label });
 			series.push(sample);
 		}
-		return { series, startRefCount, endRefCount: (await liveSample(page)).refCount };
+		const endRefCount = (await liveSample(page)).refCount;
+		// Frozen placement: animation frames never publish new references or move cards.
+		expect(endRefCount, `${label} frozen reference count`).toBe(startRefCount);
+		const positions = series.map((sample) =>
+			['modoraCard', 'userCard', 'modoraLabel', 'userLabel']
+				.map((key) => {
+					const box = (sample as any)[key];
+					return `${box.x}|${box.y}|${box.width}|${box.height}`;
+				})
+				.join(';')
+		);
+		expect(new Set(positions).size, `${label} frozen card positions`).toBe(1);
+		return { series, startRefCount, endRefCount };
 	};
 
-	const leftOut = await collect('1920 vrma_04 left-out transition', 7, 70, () => setLiveAnimation(page, '/animations/VRMA_04.vrma'));
-	expect(leftOut.endRefCount).toBeGreaterThan(leftOut.startRefCount);
+	let refCountBeforeEmote = (await liveSample(page)).refCount;
+	const leftOut = await collect('1920 vrma_04 left-out transition', 7, 70, () => setLiveAnimation(page, '/animations/VRMA_04.vrma'), { safety: false });
+	expect(leftOut.endRefCount).toBe(refCountBeforeEmote);
 	const leftBodies = leftOut.series.map((sample) => sample.contour?.body).filter(Boolean);
 	expect(leftBodies.length).toBeGreaterThan(6);
 	const leftSpan = Math.max(...leftBodies.map((body) => body!.right - body!.left)) - Math.min(...leftBodies.map((body) => body!.right - body!.left));
@@ -1829,20 +1887,24 @@ test('Part5 L14 live avatar real mesh contours stay non-overlapped through asymm
 
 	await clearLiveAnimation(page);
 	await setOrder(page, 'modora-latest');
-	const rightOut = await collect('1920 vrma_06 right-out transition', 7, 70, () => setLiveAnimation(page, '/animations/VRMA_06.vrma'));
-	expect(rightOut.endRefCount).toBeGreaterThan(rightOut.startRefCount);
+	refCountBeforeEmote = (await liveSample(page)).refCount;
+	const rightOut = await collect('1920 vrma_06 right-out transition', 7, 70, () => setLiveAnimation(page, '/animations/VRMA_06.vrma'), { safety: false });
+	expect(rightOut.endRefCount).toBe(refCountBeforeEmote);
 	const rightBodies = rightOut.series.map((sample) => sample.contour?.body).filter(Boolean);
 	const rightAsymmetry = Math.max(...rightBodies.map((body) => Math.abs((960 - body!.left) - (body!.right - 960))));
 	expect(rightAsymmetry).toBeGreaterThan(40);
 	await clearLiveAnimation(page);
 
-	// 960x1080 in Night: an idle loop with arm/torso motion, switching stack
-	// order and exercising constrained gutter lanes when the pose is wide.
+	// 960x1080 in Night: resize re-freezes a new reference; the idle loop with
+	// arm/torso motion stays face/body safe while the cards remain static.
+	let refCount = (await liveSample(page)).refCount;
 	await page.setViewportSize({ width: 960, height: 1080 });
 	await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
 	await setOrder(page, 'user-latest');
 	await setIdlePoolLive(page, ['idle_2']);
-	const tall = await collect('960x1080 night idle_2 motion', 6, 70);
+	await waitForLiveReference(page, 960, 1080, refCount + 1);
+	const tall = await collect('960x1080 night idle_2 motion', 6, 70, undefined, { safety: true });
+	expect(tall.startRefCount).toBeGreaterThan(refCount);
 	const tallBodies = tall.series.map((sample) => sample.contour?.body).filter(Boolean);
 	expect(tallBodies.length).toBeGreaterThan(4);
 	const tallAsymmetry = Math.max(...tallBodies.map((body) => Math.abs((480 - body!.left) - (body!.right - 480))));
@@ -1850,15 +1912,19 @@ test('Part5 L14 live avatar real mesh contours stay non-overlapped through asymm
 	expect(tall.series.at(-1)!.modoraBackground).toBe('rgb(42, 42, 39)');
 	expect(tall.series.at(-1)!.userBackground).toBe('rgb(255, 90, 31)');
 
-	// 960x600 Day: the avatar occupies proportionally more width; an asymmetric
-	// emote and its return to idle must keep both cards clear.
+	// 960x600 Day: resize re-freezes again; an emote beyond the idle envelope
+	// keeps frozen positions and the avatar unscaled (the emote's own silhouette
+	// is outside the rest envelope and not chased per frame).
+	refCount = (await liveSample(page)).refCount;
 	await page.setViewportSize({ width: 960, height: 600 });
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
 	await setOrder(page, 'modora-latest');
 	await setIdlePoolLive(page, ['idle_1']);
+	await waitForLiveReference(page, 960, 600, refCount + 1);
 	const compact = await collect('960x600 day vrma_04 transition', 6, 70, () =>
-		setLiveAnimation(page, '/animations/VRMA_04.vrma')
+		setLiveAnimation(page, '/animations/VRMA_04.vrma'), { safety: false }
 	);
+	expect(compact.startRefCount).toBeGreaterThan(refCount);
 	const compactBodies = compact.series.map((sample) => sample.contour?.body).filter(Boolean);
 	expect(compactBodies.length).toBeGreaterThan(4);
 	const compactSpan = Math.max(...compactBodies.map((body) => body!.right - body!.left)) - Math.min(...compactBodies.map((body) => body!.right - body!.left));

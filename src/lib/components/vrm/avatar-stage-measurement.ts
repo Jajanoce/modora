@@ -782,3 +782,287 @@ export function projectPoseBandContours(
 		faceBottom: faceBottom + marginPx
 	};
 }
+
+export const POSE_STRIP_HEIGHT_PX = 4;
+
+export interface PoseStripEnvelope {
+	top: number;
+	stripHeight: number;
+	stripCount: number;
+	bodyLeft: Float64Array;
+	bodyRight: Float64Array;
+	faceLeft: number;
+	faceRight: number;
+	faceTop: number;
+	faceBottom: number;
+}
+
+/** Neutral screen-space strip envelope for accumulating idle pose samples. */
+export function createPoseStripAccumulator(
+	viewport: StageViewport,
+	stripHeight = POSE_STRIP_HEIGHT_PX
+): PoseStripEnvelope {
+	const height = Math.max(1, stripHeight);
+	const stripCount = Math.max(1, Math.ceil(Math.max(1, viewport.height) / height));
+	const bodyLeft = new Float64Array(stripCount);
+	const bodyRight = new Float64Array(stripCount);
+	bodyLeft.fill(Infinity);
+	bodyRight.fill(-Infinity);
+	return {
+		top: viewport.top,
+		stripHeight: height,
+		stripCount,
+		bodyLeft,
+		bodyRight,
+		faceLeft: Infinity,
+		faceRight: -Infinity,
+		faceTop: Infinity,
+		faceBottom: -Infinity
+	};
+}
+
+/**
+ * Project one posed frame into vertical strips. Accumulating these per frame
+ * keeps the union envelope cheap to merge and lets any later card band query
+ * the frozen outer contour without projecting the mesh again.
+ */
+export function projectPoseStripEnvelope(
+	envelope: AvatarPoseEnvelope,
+	camera: PerspectiveCamera,
+	viewport: StageViewport,
+	stripHeight = POSE_STRIP_HEIGHT_PX
+): PoseStripEnvelope | null {
+	camera.updateMatrixWorld();
+	const corner = new Vector3();
+	const world = new Vector3();
+	const projection = camera.projectionMatrix.elements;
+	const nearZ = -camera.near;
+	const projectView = (x: number, y: number, z: number) => {
+		if (z > nearZ) return null;
+		const clipX = projection[0] * x + projection[4] * y + projection[8] * z + projection[12];
+		const clipY = projection[1] * x + projection[5] * y + projection[9] * z + projection[13];
+		const clipW = projection[3] * x + projection[7] * y + projection[11] * z + projection[15];
+		if (!Number.isFinite(clipW) || Math.abs(clipW) < 1e-12) return null;
+		const ndcX = clipX / clipW;
+		const ndcY = clipY / clipW;
+		if (!Number.isFinite(ndcX) || !Number.isFinite(ndcY)) return null;
+		return {
+			x: viewport.left + ((ndcX + 1) / 2) * viewport.width,
+			y: viewport.top + ((1 - ndcY) / 2) * viewport.height
+		};
+	};
+	type ViewPoint = { x: number; y: number; z: number; screen: { x: number; y: number } | null };
+	const viewCache = new Map<SkinnedInfluence[], ViewPoint>();
+	const getView = (influences: SkinnedInfluence[]): ViewPoint => {
+		const cached = viewCache.get(influences);
+		if (cached) return cached;
+		world.set(0, 0, 0);
+		for (const influence of influences) {
+			corner.set(influence.x, influence.y, influence.z).applyMatrix4(influence.bone.matrixWorld);
+			world.addScaledVector(corner, influence.weight);
+		}
+		corner.copy(world).applyMatrix4(camera.matrixWorldInverse);
+		const view: ViewPoint = {
+			x: corner.x,
+			y: corner.y,
+			z: corner.z,
+			screen: projectView(corner.x, corner.y, corner.z)
+		};
+		viewCache.set(influences, view);
+		return view;
+	};
+	let faceLeft = Infinity;
+	let faceRight = -Infinity;
+	let faceTop = Infinity;
+	let faceBottom = -Infinity;
+	let bodyMinX = Infinity;
+	let bodyMaxX = -Infinity;
+	for (const entry of envelope.slices) {
+		for (const point of entry.points) {
+			const projected = getView(point).screen;
+			if (!projected) continue;
+			if (projected.x < faceLeft) faceLeft = projected.x;
+			if (projected.x > faceRight) faceRight = projected.x;
+			if (projected.y < faceTop) faceTop = projected.y;
+			if (projected.y > faceBottom) faceBottom = projected.y;
+		}
+	}
+	for (const point of envelope.bodyPoints) {
+		const projected = getView(point).screen;
+		if (!projected) continue;
+		if (projected.x < bodyMinX) bodyMinX = projected.x;
+		if (projected.x > bodyMaxX) bodyMaxX = projected.x;
+	}
+	for (const entry of envelope.staticFace) {
+		for (let index = 0; index < entry.points.length; index += 3) {
+			corner
+				.set(entry.points[index], entry.points[index + 1], entry.points[index + 2])
+				.applyMatrix4(entry.object.matrixWorld)
+				.applyMatrix4(camera.matrixWorldInverse);
+			const projected = projectView(corner.x, corner.y, corner.z);
+			if (!projected) continue;
+			if (projected.x < faceLeft) faceLeft = projected.x;
+			if (projected.x > faceRight) faceRight = projected.x;
+			if (projected.y < faceTop) faceTop = projected.y;
+			if (projected.y > faceBottom) faceBottom = projected.y;
+		}
+	}
+	if (!Number.isFinite(faceLeft) || !Number.isFinite(faceRight) || faceLeft >= faceRight) {
+		if (!Number.isFinite(bodyMinX) || !Number.isFinite(bodyMaxX) || bodyMinX >= bodyMaxX) {
+			return null;
+		}
+		const center = (bodyMinX + bodyMaxX) / 2;
+		const half = (bodyMaxX - bodyMinX) * 0.31;
+		faceLeft = center - half;
+		faceRight = center + half;
+	}
+	if (!Number.isFinite(faceTop) || !Number.isFinite(faceBottom) || faceTop >= faceBottom) {
+		faceTop = viewport.top;
+		faceBottom = viewport.top + viewport.height;
+	}
+	const result = createPoseStripAccumulator(viewport, stripHeight);
+	const stripTopBase = result.top;
+	const h = result.stripHeight;
+	const count = result.stripCount;
+	const projectedSegment = (a: ViewPoint, b: ViewPoint) => {
+		const aIn = a.z <= nearZ;
+		const bIn = b.z <= nearZ;
+		if (!aIn && !bIn) return null;
+		if (aIn && bIn) {
+			if (!a.screen || !b.screen) return null;
+			return { a: a.screen, b: b.screen };
+		}
+		const t = (nearZ - a.z) / (b.z - a.z);
+		const clipped = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: nearZ };
+		const clippedScreen = projectView(clipped.x, clipped.y, clipped.z);
+		if (!clippedScreen) return null;
+		if (aIn) {
+			if (!a.screen) return null;
+			return { a: a.screen, b: clippedScreen };
+		}
+		if (!b.screen) return null;
+		return { a: clippedScreen, b: b.screen };
+	};
+	const includeX = (strip: number, x: number) => {
+		if (x < result.bodyLeft[strip]) result.bodyLeft[strip] = x;
+		if (x > result.bodyRight[strip]) result.bodyRight[strip] = x;
+	};
+	for (const [aIndex, bIndex] of envelope.bodyEdges) {
+		const segment = projectedSegment(
+			getView(envelope.bodyPoints[aIndex]),
+			getView(envelope.bodyPoints[bIndex])
+		);
+		if (!segment) continue;
+		const { a, b } = segment;
+		const minY = Math.min(a.y, b.y);
+		const maxY = Math.max(a.y, b.y);
+		if (maxY < stripTopBase || minY > stripTopBase + count * h) continue;
+		if (Math.abs(a.y - b.y) < 1e-9) {
+			if (a.y < stripTopBase || a.y > stripTopBase + count * h) continue;
+			const strip = Math.min(count - 1, Math.max(0, Math.floor((a.y - stripTopBase) / h)));
+			includeX(strip, a.x);
+			includeX(strip, b.x);
+			continue;
+		}
+		const start = Math.max(0, Math.floor((minY - stripTopBase) / h));
+		const end = Math.min(count - 1, Math.floor((maxY - stripTopBase) / h));
+		for (let strip = start; strip <= end; strip += 1) {
+			const stripTop = stripTopBase + strip * h;
+			const stripBottom = stripTop + h;
+			const tTop = (stripTop - a.y) / (b.y - a.y);
+			const tBottom = (stripBottom - a.y) / (b.y - a.y);
+			const t0 = Math.max(0, Math.min(tTop, tBottom));
+			const t1 = Math.min(1, Math.max(tTop, tBottom));
+			if (t0 > t1 + 1e-9) continue;
+			const x0 = a.x + (b.x - a.x) * t0;
+			const x1 = a.x + (b.x - a.x) * t1;
+			includeX(strip, Math.min(x0, x1));
+			includeX(strip, Math.max(x0, x1));
+		}
+	}
+	result.faceLeft = faceLeft;
+	result.faceRight = faceRight;
+	result.faceTop = faceTop;
+	result.faceBottom = faceBottom;
+	return result;
+}
+
+/** Union one projected frame into an accumulator of the same strip geometry. */
+export function mergePoseStripEnvelope(target: PoseStripEnvelope, sample: PoseStripEnvelope): boolean {
+	if (
+		target.stripCount !== sample.stripCount ||
+		target.bodyLeft.length !== sample.bodyLeft.length ||
+		target.bodyRight.length !== sample.bodyRight.length
+	) {
+		return false;
+	}
+	if (
+		Math.abs(target.top - sample.top) > 1e-9 ||
+		Math.abs(target.stripHeight - sample.stripHeight) > 1e-9
+	) {
+		return false;
+	}
+	for (let strip = 0; strip < target.stripCount; strip += 1) {
+		if (sample.bodyLeft[strip] < target.bodyLeft[strip]) target.bodyLeft[strip] = sample.bodyLeft[strip];
+		if (sample.bodyRight[strip] > target.bodyRight[strip]) target.bodyRight[strip] = sample.bodyRight[strip];
+	}
+	if (sample.faceLeft < target.faceLeft) target.faceLeft = sample.faceLeft;
+	if (sample.faceRight > target.faceRight) target.faceRight = sample.faceRight;
+	if (sample.faceTop < target.faceTop) target.faceTop = sample.faceTop;
+	if (sample.faceBottom > target.faceBottom) target.faceBottom = sample.faceBottom;
+	return true;
+}
+
+/** Query per-band outer contours from a (possibly accumulated/frozen) strip envelope. */
+export function poseContoursFromStripEnvelope(
+	envelope: PoseStripEnvelope,
+	bands: readonly PoseBandRange[],
+	marginPx = 0,
+	faceMarginPx = marginPx
+): ProjectedPoseContours | null {
+	if (
+		!Number.isFinite(envelope.faceLeft) ||
+		!Number.isFinite(envelope.faceRight) ||
+		!Number.isFinite(envelope.faceTop) ||
+		!Number.isFinite(envelope.faceBottom) ||
+		envelope.faceLeft >= envelope.faceRight ||
+		envelope.faceTop >= envelope.faceBottom
+	) {
+		return null;
+	}
+	const projectedBands = bands.map((band) => {
+		let left = Infinity;
+		let right = -Infinity;
+		const start = Math.max(
+			0,
+			Math.floor((band.top - envelope.top) / envelope.stripHeight)
+		);
+		const end = Math.min(
+			envelope.stripCount - 1,
+			Math.floor((band.bottom - envelope.top) / envelope.stripHeight)
+		);
+		for (let strip = start; strip <= end; strip += 1) {
+			const stripLeft = envelope.bodyLeft[strip];
+			const stripRight = envelope.bodyRight[strip];
+			if (Number.isFinite(stripLeft) && stripLeft < left) left = stripLeft;
+			if (Number.isFinite(stripRight) && stripRight > right) right = stripRight;
+		}
+		if (!Number.isFinite(left) || !Number.isFinite(right) || left >= right) {
+			left = envelope.faceLeft;
+			right = envelope.faceRight;
+		}
+		return {
+			top: band.top,
+			bottom: band.bottom,
+			bodyLeft: left - marginPx,
+			bodyRight: right + marginPx
+		};
+	});
+	return {
+		bands: projectedBands,
+		faceLeft: envelope.faceLeft - faceMarginPx,
+		faceRight: envelope.faceRight + faceMarginPx,
+		faceTop: envelope.faceTop - faceMarginPx,
+		faceBottom: envelope.faceBottom + faceMarginPx
+	};
+}
