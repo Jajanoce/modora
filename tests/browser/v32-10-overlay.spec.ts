@@ -87,8 +87,9 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 		if (name === 'immersive') {
 			await expect(latest).toHaveCount(0);
 		} else {
-			// T6b: full avatar shows only the last stored message, Modora on the left.
+			// T6b/L2: full avatar shows the last two stored messages, Modora on the left.
 			await expect(latest).toHaveCount(1); await expect(latest.locator('.message')).toHaveText('Older reply');
+			await expect(page.locator('.full-avatar-user-message')).toContainText('Older history');
 			const olderBox = (await latest.boundingBox())!; expect(Math.abs(olderBox.x - Math.min(320, 1280 * 0.16))).toBeLessThanOrEqual(1);
 		}
 		const reply = `Fresh ${name} reply`; await page.route('**/api/chat', (route) => route.fulfill({ contentType: 'text/plain', body: `0:${JSON.stringify(reply)}\n` }));
@@ -105,7 +106,7 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 		} else {
 			await expect(latest).toBeVisible({ timeout: 30_000 }); await expect(latest.locator('.message')).toHaveText(reply, { timeout: 30_000 });
 			const box = (await latest.boundingBox())!; expect(Math.abs(box.x - Math.min(320, 1280 * 0.16))).toBeLessThanOrEqual(1); expect(box.x + box.width / 2).toBeLessThan(640); expect(Math.abs(box.y + box.height - (800 - 160))).toBeLessThanOrEqual(1);
-			const geo = await styles(page, { container: ['.speech-bubble-container', ['position', 'bottom', 'z-index', 'max-width']], bubble: ['.speech-bubble', ['padding', 'border-top', 'border-top-left-radius', 'box-shadow', 'font-size', 'line-height', 'text-align', 'cursor']], label: ['.speech-bubble-container > span:first-child', ['position', 'top', 'left', 'font-family', 'font-size', 'letter-spacing', 'text-transform']] });
+			const geo = await styles(page, { container: ['.full-avatar-stack', ['position', 'bottom', 'z-index']], bubble: ['.speech-bubble', ['padding', 'border-top', 'border-top-left-radius', 'box-shadow', 'font-size', 'line-height', 'text-align', 'cursor']], label: ['.speech-bubble-container > span:first-child', ['position', 'top', 'left', 'font-family', 'font-size', 'letter-spacing', 'text-transform']] });
 			expect(geo.container).toMatchObject({ position: 'absolute', bottom: '160px', 'z-index': '10' });
 			const cap = await latest.evaluate((el) => { const probe = el.cloneNode(true) as HTMLElement; probe.querySelector('.message')!.textContent = 'Long '.repeat(200); probe.style.visibility = 'hidden'; el.parentElement!.append(probe); const width = probe.getBoundingClientRect().width; probe.remove(); return width; });
 			expect(Math.abs(cap - Math.min(440, 1280 - 2 * box.x))).toBeLessThanOrEqual(1);

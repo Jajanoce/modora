@@ -41,7 +41,9 @@
 		(photomodeStore.active || !defaultStageBackdrop) && effectiveBackdrop ? effectiveBackdrop : null
 	);
 	import SpeechBubble from '$lib/components/chat/SpeechBubble.svelte';
-	import { fullAvatarView } from '$lib/components/chat/last-message';
+	import { fullAvatarView, type FullAvatarEntry } from '$lib/components/chat/last-message';
+	import { flip } from 'svelte/animate';
+	import { expoOut } from 'svelte/easing';
 	import { renderMarkdown } from '$lib/components/chat/render-markdown';
 	import ZChatLabel from '$lib/components/visual-identity/ZChatLabel.svelte';
 	import { shouldSuppress } from '$lib/stores/mod-host-logic';
@@ -134,29 +136,36 @@
 	const showBubble = $derived(
 		displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full'
 	);
-	// T6b/S4a(2)+L25: full avatar shows only one message box at a time, selected
-	// read-only from the stored history: user right, then Modora left with typing
-	// dots, clean incremental streaming text and the settled reply.
+	// T6b/S4a(2)+L25 + Part 5 T2/L2: full avatar shows at most the last two
+	// eligible messages, oldest above newest, selected read-only from stored
+	// history: Modora left with typing dots, clean incremental streaming text or
+	// the settled reply, user right.
 	const turnInFlight = $derived(isTyping || chatStore.isLoading);
-	const avatarView = $derived(
+	const avatarEntries = $derived(
 		fullAvatarView(chatStore.messages, { turnInFlight, isTyping, typingDotsVisible })
 	);
-	const isModoraView = $derived(
-		avatarView.kind === 'typing' || avatarView.kind === 'streaming' || avatarView.kind === 'reply'
+	const hasModoraContent = $derived(
+		avatarEntries.some(
+			(entry) =>
+				entry.kind === 'typing' ||
+				((entry.kind === 'streaming' || entry.kind === 'reply') && entry.content.trim().length > 0)
+		)
 	);
-	const modoraMessage = $derived(
-		avatarView.kind === 'streaming' || avatarView.kind === 'reply' ? avatarView.content : ''
-	);
-	const modoraTyping = $derived(avatarView.kind === 'typing');
-	const modoraStreaming = $derived(avatarView.kind === 'streaming');
-	const showModoraBox = $derived(
-		showBubble && isModoraView && !(avatarView.id !== null && avatarView.id === dismissedBubbleId)
-	);
-	const userMessage = $derived(avatarView.kind === 'user' ? avatarView : null);
 	// A bubble with real content: non-empty text or a visible typing indicator, the
 	// same condition that renders it natively. The projection can only hide one.
-	const hasRealContent = $derived(Boolean(latestResponse || modoraMessage || modoraTyping));
+	const hasRealContent = $derived(Boolean(latestResponse || hasModoraContent));
 	const suppressBubble = $derived(shouldSuppress(modHostStore.projection, hasRealContent));
+	// Suppression and dismissal only filter Modora entries; the selection never
+	// backfills an older archived message into the stack.
+	const visibleAvatarEntries = $derived(
+		showBubble
+			? avatarEntries.filter(
+					(entry) =>
+						entry.kind === 'user' ||
+						!(suppressBubble || (entry.id !== null && entry.id === dismissedBubbleId))
+				)
+			: []
+	);
 	const windowMode = $derived(displayStore.chatDisplayMode === 'sidebar');
 	import { m } from '$lib/paraglide/messages';
 
@@ -285,9 +294,16 @@
 	}
 
 	// Handle speech bubble hide
-	function handleBubbleHide() {
+	function handleBubbleHide(entry: FullAvatarEntry) {
 		latestResponse = '';
-		dismissedBubbleId = isModoraView ? avatarView.id : null;
+		dismissedBubbleId = entry.id;
+	}
+
+	function riseDuration() {
+		return typeof window !== 'undefined' &&
+			window.matchMedia('(prefers-reduced-motion: reduce)').matches
+			? 0
+			: 240;
 	}
 
 	// Clear lives in the docked top-right toolbar (S19), never in the panel.
@@ -397,26 +413,42 @@
 
 		<!-- T6a/S4a: shown in full avatar only, never in Immersive; kept gated by
 		     the Mod Host projection.
-		     T6b/S4a(2)+L25: one message box: the user on the right until Modora
-		     starts responding, then Modora on the left (typing dots, clean
-		     streaming partial, settled reply). -->
-		<!-- Speech Bubble (shows latest response, click to dismiss) -->
-			{#if showModoraBox}
-			<SpeechBubble
-				message={modoraMessage}
-				suppressed={suppressBubble}
-				isTyping={modoraTyping}
-				streaming={modoraStreaming}
-				phase={thinkingPhase}
-				onHide={handleBubbleHide}
-			/>
-		{/if}
-		{#if showBubble && userMessage}
-			<div class="full-avatar-user-message">
-				<ZChatLabel kind="user" />
-				<div class="bubble z-chat-bubble z-chat-bubble--user">
-					<p>{@html renderMarkdown(userMessage.content)}</p>
-				</div>
+		     T6b/S4a(2)+L25 + Part 5 T2/L2: at most the last two eligible messages
+		     stacked oldest above newest; Modora left (typing dots, clean streaming
+		     partial, settled reply), user right. -->
+		{#if showBubble && visibleAvatarEntries.length > 0}
+			<div class="full-avatar-stack" data-full-avatar-stack>
+				{#each visibleAvatarEntries as entry, index (entry.key)}
+					<div
+						class="full-avatar-entry"
+						class:full-avatar-entry--user={entry.kind === 'user'}
+						class:full-avatar-entry--modora={entry.kind !== 'user'}
+						data-entry-key={entry.key}
+						data-entry-kind={entry.kind}
+						animate:flip={{
+							duration: index === visibleAvatarEntries.length - 1 ? 0 : riseDuration(),
+							easing: expoOut
+						}}
+					>
+						{#if entry.kind === 'user'}
+							<div class="full-avatar-user-message">
+								<ZChatLabel kind="user" />
+								<div class="bubble z-chat-bubble z-chat-bubble--user">
+									<p>{@html renderMarkdown(entry.content)}</p>
+								</div>
+							</div>
+						{:else}
+							<SpeechBubble
+								stacked
+								message={entry.kind === 'streaming' || entry.kind === 'reply' ? entry.content : ''}
+								isTyping={entry.kind === 'typing'}
+								streaming={entry.kind === 'streaming'}
+								phase={thinkingPhase}
+								onHide={() => handleBubbleHide(entry)}
+							/>
+						{/if}
+					</div>
+				{/each}
 			</div>
 		{/if}
 
@@ -602,10 +634,31 @@
 		mask-image: radial-gradient(ellipse at 50% 55%, #000 30%, rgba(0, 0, 0, 0.3) 100%);
 	}
 
-	/* D1/T6b + Part 5 T1/S1: the full-avatar single message box: Modora's latest
-	   reply sits left of center, the user's last message right of center, both
-	   pulled inward toward the avatar and above the composer. */
-	.app-container :global(.speech-bubble-container:not(.docked)) { position: absolute; top: auto !important; left: var(--full-avatar-bubble-inset) !important; right: auto !important; bottom: 160px; transform: none; z-index: 10; width: max-content; max-width: min(440px, calc(100% - var(--full-avatar-bubble-inset) - var(--full-avatar-bubble-inset))); pointer-events: auto; text-align: left; }
+	/* D1/T6b + Part 5 T1/S1 + T2/L2: the full-avatar stack keeps the established
+	   anchor above the composer, at most two rows oldest above newest, with
+	   Modora left of center and the user right of center at the same T1 inset. */
+	.full-avatar-stack {
+		position: absolute;
+		top: auto;
+		left: var(--full-avatar-bubble-inset);
+		right: var(--full-avatar-bubble-inset);
+		bottom: 160px;
+		z-index: 10;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		width: auto;
+		pointer-events: none;
+	}
+	.full-avatar-entry {
+		display: flex;
+		width: 100%;
+		min-width: 0;
+		pointer-events: none;
+	}
+	.full-avatar-entry--modora { justify-content: flex-start; }
+	.full-avatar-entry--user { justify-content: flex-end; }
+	.app-container :global(.speech-bubble-container:not(.docked)) { position: relative; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; transform: none; z-index: 10; width: max-content; max-width: min(440px, 100%); pointer-events: auto; text-align: left; }
 	.app-container :global(.speech-bubble-container:not(.docked)::after) { content: ''; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; background: var(--l2); border-right: 1px solid var(--ink-2); border-bottom: 1px solid var(--ink-2); transform: translateX(-50%) rotate(45deg); }
 	.app-container :global(.speech-bubble-container:not(.docked) > span:first-child) { position: absolute; top: 12px; left: 16px; z-index: 1; pointer-events: none; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { width: auto; max-width: 100%; max-height: 190px; min-width: 0; overflow: auto; padding: 12px 16px; background: var(--l2); border: 1px solid var(--ink-2); border-radius: 0; box-shadow: var(--sh-card); color: var(--ink); font: 400 13.5px/1.5 var(--font-ui); text-align: left; }
@@ -615,17 +668,17 @@
 	.app-container :global(.speech-bubble-container:not(.docked) :is(.z-bubble-seam, .z-bubble-plate, .z-flap, .bubble-tail)) { display: none; }
 	.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::before), .app-container :global(.speech-bubble-container:not(.docked) .speech-bubble::after) { display: none; }
 	.full-avatar-user-message {
-		position: absolute;
+		position: relative;
 		top: auto;
-		right: var(--full-avatar-bubble-inset);
-		bottom: 160px;
+		right: auto;
+		bottom: auto;
 		z-index: 10;
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;
 		gap: 0.125rem;
 		width: max-content;
-		max-width: min(440px, calc(100% - var(--full-avatar-bubble-inset) - var(--full-avatar-bubble-inset)));
+		max-width: min(440px, 100%);
 		pointer-events: auto;
 		text-align: left;
 	}
@@ -637,9 +690,8 @@
 	}
 	.full-avatar-user-message p { margin: 0; }
 	@media (max-width: 760px) {
-		.app-container :global(.speech-bubble-container:not(.docked)) { bottom: 152px; }
+		.full-avatar-stack { bottom: 152px; }
 		.app-container :global(.speech-bubble-container:not(.docked) .speech-bubble) { max-height: 130px; }
-		.full-avatar-user-message { bottom: 152px; }
 	}
 
 	.custom-backdrop { background-color: transparent; }

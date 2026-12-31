@@ -388,6 +388,52 @@ test('D1 full avatar follows the same Mod Host projection and shows the latest r
 	await expect(bubble(page)).toHaveCount(0); await expect(page.locator('.speech-bubble')).toHaveCount(0);
 });
 
+test('D1 full avatar projection suppresses only Modora entries in the last-two stack without backfilling history', async ({ page }) => {
+	await stubBubbleHost(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 1 });
+	await openApp(page, FULL_AVATAR);
+	await settleProjection(page);
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ path);
+		chatStore.addMessage('user', 'Older user');
+		chatStore.addMessage('assistant', 'Older reply');
+		chatStore.addMessage('user', 'Newest user');
+	});
+	const visibleFloating = () =>
+		page.locator('.speech-bubble-container, .full-avatar-user-message').evaluateAll((elements) =>
+			elements.filter((element) => {
+				const node = element as HTMLElement & { checkVisibility?: (options?: object) => boolean };
+				return node.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? false;
+			}).length
+		);
+
+	await expect(bubble(page)).toHaveCount(0);
+	await expect(page.locator('.speech-bubble')).toHaveCount(0);
+	await expect(page.locator('.full-avatar-user-message')).toHaveCount(1);
+	await expect(page.locator('.full-avatar-user-message')).toContainText('Newest user');
+	expect(await visibleFloating()).toBe(1);
+	await expect(page.locator('.chat-window .message:visible')).toHaveCount(0);
+
+	await setBubble(page, { mode: 'observe', owner: 'local.bubble-control', revision: 2 });
+	await emitRevision(page, 2);
+	await expect(bubble(page)).toContainText('Older reply');
+	await expect(page.locator('.full-avatar-user-message')).toContainText('Newest user');
+	await expect(page.locator('.speech-bubble-container, .full-avatar-user-message')).toHaveCount(2);
+	expect(await visibleFloating()).toBe(2);
+	const stackText = await page.locator('.full-avatar-stack').textContent();
+	expect(stackText).toContain('Older reply');
+	expect(stackText).toContain('Newest user');
+	expect(stackText).not.toContain('Older user');
+
+	await setBubble(page, { mode: 'hide-when-present', owner: 'local.bubble-control', revision: 3 });
+	await emitRevision(page, 3);
+	await expect(bubble(page)).toHaveCount(0);
+	await expect(page.locator('.speech-bubble')).toHaveCount(0);
+	await expect(page.locator('.full-avatar-user-message')).toHaveCount(1);
+	await expect(page.locator('.full-avatar-user-message')).toContainText('Newest user');
+	expect(await visibleFloating()).toBe(1);
+});
+
 test('the overlay follows the same decision per mode and keeps its bubble docked when shown', async ({
 	page
 }) => {

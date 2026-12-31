@@ -16,74 +16,131 @@ const state = (overrides: Partial<{ turnInFlight: boolean; isTyping: boolean; ty
 	...overrides
 });
 
-test('fullAvatarView returns none without displayable messages', () => {
-	assert.deepEqual(fullAvatarView([], state()), { kind: 'none', id: null, content: '' });
-	assert.deepEqual(fullAvatarView([msg('s1', 'system', 'note')], state()), {
-		kind: 'none',
-		id: null,
-		content: ''
-	});
+test('fullAvatarView returns no entries without displayable messages', () => {
+	assert.deepEqual(fullAvatarView([], state()), []);
+	assert.deepEqual(fullAvatarView([msg('s1', 'system', 'note')], state()), []);
 });
 
-test('fullAvatarView selects the last user message when the user spoke last', () => {
-	const messages = [msg('u1', 'user', 'first'), msg('a1', 'assistant', 'reply'), msg('u2', 'user', 'latest')];
-	assert.deepEqual(fullAvatarView(messages, state()), {
-		kind: 'user',
-		id: 'u2',
-		content: 'latest'
-	});
+test('fullAvatarView returns the last two eligible messages, oldest above newest', () => {
+	const messages = [
+		msg('u0', 'user', 'zero'),
+		msg('a0', 'assistant', 'reply zero'),
+		msg('u1', 'user', 'one'),
+		msg('a1', 'assistant', 'reply one'),
+		msg('u2', 'user', 'latest')
+	];
+	assert.deepEqual(fullAvatarView(messages, state()), [
+		{ key: 'assistant:u1:0', kind: 'reply', id: 'a1', content: 'reply one' },
+		{ key: 'user:u2', kind: 'user', id: 'u2', content: 'latest' }
+	]);
 });
 
 test('fullAvatarView selects the settled assistant reply without re-cleaning it', () => {
 	const messages = [msg('u1', 'user', 'question'), msg('a1', 'assistant', 'reply **kept**')];
-	assert.deepEqual(fullAvatarView(messages, state()), {
-		kind: 'reply',
-		id: 'a1',
-		content: 'reply **kept**'
-	});
+	assert.deepEqual(fullAvatarView(messages, state()), [
+		{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' },
+		{ key: 'assistant:u1:0', kind: 'reply', id: 'a1', content: 'reply **kept**' }
+	]);
 });
 
 test('fullAvatarView skips system notes and empty assistant placeholders', () => {
-	const messages = [msg('u1', 'user', 'question'), msg('s1', 'system', 'internal'), msg('a1', 'assistant', '')];
-	assert.deepEqual(fullAvatarView(messages, state()), {
-		kind: 'user',
-		id: 'u1',
-		content: 'question'
+	const messages = [
+		msg('u0', 'user', 'older'),
+		msg('a0', 'assistant', 'older reply'),
+		msg('u1', 'user', 'question'),
+		msg('s1', 'system', 'internal'),
+		msg('a1', 'assistant', '')
+	];
+	assert.deepEqual(fullAvatarView(messages, state()), [
+		{ key: 'assistant:u0:0', kind: 'reply', id: 'a0', content: 'older reply' },
+		{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' }
+	]);
+});
+
+test('fullAvatarView keeps the last two committed messages during the typing delay', () => {
+	const messages = [
+		msg('u0', 'user', 'zero'),
+		msg('a0', 'assistant', 'zero reply'),
+		msg('u1', 'user', 'question')
+	];
+	assert.deepEqual(
+		fullAvatarView(messages, state({ turnInFlight: true, isTyping: true, typingDotsVisible: false })),
+		[
+			{ key: 'assistant:u0:0', kind: 'reply', id: 'a0', content: 'zero reply' },
+			{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' }
+		]
+	);
+});
+
+test('fullAvatarView adds Modora typing below the recent user once the indicator is due', () => {
+	const messages = [
+		msg('u0', 'user', 'zero'),
+		msg('a0', 'assistant', 'zero reply'),
+		msg('u1', 'user', 'question')
+	];
+	const typing = state({ turnInFlight: true, isTyping: true, typingDotsVisible: true });
+	assert.deepEqual(fullAvatarView(messages, typing), [
+		{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' },
+		{ key: 'assistant:u1:0', kind: 'typing', id: null, content: '' }
+	]);
+	// The placeholder may not exist yet while the prompt is being built.
+	assert.deepEqual(fullAvatarView([...messages, msg('a1', 'assistant', '')], typing), [
+		{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' },
+		{ key: 'assistant:u1:0', kind: 'typing', id: 'a1', content: '' }
+	]);
+});
+
+test('fullAvatarView keeps stable keys from provisional typing through placeholder, streaming and final', () => {
+	const user = msg('u1', 'user', 'question');
+	const typing = state({ turnInFlight: true, isTyping: true, typingDotsVisible: true });
+	const raw = '<thinking>oculto</thinking>Hola speak({"text":"bonito"})';
+	const entries = [
+		fullAvatarView([user], typing),
+		fullAvatarView([user, msg('a1', 'assistant', '')], typing),
+		fullAvatarView([user, msg('a1', 'assistant', raw)], typing),
+		fullAvatarView([user, msg('a1', 'assistant', raw)], state({
+			turnInFlight: true,
+			isTyping: false,
+			typingDotsVisible: false
+		})),
+		fullAvatarView([user, msg('a1', 'assistant', raw)], state())
+	];
+	for (const view of entries) {
+		assert.equal(view.length, 2);
+		assert.equal(view[0].key, 'user:u1');
+		assert.equal(view[1].key, 'assistant:u1:0');
+	}
+	assert.deepEqual(entries[0][1], { key: 'assistant:u1:0', kind: 'typing', id: null, content: '' });
+	assert.deepEqual(entries[1][1], { key: 'assistant:u1:0', kind: 'typing', id: 'a1', content: '' });
+	assert.deepEqual(entries[2][1], {
+		key: 'assistant:u1:0',
+		kind: 'streaming',
+		id: 'a1',
+		content: 'Hola bonito'
+	});
+	assert.deepEqual(entries[3][1], {
+		key: 'assistant:u1:0',
+		kind: 'streaming',
+		id: 'a1',
+		content: 'Hola bonito'
+	});
+	assert.deepEqual(entries[4][1], {
+		key: 'assistant:u1:0',
+		kind: 'reply',
+		id: 'a1',
+		content: raw
 	});
 });
 
-test('fullAvatarView keeps the user box during the typing delay', () => {
-	const messages = [msg('u1', 'user', 'question')];
-	assert.deepEqual(
-		fullAvatarView(messages, state({ turnInFlight: true, isTyping: true, typingDotsVisible: false })),
-		{ kind: 'user', id: 'u1', content: 'question' }
-	);
-});
-
-test('fullAvatarView flips to Modora typing once the typing indicator is due', () => {
-	const messages = [msg('u1', 'user', 'question'), msg('a1', 'assistant', '')];
-	assert.deepEqual(
-		fullAvatarView(messages, state({ turnInFlight: true, isTyping: true, typingDotsVisible: true })),
-		{ kind: 'typing', id: 'a1', content: '' }
-	);
-	// The placeholder may not exist yet while the prompt is being built.
-	assert.deepEqual(
-		fullAvatarView([msg('u1', 'user', 'question')], state({ turnInFlight: true, isTyping: true, typingDotsVisible: true })),
-		{ kind: 'typing', id: null, content: '' }
-	);
-});
-
-test('fullAvatarView shows clean streaming text in place of typing dots as soon as it arrives', () => {
+test('fullAvatarView shows clean streaming text before the typing indicator is visible', () => {
 	const raw = '<thinking>oculto</thinking>Hola speak({"text":"bonito"})';
 	const messages = [msg('u1', 'user', 'question'), msg('a1', 'assistant', raw)];
 	assert.deepEqual(
-		fullAvatarView(messages, state({ turnInFlight: true, isTyping: true, typingDotsVisible: true })),
-		{ kind: 'streaming', id: 'a1', content: 'Hola bonito' }
-	);
-	// Text can arrive before a delayed typing indicator would become visible.
-	assert.deepEqual(
 		fullAvatarView(messages, state({ turnInFlight: true, isTyping: true, typingDotsVisible: false })),
-		{ kind: 'streaming', id: 'a1', content: 'Hola bonito' }
+		[
+			{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' },
+			{ key: 'assistant:u1:0', kind: 'streaming', id: 'a1', content: 'Hola bonito' }
+		]
 	);
 });
 
@@ -92,13 +149,55 @@ test('fullAvatarView keeps streaming through post-processing and settles on the 
 	const messages = [msg('u1', 'user', 'question'), msg('a1', 'assistant', raw)];
 	assert.deepEqual(
 		fullAvatarView(messages, state({ turnInFlight: true, isTyping: false, typingDotsVisible: false })),
-		{ kind: 'streaming', id: 'a1', content: 'Hola' }
+		[
+			{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' },
+			{ key: 'assistant:u1:0', kind: 'streaming', id: 'a1', content: 'Hola' }
+		]
 	);
-	assert.deepEqual(fullAvatarView(messages, state()), {
-		kind: 'reply',
-		id: 'a1',
-		content: raw
-	});
+	assert.deepEqual(fullAvatarView(messages, state()), [
+		{ key: 'user:u1', kind: 'user', id: 'u1', content: 'question' },
+		{ key: 'assistant:u1:0', kind: 'reply', id: 'a1', content: raw }
+	]);
+});
+
+test('fullAvatarView evicts the previous user and keeps Modora when the next user sends', () => {
+	const settled = [msg('u1', 'user', 'first'), msg('a1', 'assistant', 'reply one')];
+	const before = fullAvatarView(settled, state());
+	const nextSend = [msg('u1', 'user', 'first'), msg('a1', 'assistant', 'reply one'), msg('u2', 'user', 'second')];
+	const after = fullAvatarView(nextSend, state({ turnInFlight: true, isTyping: true, typingDotsVisible: false }));
+	assert.deepEqual(after, [
+		{ key: 'assistant:u1:0', kind: 'reply', id: 'a1', content: 'reply one' },
+		{ key: 'user:u2', kind: 'user', id: 'u2', content: 'second' }
+	]);
+	assert.equal(before[1].key, after[0].key);
+	assert.ok(!after.some((entry) => entry.id === 'u1'));
+	const typingDue = fullAvatarView(nextSend, state({ turnInFlight: true, isTyping: true, typingDotsVisible: true }));
+	assert.deepEqual(typingDue, [
+		{ key: 'user:u2', kind: 'user', id: 'u2', content: 'second' },
+		{ key: 'assistant:u2:0', kind: 'typing', id: null, content: '' }
+	]);
+});
+
+test('fullAvatarView keeps assistant keys distinct when a system turn adds a second reply', () => {
+	const messages = [
+		msg('u1', 'user', 'question'),
+		msg('a1', 'assistant', 'first reply'),
+		msg('a2', 'assistant', '')
+	];
+	assert.deepEqual(
+		fullAvatarView(messages, state({ turnInFlight: true, isTyping: true, typingDotsVisible: true })),
+		[
+			{ key: 'assistant:u1:0', kind: 'reply', id: 'a1', content: 'first reply' },
+			{ key: 'assistant:u1:1', kind: 'typing', id: 'a2', content: '' }
+		]
+	);
+});
+
+test('fullAvatarView shows typing without history for a system turn', () => {
+	assert.deepEqual(
+		fullAvatarView([], state({ turnInFlight: true, isTyping: true, typingDotsVisible: true })),
+		[{ key: 'assistant:start:0', kind: 'typing', id: null, content: '' }]
+	);
 });
 
 test('fullAvatarView does not mutate the stored message list', () => {

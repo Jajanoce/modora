@@ -14,76 +14,129 @@ export interface FullAvatarTurnState {
 	typingDotsVisible: boolean;
 }
 
-export type FullAvatarView =
-	| { kind: 'none'; id: null; content: '' }
-	| { kind: 'user'; id: string; content: string }
-	| { kind: 'typing'; id: string | null; content: '' }
-	| { kind: 'streaming'; id: string; content: string }
-	| { kind: 'reply'; id: string; content: string };
+export type FullAvatarEntryKind = 'user' | 'typing' | 'streaming' | 'reply';
 
-const NONE: FullAvatarView = { kind: 'none', id: null, content: '' };
+export interface FullAvatarEntry {
+	/** Stable render key through typing dots, streaming chunks and the settled reply. */
+	key: string;
+	kind: FullAvatarEntryKind;
+	/** Stored message id; null only for provisional typing before the placeholder exists. */
+	id: string | null;
+	content: string;
+}
+
+export type FullAvatarView = FullAvatarEntry[];
 
 /**
- * T6b/S4a(2)+L25: full-avatar chat shows one message box at a time. Settled
- * history shows the last visible message; while a turn is in flight it keeps
- * the user's box during the typing delay, flips to Modora's typing dots when
- * the existing indicator timing fires, renders clean incremental streaming text
- * in the same left box, and settles on the clean reply. Selection is read-only.
+ * T6b/L25 + Part 5 T2/L2: full-avatar chat shows at most the last two eligible
+ * messages, oldest above newest. Settled history keeps the last two displayable
+ * turns; while a turn is in flight the Modora entry keeps the existing delayed
+ * typing dots, clean incremental streaming text in the same box, and settles on
+ * the clean reply. A provisional typing entry before the assistant placeholder
+ * exists shares the placeholder's key, so typing -> streaming -> final never
+ * remounts the box. Selection is read-only and never mutates stored messages.
  */
 export function fullAvatarView(
 	messages: readonly AvatarChatMessage[],
 	state: FullAvatarTurnState
 ): FullAvatarView {
-	const last = lastVisible(messages);
-	if (!state.turnInFlight) {
-		const settled = lastVisibleWithContent(messages);
-		if (!settled) return NONE;
-		return settled.role === 'assistant'
-			? { kind: 'reply', id: settled.id, content: settled.content }
-			: { kind: 'user', id: settled.id, content: settled.content };
-	}
+	const lastIndex = lastNonSystemIndex(messages);
+	const last = lastIndex >= 0 ? messages[lastIndex] : null;
+	const inFlight = state.turnInFlight && last?.role === 'assistant';
+	let inFlightEntry: FullAvatarEntry | null = null;
 
-	if (last?.role === 'assistant') {
+	if (inFlight && lastIndex >= 0) {
 		const clean = streamingReplyText(last.content);
 		if (clean) {
-			return { kind: 'streaming', id: last.id, content: clean };
+			inFlightEntry = {
+				key: assistantKeyAt(messages, lastIndex),
+				kind: 'streaming',
+				id: last.id,
+				content: clean
+			};
+		} else if (state.isTyping && state.typingDotsVisible) {
+			inFlightEntry = {
+				key: assistantKeyAt(messages, lastIndex),
+				kind: 'typing',
+				id: last.id,
+				content: ''
+			};
 		}
 	}
 
-	if (state.isTyping && state.typingDotsVisible) {
-		return { kind: 'typing', id: last?.role === 'assistant' ? last.id : null, content: '' };
-	}
-
-	// Still inside the typing delay (or post-processing without visible text):
-	// keep the last committed message, skipping the in-flight assistant message.
-	const skipId = last?.role === 'assistant' ? last.id : null;
-	const committed = lastVisibleWithContent(messages, skipId);
-	if (!committed) return NONE;
-	return committed.role === 'assistant'
-		? { kind: 'reply', id: committed.id, content: committed.content }
-		: { kind: 'user', id: committed.id, content: committed.content };
-}
-
-function lastVisible(messages: readonly AvatarChatMessage[]): AvatarChatMessage | null {
-	for (let index = messages.length - 1; index >= 0; index -= 1) {
-		const message = messages[index];
-		if (message.role !== 'system') return message;
-	}
-	return null;
-}
-
-function lastVisibleWithContent(
-	messages: readonly AvatarChatMessage[],
-	skipId: string | null = null
-): AvatarChatMessage | null {
-	for (let index = messages.length - 1; index >= 0; index -= 1) {
+	const entries: FullAvatarEntry[] = [];
+	for (let index = 0; index < messages.length; index += 1) {
 		const message = messages[index];
 		if (message.role === 'system') continue;
-		if (message.id === skipId) continue;
+		if (inFlight && index === lastIndex) {
+			if (inFlightEntry) entries.push(inFlightEntry);
+			continue;
+		}
+		if (message.role === 'assistant') {
+			if (message.content.trim().length === 0) continue;
+			entries.push({
+				key: assistantKeyAt(messages, index),
+				kind: 'reply',
+				id: message.id,
+				content: message.content
+			});
+			continue;
+		}
 		if (message.content.trim().length === 0) continue;
-		return message;
+		entries.push({ key: `user:${message.id}`, kind: 'user', id: message.id, content: message.content });
 	}
-	return null;
+
+	if (state.turnInFlight && state.isTyping && state.typingDotsVisible && last?.role !== 'assistant') {
+		entries.push({ key: nextAssistantKey(messages), kind: 'typing', id: null, content: '' });
+	}
+
+	return entries.slice(-2);
+}
+
+function lastNonSystemIndex(messages: readonly AvatarChatMessage[]): number {
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		if (messages[index].role !== 'system') return index;
+	}
+	return -1;
+}
+
+/**
+ * Key the assistant box by its turn anchor (the preceding user id, or 'start')
+ * plus its ordinal among assistant turns since that anchor. Before the
+ * assistant placeholder exists, nextAssistantKey computes the same key the
+ * placeholder will get once appended, so the provisional typing box survives
+ * typing -> streaming -> final without remounting.
+ */
+function assistantKeyAt(messages: readonly AvatarChatMessage[], targetIndex: number): string {
+	let anchor = 'start';
+	let ordinal = 0;
+	for (let index = 0; index <= targetIndex; index += 1) {
+		const message = messages[index];
+		if (message.role === 'system') continue;
+		if (message.role === 'user') {
+			anchor = message.id;
+			ordinal = 0;
+		} else if (message.role === 'assistant') {
+			if (index === targetIndex) return `assistant:${anchor}:${ordinal}`;
+			ordinal += 1;
+		}
+	}
+	return `assistant:${anchor}:${ordinal}`;
+}
+
+function nextAssistantKey(messages: readonly AvatarChatMessage[]): string {
+	let anchor = 'start';
+	let ordinal = 0;
+	for (const message of messages) {
+		if (message.role === 'system') continue;
+		if (message.role === 'user') {
+			anchor = message.id;
+			ordinal = 0;
+		} else if (message.role === 'assistant') {
+			ordinal += 1;
+		}
+	}
+	return `assistant:${anchor}:${ordinal}`;
 }
 
 /**

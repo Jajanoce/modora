@@ -40,6 +40,10 @@ const userBox = (page: Page) => page.locator('.full-avatar-user-message');
 const modoraBox = (page: Page) => page.locator('.speech-bubble-container');
 const fullAvatarInset = (width: number) => Math.min(320, Math.max(24, width * 0.16));
 
+async function entryKey(page: Page, role: 'user' | 'modora') {
+	return page.locator(`.full-avatar-entry--${role}`).getAttribute('data-entry-key');
+}
+
 async function visibleBoxes(page: Page) {
 	return page.locator('.speech-bubble-container, .full-avatar-user-message').evaluateAll((elements) =>
 		elements.filter((element) => {
@@ -71,6 +75,14 @@ async function addMessage(page: Page, role: 'user' | 'assistant', content: strin
 	);
 }
 
+async function clearMessages(page: Page) {
+	await page.evaluate(async () => {
+		const path = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ path);
+		chatStore.clearMessages();
+	});
+}
+
 async function setStreamingPartial(page: Page, content: string) {
 	await page.evaluate(async (content) => {
 		const path = '/src/lib/stores/chat.svelte.ts';
@@ -99,7 +111,13 @@ function holdReply() {
 	return { release: () => release(), started: () => started(), gate, request };
 }
 
-test('T6b full avatar keeps one box through typing delay, typing dots, streaming and settled', async ({ page }) => {
+async function expectStackedAbove(page: Page, upper: ReturnType<typeof userBox>, lower: ReturnType<typeof modoraBox>) {
+	const upperBounds = (await upper.boundingBox())!;
+	const lowerBounds = (await lower.boundingBox())!;
+	expect(upperBounds.y + upperBounds.height).toBeLessThan(lowerBounds.y);
+}
+
+test('T6b full avatar stacks the user above Modora through typing delay, typing dots, streaming and settled', async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await openApp(page, { ...FULL_AVATAR, typingIndicatorDelayMs: 10_000 });
@@ -129,19 +147,25 @@ test('T6b full avatar keeps one box through typing delay, typing dots, streaming
 	await expect(modoraBox(page)).toHaveCount(0);
 	expect(await visibleBoxes(page)).toBe(1);
 	await expect(page.locator('.chat-window .message:visible')).toHaveCount(0);
+	const userKey = await entryKey(page, 'user');
 	const userBounds = (await userBox(page).boundingBox())!;
 	expect(userBounds.x + userBounds.width).toBeGreaterThan(1280 / 2);
 	expect(Math.abs(userBounds.x + userBounds.width - (1280 - fullAvatarInset(1280)))).toBeLessThanOrEqual(2);
 	expect(userBounds.x).toBeGreaterThanOrEqual(0);
 
-	// Once responding starts, the single box flips to Modora left with typing dots.
+	// Once responding starts, Modora's typing appears below left and the user rises above right.
 	await setTypingDelay(page, 0);
 	await expect(modoraBox(page)).toBeVisible();
 	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(1);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('First user message');
+	expect(await visibleBoxes(page)).toBe(2);
+	const modoraKey = await entryKey(page, 'modora');
 	const typingBounds = (await modoraBox(page).boundingBox())!;
+	const typingUserBounds = (await userBox(page).boundingBox())!;
 	expect(Math.abs(typingBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
+	expect(Math.abs(typingUserBounds.x + typingUserBounds.width - (1280 - fullAvatarInset(1280)))).toBeLessThanOrEqual(2);
+	expect(typingUserBounds.y + typingUserBounds.height).toBeLessThan(typingBounds.y);
 
 	// Streaming partial replaces the dots in the same left box with clean text.
 	await setStreamingPartial(page, '<thinking>plan</thinking>Hola parcial');
@@ -149,24 +173,34 @@ test('T6b full avatar keeps one box through typing delay, typing dots, streaming
 	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(0);
 	await expect(modoraBox(page).locator('.message')).toHaveText('Hola parcial');
 	await expect(modoraBox(page).locator('.message')).not.toContainText('thinking');
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	expect(await visibleBoxes(page)).toBe(2);
+	expect(await entryKey(page, 'user')).toBe(userKey);
+	expect(await entryKey(page, 'modora')).toBe(modoraKey);
 	const streamingBounds = (await modoraBox(page).boundingBox())!;
+	const streamingUserBounds = (await userBox(page).boundingBox())!;
 	expect(Math.abs(streamingBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
+	expect(streamingUserBounds.y + streamingUserBounds.height).toBeLessThan(streamingBounds.y);
 
 	reply.release();
 	await expect(input).not.toHaveAttribute('readonly', '', { timeout: 20_000 });
 	await expect(modoraBox(page)).toBeVisible();
 	await expect(modoraBox(page).locator('.message')).toContainText('Final clean reply.');
 	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(0);
-	await expect(userBox(page)).toHaveCount(0);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('First user message');
 	await expect(page.locator('.speech-bubble')).toHaveCount(1);
-	expect(await visibleBoxes(page)).toBe(1);
+	expect(await visibleBoxes(page)).toBe(2);
+	expect(await entryKey(page, 'user')).toBe(userKey);
+	expect(await entryKey(page, 'modora')).toBe(modoraKey);
 	const settledBounds = (await modoraBox(page).boundingBox())!;
+	const settledUserBounds = (await userBox(page).boundingBox())!;
 	expect(Math.abs(settledBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
+	expect(Math.abs(settledUserBounds.x + settledUserBounds.width - (1280 - fullAvatarInset(1280)))).toBeLessThanOrEqual(2);
+	expect(settledUserBounds.y + settledUserBounds.height).toBeLessThan(settledBounds.y);
 });
 
-test('T6b full avatar alternates turns and keeps only the latest box', async ({ page }) => {
+test('T6b full avatar alternates turns, rises Modora and evicts the previous user on the next send', async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await openApp(page, { ...FULL_AVATAR, typingIndicatorDelayMs: 0 });
@@ -192,44 +226,67 @@ test('T6b full avatar alternates turns and keeps only the latest box', async ({ 
 	await page.getByRole('button', { name: 'Send message', exact: true }).click();
 	await expect(input).not.toHaveAttribute('readonly', '', { timeout: 20_000 });
 	await expect(modoraBox(page).locator('.message')).toContainText('Modora reply one.');
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('User message one');
+	expect(await visibleBoxes(page)).toBe(2);
+	await expectStackedAbove(page, userBox(page), modoraBox(page));
+	const firstUserKey = await entryKey(page, 'user');
+	const firstModoraKey = await entryKey(page, 'modora');
 
 	await setTypingDelay(page, 10_000);
 	await input.fill('User message two');
 	await page.getByRole('button', { name: 'Send message', exact: true }).click();
 	await second.request;
 	await expect(input).toHaveAttribute('readonly', '');
-	await expect(userBox(page)).toBeVisible();
+	// Before the dots are due, Modora's previous reply rises above the new user;
+	// the previous user is evicted and no third box exists.
+	await expect(userBox(page)).toHaveCount(1);
 	await expect(userBox(page)).toContainText('User message two');
-	await expect(modoraBox(page)).toHaveCount(0);
-	await expect(page.getByText('Modora reply one.', { exact: true })).toBeHidden();
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(modoraBox(page)).toHaveCount(1);
+	await expect(modoraBox(page).locator('.message')).toContainText('Modora reply one.');
+	expect(await visibleBoxes(page)).toBe(2);
+	await expectStackedAbove(page, modoraBox(page), userBox(page));
+	expect(await entryKey(page, 'modora')).toBe(firstModoraKey);
+	expect(await entryKey(page, 'user')).not.toBe(firstUserKey);
+	const secondUserKey = await entryKey(page, 'user');
 	const userBounds = (await userBox(page).boundingBox())!;
 	expect(Math.abs(userBounds.x + userBounds.width - (1280 - fullAvatarInset(1280)))).toBeLessThanOrEqual(2);
 
 	await setTypingDelay(page, 0);
 	await expect(modoraBox(page)).toBeVisible();
 	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(1);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('User message two');
+	await expect(modoraBox(page)).not.toContainText('Modora reply one.');
+	expect(await visibleBoxes(page)).toBe(2);
+	await expectStackedAbove(page, userBox(page), modoraBox(page));
+	expect(await entryKey(page, 'user')).toBe(secondUserKey);
+	const secondModoraKey = await entryKey(page, 'modora');
+	expect(secondModoraKey).not.toBe(firstModoraKey);
 
 	await setStreamingPartial(page, 'Turn two partial');
 	await expect(modoraBox(page).locator('.message')).toHaveText('Turn two partial');
 	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(0);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	expect(await visibleBoxes(page)).toBe(2);
+	expect(await entryKey(page, 'modora')).toBe(secondModoraKey);
 
 	second.release();
 	await expect(input).not.toHaveAttribute('readonly', '', { timeout: 20_000 });
 	await expect(modoraBox(page).locator('.message')).toContainText('Modora reply two.');
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('User message two');
+	await expect(modoraBox(page)).not.toContainText('Modora reply one.');
+	expect(await visibleBoxes(page)).toBe(2);
+	expect(await entryKey(page, 'user')).toBe(secondUserKey);
+	expect(await entryKey(page, 'modora')).toBe(secondModoraKey);
+	await expectStackedAbove(page, userBox(page), modoraBox(page));
 	const modoraBounds = (await modoraBox(page).boundingBox())!;
 	expect(Math.abs(modoraBounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
+	expect(await storedMessages(page)).toHaveLength(4);
 });
 
-test('T6b full avatar cleans incremental streaming markup without mutating history', async ({ page }) => {
+test('T6b full avatar cleans incremental streaming markup without mutating history or remounting the box', async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await openApp(page, { ...FULL_AVATAR, typingIndicatorDelayMs: 0 });
@@ -251,8 +308,11 @@ test('T6b full avatar cleans incremental streaming markup without mutating histo
 	await reply.request;
 	await expect(input).toHaveAttribute('readonly', '');
 	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(1);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('Streaming question');
+	expect(await visibleBoxes(page)).toBe(2);
+	const modoraKey = await entryKey(page, 'modora');
+	const userKey = await entryKey(page, 'user');
 
 	const stages = [
 		{ raw: '<thinking>oculto</thinking>Hola', text: 'Hola' },
@@ -281,8 +341,10 @@ test('T6b full avatar cleans incremental streaming markup without mutating histo
 		await expect(modoraBox(page).locator('.message')).not.toContainText('thinking');
 		await expect(modoraBox(page).locator('.message')).not.toContainText('```');
 		await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(0);
-		await expect(userBox(page)).toHaveCount(0);
-		expect(await visibleBoxes(page)).toBe(1);
+		await expect(userBox(page)).toHaveCount(1);
+		expect(await visibleBoxes(page)).toBe(2);
+		expect(await entryKey(page, 'modora')).toBe(modoraKey);
+		expect(await entryKey(page, 'user')).toBe(userKey);
 		// The cleaner is render-only: the stored streaming content stays raw.
 		expect((await storedMessages(page)).at(-1)).toEqual({
 			role: 'assistant',
@@ -296,8 +358,11 @@ test('T6b full avatar cleans incremental streaming markup without mutating histo
 	await expect(modoraBox(page).locator('.message')).not.toContainText('speak(');
 	await expect(modoraBox(page).locator('.message')).not.toContainText('```json');
 	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(0);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('Streaming question');
+	expect(await visibleBoxes(page)).toBe(2);
+	expect(await entryKey(page, 'modora')).toBe(modoraKey);
+	expect(await entryKey(page, 'user')).toBe(userKey);
 	const bounds = (await modoraBox(page).boundingBox())!;
 	expect(Math.abs(bounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 });
@@ -334,7 +399,9 @@ test('T6b full avatar keeps the stored chat history and shows all of it again in
 	]);
 	await expect(page.locator('.chat-window .message:visible')).toHaveCount(0);
 	await expect(modoraBox(page).locator('.message')).toContainText('History reply two.');
-	await expect(userBox(page)).toHaveCount(0);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('History question two');
+	expect(await visibleBoxes(page)).toBe(2);
 
 	await page.locator('.split-btn').click();
 	await expect(page.locator('.split-btn')).toHaveAttribute('data-state', '50-50');
@@ -357,11 +424,13 @@ test('T6b full avatar keeps the stored chat history and shows all of it again in
 	await expect(page.locator('.split-btn')).toHaveAttribute('data-state', 'full');
 	await expect(modoraBox(page)).toBeVisible();
 	await expect(modoraBox(page).locator('.message')).toContainText('History reply two.');
-	await expect(userBox(page)).toHaveCount(0);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('History question two');
+	expect(await visibleBoxes(page)).toBe(2);
 	expect(await storedMessages(page)).toEqual(before);
 });
 
-test('T6b full avatar keeps the Mod Host projection hiding Modora through typing, streaming and settled without a user fallback', async ({ page }) => {
+test('T6b full avatar Mod Host projection suppresses only Modora entries through typing, streaming and settled', async ({ page }) => {
 	await page.addInitScript(() => {
 		let mode = 'hide-when-present';
 		let owner: string | null = 'local.bubble-control';
@@ -447,17 +516,19 @@ test('T6b full avatar keeps the Mod Host projection hiding Modora through typing
 	await reply.request;
 	await expect(input).toHaveAttribute('readonly', '');
 
-	// Typing, streaming and settled all select Modora; suppression leaves zero boxes.
+	// The Modora entry is suppressed through every stage while the user entry
+	// stays visible; the stack never pulls in a third archived message.
 	await expect(modoraBox(page)).toHaveCount(0);
 	await expect(page.locator('.speech-bubble')).toHaveCount(0);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(0);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('Projection question');
+	expect(await visibleBoxes(page)).toBe(1);
 
 	await setStreamingPartial(page, 'Hidden');
 	await expect(modoraBox(page)).toHaveCount(0);
 	await expect(page.locator('.speech-bubble')).toHaveCount(0);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(0);
+	await expect(userBox(page)).toHaveCount(1);
+	expect(await visibleBoxes(page)).toBe(1);
 
 	reply.release();
 	await expect(input).not.toHaveAttribute('readonly', '', { timeout: 20_000 });
@@ -468,8 +539,9 @@ test('T6b full avatar keeps the Mod Host projection hiding Modora through typing
 	expect(stored.at(-1)).toEqual({ role: 'assistant', content: 'Hidden by the mod.' });
 	await expect(modoraBox(page)).toHaveCount(0);
 	await expect(page.locator('.speech-bubble')).toHaveCount(0);
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(0);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('Projection question');
+	expect(await visibleBoxes(page)).toBe(1);
 
 	await page.evaluate(() => {
 		const host = (window as unknown as {
@@ -483,8 +555,9 @@ test('T6b full avatar keeps the Mod Host projection hiding Modora through typing
 	});
 	await expect(modoraBox(page)).toBeVisible();
 	await expect(modoraBox(page).locator('.message')).toContainText('Hidden by the mod.');
-	await expect(userBox(page)).toHaveCount(0);
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('Projection question');
+	expect(await visibleBoxes(page)).toBe(2);
 	const bounds = (await modoraBox(page).boundingBox())!;
 	expect(Math.abs(bounds.x - fullAvatarInset(1280))).toBeLessThanOrEqual(2);
 });
@@ -543,7 +616,7 @@ test('T6b leaves 50/50 and 70/30 history layout unchanged', async ({ page }) => 
 	expect(Math.abs(avatar.width - 384)).toBeLessThanOrEqual(1);
 });
 
-test('T6b single box stays inside 1920x1080, 960x1080, 960x540 and narrow 700x800', async ({ page }) => {
+test('T6b full avatar stack stays inside 1920x1080, 960x1080, 960x540 and narrow 700x800', async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await page.setViewportSize({ width: 1920, height: 1080 });
 	await openApp(page, FULL_AVATAR);
@@ -555,6 +628,7 @@ test('T6b single box stays inside 1920x1080, 960x1080, 960x540 and narrow 700x80
 		[700, 800]
 	] as const) {
 		await page.setViewportSize({ width, height });
+		await clearMessages(page);
 		await addMessage(page, 'assistant', `Reply at ${width}x${height}`);
 		const modora = modoraBox(page);
 		await expect(modora).toBeVisible();
@@ -572,14 +646,168 @@ test('T6b single box stays inside 1920x1080, 960x1080, 960x540 and narrow 700x80
 		const user = userBox(page);
 		await expect(user).toBeVisible();
 		await expect(user).toContainText(`Question at ${width}x${height}`);
-		await expect(modoraBox(page)).toHaveCount(0);
+		await expect(modoraBox(page)).toBeVisible();
 		await expect(page.locator('.chat-window .message:visible')).toHaveCount(0);
-		expect(await visibleBoxes(page)).toBe(1);
+		expect(await visibleBoxes(page)).toBe(2);
+		const stackedModora = (await modoraBox(page).boundingBox())!;
 		const userBounds = (await user.boundingBox())!;
 		expect(userBounds.x).toBeGreaterThanOrEqual(0);
 		expect(userBounds.x + userBounds.width).toBeGreaterThan(width / 2);
 		expect(userBounds.y).toBeGreaterThanOrEqual(0);
+		expect(stackedModora.x + stackedModora.width).toBeLessThan(width / 2);
+		expect(stackedModora.y + stackedModora.height).toBeLessThanOrEqual(userBounds.y);
+		expect(stackedModora.x).toBeGreaterThanOrEqual(0);
 		expect(userBounds.x + userBounds.width).toBeLessThanOrEqual(width);
 		expect(userBounds.y + userBounds.height).toBeLessThanOrEqual(height);
+		expect(stackedModora.y).toBeGreaterThanOrEqual(0);
+		expect(stackedModora.x + stackedModora.width).toBeLessThanOrEqual(width);
+		expect(stackedModora.y + stackedModora.height).toBeLessThanOrEqual(height);
 	}
+});
+
+test('L2 full avatar rise animates with reduced-motion fallback and never shows a transient third box', async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	await openApp(page, FULL_AVATAR);
+	await addMessage(page, 'user', 'Rise user one');
+	await expect(userBox(page)).toBeVisible();
+	const beforeTop = (await userBox(page).boundingBox())!.y;
+
+	const rise = await page.evaluate(async () => {
+		const path = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ path);
+		const stack = () => [...document.querySelectorAll<HTMLElement>('.full-avatar-entry')];
+		const boxes = () => [...document.querySelectorAll<HTMLElement>('.speech-bubble-container, .full-avatar-user-message')];
+		const visibleCount = () =>
+			boxes().filter((el) => el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? false).length;
+		chatStore.addMessage('assistant', 'Rise reply one');
+		await new Promise<void>((done) => requestAnimationFrame(() => done()));
+		const entries = stack();
+		const userEntry = entries.find((el) => el.classList.contains('full-avatar-entry--user'))!;
+		const animations = userEntry.getAnimations();
+		const durations = animations.map((animation) => {
+			const timing = animation.effect?.getTiming();
+			return typeof timing?.duration === 'number' ? timing.duration : 0;
+		});
+		let maxDom = 0;
+		let maxVisibleFrames = 0;
+		for (let frame = 0; frame < 18; frame += 1) {
+			await new Promise<void>((done) => requestAnimationFrame(() => done()));
+			maxDom = Math.max(maxDom, stack().length);
+			maxVisibleFrames = Math.max(maxVisibleFrames, visibleCount());
+		}
+		const entriesAfter = stack();
+		return {
+			animations: animations.length,
+			durations,
+			maxDom,
+			maxVisibleFrames,
+			currentVisible: visibleCount(),
+			keys: entriesAfter.map((el) => el.getAttribute('data-entry-key')),
+			texts: entriesAfter.map((el) => el.textContent ?? ''),
+			userTop: userEntry.getBoundingClientRect().top
+		};
+	});
+	expect(rise.animations).toBeGreaterThan(0);
+	expect(rise.durations.some((duration) => duration > 0)).toBe(true);
+	expect(rise.maxDom).toBeLessThanOrEqual(2);
+	expect(rise.maxVisibleFrames).toBeLessThanOrEqual(2);
+	expect(rise.currentVisible).toBe(2);
+	expect(rise.userTop).toBeLessThan(beforeTop);
+	expect(rise.keys[0]).toMatch(/^user:/);
+	expect(rise.keys[1]).toMatch(/^assistant:/);
+	expect(rise.texts[0]).toContain('Rise user one');
+	expect(rise.texts[1]).toContain('Rise reply one');
+
+	const next = await page.evaluate(async () => {
+		const path = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ path);
+		const stack = () => [...document.querySelectorAll<HTMLElement>('.full-avatar-entry')];
+		const boxes = () => [...document.querySelectorAll<HTMLElement>('.speech-bubble-container, .full-avatar-user-message')];
+		const visibleCount = () =>
+			boxes().filter((el) => el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? false).length;
+		chatStore.addMessage('user', 'Rise user two');
+		let maxDom = 0;
+		let maxVisibleFrames = 0;
+		for (let frame = 0; frame < 18; frame += 1) {
+			await new Promise<void>((done) => requestAnimationFrame(() => done()));
+			maxDom = Math.max(maxDom, stack().length);
+			maxVisibleFrames = Math.max(maxVisibleFrames, visibleCount());
+		}
+		const entries = stack();
+		return {
+			ids: chatStore.messages.map((message: { id: string }) => message.id),
+			keys: entries.map((el) => el.getAttribute('data-entry-key')),
+			texts: entries.map((el) => el.textContent ?? ''),
+			maxDom,
+			maxVisibleFrames,
+			currentVisible: visibleCount()
+		};
+	});
+	expect(next.keys).toEqual([`assistant:${next.ids[0]}:0`, `user:${next.ids[2]}`]);
+	expect(next.texts[0]).toContain('Rise reply one');
+	expect(next.texts[1]).toContain('Rise user two');
+	expect(next.texts.join('\n')).not.toContain('Rise user one');
+	expect(next.maxDom).toBeLessThanOrEqual(2);
+	expect(next.maxVisibleFrames).toBeLessThanOrEqual(2);
+	expect(next.currentVisible).toBe(2);
+});
+
+test('L2 full avatar respects reduced motion for the rise', async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, FULL_AVATAR);
+	await addMessage(page, 'user', 'Reduce user');
+	await expect(userBox(page)).toBeVisible();
+	const topBefore = (await userBox(page).boundingBox())!.y;
+
+	const info = await page.evaluate(async () => {
+		const path = '/src/lib/stores/chat.svelte.ts';
+		const { chatStore } = await import(/* @vite-ignore */ path);
+		chatStore.addMessage('assistant', 'Reduce reply');
+		await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+		const userEntry = document.querySelector<HTMLElement>('.full-avatar-entry--user')!;
+		const modoraEntry = document.querySelector<HTMLElement>('.full-avatar-entry--modora')!;
+		return {
+			userAnimations: userEntry.getAnimations().length,
+			modoraAnimations: modoraEntry.getAnimations().length,
+			embeddedAnimations: [...userEntry.querySelectorAll('*'), ...modoraEntry.querySelectorAll('*')]
+				.flatMap((el) => el.getAnimations())
+				.length,
+			userTop: userEntry.getBoundingClientRect().top,
+			modoraTop: modoraEntry.getBoundingClientRect().top
+		};
+	});
+	expect(info.userAnimations).toBe(0);
+	expect(info.modoraAnimations).toBe(0);
+	expect(info.embeddedAnimations).toBe(0);
+	expect(info.userTop).toBeLessThan(info.modoraTop);
+	expect(info.userTop).toBeLessThan(topBefore);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(modoraBox(page)).toHaveCount(1);
+	expect(await visibleBoxes(page)).toBe(2);
+});
+
+test('T6b full avatar dismissal hides only that Modora entry without mutating history or backfilling', async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await openApp(page, FULL_AVATAR);
+	await addMessage(page, 'user', 'Older user');
+	await addMessage(page, 'assistant', 'Older reply');
+	await addMessage(page, 'user', 'Newest user');
+	await addMessage(page, 'assistant', 'Newest reply');
+	await expect(userBox(page)).toContainText('Newest user');
+	await expect(modoraBox(page)).toContainText('Newest reply');
+	expect(await visibleBoxes(page)).toBe(2);
+	const before = await storedMessages(page);
+
+	await modoraBox(page).locator('.speech-bubble').click();
+	await expect(modoraBox(page)).toHaveCount(0);
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('Newest user');
+	expect(await visibleBoxes(page)).toBe(1);
+	const stackText = await page.locator('.full-avatar-stack').textContent();
+	expect(stackText).not.toContain('Older reply');
+	expect(stackText).not.toContain('Newest reply');
+	expect(await storedMessages(page)).toEqual(before);
 });

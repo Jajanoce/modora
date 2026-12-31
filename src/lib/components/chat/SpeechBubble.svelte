@@ -21,6 +21,8 @@
 		/** Full-avatar streaming: render incremental clean text without replaying
 		 *  the reveal/fade animation on every chunk. */
 		streaming?: boolean;
+		/** Full-avatar stack row: enter only, never linger on exit as a transient third box. */
+		stacked?: boolean;
 	}
 
 	let {
@@ -30,6 +32,7 @@
 		onHide,
 		docked = false,
 		streaming = false,
+		stacked = false,
 		suppressed = false
 	}: Props = $props();
 
@@ -75,49 +78,65 @@
 	}
 </script>
 
-{#if visible && (message || isTyping) && !suppressed}
-	<div
-		class="speech-bubble-container"
-		class:docked
-		transition:pop={{ duration: 220, y: 6, base: docked ? 'translateX(-50%)' : '' }}
-		role="status"
-		aria-live="polite"
-		style={bubbleStyle()}
-	>
-		{#if !docked}<ZChatLabel kind="assistant" />{/if}
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="speech-bubble" class:z-chat-bubble={!docked} class:z-chat-bubble--modora={!docked} onclick={handleClick}>
-			{#if !docked}
-				<span class="z-bubble-seam" aria-hidden="true"></span>
-				<span class="z-bubble-plate" aria-hidden="true"></span>
-				<span class="z-flap" aria-hidden="true"></span>
-			{/if}
-			<!-- Streaming updates the same text node so partial text appears
-			     cleanly without restarting a reveal animation per chunk. -->
-			{#if streaming}
-				<div class="speech-bubble-content live">
-					<p class="message live">{message}</p>
+{#snippet bubbleContent()}
+	{#if !docked}<ZChatLabel kind="assistant" />{/if}
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="speech-bubble" class:z-chat-bubble={!docked} class:z-chat-bubble--modora={!docked} onclick={handleClick}>
+		{#if !docked}
+			<span class="z-bubble-seam" aria-hidden="true"></span>
+			<span class="z-bubble-plate" aria-hidden="true"></span>
+			<span class="z-flap" aria-hidden="true"></span>
+		{/if}
+		<!-- Streaming updates the same text node so partial text appears
+		     cleanly without restarting a reveal animation per chunk. -->
+		{#if streaming}
+			<div class="speech-bubble-content live">
+				<p class="message live">{message}</p>
+			</div>
+		{:else}
+			<!-- Keyed so consecutive replies fade in instead of hard-swapping text -->
+			{#key isTyping ? '::typing' : message}
+				<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
+					{#if isTyping}
+						<div class="thinking-row">
+							<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
+								<span></span><span></span><span></span>
+							</span>
+						</div>
+					{:else}
+						<p class="message"><StreamingText text={message} speedMs={revealSpeedMs} /></p>
+					{/if}
 				</div>
-			{:else}
-				<!-- Keyed so consecutive replies fade in instead of hard-swapping text -->
-				{#key isTyping ? '::typing' : message}
-					<div class="speech-bubble-content" in:fadeFast={{ duration: 180 }}>
-						{#if isTyping}
-							<div class="thinking-row">
-								<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
-									<span></span><span></span><span></span>
-								</span>
-							</div>
-						{:else}
-							<p class="message"><StreamingText text={message} speedMs={revealSpeedMs} /></p>
-						{/if}
-					</div>
-				{/key}
-			{/if}
-			<div class="bubble-tail" class:bubble-tail-down={docked}></div>
-		</div>
+			{/key}
+		{/if}
+		<div class="bubble-tail" class:bubble-tail-down={docked}></div>
 	</div>
+{/snippet}
+
+{#if visible && (message || isTyping) && !suppressed}
+	{#if stacked}
+		<div
+			class="speech-bubble-container stacked"
+			in:pop={{ duration: 220, y: 6 }}
+			role="status"
+			aria-live="polite"
+			style={bubbleStyle()}
+		>
+			{@render bubbleContent()}
+		</div>
+	{:else}
+		<div
+			class="speech-bubble-container"
+			class:docked
+			transition:pop={{ duration: 220, y: 6, base: docked ? 'translateX(-50%)' : '' }}
+			role="status"
+			aria-live="polite"
+			style={bubbleStyle()}
+		>
+			{@render bubbleContent()}
+		</div>
+	{/if}
 {/if}
 
 <style>
@@ -234,7 +253,7 @@
 
 	@media (max-width: 760px) {
 		/* Keep the tracked vertical position, but leave room to read the reply. */
-		.speech-bubble-container:not(.docked) {
+		.speech-bubble-container:not(.docked):not(.stacked) {
 			left: var(--companion-gutter, 12px) !important;
 			right: auto !important;
 			max-width: min(440px, calc(100% - 48px));

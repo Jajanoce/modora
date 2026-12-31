@@ -77,7 +77,8 @@ test('Part5 T1 full avatar pulls Modora left and the user right of center, near 
 		const user = userBox(page);
 		await expect(user).toBeVisible();
 		await expect(user).toContainText('Placement probe');
-		await expect(modoraBox(page)).toHaveCount(0);
+		await expect(user).toHaveCount(1);
+		expect(await modoraBox(page).count()).toBeLessThanOrEqual(1);
 		await settledBoxes(page);
 		const userBounds = (await user.boundingBox())!;
 		const composer = (await page.locator('.chat-window.docked').boundingBox())!;
@@ -93,7 +94,8 @@ test('Part5 T1 full avatar pulls Modora left and the user right of center, near 
 		const modora = modoraBox(page);
 		await expect(modora).toBeVisible();
 		await expect(modora.locator('.message')).toHaveText('Same-size probe');
-		await expect(userBox(page)).toHaveCount(0);
+		await expect(userBox(page)).toHaveCount(1);
+		await expect(userBox(page)).toContainText('Placement probe');
 		await expect(modora.locator('.speech-bubble')).toHaveCSS('font-size', '13.5px');
 		await settledBoxes(page);
 		const modoraBounds = (await modora.boundingBox())!;
@@ -170,9 +172,10 @@ test('Part5 T1 max width derives from the effective inset with an equal opposite
 		expect(opposite).toBeGreaterThanOrEqual(inset - 1);
 		expect(Math.abs(longBox.width - (400 - 2 * inset))).toBeLessThanOrEqual(1);
 		await addMessage(page, role, 'Short');
-		await expect(box).toContainText('Short');
+		const shortLocator = role === 'user' ? userBox(page).last() : modoraBox(page).last();
+		await expect(shortLocator).toContainText('Short');
 		await settledBoxes(page);
-		const shortBox = (await box.boundingBox())!;
+		const shortBox = (await shortLocator.boundingBox())!;
 		expect(shortBox.width).toBeLessThan(longBox.width - 8);
 		expect(edge(shortBox).opposite).toBeGreaterThan(inset + 8);
 	}
