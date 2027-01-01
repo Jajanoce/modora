@@ -52,6 +52,7 @@
 	} from '$lib/components/chat/full-avatar-layout';
 	import { flip } from 'svelte/animate';
 	import { expoOut } from 'svelte/easing';
+	import type { TransitionConfig } from 'svelte/transition';
 	import { renderMarkdown } from '$lib/components/chat/render-markdown';
 	import ZChatLabel from '$lib/components/visual-identity/ZChatLabel.svelte';
 	import { shouldSuppress } from '$lib/stores/mod-host-logic';
@@ -178,6 +179,8 @@
 	let frameHeight = $state(0);
 	let stackHeight = $state(0);
 	let stackElement = $state<HTMLDivElement | null>(null);
+	type StackExitBox = { left: number; top: number; width: number; height: number };
+	const stackExitBoxes = new Map<string, StackExitBox>();
 	let latestAvatarReference: AvatarStageReference | null = null;
 	let frozenLiveReferenceKey = '';
 	let cardMinWidths = $state({
@@ -311,6 +314,28 @@
 	});
 
 	const avatarEntrySignature = $derived(visibleAvatarEntries.map((entry) => entry.key).join('|'));
+
+	// S7/T4: capture each rendered entry's last visual box before the keyed stack
+	// updates, so the evicted row can fade pinned there instead of staying in flow
+	// or jumping when the flex column collapses to its final three rows.
+	$effect.pre(() => {
+		if (!browser) return;
+		void avatarEntrySignature;
+		const stack = stackElement;
+		if (!stack) return;
+		stackExitBoxes.clear();
+		for (const node of stack.querySelectorAll<HTMLElement>('.full-avatar-entry')) {
+			const key = node.dataset.entryKey;
+			if (!key) continue;
+			const rect = node.getBoundingClientRect();
+			stackExitBoxes.set(key, {
+				left: rect.left,
+				top: rect.top,
+				width: rect.width,
+				height: rect.height
+			});
+		}
+	});
 	let lastViewportTrigger = '';
 	let lastModelTrigger = '';
 	let lastEntryTrigger = '';
@@ -489,11 +514,38 @@
 		dismissedBubbleId = entry.id;
 	}
 
-	function baseRiseDuration() {
-		return typeof window !== 'undefined' &&
+	function prefersReducedMotion() {
+		return (
+			typeof window !== 'undefined' &&
 			window.matchMedia('(prefers-reduced-motion: reduce)').matches
-			? 0
-			: 240;
+		);
+	}
+
+	function baseRiseDuration() {
+		return prefersReducedMotion() ? 0 : 240;
+	}
+
+	// S7/T4: full-avatar stack exit only. Pin the outgoing row to its last box
+	// (CSS applies while Svelte marks it inert) and keep its fade unchanged.
+	// Shared fadeFast and its other callers stay untouched.
+	function fadeStackEntry(
+		node: HTMLElement,
+		{ duration = 180, key }: { duration?: number; key?: string } = {}
+	): TransitionConfig {
+		if (prefersReducedMotion()) return { duration: 0 };
+		const box = key ? stackExitBoxes.get(key) : undefined;
+		if (box) {
+			node.style.setProperty('--full-avatar-exit-left', `${box.left}px`);
+			node.style.setProperty('--full-avatar-exit-top', `${box.top}px`);
+			node.style.setProperty('--full-avatar-exit-width', `${box.width}px`);
+			node.style.setProperty('--full-avatar-exit-height', `${box.height}px`);
+			for (const animation of node.getAnimations()) animation.cancel();
+		}
+		return {
+			duration,
+			easing: expoOut,
+			css: (t) => `opacity: ${t};`
+		};
 	}
 
 	// Clear lives in the docked top-right toolbar (S19), never in the panel.
@@ -622,7 +674,7 @@
 						class:full-avatar-entry--modora={entry.kind !== 'user'}
 						data-entry-key={entry.key}
 						data-entry-kind={entry.kind}
-						out:fadeFast={{ duration: 180 }}
+						out:fadeStackEntry={{ duration: 180, key: entry.key }}
 						animate:flip={{
 							duration: baseRiseDuration(),
 							easing: expoOut
@@ -856,6 +908,18 @@
 		/* The global reduced-motion rule clamps every transition to 0.01ms;
 		   without this, width changes from live pose tracking lag one frame. */
 		transition: none !important;
+	}
+	/* S7/T4: while Svelte runs the exit transition it marks the row inert.
+	   Keep that outgoing row at its last on-screen box, out of the flex flow,
+	   so the remaining rows rise once to their final rows. */
+	.full-avatar-entry:global([inert]) {
+		position: fixed !important;
+		left: var(--full-avatar-exit-left, 0px) !important;
+		top: var(--full-avatar-exit-top, 0px) !important;
+		width: var(--full-avatar-exit-width, auto) !important;
+		height: var(--full-avatar-exit-height, auto) !important;
+		margin: 0 !important;
+		transform: none !important;
 	}
 	.full-avatar-entry--modora {
 		margin-left: var(--full-avatar-side-margin, 24px);

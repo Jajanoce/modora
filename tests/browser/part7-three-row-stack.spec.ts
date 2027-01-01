@@ -512,3 +512,246 @@ test('Part7 same-side rows keep 16-20px of air plus label space and three cards 
 		}
 	}
 });
+
+test('Part7 eviction takes the oldest card out of flow and the remaining rows rise once without bounce', async ({
+	page
+}) => {
+	test.setTimeout(180_000);
+	await page.setViewportSize({ width: 1920, height: 1080 });
+	await openApp(page, FULL_AVATAR);
+
+	const fixtures = [
+		{ width: 1920, height: 1080, bodyLeft: 760, bodyRight: 1160 },
+		{ width: 960, height: 1080, bodyLeft: 280, bodyRight: 680 },
+		{ width: 960, height: 600, bodyLeft: 372, bodyRight: 588 }
+	];
+	const schemes = ['light', 'dark'] as const;
+
+	for (const scheme of schemes) {
+		for (const fixture of fixtures) {
+			const { width, height, bodyLeft, bodyRight } = fixture;
+			await page.setViewportSize({ width, height });
+			await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'no-preference' });
+			if (scheme === 'dark') {
+				await expect(page.locator('html')).toHaveClass(/dark/);
+			} else {
+				await expect(page.locator('html')).not.toHaveClass(/dark/);
+			}
+			await clearMessages(page);
+			await setAvatarReference(page, {
+				bodyLeft,
+				bodyRight,
+				viewportWidth: width,
+				viewportHeight: height
+			});
+
+			await addMessage(page, 'assistant', 'Evicted top row');
+			await addMessage(page, 'user', 'Middle row');
+			await addMessage(page, 'assistant', 'Bottom row');
+			await expect(page.locator('.full-avatar-entry')).toHaveCount(3);
+			await settledBoxes(page);
+
+			const result = await page.evaluate(
+				async ({ role, content }) => {
+					type Sample = {
+						key: string;
+						kind: string;
+						top: number;
+						bottom: number;
+						left: number;
+						right: number;
+						width: number;
+						height: number;
+						position: string;
+						opacity: number;
+					};
+					type Frame = {
+						t: number;
+						stackTop: number;
+						stackHeight: number;
+						inFlowCount: number;
+						entries: Sample[];
+					};
+					const stack = document.querySelector<HTMLElement>('[data-full-avatar-stack]')!;
+					const beforeNodes = [...document.querySelectorAll<HTMLElement>('.full-avatar-entry')];
+					const before = beforeNodes.map((node) => {
+						const box = node.getBoundingClientRect();
+						return {
+							key: node.dataset.entryKey ?? '',
+							kind: node.dataset.entryKind ?? '',
+							top: box.top,
+							bottom: box.bottom,
+							height: box.height
+						};
+					});
+					const topKey = before[0].key;
+					const stackBefore = stack.getBoundingClientRect();
+					const storePath = '/src/lib/stores/chat.svelte.ts';
+					const { chatStore } = await import(/* @vite-ignore */ storePath);
+					const start = performance.now();
+					chatStore.addMessage(role, content);
+					const frames: Frame[] = [];
+					await new Promise<void>((resolve) => {
+						const tick = () => {
+							const t = performance.now() - start;
+							const stackRect = stack.getBoundingClientRect();
+							const nodes = [...document.querySelectorAll<HTMLElement>('.full-avatar-entry')];
+							const entries: Sample[] = nodes.map((node) => {
+								const box = node.getBoundingClientRect();
+								const style = getComputedStyle(node);
+								return {
+									key: node.dataset.entryKey ?? '',
+									kind: node.dataset.entryKind ?? '',
+									top: box.top,
+									bottom: box.bottom,
+									left: box.left,
+									right: box.right,
+									width: box.width,
+									height: box.height,
+									position: style.position,
+									opacity: Number(style.opacity)
+								};
+							});
+							frames.push({
+								t,
+								stackTop: stackRect.top,
+								stackHeight: stackRect.height,
+								inFlowCount: entries.filter(
+									(entry) => entry.position !== 'absolute' && entry.position !== 'fixed'
+								).length,
+								entries
+							});
+							const evicted = entries.find((entry) => entry.key === topKey);
+							if ((t >= 650 && !evicted && frames.length >= 8) || t >= 2500) {
+								resolve();
+								return;
+							}
+							requestAnimationFrame(tick);
+						};
+						requestAnimationFrame(tick);
+					});
+					await new Promise<void>((done) =>
+						requestAnimationFrame(() => requestAnimationFrame(() => done()))
+					);
+					const finalNodes = [...document.querySelectorAll<HTMLElement>('.full-avatar-entry')];
+					const finalBox = stack.getBoundingClientRect();
+					return {
+						topKey,
+						stackBefore: { top: stackBefore.top, height: stackBefore.height },
+						before,
+						frames,
+						final: {
+							stackHeight: finalBox.height,
+							stackTop: finalBox.top,
+							entries: finalNodes.map((node) => {
+								const box = node.getBoundingClientRect();
+								return {
+									key: node.dataset.entryKey ?? '',
+									kind: node.dataset.entryKind ?? '',
+									top: box.top,
+									bottom: box.bottom,
+									height: box.height
+								};
+							})
+						}
+					};
+				},
+				{ role: 'user', content: 'New bottom row' }
+			);
+
+			const label = `${scheme} ${width}x${height}`;
+			const remainingKeys = result.before.slice(1).map((entry) => entry.key);
+			const finalKeys = result.final.entries.map((entry) => entry.key);
+			expect(finalKeys, `${label} keeps the two survivors and appends the new row`).toHaveLength(3);
+			expect(finalKeys.slice(0, 2), `${label} stable survivor keys`).toEqual(remainingKeys);
+			expect(finalKeys[2], `${label} new key`).not.toBe(result.topKey);
+			expect(finalKeys, `${label} evicted card removed`).not.toContain(result.topKey);
+
+			expect(result.frames.length, `${label} samples every frame`).toBeGreaterThan(5);
+			const evictedFrames = result.frames.filter((frame) =>
+				frame.entries.some((entry) => entry.key === result.topKey)
+			);
+			expect(evictedFrames.length, `${label} evicted card is sampled while fading`).toBeGreaterThan(0);
+			const evictedBefore = result.before[0];
+			expect(
+				evictedFrames.some((frame) => {
+					const evicted = frame.entries.find((entry) => entry.key === result.topKey)!;
+					return evicted.opacity < 0.999;
+				}),
+				`${label} evicted card fades`
+			).toBe(true);
+
+			let worstRetrocession = -Infinity;
+			let worstRetrocessionKey = '';
+			let worstRetrocessionFrame = -1;
+			let maxStackHeight = -Infinity;
+			let maxInFlow = -Infinity;
+			for (let index = 0; index < result.frames.length; index += 1) {
+				const frame = result.frames[index];
+				maxStackHeight = Math.max(maxStackHeight, frame.stackHeight);
+				maxInFlow = Math.max(maxInFlow, frame.inFlowCount);
+				const evicted = frame.entries.find((entry) => entry.key === result.topKey);
+				if (evicted) {
+					expect(
+						['absolute', 'fixed'],
+						`${label} evicted card out of flow at frame ${index} (${evicted.position})`
+					).toContain(evicted.position);
+					expect(
+						Math.abs(evicted.top - evictedBefore.top),
+						`${label} evicted card stays at its last box at frame ${index} (${evicted.top} vs ${evictedBefore.top})`
+					).toBeLessThanOrEqual(1);
+					expect(
+						Math.abs(evicted.height - evictedBefore.height),
+						`${label} evicted card keeps its height at frame ${index}`
+					).toBeLessThanOrEqual(1);
+				}
+				if (index === 0) continue;
+				const previous = result.frames[index - 1];
+				for (const key of finalKeys) {
+					const currentEntry = frame.entries.find((entry) => entry.key === key);
+					const previousEntry = previous.entries.find((entry) => entry.key === key);
+					if (!currentEntry || !previousEntry) continue;
+					const retrocession = currentEntry.top - previousEntry.top;
+					if (retrocession > worstRetrocession) {
+						worstRetrocession = retrocession;
+						worstRetrocessionKey = key;
+						worstRetrocessionFrame = index;
+					}
+					expect(
+						retrocession,
+						`${label} ${key} top retrocedes at frame ${index} (${previousEntry.top} -> ${currentEntry.top})`
+					).toBeLessThanOrEqual(0.5);
+				}
+			}
+			expect(maxInFlow, `${label} never has four in-flow rows (worst ${maxInFlow})`).toBeLessThanOrEqual(3);
+			expect(
+				maxStackHeight,
+				`${label} stack height ${maxStackHeight} never exceeds settled ${result.final.stackHeight}`
+			).toBeLessThanOrEqual(result.final.stackHeight + 1);
+
+			for (const key of remainingKeys) {
+				const beforeEntry = result.before.find((entry) => entry.key === key)!;
+				const finalEntry = result.final.entries.find((entry) => entry.key === key)!;
+				const samples = result.frames.map((frame) => ({
+					frame,
+					entry: frame.entries.find((entry) => entry.key === key)
+				}));
+				expect(
+					samples.every(({ entry }) => entry !== undefined),
+					`${label} ${key} sampled every frame`
+				).toBe(true);
+				const last = samples[samples.length - 1].entry!;
+				expect(
+					Math.abs(last.top - finalEntry.top),
+					`${label} ${key} ends at its final row (${last.top} vs ${finalEntry.top})`
+				).toBeLessThanOrEqual(0.5);
+				expect(
+					finalEntry.top,
+					`${label} ${key} rises a row (${beforeEntry.top} -> ${finalEntry.top})`
+				).toBeLessThan(beforeEntry.top - 20);
+			}
+			const retrocessionMessage = `${label} worst retrocession ${worstRetrocession} for ${worstRetrocessionKey} at frame ${worstRetrocessionFrame}`;
+			expect(worstRetrocession, retrocessionMessage).toBeLessThanOrEqual(0.5);
+		}
+	}
+});
