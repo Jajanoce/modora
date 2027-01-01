@@ -50,7 +50,6 @@
 		sanitizeAvatarStageReference,
 		type AvatarStageReference
 	} from '$lib/components/chat/full-avatar-layout';
-	import { flip } from 'svelte/animate';
 	import { expoOut } from 'svelte/easing';
 	import type { TransitionConfig } from 'svelte/transition';
 	import { renderMarkdown } from '$lib/components/chat/render-markdown';
@@ -351,6 +350,7 @@
 		const modelTrigger = vrmStore.effectiveModelUrl ?? '';
 		const entryTrigger = avatarEntrySignature;
 		const loadedVrm = vrmStore.vrm;
+		const entryChanged = entryTrigger !== lastEntryTrigger;
 		if (viewportTrigger !== lastViewportTrigger) {
 			lastViewportTrigger = viewportTrigger;
 			frozenLiveReferenceKey = '';
@@ -361,7 +361,7 @@
 			latestAvatarReference = null;
 			frozenLiveReferenceKey = '';
 		}
-		if (entryTrigger !== lastEntryTrigger) {
+		if (entryChanged) {
 			lastEntryTrigger = entryTrigger;
 			frozenLiveReferenceKey = '';
 		}
@@ -377,6 +377,7 @@
 		void cardMinWidths.user;
 		if (!showBubble) return;
 		applyLayout(latestAvatarReference);
+		if (entryChanged) animateStackRise();
 	});
 
 	// Part 5 T1/S1+L11: route-local avatar-relative placement for the full-avatar
@@ -523,6 +524,39 @@
 
 	function baseRiseDuration() {
 		return prefersReducedMotion() ? 0 : 240;
+	}
+
+	// S9/S11: rise existing rows only when the stack membership changes, not on
+	// every streaming chunk or content-driven reflow. Svelte's animate:flip
+	// restarted a WAAPI transform animation on every keyed each update; WebKitGTK
+	// could skip painting the user card for a frame on those restarts.
+	function animateStackRise() {
+		const stack = stackElement;
+		if (!stack || !browser) return;
+		const duration = baseRiseDuration();
+		if (duration <= 0) return;
+		const steps = 18;
+		const activeKeys = new Set(avatarEntrySignature.split('|'));
+		for (const node of stack.querySelectorAll<HTMLElement>('.full-avatar-entry')) {
+			if (node.inert) continue;
+			const key = node.dataset.entryKey;
+			if (!key || !activeKeys.has(key)) continue;
+			const from = stackExitBoxes.get(key);
+			if (!from) continue;
+			for (const animation of node.getAnimations()) animation.cancel();
+			const to = node.getBoundingClientRect();
+			const dx = from.left - to.left;
+			const dy = from.top - to.top;
+			if (Math.abs(dx) < 0.05 && Math.abs(dy) < 0.05) continue;
+			const keyframes: Keyframe[] = [];
+			for (let step = 0; step <= steps; step += 1) {
+				const remaining = 1 - expoOut(step / steps);
+				keyframes.push({
+					transform: `translate(${(dx * remaining).toFixed(3)}px, ${(dy * remaining).toFixed(3)}px)`
+				});
+			}
+			node.animate(keyframes, { duration, easing: 'linear', fill: 'none' });
+		}
 	}
 
 	// S7/T4: full-avatar stack exit only. Pin the outgoing row to its last box
@@ -675,10 +709,6 @@
 						data-entry-key={entry.key}
 						data-entry-kind={entry.kind}
 						out:fadeStackEntry={{ duration: 180, key: entry.key }}
-						animate:flip={{
-							duration: baseRiseDuration(),
-							easing: expoOut
-						}}
 					>
 						{#if entry.kind === 'user'}
 							<div class="full-avatar-user-message">
