@@ -2148,8 +2148,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "modora"
-version = "0.1.0-alpha.6"
+10.1.0-alpha.7"
 dependencies = [
  "cc",
  "libc",
