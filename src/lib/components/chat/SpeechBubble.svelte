@@ -89,8 +89,23 @@
 			<span class="z-flap" aria-hidden="true"></span>
 		{/if}
 		<!-- Streaming updates the same text node so partial text appears
-		     cleanly without restarting a reveal animation per chunk. -->
-		{#if streaming}
+		     cleanly without restarting a reveal animation per chunk. Full-avatar
+		     stack rows keep one content node from typing dots through the reply. -->
+		{#if stacked}
+			<div class="speech-bubble-content live">
+				{#if isTyping}
+					<div class="thinking-row">
+						<span class="z-typing-dots" role="status" aria-label={phaseLabel(phase)}>
+							<span></span><span></span><span></span>
+						</span>
+					</div>
+				{:else if streaming}
+					<p class="message live">{message}</p>
+				{:else}
+					<p class="message"><StreamingText text={message} speedMs={revealSpeedMs} /></p>
+				{/if}
+			</div>
+		{:else if streaming}
 			<div class="speech-bubble-content live">
 				<p class="message live">{message}</p>
 			</div>

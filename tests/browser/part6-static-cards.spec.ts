@@ -640,12 +640,12 @@ test('Part6 ignores live-shaped same-key animation references while frozen and r
 	// A new message entering the stack is a recompute trigger and accepts the
 	// fresh rest-pose geometry.
 	await addMessage(page, 'user', 'New message trigger');
-	await expect(userBox(page)).toContainText('New message trigger');
+	await expect(userBox(page).last()).toContainText('New message trigger');
 	await settledBoxes(page);
 	const next = await restReference(700, 1200);
 	await setSummaryReference(page, next);
 	modora = await rectOf(modoraCard(page));
-	user = await rectOf(userCard(page));
+	user = await rectOf(userCard(page).last());
 	expect(modora.right).toBeCloseTo(700 - 20, 0);
 	expect(user.x).toBeCloseTo(1200 + 20, 0);
 	expect(await page.locator('.full-avatar-stack').getAttribute('data-impossible')).toBeNull();
@@ -720,8 +720,8 @@ test('Part6 new message entering the stack rises with smooth FLIP while body gap
 	const finalUser = result.final.user!;
 	const finalGap =
 		finalModora.y < finalUser.y ? finalUser.y - finalModora.bottom : finalModora.y - finalUser.bottom;
-	expect(finalGap).toBeGreaterThanOrEqual(12 - 0.5);
-	expect(finalGap).toBeLessThanOrEqual(16 + 0.5);
+	expect(finalGap).toBeGreaterThanOrEqual(25 - 0.5);
+	expect(finalGap).toBeLessThanOrEqual(32 + 0.5);
 });
 
 test('Part6 keeps cards visible and in front even when a face region covers them, with no suppression', async ({

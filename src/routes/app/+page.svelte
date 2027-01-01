@@ -144,10 +144,10 @@
 	const showBubble = $derived(
 		displayStore.chatDisplayMode === 'sidebar' && displayStore.chatWindowSplit === 'full'
 	);
-	// T6b/S4a(2)+L25 + Part 5 T2/L2: full avatar shows at most the last two
-	// eligible messages, oldest above newest, selected read-only from stored
-	// history: Modora left with typing dots, clean incremental streaming text or
-	// the settled reply, user right.
+	// T6b/S4a(2)+L25 + Part 5 T2/L2 + Part 7 T1/S1: full avatar shows at most
+	// the last three eligible messages, oldest above newest, selected read-only
+	// from stored history: Modora left with typing dots, clean incremental
+	// streaming text or the settled reply, user right.
 	const turnInFlight = $derived(isTyping || chatStore.isLoading);
 	const avatarEntries = $derived(
 		fullAvatarView(chatStore.messages, { turnInFlight, isTyping, typingDotsVisible })
@@ -268,6 +268,7 @@
 		stack.style.setProperty('--full-avatar-side-margin', `${layout.sideMargin}px`);
 		stack.style.setProperty('--full-avatar-bottom', `${layout.bottom}px`);
 		stack.style.setProperty('--full-avatar-card-max-height', `${layout.cardMaxHeight}px`);
+		stack.style.setProperty('--full-avatar-row-gap', `${layout.rowGap}px`);
 		stack.dataset.modoraAnchor = layout.modoraAnchor;
 		stack.dataset.userAnchor = layout.userAnchor;
 	}
@@ -602,9 +603,9 @@
 
 		<!-- T6a/S4a: shown in full avatar only, never in Immersive; kept gated by
 		     the Mod Host projection.
-		     T6b/S4a(2)+L25 + Part 5 T2/L2: at most the last two eligible messages
-		     stacked oldest above newest; Modora left (typing dots, clean streaming
-		     partial, settled reply), user right. -->
+		     T6b/S4a(2)+L25 + Part 5 T2/L2 + Part 7 T1/S1: at most the last three
+		     eligible messages stacked oldest above newest; Modora left (typing dots,
+		     clean streaming partial, settled reply), user right. -->
 		{#if showBubble && visibleAvatarEntries.length > 0}
 			<div
 				class="full-avatar-stack"
@@ -621,8 +622,9 @@
 						class:full-avatar-entry--modora={entry.kind !== 'user'}
 						data-entry-key={entry.key}
 						data-entry-kind={entry.kind}
+						out:fadeFast={{ duration: 180 }}
 						animate:flip={{
-							duration: index === visibleAvatarEntries.length - 1 ? 0 : baseRiseDuration(),
+							duration: baseRiseDuration(),
 							easing: expoOut
 						}}
 					>
@@ -841,7 +843,7 @@
 		z-index: 10;
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
+		gap: var(--full-avatar-row-gap, 29px);
 		width: auto;
 		pointer-events: none;
 		transition: none !important;
