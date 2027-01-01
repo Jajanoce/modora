@@ -263,51 +263,58 @@ test('T6b full avatar alternates turns, rises Modora and evicts the previous use
 	await page.getByRole('button', { name: 'Send message', exact: true }).click();
 	await second.request;
 	await expect(input).toHaveAttribute('readonly', '');
-	// Before the dots are due, Modora's previous reply rises above the new user;
-	// the previous user is evicted and no third box exists.
-	await expect(userBox(page)).toHaveCount(1);
-	await expect(userBox(page)).toContainText('User message two');
-	await expect(modoraBox(page)).toHaveCount(1);
-	await expect(modoraBox(page).locator('.message')).toContainText('Modora reply one.');
-	expect(await visibleBoxes(page)).toBe(2);
-	await expectStackedAbove(page, modoraBox(page), userBox(page));
-	expect(await entryKey(page, 'modora')).toBe(firstModoraKey);
-	expect(await entryKey(page, 'user')).not.toBe(firstUserKey);
-	const secondUserKey = await entryKey(page, 'user');
-	const userBounds = (await userBox(page).boundingBox())!;
-	expectUserBodyEdge(userBounds);
+	const modoraEntries = page.locator('.full-avatar-entry--modora');
+	const userEntries = page.locator('.full-avatar-entry--user');
+	// Before the dots are due, three rows are visible: the previous Modora
+	// reply moves up above the new user, while the previous user is still top.
+	await expect(page.locator('.full-avatar-entry')).toHaveCount(3);
+	await expect(userEntries).toHaveCount(2);
+	await expect(modoraEntries).toHaveCount(1);
+	await expect(userEntries.last()).toContainText('User message two');
+	await expect(modoraEntries.locator('.message')).toContainText('Modora reply one.');
+	expect(await visibleBoxes(page)).toBe(3);
+	await expectStackedAbove(page, userEntries.first(), modoraEntries);
+	await expectStackedAbove(page, modoraEntries, userEntries.last());
+	expect(await modoraEntries.getAttribute('data-entry-key')).toBe(firstModoraKey);
+	expect(await userEntries.last().getAttribute('data-entry-key')).not.toBe(firstUserKey);
+	const secondUserKey = await userEntries.last().getAttribute('data-entry-key');
+	expectUserBodyEdge((await userEntries.last().locator('.full-avatar-user-message').boundingBox())!);
 
 	await setTypingDelay(page, 0);
-	await expect(modoraBox(page)).toBeVisible();
-	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(1);
-	await expect(userBox(page)).toHaveCount(1);
-	await expect(userBox(page)).toContainText('User message two');
-	await expect(modoraBox(page)).not.toContainText('Modora reply one.');
-	expect(await visibleBoxes(page)).toBe(2);
-	await expectStackedAbove(page, userBox(page), modoraBox(page));
-	expect(await entryKey(page, 'user')).toBe(secondUserKey);
-	const secondModoraKey = await entryKey(page, 'modora');
+	await expect(page.locator('.full-avatar-entry')).toHaveCount(3);
+	await expect(modoraEntries).toHaveCount(2);
+	await expect(modoraEntries.last().locator('.z-typing-dots')).toHaveCount(1);
+	await expect(modoraEntries.first().locator('.message')).toContainText('Modora reply one.');
+	await expect(userEntries).toHaveCount(1);
+	await expect(userEntries).toContainText('User message two');
+	expect(await visibleBoxes(page)).toBe(3);
+	await expectStackedAbove(page, modoraEntries.first(), userEntries);
+	await expectStackedAbove(page, userEntries, modoraEntries.last());
+	expect(await userEntries.getAttribute('data-entry-key')).toBe(secondUserKey);
+	const secondModoraKey = await modoraEntries.last().getAttribute('data-entry-key');
 	expect(secondModoraKey).not.toBe(firstModoraKey);
 
 	await setStreamingPartial(page, 'Turn two partial');
-	await expect(modoraBox(page).locator('.message')).toHaveText('Turn two partial');
-	await expect(modoraBox(page).locator('.z-typing-dots')).toHaveCount(0);
-	await expect(userBox(page)).toHaveCount(1);
-	expect(await visibleBoxes(page)).toBe(2);
-	expect(await entryKey(page, 'modora')).toBe(secondModoraKey);
+	await expect(modoraEntries.last().locator('.message')).toHaveText('Turn two partial');
+	await expect(modoraEntries.last().locator('.z-typing-dots')).toHaveCount(0);
+	await expect(userEntries).toHaveCount(1);
+	await expect(page.locator('.full-avatar-entry')).toHaveCount(3);
+	expect(await visibleBoxes(page)).toBe(3);
+	expect(await modoraEntries.last().getAttribute('data-entry-key')).toBe(secondModoraKey);
 
 	second.release();
 	await expect(input).not.toHaveAttribute('readonly', '', { timeout: 20_000 });
-	await expect(modoraBox(page).locator('.message')).toContainText('Modora reply two.');
-	await expect(userBox(page)).toHaveCount(1);
-	await expect(userBox(page)).toContainText('User message two');
-	await expect(modoraBox(page)).not.toContainText('Modora reply one.');
-	expect(await visibleBoxes(page)).toBe(2);
-	expect(await entryKey(page, 'user')).toBe(secondUserKey);
-	expect(await entryKey(page, 'modora')).toBe(secondModoraKey);
-	await expectStackedAbove(page, userBox(page), modoraBox(page));
-	const modoraBounds = (await modoraBox(page).boundingBox())!;
-	expectModoraBodyEdge(modoraBounds);
+	await expect(modoraEntries.last().locator('.message')).toContainText('Modora reply two.');
+	await expect(userEntries).toHaveCount(1);
+	await expect(userEntries).toContainText('User message two');
+	await expect(modoraEntries.first().locator('.message')).toContainText('Modora reply one.');
+	expect(await visibleBoxes(page)).toBe(3);
+	expect(await userEntries.getAttribute('data-entry-key')).toBe(secondUserKey);
+	expect(await modoraEntries.first().getAttribute('data-entry-key')).toBe(firstModoraKey);
+	expect(await modoraEntries.last().getAttribute('data-entry-key')).toBe(secondModoraKey);
+	await expectStackedAbove(page, modoraEntries.first(), userEntries);
+	await expectStackedAbove(page, userEntries, modoraEntries.last());
+	expectModoraBodyEdge((await modoraEntries.last().locator('.speech-bubble-container').boundingBox())!);
 	expect(await storedMessages(page)).toHaveLength(4);
 });
 
@@ -424,10 +431,11 @@ test('T6b full avatar keeps the stored chat history and shows all of it again in
 		{ role: 'assistant', content: 'History reply two.' }
 	]);
 	await expect(page.locator('.chat-window .message:visible')).toHaveCount(0);
-	await expect(modoraBox(page).locator('.message')).toContainText('History reply two.');
+	await expect(modoraBox(page).locator('.message')).toHaveCount(2);
+	await expect(modoraBox(page).locator('.message').last()).toContainText('History reply two.');
 	await expect(userBox(page)).toHaveCount(1);
 	await expect(userBox(page)).toContainText('History question two');
-	expect(await visibleBoxes(page)).toBe(2);
+	expect(await visibleBoxes(page)).toBe(3);
 
 	await page.locator('.split-btn').click();
 	await expect(page.locator('.split-btn')).toHaveAttribute('data-state', '50-50');
@@ -448,11 +456,11 @@ test('T6b full avatar keeps the stored chat history and shows all of it again in
 	await expect(page.locator('.message:visible')).toHaveCount(4);
 	await page.locator('.split-btn').click();
 	await expect(page.locator('.split-btn')).toHaveAttribute('data-state', 'full');
-	await expect(modoraBox(page)).toBeVisible();
-	await expect(modoraBox(page).locator('.message')).toContainText('History reply two.');
+	await expect(modoraBox(page).last()).toBeVisible();
+	await expect(modoraBox(page).locator('.message').last()).toContainText('History reply two.');
 	await expect(userBox(page)).toHaveCount(1);
 	await expect(userBox(page)).toContainText('History question two');
-	expect(await visibleBoxes(page)).toBe(2);
+	expect(await visibleBoxes(page)).toBe(3);
 	expect(await storedMessages(page)).toEqual(before);
 });
 
@@ -692,7 +700,7 @@ test('T6b full avatar stack stays inside 1920x1080, 960x1080, 960x540 and narrow
 	}
 });
 
-test('L2 full avatar rise animates with reduced-motion fallback and never shows a transient third box', async ({ page }) => {
+test('L2 full avatar rise animates and advances to the three-row stack without extra boxes', async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: 'no-preference' });
 	await openApp(page, FULL_AVATAR);
@@ -771,13 +779,17 @@ test('L2 full avatar rise animates with reduced-motion fallback and never shows 
 			currentVisible: visibleCount()
 		};
 	});
-	expect(next.keys).toEqual([`assistant:${next.ids[0]}:0`, `user:${next.ids[2]}`]);
-	expect(next.texts[0]).toContain('Rise reply one');
-	expect(next.texts[1]).toContain('Rise user two');
-	expect(next.texts.join('\n')).not.toContain('Rise user one');
-	expect(next.maxDom).toBeLessThanOrEqual(2);
-	expect(next.maxVisibleFrames).toBeLessThanOrEqual(2);
-	expect(next.currentVisible).toBe(2);
+	expect(next.keys).toEqual([
+		`user:${next.ids[0]}`,
+		`assistant:${next.ids[0]}:0`,
+		`user:${next.ids[2]}`
+	]);
+	expect(next.texts[0]).toContain('Rise user one');
+	expect(next.texts[1]).toContain('Rise reply one');
+	expect(next.texts[2]).toContain('Rise user two');
+	expect(next.maxDom).toBeLessThanOrEqual(3);
+	expect(next.maxVisibleFrames).toBeLessThanOrEqual(3);
+	expect(next.currentVisible).toBe(3);
 });
 
 test('L2 full avatar respects reduced motion for the rise', async ({ page }) => {
@@ -819,22 +831,29 @@ test('T6b full avatar dismissal hides only that Modora entry without mutating hi
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await openApp(page, FULL_AVATAR);
+	await addMessage(page, 'assistant', 'Archived reply');
 	await addMessage(page, 'user', 'Older user');
 	await addMessage(page, 'assistant', 'Older reply');
 	await addMessage(page, 'user', 'Newest user');
 	await addMessage(page, 'assistant', 'Newest reply');
-	await expect(userBox(page)).toContainText('Newest user');
-	await expect(modoraBox(page)).toContainText('Newest reply');
-	expect(await visibleBoxes(page)).toBe(2);
-	const before = await storedMessages(page);
-
-	await modoraBox(page).locator('.speech-bubble').click();
-	await expect(modoraBox(page)).toHaveCount(0);
 	await expect(userBox(page)).toHaveCount(1);
 	await expect(userBox(page)).toContainText('Newest user');
-	expect(await visibleBoxes(page)).toBe(1);
+	await expect(modoraBox(page)).toHaveCount(2);
+	await expect(modoraBox(page).last()).toContainText('Newest reply');
+	expect(await visibleBoxes(page)).toBe(3);
+	const before = await storedMessages(page);
+
+	await modoraBox(page).last().locator('.speech-bubble').click();
+	await expect(modoraBox(page)).toHaveCount(1);
+	await expect(page.locator('.full-avatar-entry')).toHaveCount(2);
+	await expect(modoraBox(page)).toContainText('Older reply');
+	await expect(userBox(page)).toHaveCount(1);
+	await expect(userBox(page)).toContainText('Newest user');
+	expect(await visibleBoxes(page)).toBe(2);
 	const stackText = await page.locator('.full-avatar-stack').textContent();
-	expect(stackText).not.toContain('Older reply');
+	expect(stackText).toContain('Older reply');
+	expect(stackText).not.toContain('Archived reply');
+	expect(stackText).not.toContain('Older user');
 	expect(stackText).not.toContain('Newest reply');
 	expect(await storedMessages(page)).toEqual(before);
 });

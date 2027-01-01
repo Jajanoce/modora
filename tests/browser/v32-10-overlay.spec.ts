@@ -86,12 +86,13 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 		if (name === 'full') await page.evaluate(({ event, reference }) => { window.dispatchEvent(new CustomEvent(event, { detail: reference })); }, { event: AVATAR_REFERENCE_EVENT, reference: AVATAR_REFERENCE_1280 });
 		await page.evaluate(async () => { const c = '/src/lib/stores/chat.svelte.ts'; const { chatStore } = await import(/* @vite-ignore */ c); chatStore.addMessage('user', 'Older history'); chatStore.addMessage('assistant', 'Older reply'); });
 		expect(await visibleHistory(page)).toBe(0);
-		const latest = page.locator('.speech-bubble-container');
+		const containers = page.locator('.speech-bubble-container');
+		const latest = containers.last();
 		if (name === 'immersive') {
-			await expect(latest).toHaveCount(0);
+			await expect(containers).toHaveCount(0);
 		} else {
 			// T6b/L2: full avatar shows the last two stored messages, Modora on the left.
-			await expect(latest).toHaveCount(1); await expect(latest.locator('.message')).toHaveText('Older reply');
+			await expect(containers).toHaveCount(1); await expect(latest.locator('.message')).toHaveText('Older reply');
 			await expect(page.locator('.full-avatar-user-message')).toContainText('Older history');
 			const olderBox = (await latest.boundingBox())!; expect(Math.abs(olderBox.x + olderBox.width - AVATAR_MODORA_RIGHT_1280)).toBeLessThanOrEqual(1.5);
 		}
@@ -99,14 +100,19 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 		const input = page.getByRole('textbox', { name: 'Message', exact: true }); await input.fill('Latest question'); await page.getByRole('button', { name: 'Send message', exact: true }).click();
 		await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply, { timeout: 30_000 });
 		await expect(input).not.toHaveAttribute('readonly', '', { timeout: 30_000 });
-		expect(await visibleHistory(page)).toBe(0); await expect(page.getByText('Older reply', { exact: true })).toBeHidden();
+		expect(await visibleHistory(page)).toBe(0);
 		if (name === 'immersive') {
+			await expect(page.getByText('Older reply', { exact: true })).toBeHidden();
 			// T6a: Immersive hides Modora and user message boxes but keeps the reply in history.
-			await expect(latest).toHaveCount(0); await expect(page.locator('.speech-bubble')).toHaveCount(0);
+			await expect(containers).toHaveCount(0); await expect(page.locator('.speech-bubble')).toHaveCount(0);
 			await expect(page.locator('.chat-window .message')).toHaveCount(4);
 			await expect(page.locator('.chat-window .message.assistant').last()).toContainText(reply);
 			await expect(input).toBeVisible();
 		} else {
+			// Part 7 keeps the previous reply as the top row and the fresh reply below.
+			await expect(containers).toHaveCount(2);
+			await expect(containers.first().locator('.message')).toHaveText('Older reply');
+			await expect(await page.locator('.full-avatar-stack').textContent()).not.toContain('Older history');
 			await expect(latest).toBeVisible({ timeout: 30_000 }); await expect(latest.locator('.message')).toHaveText(reply, { timeout: 30_000 });
 			const box = (await latest.boundingBox())!; expect(Math.abs(box.x + box.width - AVATAR_MODORA_RIGHT_1280)).toBeLessThanOrEqual(1.5); expect(box.x + box.width / 2).toBeLessThan(640); expect(box.y + box.height).toBeGreaterThanOrEqual(800 * 0.3 - 1); expect(box.y + box.height).toBeLessThanOrEqual(800 * 0.55 + 1);
 			const geo = await styles(page, { container: ['.full-avatar-stack', ['position', 'bottom', 'z-index']], bubble: ['.speech-bubble', ['padding', 'border-top', 'border-top-left-radius', 'box-shadow', 'font-size', 'line-height', 'text-align', 'cursor']], label: ['.speech-bubble-container > span:first-child', ['position', 'top', 'left', 'font-family', 'font-size', 'letter-spacing', 'text-transform']] });
@@ -116,14 +122,14 @@ test('V32-10 Companion full avatar shows the latest-response bubble in Day/Night
 			expect(Math.abs(cap - Math.min(440, AVATAR_MODORA_RIGHT_1280 - AVATAR_SIDE_MARGIN_1280))).toBeLessThanOrEqual(1);
 			expect(geo.bubble).toMatchObject({ padding: '12px', 'border-top-left-radius': '0px', 'font-size': '13.5px', 'line-height': '20.25px', 'text-align': 'center', cursor: 'pointer' });
 			expect(geo.label).toMatchObject({ position: 'absolute', top: '-10.5px', left: '0px', 'font-size': '9.5px', 'text-transform': 'uppercase' }); expect((geo.label as Record<string, string>)['font-family']).toContain('JetBrains Mono'); expect(parseFloat((geo.label as Record<string, string>)['letter-spacing'])).toBeCloseTo(1.33, 1);
-			const labelBox = (await page.locator('.speech-bubble-container > span:first-child').boundingBox())!;
+			const labelBox = (await latest.locator(':scope > span:first-child').boundingBox())!;
 			const bubbleBox = (await latest.locator('.speech-bubble').boundingBox())!;
 			expect(labelBox.y + labelBox.height).toBeLessThanOrEqual(bubbleBox.y + 0.5);
 			expect(await latest.evaluate((el) => ({ tail: getComputedStyle(el, '::after').content, label: el.querySelector(':scope > span')?.textContent }))).toEqual({ tail: 'none', label: 'Modora' });
 			expect(await latest.locator('.z-bubble-seam, .z-bubble-plate, .z-flap').evaluateAll((els) => els.map((el) => getComputedStyle(el).display))).toEqual(['none', 'none', 'none']);
 			for (const [theme, spec] of Object.entries(themes)) {
 				await page.emulateMedia({ colorScheme: spec.scheme as 'light' | 'dark', reducedMotion: 'reduce' }); await expect(page.locator('html')).toHaveClass(theme === 'night' ? /dark/ : /^(?!.*dark)/);
-				await expect(latest.locator('.message')).toHaveCSS('color', spec.ink); await expect(page.locator('.speech-bubble-container > span:first-child')).toHaveCSS('color', spec.ink3);
+				await expect(latest.locator('.message')).toHaveCSS('color', spec.ink); await expect(latest.locator(':scope > span:first-child')).toHaveCSS('color', spec.ink3);
 				const colors = await styles(page, { bubble: ['.speech-bubble', ['background-color', 'color', 'border-top', 'box-shadow']], label: ['.speech-bubble-container > span:first-child', ['color']], text: ['.speech-bubble-container .message', ['color', 'font-size', 'line-height', 'font-family']] });
 				expect(colors.bubble).toEqual({ 'background-color': spec.l2, color: spec.ink, 'border-top': `1px solid ${spec.ink2}`, 'box-shadow': spec.cardShadow }); expect(colors.label).toEqual({ color: spec.ink3 });
 				expect(colors.text).toMatchObject({ color: spec.ink, 'font-size': '13.5px', 'line-height': '20.25px' }); expect((colors.text as Record<string, string>)['font-family']).toContain('Rubik');
