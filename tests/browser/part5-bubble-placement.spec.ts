@@ -149,9 +149,17 @@ test('Part5 placement anchors both full-avatar cards symmetrically 16-24px outsi
 		expectInsideViewport(modora, width, height);
 		expectInsideViewport(user, width, height);
 
-		const gap = modora.y < user.y ? user.y - modora.bottom : modora.y - user.bottom;
-		expect(gap, `${label} card gap`).toBeGreaterThanOrEqual(12);
-		expect(gap, `${label} card gap`).toBeLessThanOrEqual(16);
+		const modoraFirst = modora.y < user.y;
+		const upper = modoraFirst ? modora : user;
+		const lower = modoraFirst ? user : modora;
+		const lowerLabel = modoraFirst ? userLabelBox : modoraLabelBox;
+		const gap = lower.y - upper.bottom;
+		const labelSpace = lowerLabel.height + 1;
+		expect(gap, `${label} card gap`).toBeGreaterThanOrEqual(16 + labelSpace - 0.5);
+		expect(gap, `${label} card gap`).toBeLessThanOrEqual(20 + labelSpace + 1.5);
+		const air = lowerLabel.y - upper.bottom;
+		expect(air, `${label} label air`).toBeGreaterThanOrEqual(16 - 0.5);
+		expect(air, `${label} label air`).toBeLessThanOrEqual(20 + 0.5);
 		expect(userLabelBox.bottom).toBeLessThanOrEqual(user.y + 0.5);
 		expect(modoraLabelBox.bottom).toBeLessThanOrEqual(modora.y + 0.5);
 		expect(modoraLabelBox.y).toBeGreaterThanOrEqual(user.bottom - 0.5);
@@ -170,9 +178,15 @@ test('Part5 placement anchors both full-avatar cards symmetrically 16-24px outsi
 		const reverseModora = await rectOf(modoraCard(page));
 		const reverseUser = await rectOf(userCard(page));
 		expectSymmetricBodyGaps(reverseModora, reverseUser, reference, `${label} reverse`);
+		const reverseModoraLabel = await rectOf(modoraLabel(page));
+		const reverseUserLabel = await rectOf(userLabel(page));
 		const reverseGap = reverseUser.y - reverseModora.bottom;
-		expect(reverseGap).toBeGreaterThanOrEqual(12);
-		expect(reverseGap).toBeLessThanOrEqual(16);
+		const reverseLabelSpace = reverseUserLabel.height + 1;
+		expect(reverseGap).toBeGreaterThanOrEqual(16 + reverseLabelSpace - 0.5);
+		expect(reverseGap).toBeLessThanOrEqual(20 + reverseLabelSpace + 1.5);
+		expect(reverseUserLabel.y - reverseModora.bottom).toBeGreaterThanOrEqual(16 - 0.5);
+		expect(reverseUserLabel.y - reverseModora.bottom).toBeLessThanOrEqual(20 + 0.5);
+		expect(reverseModoraLabel.y).toBeGreaterThanOrEqual(0);
 		expect(reverseModora.y).toBeLessThan(reverseUser.y);
 	}
 
@@ -231,9 +245,17 @@ test('Part5 long messages, resize and narrow fallback keep readable cards inside
 		expect(user.bottom).toBeLessThanOrEqual(composer.y - 8);
 		expect(Math.max(modora.bottom, user.bottom)).toBeLessThanOrEqual(height);
 
-		const gap = modora.y < user.y ? user.y - modora.bottom : modora.y - user.bottom;
-		expect(gap).toBeGreaterThanOrEqual(12);
-		expect(gap).toBeLessThanOrEqual(16);
+		const modoraFirst = modora.y < user.y;
+		const upper = modoraFirst ? modora : user;
+		const lower = modoraFirst ? user : modora;
+		const lowerLabel = modoraFirst ? userLabelBox : modoraLabelBox;
+		const gap = lower.y - upper.bottom;
+		const labelSpace = lowerLabel.height + 1;
+		expect(gap).toBeGreaterThanOrEqual(16 + labelSpace - 0.5);
+		expect(gap).toBeLessThanOrEqual(20 + labelSpace + 1.5);
+		const air = lowerLabel.y - upper.bottom;
+		expect(air).toBeGreaterThanOrEqual(16 - 0.5);
+		expect(air).toBeLessThanOrEqual(20 + 0.5);
 
 		const modoraAnchor = await stack.getAttribute('data-modora-anchor');
 		const userAnchor = await stack.getAttribute('data-user-anchor');

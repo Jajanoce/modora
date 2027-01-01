@@ -11,7 +11,9 @@ import {
 	FULL_AVATAR_BAND_BOTTOM,
 	FULL_AVATAR_BAND_TOP,
 	FULL_AVATAR_HORIZONTAL_GAP,
+	FULL_AVATAR_LABEL_SPACE,
 	FULL_AVATAR_MIN_CARD_WIDTH,
+	FULL_AVATAR_ROW_GAP,
 	FULL_AVATAR_VERTICAL_GAP,
 	type AvatarStageReference
 } from './full-avatar-layout.ts';
@@ -202,10 +204,61 @@ test('short viewports reduce the card height cap to keep the two-card stack in b
 	});
 	assert.ok(layout.cardMaxHeight > 0);
 	assert.ok(layout.cardMaxHeight < 190);
-	const maxStack = layout.cardMaxHeight * 2 + FULL_AVATAR_VERTICAL_GAP;
+	const maxStack = layout.cardMaxHeight * 2 + layout.rowGap;
 	assert.ok(layout.stackTop >= 16);
 	assert.ok(layout.stackBottom <= 400 - 160 + 0.01);
 	assert.ok(layout.stackTop + maxStack <= layout.stackBottom + 0.01);
+});
+
+test('same-side rows keep 16-20px of air plus label space', () => {
+	assert.equal(FULL_AVATAR_ROW_GAP, FULL_AVATAR_VERTICAL_GAP + FULL_AVATAR_LABEL_SPACE);
+	assert.ok(FULL_AVATAR_VERTICAL_GAP >= 16 && FULL_AVATAR_VERTICAL_GAP <= 20);
+	assert.ok(FULL_AVATAR_LABEL_SPACE >= 10.5);
+	const layout = computeFullAvatarLayout({
+		viewportWidth: 1920,
+		viewportHeight: 1080,
+		reference: { bodyLeft: 760, bodyRight: 1160 },
+		stackHeight: 300,
+		cardCount: 3
+	});
+	assert.equal(layout.rowGap, FULL_AVATAR_ROW_GAP);
+	assert.ok(layout.rowGap - FULL_AVATAR_LABEL_SPACE >= 16);
+	assert.ok(layout.rowGap - FULL_AVATAR_LABEL_SPACE <= 20);
+});
+
+test('three-card stacks fit without overlap at 1920x1080, 960x1080 and 960x600', () => {
+	for (const [width, height, reference] of [
+		[1920, 1080, { bodyLeft: 760, bodyRight: 1160 }],
+		[960, 1080, { bodyLeft: 280, bodyRight: 680 }],
+		[960, 600, { bodyLeft: 372, bodyRight: 588 }]
+	] as const) {
+		const probe = computeFullAvatarLayout({
+			viewportWidth: width,
+			viewportHeight: height,
+			reference,
+			stackHeight: 0,
+			cardCount: 3
+		});
+		const maxStack = probe.cardMaxHeight * 3 + probe.rowGap * 2;
+		const layout = computeFullAvatarLayout({
+			viewportWidth: width,
+			viewportHeight: height,
+			reference,
+			stackHeight: maxStack,
+			cardCount: 3
+		});
+		assert.ok(layout.cardMaxHeight >= 46, `${width}x${height} readable card cap ${layout.cardMaxHeight}`);
+		assert.equal(layout.rowGap, FULL_AVATAR_ROW_GAP);
+		assert.ok(layout.stackTop >= 16 - 0.01, `${width}x${height} stack top ${layout.stackTop}`);
+		assert.ok(
+			layout.stackBottom <= height - 160 + 0.01,
+			`${width}x${height} stack bottom ${layout.stackBottom}`
+		);
+		assert.ok(
+			layout.stackTop + maxStack <= layout.stackBottom + 0.01,
+			`${width}x${height} overlap`
+		);
+	}
 });
 
 test('each side resolves independently when only one lane is insufficient, pinning that card to the gutter with readable width', () => {

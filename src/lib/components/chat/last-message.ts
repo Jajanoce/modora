@@ -28,13 +28,14 @@ export interface FullAvatarEntry {
 export type FullAvatarView = FullAvatarEntry[];
 
 /**
- * T6b/L25 + Part 5 T2/L2: full-avatar chat shows at most the last two eligible
- * messages, oldest above newest. Settled history keeps the last two displayable
- * turns; while a turn is in flight the Modora entry keeps the existing delayed
- * typing dots, clean incremental streaming text in the same box, and settles on
- * the clean reply. A provisional typing entry before the assistant placeholder
- * exists shares the placeholder's key, so typing -> streaming -> final never
- * remounts the box. Selection is read-only and never mutates stored messages.
+ * T6b/L25 + Part 5 T2/L2 + Part 7 T1/S1: full-avatar chat shows at most the
+ * last three eligible messages, oldest above newest. Settled history keeps the
+ * last three displayable turns; while a turn is in flight the Modora entry
+ * keeps the existing delayed typing dots, clean incremental streaming text in
+ * the same box, and settles on the clean reply. A provisional typing entry
+ * before the assistant placeholder exists shares the placeholder's key, so
+ * typing -> streaming -> final never remounts the box. Selection is read-only
+ * and never mutates stored messages.
  */
 export function fullAvatarView(
 	messages: readonly AvatarChatMessage[],
@@ -90,7 +91,7 @@ export function fullAvatarView(
 		entries.push({ key: nextAssistantKey(messages), kind: 'typing', id: null, content: '' });
 	}
 
-	return entries.slice(-2);
+	return entries.slice(-3);
 }
 
 function lastNonSystemIndex(messages: readonly AvatarChatMessage[]): number {

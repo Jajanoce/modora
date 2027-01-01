@@ -43,6 +43,8 @@ export interface FullAvatarLayout {
 	/** CSS `bottom` offset of the stack inside the full-avatar stage. */
 	bottom: number;
 	cardMaxHeight: number;
+	/** Vertical row pitch: visible air plus the speaker label space. */
+	rowGap: number;
 	stackTop: number;
 	stackBottom: number;
 }
@@ -122,7 +124,11 @@ export function liveAvatarReferenceKey(reference: AvatarStageReference | null): 
 }
 
 export const FULL_AVATAR_HORIZONTAL_GAP = 20;
-export const FULL_AVATAR_VERTICAL_GAP = 16;
+/** Clear air between the card above and the next row's speaker label. */
+export const FULL_AVATAR_VERTICAL_GAP = 18;
+/** 9.5px speaker label at line-height 1 plus its 1px offset, rounded up. */
+export const FULL_AVATAR_LABEL_SPACE = 11;
+export const FULL_AVATAR_ROW_GAP = FULL_AVATAR_VERTICAL_GAP + FULL_AVATAR_LABEL_SPACE;
 export const FULL_AVATAR_BAND_TOP = 0.3;
 export const FULL_AVATAR_BAND_BOTTOM = 0.55;
 export const FULL_AVATAR_MAX_CARD_WIDTH = 440;
@@ -254,7 +260,7 @@ function computeVerticalGeometry(input: {
 	const maxBottomY = Math.max(topMargin, height - bottomReserve);
 	const maxAvailable = Math.max(0, maxBottomY - topMargin);
 	const count = Math.max(1, Math.floor(input.cardCount));
-	const verticalGap = FULL_AVATAR_VERTICAL_GAP;
+	const verticalGap = FULL_AVATAR_ROW_GAP;
 	const maxCardBase = compact ? COMPACT_CARD_MAX_HEIGHT : CARD_MAX_HEIGHT;
 	const perCardCap = Math.floor((maxAvailable - verticalGap * (count - 1)) / count);
 	const cardMaxHeight = Math.max(0, Math.min(maxCardBase, perCardCap));
@@ -339,6 +345,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 			horizontalGap: gap,
 			bottom: height - stackBottom,
 			cardMaxHeight,
+			rowGap: FULL_AVATAR_ROW_GAP,
 			stackTop: stackBottom - effectiveHeight,
 			stackBottom
 		};
@@ -366,6 +373,7 @@ export function computeFullAvatarLayout(input: FullAvatarLayoutInput): FullAvata
 		horizontalGap: gap,
 		bottom: height - stackBottom,
 		cardMaxHeight,
+		rowGap: FULL_AVATAR_ROW_GAP,
 		stackTop: stackBottom - effectiveHeight,
 		stackBottom
 	};
